@@ -75,6 +75,30 @@ export default function App() {
     document.documentElement.lang = isAr ? 'ar' : 'en';
   }, [settings.language]);
 
+  // Update HTML class based on selected theme
+  useEffect(() => {
+    const currentTheme = settings.theme || 'dark';
+    if (currentTheme === 'dark') {
+      document.documentElement.classList.add('dark');
+      document.documentElement.classList.remove('light');
+    } else {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.classList.add('light');
+    }
+  }, [settings.theme]);
+
+  const handleToggleTheme = () => {
+    const nextTheme: 'dark' | 'light' = settings.theme === 'light' ? 'dark' : 'light';
+    const updated = { ...settings, theme: nextTheme };
+    setSettings(updated);
+    storageService.saveSettings(updated);
+    showToast(
+      nextTheme === 'dark'
+        ? (settings.language === 'ar' ? 'تم تفعيل الوضع الليلي' : 'Dark mode enabled')
+        : (settings.language === 'ar' ? 'تم تفعيل الوضع الصباحي' : 'Light mode enabled')
+    );
+  };
+
   const lang = settings.language || 'ar';
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -339,12 +363,12 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0B0D11] text-zinc-100 flex flex-col justify-between selection:bg-zinc-800 selection:text-zinc-100 overflow-x-hidden">
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
       {/* Toast Notification Banner */}
       {toastMessage && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2 duration-200 w-11/12 max-w-sm">
-          <div className="px-4 py-2.5 rounded-xl bg-zinc-900/95 border border-zinc-800 text-zinc-100 font-semibold text-xs shadow-2xl flex items-center gap-2 backdrop-blur-md justify-center text-center">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2 duration-200 w-11/12 max-w-sm pointer-events-none">
+          <div className="px-4 py-2.5 rounded-xl bg-white/95 dark:bg-[#121721]/95 border border-slate-200/90 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-semibold text-xs shadow-xl dark:shadow-2xl flex items-center gap-2 backdrop-blur-md justify-center text-center">
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400 flex-shrink-0" />
             <span>{toastMessage}</span>
           </div>
         </div>
@@ -362,6 +386,8 @@ export default function App() {
           onSecondaryCurrencyChange={handleSecondaryCurrencyChange}
           lang={lang}
           onLanguageChange={handleLanguageChange}
+          theme={settings.theme || 'dark'}
+          onToggleTheme={handleToggleTheme}
           transactions={transactions}
           contacts={contacts}
           currentWalletCashUSD={settings.currentWalletCashUSD ?? 0}

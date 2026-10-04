@@ -261,27 +261,27 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   const currentSymbol = isArabic ? currencyMeta.symbolAr : currencyMeta.symbolEn;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-sm transition-all duration-200">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-sm transition-all duration-200">
       <div
-        className="w-full max-w-lg bg-[#12151D] border border-zinc-800 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-in slide-in-from-bottom duration-250"
+        className="w-full max-w-lg bg-white dark:bg-[#12151D] border border-slate-200/90 dark:border-zinc-800 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-in slide-in-from-bottom duration-250 text-slate-900 dark:text-zinc-100"
         role="dialog"
       >
-        <div className="w-12 h-1.5 bg-zinc-750 rounded-full mx-auto mt-3 mb-1 sm:hidden" />
+        <div className="w-12 h-1.5 bg-slate-300 dark:bg-zinc-750 rounded-full mx-auto mt-3 mb-1 sm:hidden" />
 
         {/* Modal Header */}
-        <div className="px-6 py-4 flex items-center justify-between border-b border-zinc-800">
+        <div className="px-6 py-4 flex items-center justify-between border-b border-slate-200 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-zinc-850 border border-zinc-750 flex items-center justify-center text-emerald-400 shadow-xs">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/10 dark:bg-zinc-850 border border-emerald-500/20 dark:border-zinc-750 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-xs">
               <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-white tracking-tight">{t.quickInputTitle}</h2>
-              <p className="text-xs text-zinc-400">{t.quickInputSubtitle}</p>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">{t.quickInputTitle}</h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">{t.quickInputSubtitle}</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-2 text-zinc-400 hover:text-white rounded-full hover:bg-zinc-800 transition-colors"
+            className="p-2 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white rounded-full hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -290,7 +290,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-4">
           {/* Segmented Mode Selector: Person Debt vs Direct Cashflow (Requirement 4) */}
-          <div className="p-1 rounded-xl bg-zinc-950 border border-zinc-800 grid grid-cols-2 gap-1">
+          <div className="p-1 rounded-xl bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 grid grid-cols-2 gap-1">
             <button
               type="button"
               onClick={() => {
@@ -299,11 +299,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               }}
               className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
                 entryMode === 'DEBT'
-                  ? 'bg-zinc-800 text-white shadow-xs border border-zinc-700/80'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200 dark:bg-zinc-800 dark:text-white dark:border-zinc-700/80'
+                  : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
               }`}
             >
-              <User className="w-3.5 h-3.5 text-zinc-400" />
+              <User className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400" />
               <span>{t.tabDebt}</span>
             </button>
 
@@ -315,22 +315,22 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               }}
               className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
                 entryMode === 'DIRECT'
-                  ? 'bg-zinc-800 text-white shadow-xs border border-zinc-700/80'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200 dark:bg-zinc-800 dark:text-white dark:border-zinc-700/80'
+                  : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
               }`}
             >
-              <Coins className="w-3.5 h-3.5 text-emerald-400" />
+              <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>{t.tabDirect}</span>
             </button>
           </div>
 
           {/* Contact or Source / Place Input */}
           <div className="relative">
-            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5">
               {entryMode === 'DEBT' ? t.contactName : t.sourceOrPlace}
             </label>
             <div className="relative flex items-center">
-              <User className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} w-4 h-4 text-zinc-400 pointer-events-none`} />
+              <User className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} w-4 h-4 text-slate-400 dark:text-zinc-400 pointer-events-none`} />
               <input
                 type="text"
                 value={contactInput}
@@ -346,14 +346,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   if (entryMode === 'DEBT') setShowDropdown(true);
                 }}
                 placeholder={entryMode === 'DEBT' ? t.contactPlaceholder : t.sourcePlaceholder}
-                className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 placeholder-zinc-500 text-sm focus:outline-none focus:border-zinc-700 transition-all font-medium`}
+                className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:border-emerald-500 dark:focus:border-zinc-700 transition-all font-medium`}
                 required={entryMode === 'DEBT'}
               />
               {entryMode === 'DEBT' && contacts.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setShowDropdown(!showDropdown)}
-                  className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-zinc-400 hover:text-zinc-200`}
+                  className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200`}
                 >
                   <ChevronDown className="w-4 h-4" />
                 </button>
@@ -362,7 +362,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
             {/* Dropdown suggestions for contacts in DEBT mode */}
             {entryMode === 'DEBT' && showDropdown && filteredContacts.length > 0 && (
-              <div className="absolute top-full left-0 right-0 mt-1.5 bg-[#13161F] border border-zinc-700/80 rounded-xl shadow-xl z-20 max-h-48 overflow-y-auto backdrop-blur-md">
+              <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-700/80 rounded-xl shadow-xl z-20 max-h-48 overflow-y-auto backdrop-blur-md">
                 {filteredContacts.map((contact) => (
                   <button
                     key={contact.id}
@@ -372,15 +372,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       setSelectedContact(contact);
                       setShowDropdown(false);
                     }}
-                    className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-zinc-800/60 transition-colors border-b border-zinc-800/40 last:border-0"
+                    className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0"
                   >
                     <div className="flex items-center gap-2.5">
                       <div
-                        className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold text-white bg-zinc-850 border border-zinc-750 text-zinc-200"
+                        className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-850 border border-slate-200 dark:border-zinc-750"
                       >
                         {contact.name.charAt(0).toUpperCase()}
                       </div>
-                      <span className="text-sm font-medium text-zinc-200">{contact.name}</span>
+                      <span className="text-sm font-medium text-slate-800 dark:text-zinc-200">{contact.name}</span>
                     </div>
                   </button>
                 ))}
@@ -391,10 +391,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           {/* Direction Toggle Buttons (Adapted for Person Debts vs Expenses & Income) */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              <label className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
                 {t.signedAmount}
               </label>
-              <span className="text-xs text-zinc-400 font-mono">
+              <span className="text-xs text-slate-500 dark:text-zinc-400 font-mono">
                 {entryMode === 'DIRECT'
                   ? (amountSign === '+' ? t.incomePlus : t.expenseMinus)
                   : (amountSign === '+' ? t.theyGaveYou : t.youPaidThem)}
@@ -411,11 +411,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 }}
                 className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs font-semibold transition-all border ${
                   amountSign === '+'
-                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30 shadow-xs'
-                    : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:bg-zinc-850'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/30 shadow-xs'
+                    : 'bg-slate-100 dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-850'
                 }`}
               >
-                <ArrowDownLeft className="w-4 h-4 text-emerald-400 stroke-[2.2]" />
+                <ArrowDownLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
                 <span>{entryMode === 'DIRECT' ? t.incomePlus : t.theyGaveYou}</span>
               </button>
 
@@ -427,19 +427,19 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 }}
                 className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs font-semibold transition-all border ${
                   amountSign === '-'
-                    ? 'bg-rose-500/10 text-rose-300 border-rose-500/30 shadow-xs'
-                    : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:bg-zinc-850'
+                    ? 'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/30 shadow-xs'
+                    : 'bg-slate-100 dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-850'
                 }`}
               >
-                <ArrowUpRight className="w-4 h-4 text-rose-400 stroke-[2.2]" />
+                <ArrowUpRight className="w-4 h-4 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
                 <span>{entryMode === 'DIRECT' ? t.expenseMinus : t.youPaidThem}</span>
               </button>
             </div>
 
             {/* Reassuring note for Direct flow (Requirement 4) */}
             {entryMode === 'DIRECT' && (
-              <div className="mb-2 px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-850 text-[11px] text-zinc-300 flex items-center gap-1.5">
-                <Coins className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
+              <div className="mb-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-850 text-[11px] text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
+                <Coins className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400 flex-shrink-0" />
                 <span>{amountSign === '+' ? t.directNoticeIncome : t.directNoticeExpense}</span>
               </div>
             )}
@@ -448,7 +448,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             <div className="relative flex items-center">
               <span
                 className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} font-mono font-bold text-xl transition-colors ${
-                  amountSign === '+' ? 'text-emerald-400' : 'text-rose-400'
+                  amountSign === '+' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
                 {amountSign}
@@ -459,10 +459,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 value={rawAmountValue}
                 onChange={(e) => handleAmountChange(e.target.value)}
                 placeholder="0.00"
-                className={`w-full ${isArabic ? 'pr-10 pl-28 text-right' : 'pl-10 pr-28 text-left'} py-3.5 bg-zinc-950 border rounded-2xl text-xl sm:text-2xl font-mono font-bold text-white placeholder-zinc-600 focus:outline-none focus:border-zinc-700 transition-all ${
+                className={`w-full ${isArabic ? 'pr-10 pl-28 text-right' : 'pl-10 pr-28 text-left'} py-3.5 bg-slate-50 dark:bg-zinc-950 border rounded-2xl text-xl sm:text-2xl font-mono font-bold text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-600 focus:outline-none transition-all tabular-nums ${
                   amountSign === '+'
-                    ? 'border-emerald-500/30 focus:border-emerald-500/50'
-                    : 'border-rose-500/30 focus:border-rose-500/50'
+                    ? 'border-emerald-300 dark:border-emerald-500/30 focus:border-emerald-500'
+                    : 'border-rose-300 dark:border-rose-500/30 focus:border-rose-500'
                 }`}
                 required
               />
@@ -472,11 +472,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <select
                   value={txCurrency}
                   onChange={(e) => setTxCurrency(e.target.value as CurrencyCode)}
-                  className="bg-zinc-900 border border-zinc-750 text-xs font-mono font-bold text-zinc-200 py-1.5 px-2 rounded-xl focus:outline-none focus:border-zinc-600 cursor-pointer shadow-xs"
+                  className="bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-750 text-xs font-mono font-bold text-slate-800 dark:text-zinc-200 py-1.5 px-2 rounded-xl focus:outline-none focus:border-emerald-500 cursor-pointer shadow-xs"
                   title={t.txCurrencyLabel}
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
-                    <option key={code} value={code}>
+                    <option key={code} value={code} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
                       {code} ({isArabic ? meta.symbolAr : meta.symbolEn})
                     </option>
                   ))}
@@ -486,14 +486,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
             {/* Real rate live equivalent indicator if not USD */}
             {rawAmountValue && txCurrency !== 'USD' && (
-              <div className="mt-2 px-3 py-1.5 rounded-xl bg-zinc-950/80 border border-zinc-850 flex items-center justify-between text-[11px] text-zinc-300">
+              <div className="mt-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-850 flex items-center justify-between text-[11px] text-slate-700 dark:text-zinc-300">
                 <span className="flex items-center gap-1">
-                  <span className="text-zinc-400">{isArabic ? 'القيمة بالدولار بالسعر الحقيقي:' : 'Value in USD:'}</span>
-                  <strong className="text-emerald-400 font-mono">
+                  <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'القيمة بالدولار بالسعر الحقيقي:' : 'Value in USD:'}</span>
+                  <strong className="text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
                     ${Math.abs(signedAmountUSD).toFixed(2)}
                   </strong>
                 </span>
-                <span className="font-mono text-[10px] text-zinc-500">
+                <span className="font-mono text-[10px] text-slate-500 dark:text-zinc-500">
                   1 USD = {getExchangeRateFromUSD(txCurrency).toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[txCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
                 </span>
               </div>
@@ -509,7 +509,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   key={val}
                   type="button"
                   onClick={() => setRawAmountValue(val.toString())}
-                  className="px-2.5 py-1 rounded-lg text-xs font-mono font-medium bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-850 transition-colors whitespace-nowrap"
+                  className="px-2.5 py-1 rounded-lg text-xs font-mono font-medium bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-850 transition-colors whitespace-nowrap tabular-nums"
                 >
                   {val.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[txCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
                 </button>
@@ -519,8 +519,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
           {/* Duplicate Warning Alert */}
           {duplicateWarning && (
-            <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0" />
               <span>{duplicateWarning}</span>
             </div>
           )}
@@ -528,22 +528,18 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           {/* Smart Live Interpretation (High quality, natural sentences) */}
           {smartInterpretation && (
             <div
-              className={`p-3.5 rounded-xl border transition-all animate-in fade-in-50 duration-150 ${
-                smartInterpretation.badgeType === 'credit'
-                  ? 'bg-zinc-950 border-zinc-800 text-zinc-200'
-                  : 'bg-zinc-950 border-zinc-800 text-zinc-200'
-              }`}
+              className="p-3.5 rounded-xl border transition-all animate-in fade-in-50 duration-150 bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-200"
             >
               <div className="flex items-center justify-between text-xs font-semibold mb-1">
-                <span className="flex items-center gap-1.5 uppercase tracking-wider text-[11px] text-zinc-400">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-zinc-400" />
+                <span className="flex items-center gap-1.5 uppercase tracking-wider text-[11px] text-slate-500 dark:text-zinc-400">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400" />
                   {t.smartInterpretation}
                 </span>
                 <span
                   className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
                     smartInterpretation.badgeType === 'credit'
-                      ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                      : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
+                      : 'bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                   }`}
                 >
                   {entryMode === 'DIRECT'
@@ -552,23 +548,23 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 </span>
               </div>
 
-              <p className="text-sm sm:text-base font-bold text-white mb-1 leading-snug">
+              <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mb-1 leading-snug">
                 "{smartInterpretation.humanReadablePhrase}"
               </p>
 
-              <p className="text-xs text-zinc-400 font-medium leading-relaxed">
+              <p className="text-xs text-slate-600 dark:text-zinc-400 font-medium leading-relaxed">
                 {smartInterpretation.financialImpactPhrase}
               </p>
 
               {projectedNet && entryMode === 'DEBT' && (
-                <div className="mt-2 pt-2 border-t border-zinc-850 flex flex-col gap-1 text-xs">
-                  <div className="text-zinc-400 flex items-center justify-between">
+                <div className="mt-2 pt-2 border-t border-slate-200 dark:border-zinc-850 flex flex-col gap-1 text-xs">
+                  <div className="text-slate-500 dark:text-zinc-400 flex items-center justify-between">
                     <span>{t.currentNet}</span>
-                    <span className="font-medium text-zinc-300">{projectedNet.current.humanReadableText}</span>
+                    <span className="font-medium text-slate-700 dark:text-zinc-300">{projectedNet.current.humanReadableText}</span>
                   </div>
-                  <div className="text-zinc-200 flex items-center justify-between font-semibold">
-                    <span className="text-zinc-400">{t.afterEntry}</span>
-                    <span className="text-white font-mono">
+                  <div className="text-slate-800 dark:text-zinc-200 flex items-center justify-between font-semibold">
+                    <span className="text-slate-500 dark:text-zinc-400">{t.afterEntry}</span>
+                    <span className="text-slate-950 dark:text-white font-mono tabular-nums">
                       {projectedNet.updated.humanReadableText}
                     </span>
                   </div>
@@ -579,7 +575,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
           {/* Category Selector with "Other" */}
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5 flex items-center gap-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5 flex items-center gap-1.5">
               <Tag className="w-3.5 h-3.5" /> {t.category}
             </label>
             <div className="grid grid-cols-3 gap-2">
@@ -592,8 +588,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     onClick={() => setSelectedCategoryKey(cat.key)}
                     className={`p-2 rounded-xl text-xs font-medium flex items-center gap-2 border transition-all text-left truncate ${
                       isSelected
-                        ? 'bg-zinc-800 border-zinc-700 text-white shadow-xs'
-                        : 'bg-zinc-900/60 border-zinc-800/80 text-zinc-400 hover:bg-zinc-850 hover:text-zinc-200'
+                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-zinc-800 dark:border-zinc-700 dark:text-white shadow-xs'
+                        : 'bg-slate-100/70 dark:bg-zinc-900/60 border-slate-200 dark:border-zinc-800/80 text-slate-700 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-850'
                     }`}
                   >
                     <span>{cat.icon}</span>
@@ -605,8 +601,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
             {/* Custom Category Input if "Other" is selected */}
             {selectedCategoryKey === 'Other' && (
-              <div className="mt-2.5 p-3 rounded-xl bg-zinc-900 border border-zinc-750 space-y-1.5 animate-in fade-in-50 duration-150">
-                <label className="block text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
+              <div className="mt-2.5 p-3 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-750 space-y-1.5 animate-in fade-in-50 duration-150">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
                   <PenTool className="w-3.5 h-3.5" />
                   <span>{t.customCategoryLabel}</span>
                 </label>
@@ -615,7 +611,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   value={customCategoryText}
                   onChange={(e) => setCustomCategoryText(e.target.value)}
                   placeholder={t.customCategoryPlaceholder}
-                  className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-lg text-white text-xs placeholder-zinc-500 focus:outline-none focus:border-zinc-700"
+                  className="w-full px-3 py-2 bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-lg text-slate-900 dark:text-white text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
                   autoFocus
                 />
               </div>
@@ -624,7 +620,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
           {/* Note */}
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5 flex items-center gap-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5 flex items-center gap-1.5">
               <FileText className="w-3.5 h-3.5" /> {t.note}
             </label>
             <input
@@ -632,7 +628,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder={t.notePlaceholder}
-              className="w-full px-3.5 py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-white placeholder-zinc-500 text-sm focus:outline-none focus:border-zinc-700"
+              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:border-emerald-500"
             />
           </div>
 
@@ -643,9 +639,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               disabled={(entryMode === 'DEBT' && !contactInput.trim()) || signedAmountUSD === 0 || isSubmitting}
               className={`w-full py-3.5 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${
                 (entryMode === 'DEBT' && !contactInput.trim()) || signedAmountUSD === 0 || isSubmitting
-                  ? 'bg-zinc-900 text-zinc-600 cursor-not-allowed border border-zinc-800'
+                  ? 'bg-slate-200 dark:bg-zinc-900 text-slate-400 dark:text-zinc-600 cursor-not-allowed border border-slate-300 dark:border-zinc-800'
                   : amountSign === '+'
-                  ? 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-md active:scale-[0.99]'
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md active:scale-[0.99]'
                   : 'bg-rose-500 hover:bg-rose-400 text-white shadow-md active:scale-[0.99]'
               }`}
             >

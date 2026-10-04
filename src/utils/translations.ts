@@ -16,6 +16,9 @@ export const TRANSLATIONS = {
     saveContactChanges: 'حفظ التعديلات',
     phone: 'رقم الهاتف (اختياري)',
     chooseColor: 'اختر لون الأفاتار',
+    themeToggle: 'تبديل المظهر',
+    themeLight: 'الوضع الصباحي',
+    themeDark: 'الوضع الليلي',
 
     // Financial Cards & Wallet Logic
     activeWalletTitle: 'كاش محفظتك الفعلي (المتاح معك)',
@@ -147,6 +150,9 @@ export const TRANSLATIONS = {
     saveContactChanges: 'Save Changes',
     phone: 'Phone Number (Optional)',
     chooseColor: 'Choose Avatar Color',
+    themeToggle: 'Toggle Theme',
+    themeLight: 'Light Mode',
+    themeDark: 'Dark Mode',
 
     // Financial Cards & Wallet Logic
     activeWalletTitle: 'Current Active Cash in Wallet',

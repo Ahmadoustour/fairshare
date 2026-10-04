@@ -65,21 +65,21 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in-50 duration-150">
-      <div className="w-full max-w-sm bg-[#12151D] border border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in-50 duration-150">
+      <div className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4">
         {/* Header */}
-        <div className="flex items-center justify-between pb-2 border-b border-zinc-800">
+        <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
             <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs ${selectedColor}`}>
               {name.trim() ? name.trim().charAt(0).toUpperCase() : '?'}
             </div>
-            <h3 className="text-base font-bold text-white">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
               {t.editContact}
             </h3>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-zinc-800"
+            className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800"
           >
             <X className="w-5 h-5" />
           </button>
@@ -89,17 +89,17 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {/* Name */}
           <div>
-            <label className="block text-xs font-semibold text-zinc-400 mb-1">
+            <label className="block text-xs font-semibold text-slate-500 dark:text-zinc-400 mb-1">
               {t.contactName}
             </label>
             <div className="relative flex items-center">
-              <User className={`absolute ${isArabic ? 'right-3' : 'left-3'} w-4 h-4 text-zinc-400`} />
+              <User className={`absolute ${isArabic ? 'right-3' : 'left-3'} w-4 h-4 text-slate-400 dark:text-zinc-400`} />
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={t.contactPlaceholder}
-                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-xs placeholder-zinc-500 focus:outline-none focus:border-zinc-700 font-medium`}
+                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-emerald-500 font-medium`}
                 required
               />
             </div>
@@ -107,25 +107,25 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
 
           {/* Phone */}
           <div>
-            <label className="block text-xs font-semibold text-zinc-400 mb-1">
+            <label className="block text-xs font-semibold text-slate-500 dark:text-zinc-400 mb-1">
               {t.phone}
             </label>
             <div className="relative flex items-center">
-              <Phone className={`absolute ${isArabic ? 'right-3' : 'left-3'} w-4 h-4 text-zinc-400`} />
+              <Phone className={`absolute ${isArabic ? 'right-3' : 'left-3'} w-4 h-4 text-slate-400 dark:text-zinc-400`} />
               <input
                 type="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+966 50 000 0000"
-                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-xs placeholder-zinc-500 focus:outline-none focus:border-zinc-700 font-medium`}
+                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-emerald-500 font-medium`}
               />
             </div>
           </div>
 
           {/* Color Picker */}
           <div>
-            <label className="block text-xs font-semibold text-zinc-400 mb-1.5 flex items-center gap-1.5">
-              <Palette className="w-3.5 h-3.5 text-zinc-400" />
+            <label className="block text-xs font-semibold text-slate-500 dark:text-zinc-400 mb-1.5 flex items-center gap-1.5">
+              <Palette className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-400" />
               <span>{t.chooseColor}</span>
             </label>
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
@@ -136,7 +136,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                   onClick={() => setSelectedColor(col.bg)}
                   className={`w-7 h-7 rounded-xl ${col.bg} transition-all flex items-center justify-center flex-shrink-0 ${
                     selectedColor === col.bg
-                      ? 'ring-2 ring-white scale-110 shadow-sm'
+                      ? 'ring-2 ring-slate-900 dark:ring-white scale-110 shadow-sm'
                       : 'opacity-70 hover:opacity-100'
                   }`}
                 >
@@ -148,17 +148,17 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
 
           {/* Notes */}
           <div>
-            <label className="block text-xs font-semibold text-zinc-400 mb-1">
+            <label className="block text-xs font-semibold text-slate-500 dark:text-zinc-400 mb-1">
               {t.note}
             </label>
             <div className="relative flex items-center">
-              <FileText className={`absolute ${isArabic ? 'right-3' : 'left-3'} w-4 h-4 text-zinc-400`} />
+              <FileText className={`absolute ${isArabic ? 'right-3' : 'left-3'} w-4 h-4 text-slate-400 dark:text-zinc-400`} />
               <input
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder={isArabic ? 'صديق، زميل عمل، سفر...' : 'Friend, colleague, travel...'}
-                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-xs placeholder-zinc-500 focus:outline-none focus:border-zinc-700 font-medium`}
+                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-emerald-500 font-medium`}
               />
             </div>
           </div>
@@ -168,13 +168,13 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="py-2.5 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-750 text-zinc-300 font-semibold text-xs border border-zinc-700/60 transition-colors"
+              className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-750 text-slate-700 dark:text-zinc-300 font-semibold text-xs border border-slate-200 dark:border-zinc-700/60 transition-colors"
             >
               {t.cancel}
             </button>
             <button
               type="submit"
-              className="py-2.5 px-4 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 font-bold text-xs border border-zinc-200 transition-all flex items-center justify-center gap-1.5"
+              className="py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold text-xs border border-slate-900 dark:border-zinc-200 transition-all flex items-center justify-center gap-1.5 shadow-xs"
             >
               <Check className="w-4 h-4 stroke-[2.2]" />
               <span>{t.saveContactChanges}</span>

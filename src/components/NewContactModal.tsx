@@ -61,18 +61,18 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in-50 duration-200">
-      <div className="w-full max-w-md bg-[#12151D] border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in-50 duration-200">
+      <div className="w-full max-w-md bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-zinc-850 border border-zinc-750 text-emerald-400 flex items-center justify-center shadow-xs">
+            <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-zinc-850 border border-emerald-200 dark:border-zinc-750 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shadow-xs">
               <User className="w-4 h-4" />
             </div>
-            <h3 className="text-base font-bold text-white">{t.newContact}</h3>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">{t.newContact}</h3>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 text-zinc-400 hover:text-white rounded-full hover:bg-zinc-800 transition-colors"
+            className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white rounded-full hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -80,7 +80,7 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5">
               {isArabic ? 'الاسم' : 'Name'}
             </label>
             <input
@@ -88,14 +88,14 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={isArabic ? 'مثال: طارق، مي، سامر...' : 'e.g. Tariq, Maya, Samer...'}
-              className="w-full px-3.5 py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-sm focus:outline-none focus:border-zinc-700 placeholder-zinc-500 font-medium"
+              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-sm focus:outline-none focus:border-emerald-500 placeholder-slate-400 dark:placeholder-zinc-500 font-medium"
               required
               autoFocus
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5">
               {isArabic ? 'رقم الهاتف (للواتساب)' : 'Phone Number (For WhatsApp)'}
             </label>
             <input
@@ -103,13 +103,13 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               placeholder="+966 50 123 4567"
-              className="w-full px-3.5 py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-sm focus:outline-none focus:border-zinc-700 placeholder-zinc-500 font-medium text-left"
+              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-sm focus:outline-none focus:border-emerald-500 placeholder-slate-400 dark:placeholder-zinc-500 font-medium text-left"
               dir="ltr"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5">
               {isArabic ? 'لون الصورة الرمزية' : 'Avatar Color'}
             </label>
             <div className="flex items-center gap-2">
@@ -119,7 +119,7 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
                   type="button"
                   onClick={() => setSelectedColor(color)}
                   className={`w-7 h-7 rounded-lg ${color} transition-transform ${
-                    selectedColor === color ? 'ring-2 ring-white scale-110 shadow-sm' : 'opacity-70 hover:opacity-100'
+                    selectedColor === color ? 'ring-2 ring-slate-900 dark:ring-white scale-110 shadow-sm' : 'opacity-70 hover:opacity-100'
                   }`}
                 />
               ))}
@@ -127,7 +127,7 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5">
               {isArabic ? 'ملاحظة' : 'Note'}
             </label>
             <input
@@ -135,14 +135,14 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder={isArabic ? 'مثال: زميل سكن، شريك سفر...' : 'e.g. Roommate, travel partner...'}
-              className="w-full px-3.5 py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-100 text-sm focus:outline-none focus:border-zinc-700 placeholder-zinc-500 font-medium"
+              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-sm focus:outline-none focus:border-emerald-500 placeholder-slate-400 dark:placeholder-zinc-500 font-medium"
             />
           </div>
 
           <div className="pt-2">
             <button
               type="submit"
-              className="w-full py-3 bg-zinc-100 hover:bg-white text-zinc-950 font-bold rounded-xl flex items-center justify-center gap-2 border border-zinc-200 shadow-md active:scale-[0.99] transition-all"
+              className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold rounded-xl flex items-center justify-center gap-2 border border-slate-900 dark:border-zinc-200 shadow-md active:scale-[0.99] transition-all"
             >
               <Check className="w-4 h-4 stroke-[2.5]" />
               <span>{isArabic ? 'حفظ جهة الاتصال' : 'Save Contact'}</span>
