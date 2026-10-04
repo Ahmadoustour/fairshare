@@ -1,0 +1,187 @@
+import React, { useState, useEffect } from 'react';
+import { X, User, Phone, FileText, Check, Palette } from 'lucide-react';
+import { Contact } from '../types';
+import { Language, TRANSLATIONS } from '../utils/translations';
+
+interface EditContactModalProps {
+  isOpen: boolean;
+  contact: Contact | null;
+  onClose: () => void;
+  onSaveContact: (updatedContact: Contact) => void;
+  lang: Language;
+}
+
+const AVATAR_COLORS = [
+  { name: 'Emerald', bg: 'bg-emerald-600', ring: 'ring-emerald-500' },
+  { name: 'Violet', bg: 'bg-violet-600', ring: 'ring-violet-500' },
+  { name: 'Amber', bg: 'bg-amber-600', ring: 'ring-amber-500' },
+  { name: 'Rose', bg: 'bg-rose-600', ring: 'ring-rose-500' },
+  { name: 'Blue', bg: 'bg-blue-600', ring: 'ring-blue-500' },
+  { name: 'Teal', bg: 'bg-teal-600', ring: 'ring-teal-500' },
+  { name: 'Orange', bg: 'bg-orange-600', ring: 'ring-orange-500' },
+  { name: 'Indigo', bg: 'bg-indigo-600', ring: 'ring-indigo-500' },
+];
+
+export const EditContactModal: React.FC<EditContactModalProps> = ({
+  isOpen,
+  contact,
+  onClose,
+  onSaveContact,
+  lang,
+}) => {
+  const isArabic = lang === 'ar';
+  const t = TRANSLATIONS[lang];
+
+  const [name, setName] = useState(contact?.name || '');
+  const [phone, setPhone] = useState(contact?.phone || '');
+  const [notes, setNotes] = useState(contact?.notes || '');
+  const [selectedColor, setSelectedColor] = useState(contact?.avatarColor || 'bg-emerald-600');
+
+  useEffect(() => {
+    if (contact) {
+      setName(contact.name);
+      setPhone(contact.phone || '');
+      setNotes(contact.notes || '');
+      setSelectedColor(contact.avatarColor || 'bg-emerald-600');
+    }
+  }, [contact]);
+
+  if (!isOpen || !contact) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+
+    const updated: Contact = {
+      ...contact,
+      name: name.trim(),
+      phone: phone.trim() || undefined,
+      notes: notes.trim() || undefined,
+      avatarColor: selectedColor,
+    };
+
+    onSaveContact(updated);
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in-50 duration-150">
+      <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl p-6 space-y-4">
+        {/* Header */}
+        <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <div className={`w-9 h-9 rounded-2xl flex items-center justify-center text-white font-bold text-sm shadow-md ${selectedColor}`}>
+              {name.trim() ? name.trim().charAt(0).toUpperCase() : '?'}
+            </div>
+            <h3 className="text-base font-bold text-white">
+              {t.editContact}
+            </h3>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Form */}
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          {/* Name */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-400 mb-1">
+              {t.contactName}
+            </label>
+            <div className="relative flex items-center">
+              <User className={`absolute ${isArabic ? 'right-3' : 'left-3'} w-4 h-4 text-slate-400`} />
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t.contactPlaceholder}
+                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white text-xs placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/50 font-medium`}
+                required
+              />
+            </div>
+          </div>
+
+          {/* Phone */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-400 mb-1">
+              {t.phone}
+            </label>
+            <div className="relative flex items-center">
+              <Phone className={`absolute ${isArabic ? 'right-3' : 'left-3'} w-4 h-4 text-slate-400`} />
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+966 50 000 0000"
+                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white text-xs placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/50 font-medium`}
+              />
+            </div>
+          </div>
+
+          {/* Color Picker */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-400 mb-1.5 flex items-center gap-1.5">
+              <Palette className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{t.chooseColor}</span>
+            </label>
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {AVATAR_COLORS.map((col) => (
+                <button
+                  key={col.name}
+                  type="button"
+                  onClick={() => setSelectedColor(col.bg)}
+                  className={`w-7 h-7 rounded-xl ${col.bg} transition-all flex items-center justify-center flex-shrink-0 ${
+                    selectedColor === col.bg
+                      ? 'ring-2 ring-white scale-110 shadow-lg'
+                      : 'opacity-70 hover:opacity-100'
+                  }`}
+                >
+                  {selectedColor === col.bg && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Notes */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-400 mb-1">
+              {t.note}
+            </label>
+            <div className="relative flex items-center">
+              <FileText className={`absolute ${isArabic ? 'right-3' : 'left-3'} w-4 h-4 text-slate-400`} />
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="صديق، زميل عمل، سفر..."
+                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white text-xs placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/50 font-medium`}
+              />
+            </div>
+          </div>
+
+          {/* Buttons */}
+          <div className="grid grid-cols-2 gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-semibold text-xs transition-colors"
+            >
+              {t.cancel}
+            </button>
+            <button
+              type="submit"
+              className="py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg shadow-emerald-500/25 transition-all flex items-center justify-center gap-1.5"
+            >
+              <Check className="w-4 h-4 stroke-[2.5]" />
+              <span>{t.saveContactChanges}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

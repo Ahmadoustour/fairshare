@@ -1,0 +1,6 @@
+{
+  "name": "FairShare - Smart Expense & Settlement Tracker",
+  "description": "Modern cross-platform expense splitter and debt settlement tracker with smart signed-amount quick input, human-readable ledger logs, net balance aggregation, and WhatsApp export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
