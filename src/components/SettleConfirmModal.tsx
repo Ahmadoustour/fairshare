@@ -36,11 +36,11 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const isYouOwe = netBalance.status === 'YOU_OWE';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in-50 duration-150">
-      <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl p-6 space-y-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in-50 duration-150">
+      <div className="w-full max-w-sm bg-[#12151D] border border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4">
         {/* Icon */}
-        <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mx-auto">
-          <CheckCircle2 className="w-6 h-6 stroke-[2.5]" />
+        <div className="w-10 h-10 rounded-xl bg-zinc-850 border border-zinc-750 flex items-center justify-center text-emerald-400 mx-auto">
+          <CheckCircle2 className="w-5 h-5 stroke-[2.2]" />
         </div>
 
         {/* Text */}
@@ -48,7 +48,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           <h3 className="text-base font-bold text-white">
             {isArabic ? `تأكيد تسوية الحساب مع ${contact.name}` : `Confirm Settlement with ${contact.name}`}
           </h3>
-          <p className="text-xs text-slate-400 leading-relaxed">
+          <p className="text-xs text-zinc-400 leading-relaxed">
             {isArabic
               ? isYouOwe
                 ? `هل أنت متأكد من تسجيل سداد وتصفية كامل المبلغ (${formattedAmount}) لـ ${contact.name}؟ سيصبح الحساب متسوياً (0.00).`
@@ -56,8 +56,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               : `Are you sure you want to settle the full balance of ${formattedAmount} with ${contact.name}? The net balance will become 0.00.`}
           </p>
 
-          <div className="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700/80 mt-2">
-            <span className="text-[11px] text-slate-400 block">
+          <div className="p-2.5 rounded-xl bg-[#13161F] border border-zinc-800 mt-2">
+            <span className="text-[11px] text-zinc-400 block">
               {isArabic ? 'المبلغ المطلوب تسويته:' : 'Settlement Amount:'}
             </span>
             <span className="text-lg font-bold font-mono text-emerald-400">
@@ -71,7 +71,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-semibold text-xs transition-colors"
+            className="py-2.5 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-750 text-zinc-300 font-semibold text-xs border border-zinc-700/60 transition-colors"
           >
             {t.cancel}
           </button>
@@ -81,9 +81,9 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               onConfirm();
               onClose();
             }}
-            className="py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg shadow-emerald-500/25 transition-all flex items-center justify-center gap-1.5"
+            className="py-2.5 px-4 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 font-bold text-xs border border-zinc-200 transition-all flex items-center justify-center gap-1.5"
           >
-            <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
+            <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
             <span>{isArabic ? 'تأكيد التسوية' : 'Confirm'}</span>
           </button>
         </div>

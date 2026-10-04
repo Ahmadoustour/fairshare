@@ -114,17 +114,17 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="space-y-4">
       {/* Top Navbar */}
-      <div className="flex items-center justify-between pb-1 border-b border-slate-800/80">
+      <div className="flex items-center justify-between pb-1 border-b border-zinc-800/80">
         {/* Brand Logo & Name */}
         <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-emerald-400 via-emerald-500 to-teal-600 flex items-center justify-center text-slate-950 font-extrabold shadow-md shadow-emerald-500/25 flex-shrink-0">
-            <Scale className="w-5 h-5 stroke-[2.5]" />
+          <div className="w-9 h-9 rounded-xl bg-zinc-850 border border-zinc-750 flex items-center justify-center text-zinc-100 flex-shrink-0 shadow-xs">
+            <Scale className="w-4 h-4 text-emerald-400 stroke-[2.2]" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl font-extrabold tracking-tight text-white">{t.appName}</h1>
+              <h1 className="text-xl font-bold tracking-tight text-white">{t.appName}</h1>
             </div>
-            <p className="text-xs text-slate-400 font-medium">{t.tagline}</p>
+            <p className="text-xs text-zinc-400 font-medium">{t.tagline}</p>
           </div>
         </div>
 
@@ -133,10 +133,10 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Language Toggle */}
           <button
             onClick={() => onLanguageChange(isArabic ? 'en' : 'ar')}
-            className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-bold text-emerald-400 border border-slate-800 flex items-center gap-1.5 transition-colors"
+            className="px-2.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-xs font-semibold text-zinc-300 border border-zinc-800 flex items-center gap-1.5 transition-colors"
             title="Switch Language / تغيير اللغة"
           >
-            <Globe className="w-3.5 h-3.5" />
+            <Globe className="w-3.5 h-3.5 text-zinc-400" />
             <span>{isArabic ? 'English' : 'عربي'}</span>
           </button>
 
@@ -145,7 +145,7 @@ export const Header: React.FC<HeaderProps> = ({
             <select
               value={currentCurrency}
               onChange={(e) => onCurrencyChange(e.target.value as CurrencyCode)}
-              className="appearance-none bg-slate-900 border border-slate-800 text-xs font-mono font-bold text-slate-200 py-1.5 pl-2.5 pr-6 rounded-xl hover:bg-slate-800 transition-colors focus:outline-none focus:ring-1 focus:ring-emerald-500/50 cursor-pointer"
+              className="appearance-none bg-zinc-900 border border-zinc-800 text-xs font-mono font-semibold text-zinc-200 py-1.5 pl-2.5 pr-6 rounded-xl hover:bg-zinc-800 transition-colors focus:outline-none focus:border-zinc-700 cursor-pointer"
             >
               {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                 <option key={code} value={code}>
@@ -153,7 +153,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </option>
               ))}
             </select>
-            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[9px] text-slate-500">
+            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[9px] text-zinc-500">
               ▼
             </span>
           </div>
@@ -163,11 +163,11 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Financial Overview Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {/* CARD 1: ACTIVE WALLET CASH (Physical cash in pocket that NEVER changes when switching app currency) */}
-        <div className="p-4 rounded-3xl bg-gradient-to-br from-teal-950/40 via-slate-900 to-slate-950 border border-teal-500/30 shadow-xl flex flex-col justify-between relative overflow-hidden">
+        <div className="p-4 rounded-2xl bg-[#13161F] border border-zinc-800/80 shadow-md flex flex-col justify-between relative overflow-hidden">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-teal-300 flex items-center gap-1.5">
-                <Wallet className="w-4 h-4 text-teal-400" />
+              <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                <Wallet className="w-3.5 h-3.5 text-zinc-300" />
                 <span>{t.activeWalletTitle}</span>
               </span>
 
@@ -176,7 +176,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <select
                   value={walletCurrency}
                   onChange={(e) => onWalletCurrencyChange(e.target.value as CurrencyCode)}
-                  className="bg-slate-900/90 border border-teal-500/40 text-xs font-mono font-bold text-teal-300 py-1 px-2 rounded-xl focus:outline-none focus:ring-1 focus:ring-teal-400 cursor-pointer shadow-sm hover:bg-slate-800 transition-colors"
+                  className="bg-zinc-950/80 border border-zinc-800 text-xs font-mono font-semibold text-zinc-300 py-1 px-2 rounded-lg focus:outline-none focus:border-zinc-700 cursor-pointer hover:bg-zinc-900 transition-colors"
                   title={isArabic ? 'تغيير عملة الكاش الفعلي' : 'Change wallet cash currency'}
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
@@ -192,10 +192,10 @@ export const Header: React.FC<HeaderProps> = ({
                     setWalletInput(activeWalletCash.toString());
                     setEditWalletCurrency(walletCurrency);
                   }}
-                  className="text-[11px] font-semibold text-teal-400 hover:text-teal-300 flex items-center gap-1 bg-teal-950/60 px-2 py-1 rounded-xl border border-teal-800/60 transition-colors"
+                  className="text-[11px] font-medium text-zinc-300 hover:text-white flex items-center gap-1 bg-zinc-850 px-2 py-1 rounded-lg border border-zinc-750 transition-colors"
                   title={t.enterWalletAmount}
                 >
-                  <Edit2 className="w-3 h-3" />
+                  <Edit2 className="w-3 h-3 text-zinc-400" />
                   <span>{t.editWallet}</span>
                 </button>
               </div>
@@ -210,13 +210,13 @@ export const Header: React.FC<HeaderProps> = ({
                     value={walletInput}
                     onChange={(e) => setWalletInput(e.target.value)}
                     placeholder="0.00"
-                    className="w-full px-3 py-1.5 bg-slate-950 border border-teal-500/50 rounded-xl text-white font-mono text-sm focus:outline-none focus:ring-1 focus:ring-teal-400 font-bold"
+                    className="w-full px-3 py-1.5 bg-zinc-950 border border-zinc-750 rounded-xl text-white font-mono text-sm focus:outline-none focus:border-zinc-600 font-bold"
                     autoFocus
                   />
                   <select
                     value={editWalletCurrency}
                     onChange={(e) => setEditWalletCurrency(e.target.value as CurrencyCode)}
-                    className="bg-slate-900 border border-teal-500/50 text-xs font-mono font-bold text-teal-300 py-1.5 px-2 rounded-xl focus:outline-none cursor-pointer"
+                    className="bg-zinc-900 border border-zinc-750 text-xs font-mono font-bold text-zinc-200 py-1.5 px-2 rounded-xl focus:outline-none cursor-pointer"
                   >
                     {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                       <option key={code} value={code}>
@@ -228,7 +228,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="submit"
-                    className="px-3 py-1.5 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold flex items-center gap-1"
+                    className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-bold flex items-center gap-1"
                   >
                     <Check className="w-3.5 h-3.5" />
                     <span>{t.saveWallet}</span>
@@ -236,7 +236,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsEditingWallet(false)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-400 text-xs"
+                    className="px-3 py-1.5 rounded-lg bg-zinc-850 text-zinc-400 hover:text-zinc-200 text-xs"
                   >
                     {t.cancel}
                   </button>
@@ -246,14 +246,14 @@ export const Header: React.FC<HeaderProps> = ({
               <div>
                 <div className="flex items-baseline gap-2 pt-1">
                   {/* Exact Cash in Hand: DOES NOT MULTIPLY OR CHANGE WHEN TOP CURRENCY SWITCHES */}
-                  <span className="text-2xl sm:text-3xl font-extrabold font-mono tracking-tight text-teal-300">
+                  <span className="text-2xl sm:text-3xl font-extrabold font-mono tracking-tight text-white">
                     {formatRawInCurrency(activeWalletCash, walletCurrency, isArabic)}
                   </span>
-                  <span className="text-xs text-teal-400/80 font-medium">
+                  <span className="text-xs text-zinc-400 font-medium">
                     {isArabic ? 'كاش متاح بيدك' : 'Liquid cash'}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+                <p className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
                   {t.activeWalletSub}
                 </p>
               </div>
@@ -261,10 +261,10 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* SMART REAL-RATE SECONDARY CURRENCY COUNTER (Calculates what this exact cash is worth in another currency via real web rate!) */}
-          <div className="mt-3 p-2.5 rounded-2xl bg-teal-950/60 border border-teal-500/25 space-y-1.5">
+          <div className="mt-3 p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-850 space-y-1.5">
             <div className="flex items-center justify-between gap-1 text-[11px]">
-              <span className="font-semibold text-teal-300 flex items-center gap-1">
-                <TrendingUp className="w-3.5 h-3.5 text-teal-400 flex-shrink-0" />
+              <span className="font-medium text-zinc-300 flex items-center gap-1">
+                <TrendingUp className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
                 <span className="truncate">{t.secondaryCurrencyTitle}</span>
               </span>
 
@@ -273,7 +273,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <select
                   value={secondaryCurrency}
                   onChange={(e) => onSecondaryCurrencyChange(e.target.value as CurrencyCode)}
-                  className="bg-slate-900 border border-teal-500/30 text-[10px] font-mono font-bold text-teal-200 py-0.5 px-1.5 rounded-lg focus:outline-none cursor-pointer"
+                  className="bg-zinc-900 border border-zinc-800 text-[10px] font-mono font-bold text-zinc-300 py-0.5 px-1.5 rounded-md focus:outline-none cursor-pointer"
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                     <option key={code} value={code}>
@@ -288,7 +288,7 @@ export const Header: React.FC<HeaderProps> = ({
                   onClick={handleSyncRates}
                   disabled={isSyncingRates}
                   title={t.refreshRates}
-                  className="p-1 rounded-lg bg-slate-900/80 text-teal-400 hover:text-white hover:bg-slate-800 transition-colors flex-shrink-0"
+                  className="p-1 rounded-md bg-zinc-900 text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors flex-shrink-0"
                 >
                   <RefreshCw className={`w-3 h-3 ${isSyncingRates ? 'animate-spin' : ''}`} />
                 </button>
@@ -296,28 +296,28 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
 
             <div className="flex items-baseline justify-between pt-0.5 gap-2">
-              <span className="text-base sm:text-lg font-extrabold font-mono text-emerald-300 truncate">
+              <span className="text-base sm:text-lg font-bold font-mono text-zinc-200 truncate">
                 ≈ {formatCurrencyValue(walletCashInBaseUSD, secondaryCurrency, isArabic)}
               </span>
-              <span className="text-[10px] text-teal-400/80 font-mono whitespace-nowrap">
+              <span className="text-[10px] text-zinc-400 font-mono whitespace-nowrap">
                 1 USD = {secondaryRate.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[secondaryCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
               </span>
             </div>
           </div>
 
           {/* Cash flow indicators */}
-          <div className="grid grid-cols-2 gap-2 pt-2.5 mt-2 border-t border-slate-800/80 text-[11px]">
-            <div className="flex items-center gap-1 text-slate-300 truncate">
+          <div className="grid grid-cols-2 gap-2 pt-2.5 mt-2 border-t border-zinc-850 text-[11px]">
+            <div className="flex items-center gap-1 text-zinc-300 truncate">
               <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-              <span className="text-slate-400">{isArabic ? 'دخل المحفظة:' : 'In:'}</span>
-              <span className="font-bold text-emerald-400 font-mono">
+              <span className="text-zinc-400">{isArabic ? 'دخل المحفظة:' : 'In:'}</span>
+              <span className="font-semibold text-emerald-400 font-mono">
                 +{formatCurrencyValue(totalCashInflowUSD, currentCurrency, isArabic)}
               </span>
             </div>
-            <div className="flex items-center gap-1 text-slate-300 truncate">
+            <div className="flex items-center gap-1 text-zinc-300 truncate">
               <ArrowUpRight className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />
-              <span className="text-slate-400">{isArabic ? 'خرج منها:' : 'Out:'}</span>
-              <span className="font-bold text-rose-400 font-mono">
+              <span className="text-zinc-400">{isArabic ? 'خرج منها:' : 'Out:'}</span>
+              <span className="font-semibold text-rose-400 font-mono">
                 -{formatCurrencyValue(totalCashOutflowUSD, currentCurrency, isArabic)}
               </span>
             </div>
@@ -325,11 +325,11 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* CARD 2: OUTSTANDING NET DEBTS */}
-        <div className="p-4 rounded-3xl bg-slate-900 border border-slate-800 shadow-xl flex flex-col justify-between">
+        <div className="p-4 rounded-2xl bg-[#13161F] border border-zinc-800/80 shadow-md flex flex-col justify-between">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-zinc-300" />
                 <span>{t.overallNetTitle}</span>
               </span>
             </div>
@@ -342,7 +342,7 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 {formatCurrencyValue(netDebtPositionUSD, currentCurrency, isArabic)}
               </span>
-              <span className="text-xs font-semibold text-slate-300">
+              <span className="text-xs font-semibold text-zinc-300">
                 {isNetOwe
                   ? t.youOweInTotal
                   : isNetOwed
@@ -350,7 +350,7 @@ export const Header: React.FC<HeaderProps> = ({
                   : t.allSettled}
               </span>
             </div>
-            <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+            <p className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
               {isArabic
                 ? 'الحركات المسجلة مع الأشخاص: الكاش المستلم يزيد الدين، والكاش المدفوع يسدده.'
                 : 'Transactions recorded with people: received cash increases debt, paid cash reduces it.'}
@@ -358,9 +358,9 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* Bottom stats: True Liquid Net Worth */}
-          <div className="pt-2.5 mt-2 border-t border-slate-800 text-[11px] flex items-center justify-between text-slate-300">
-            <span className="text-slate-400">{t.netWorthTitle}:</span>
-            <span className="font-bold text-slate-100 font-mono">
+          <div className="pt-2.5 mt-2 border-t border-zinc-850 text-[11px] flex items-center justify-between text-zinc-300">
+            <span className="text-zinc-400">{t.netWorthTitle}:</span>
+            <span className="font-bold text-zinc-100 font-mono">
               {formatCurrencyValue(trueNetWorthUSD, currentCurrency, isArabic)}
             </span>
           </div>

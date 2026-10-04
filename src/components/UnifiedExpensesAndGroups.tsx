@@ -162,18 +162,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       {/* Search Bar */}
       <div className="flex items-center gap-2">
         <div className="relative flex-1">
-          <Search className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400`} />
+          <Search className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400`} />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t.searchPlaceholder}
-            className={`w-full ${isArabic ? 'pr-10 pl-4' : 'pl-10 pr-4'} py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/50`}
+            className={`w-full ${isArabic ? 'pr-10 pl-4' : 'pl-10 pr-4'} py-2.5 bg-[#13161F] border border-zinc-800 rounded-xl text-xs sm:text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-700`}
           />
           {searchQuery && (
             <button
               onClick={() => setSearchQuery('')}
-              className={`absolute ${isArabic ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-white`}
+              className={`absolute ${isArabic ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 text-xs text-zinc-400 hover:text-white`}
             >
               {t.cancel}
             </button>
@@ -187,12 +187,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           onClick={() => setFilterType('ALL')}
           className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 flex-shrink-0 ${
             filterType === 'ALL'
-              ? 'bg-slate-700 text-white shadow-sm border border-slate-600'
-              : 'bg-slate-900/70 text-slate-400 hover:bg-slate-800 border border-slate-800/80'
+              ? 'bg-zinc-800 text-white shadow-xs border border-zinc-700/80'
+              : 'bg-[#13161F]/70 text-zinc-400 hover:bg-zinc-850 border border-zinc-800/80'
           }`}
         >
           <span>{t.all}</span>
-          <span className="font-mono text-[11px] px-1.5 py-0.2 rounded-md bg-slate-800/80 font-bold">
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-850 font-bold text-zinc-300">
             ({totalCount})
           </span>
         </button>
@@ -201,13 +201,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           onClick={() => setFilterType('EXPENSE')}
           className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
             filterType === 'EXPENSE'
-              ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm'
-              : 'bg-slate-900/70 text-slate-400 hover:bg-slate-800 border border-slate-800/80'
+              ? 'bg-zinc-800 text-rose-300 border border-zinc-700/80 shadow-xs'
+              : 'bg-[#13161F]/70 text-zinc-400 hover:bg-zinc-850 border border-zinc-800/80'
           }`}
         >
-          <Receipt className="w-3.5 h-3.5 text-rose-400 stroke-[2.5]" />
+          <Receipt className="w-3.5 h-3.5 text-rose-400 stroke-[2.2]" />
           <span>{t.expensesPill}</span>
-          <span className="font-mono text-[11px] px-1.5 py-0.2 rounded-md bg-rose-500/10 font-bold text-rose-300">
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-850 font-bold text-rose-300">
             ({expenseCount})
           </span>
         </button>
@@ -216,13 +216,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           onClick={() => setFilterType('INCOME')}
           className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
             filterType === 'INCOME'
-              ? 'bg-teal-500/20 text-teal-300 border border-teal-500/40 shadow-sm'
-              : 'bg-slate-900/70 text-slate-400 hover:bg-slate-800 border border-slate-800/80'
+              ? 'bg-zinc-800 text-emerald-300 border border-zinc-700/80 shadow-xs'
+              : 'bg-[#13161F]/70 text-zinc-400 hover:bg-zinc-850 border border-zinc-800/80'
           }`}
         >
-          <Coins className="w-3.5 h-3.5 text-teal-400 stroke-[2.5]" />
+          <Coins className="w-3.5 h-3.5 text-emerald-400 stroke-[2.2]" />
           <span>{t.incomesPill}</span>
-          <span className="font-mono text-[11px] px-1.5 py-0.2 rounded-md bg-teal-500/10 font-bold text-teal-300">
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-850 font-bold text-emerald-300">
             ({incomeCount})
           </span>
         </button>
@@ -231,13 +231,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           onClick={() => setFilterType('CREDIT')}
           className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
             filterType === 'CREDIT'
-              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm'
-              : 'bg-slate-900/70 text-slate-400 hover:bg-slate-800 border border-slate-800/80'
+              ? 'bg-zinc-800 text-emerald-300 border border-zinc-700/80 shadow-xs'
+              : 'bg-[#13161F]/70 text-zinc-400 hover:bg-zinc-850 border border-zinc-800/80'
           }`}
         >
-          <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-400 stroke-[2.5]" />
+          <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-400 stroke-[2.2]" />
           <span>{t.receivedPlus}</span>
-          <span className="font-mono text-[11px] px-1.5 py-0.2 rounded-md bg-emerald-500/10 font-bold text-emerald-300">
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-850 font-bold text-emerald-300">
             ({creditCount})
           </span>
         </button>
@@ -246,13 +246,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           onClick={() => setFilterType('DEBIT')}
           className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
             filterType === 'DEBIT'
-              ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm'
-              : 'bg-slate-900/70 text-slate-400 hover:bg-slate-800 border border-slate-800/80'
+              ? 'bg-zinc-800 text-rose-300 border border-zinc-700/80 shadow-xs'
+              : 'bg-[#13161F]/70 text-zinc-400 hover:bg-zinc-850 border border-zinc-800/80'
           }`}
         >
-          <ArrowUpRight className="w-3.5 h-3.5 text-rose-400 stroke-[2.5]" />
+          <ArrowUpRight className="w-3.5 h-3.5 text-rose-400 stroke-[2.2]" />
           <span>{t.paidMinus}</span>
-          <span className="font-mono text-[11px] px-1.5 py-0.2 rounded-md bg-rose-500/10 font-bold text-rose-300">
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-850 font-bold text-rose-300">
             ({debitCount})
           </span>
         </button>
@@ -261,20 +261,20 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       {/* TRANSACTION FEED LIST */}
       <div className="space-y-4">
         {Object.keys(groupedTransactions).length === 0 ? (
-          <div className="py-12 px-4 text-center rounded-2xl bg-slate-900/40 border border-slate-800/80">
-            <Calendar className="w-8 h-8 text-slate-500 mx-auto mb-2" />
-            <h3 className="text-sm font-bold text-slate-200">{t.noTransactions}</h3>
-            <p className="text-xs text-slate-400 mt-1 max-w-xs mx-auto">{t.noTransactionsSub}</p>
+          <div className="py-12 px-4 text-center rounded-2xl bg-[#13161F]/40 border border-zinc-800/80">
+            <Calendar className="w-8 h-8 text-zinc-600 mx-auto mb-2 stroke-[1.5]" />
+            <h3 className="text-sm font-semibold text-zinc-200">{t.noTransactions}</h3>
+            <p className="text-xs text-zinc-500 mt-1 max-w-xs mx-auto">{t.noTransactionsSub}</p>
           </div>
         ) : (
           Object.entries(groupedTransactions).map(([dateLabel, items]) => (
             <div key={dateLabel} className="space-y-2">
               <div className="flex items-center gap-2 px-1">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                   {dateLabel}
                 </span>
-                <div className="flex-1 h-px bg-slate-800/70" />
-                <span className="text-[10px] text-slate-500 font-mono">
+                <div className="flex-1 h-px bg-zinc-850" />
+                <span className="text-[10px] text-zinc-500 font-mono">
                   {items.length} {t.transactionsCount}
                 </span>
               </div>
@@ -315,10 +315,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     <div
                       key={tx.id}
                       onClick={() => toggleExpandTx(tx.id)}
-                      className={`group relative bg-slate-900/85 hover:bg-slate-850 border rounded-2xl transition-all shadow-sm cursor-pointer overflow-hidden ${
+                      className={`group relative bg-[#13161F]/80 hover:bg-[#13161F] border rounded-2xl transition-all shadow-xs cursor-pointer overflow-hidden ${
                         isExpanded
-                          ? 'border-emerald-500/50 ring-1 ring-emerald-500/20'
-                          : 'border-slate-800 hover:border-slate-700/80'
+                          ? 'border-zinc-700 ring-1 ring-zinc-700/30'
+                          : 'border-zinc-800/80 hover:border-zinc-700/80'
                       }`}
                     >
                       {/* Main Row */}
@@ -326,18 +326,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         {/* Avatar & Phrase */}
                         <div className="flex items-center gap-3 min-w-0 flex-1">
                           <div
-                            className={`w-10 h-10 rounded-2xl flex items-center justify-center text-xs font-bold text-white shadow-sm flex-shrink-0 border ${
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold text-white shadow-xs flex-shrink-0 border ${
                               isIncome
-                                ? 'bg-teal-900/60 border-teal-500/40 text-teal-300'
+                                ? 'bg-zinc-850 border-zinc-750 text-emerald-400'
                                 : isExpense
-                                ? 'bg-rose-900/60 border-rose-500/40 text-rose-300'
-                                : 'bg-slate-800 border-slate-700 text-white'
+                                ? 'bg-zinc-850 border-zinc-750 text-rose-400'
+                                : 'bg-zinc-850 border-zinc-750 text-zinc-200'
                             }`}
                           >
                             {isIncome ? (
-                              <Coins className="w-5 h-5 text-teal-300" />
+                              <Coins className="w-4 h-4 text-emerald-400 stroke-[2.2]" />
                             ) : isExpense ? (
-                              <Receipt className="w-5 h-5 text-rose-300" />
+                              <Receipt className="w-4 h-4 text-rose-400 stroke-[2.2]" />
                             ) : (
                               tx.contactName.charAt(0).toUpperCase()
                             )}
@@ -347,7 +347,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             {/* Full phrase */}
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span
-                                className={`text-sm font-bold text-slate-100 ${
+                                className={`text-sm font-semibold text-zinc-100 ${
                                   isExpanded ? 'break-words' : 'truncate max-w-[220px] sm:max-w-none'
                                 }`}
                               >
@@ -356,30 +356,30 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </div>
 
                             {/* Category & Payment Method & Note snippet */}
-                            <div className="flex items-center gap-1.5 mt-1 text-xs text-slate-400 flex-wrap">
+                            <div className="flex items-center gap-1.5 mt-1 text-xs text-zinc-400 flex-wrap">
                               <span
-                                className={`inline-flex items-center gap-1 text-[10px] sm:text-[11px] px-2 py-0.5 rounded-lg font-bold border ${
+                                className={`inline-flex items-center gap-1 text-[10px] sm:text-[11px] px-2 py-0.5 rounded-md font-medium border ${
                                   isCredit
-                                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                                    : 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                                    ? 'bg-zinc-850 text-emerald-400 border-zinc-750'
+                                    : 'bg-zinc-850 text-rose-400 border-zinc-750'
                                 }`}
                               >
                                 {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
                               </span>
 
                               {isDirect && (
-                                <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-md bg-teal-950/80 text-teal-300 border border-teal-800 font-bold">
+                                <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-md bg-zinc-850 text-zinc-300 border border-zinc-750 font-medium">
                                   {isIncome ? t.incomesPill : t.expensesPill}
                                 </span>
                               )}
 
-                              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 font-medium">
-                                <Tag className="w-2.5 h-2.5" />
+                              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-zinc-850 text-zinc-400 font-medium border border-zinc-800">
+                                <Tag className="w-2.5 h-2.5 text-zinc-500" />
                                 {translateCategory(tx.category, lang)}
                               </span>
 
                               {tx.note && !isExpanded && (
-                                <span className="text-slate-400 truncate italic max-w-[150px]">
+                                <span className="text-zinc-500 truncate italic max-w-[150px]">
                                   "{tx.note}"
                                 </span>
                               )}
@@ -392,16 +392,16 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {/* Amount Badge */}
                           <div className="flex flex-col items-end flex-shrink-0">
                             <div
-                              className={`px-3 py-1.5 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs ${
+                              className={`px-2.5 py-1.5 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs ${
                                 isCredit
-                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                  : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                                  : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
                               }`}
                             >
                               {isCredit ? (
-                                <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-400 stroke-[2.5]" />
+                                <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-400 stroke-[2.2]" />
                               ) : (
-                                <ArrowUpRight className="w-3.5 h-3.5 text-rose-400 stroke-[2.5]" />
+                                <ArrowUpRight className="w-3.5 h-3.5 text-rose-400 stroke-[2.2]" />
                               )}
                               <span>
                                 {isCredit ? '+' : '-'}
@@ -409,7 +409,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               </span>
                             </div>
                             {tx.originalCurrency && tx.originalCurrency !== currencyCode && (
-                              <span className="text-[10px] text-slate-400 font-mono mt-0.5 whitespace-nowrap">
+                              <span className="text-[10px] text-zinc-400 font-mono mt-0.5 whitespace-nowrap">
                                 {isArabic ? 'الأصل: ' : 'Orig: '}
                                 {formatRawInCurrency(tx.originalAmount || Math.abs(tx.signedAmount), tx.originalCurrency, isArabic)}
                               </span>
@@ -421,7 +421,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             type="button"
                             onClick={(e) => handleShareReceipt(tx, e)}
                             title={t.copyReceipt}
-                            className="p-1.5 text-slate-400 hover:text-emerald-400 hover:bg-slate-800 rounded-lg transition-colors"
+                            className="p-1.5 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 rounded-lg transition-colors"
                           >
                             {copiedTxId === tx.id ? (
                               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
@@ -435,7 +435,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             type="button"
                             onClick={(e) => handleDeleteClick(tx, e)}
                             title={t.deleteTx}
-                            className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors"
+                            className="p-1.5 text-zinc-400 hover:text-rose-400 hover:bg-zinc-800 rounded-lg transition-colors"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -443,13 +443,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {/* Expand Arrow Indicator */}
                           <button
                             type="button"
-                            className="p-1 text-slate-400 hover:text-white rounded-lg transition-colors"
+                            className="p-1 text-zinc-400 hover:text-white rounded-lg transition-colors"
                             title={isExpanded ? (isArabic ? 'طي التفاصيل' : 'Collapse details') : (isArabic ? 'عرض التفاصيل كاملة' : 'View full details')}
                           >
                             {isExpanded ? (
-                              <ChevronUp className="w-4 h-4 text-emerald-400 stroke-[2.5]" />
+                              <ChevronUp className="w-4 h-4 text-zinc-300 stroke-[2.2]" />
                             ) : (
-                              <ChevronDown className="w-4 h-4 text-slate-400 stroke-[2]" />
+                              <ChevronDown className="w-4 h-4 text-zinc-500 stroke-[2]" />
                             )}
                           </button>
                         </div>
@@ -457,29 +457,29 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                       {/* INLINE EXPANDED DETAILS */}
                       {isExpanded && (
-                        <div className="px-4 pb-4 pt-2 border-t border-slate-800/80 bg-slate-950/70 space-y-2.5 animate-in fade-in-50 duration-150">
+                        <div className="px-4 pb-4 pt-2 border-t border-zinc-800/80 bg-[#0E1117] space-y-2.5 animate-in fade-in-50 duration-150">
                           {/* Full Readable Text Statement */}
-                          <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block">
+                          <div className="p-3 rounded-xl bg-[#13161F] border border-zinc-800 space-y-1">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400 block">
                               {isArabic ? 'نص المعاملة بالكامل:' : 'Full Transaction Statement:'}
                             </span>
-                            <p className="text-sm font-extrabold text-white leading-relaxed break-words">
+                            <p className="text-sm font-bold text-zinc-100 leading-relaxed break-words">
                               "{interp.humanReadablePhrase}"
                             </p>
-                            <p className="text-xs text-slate-300">
+                            <p className="text-xs text-zinc-400">
                               {interp.financialImpactPhrase}
                             </p>
                           </div>
 
                           {/* Note / Memo if present */}
                           {tx.note && (
-                            <div className="flex items-start gap-2 text-xs text-slate-300 p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/60">
-                              <FileText className="w-4 h-4 text-slate-400 flex-shrink-0 mt-0.5" />
+                            <div className="flex items-start gap-2 text-xs text-zinc-300 p-2.5 rounded-xl bg-[#13161F]/70 border border-zinc-800/70">
+                              <FileText className="w-4 h-4 text-zinc-400 flex-shrink-0 mt-0.5" />
                               <div>
-                                <span className="text-slate-400 text-[11px] block font-semibold">
+                                <span className="text-zinc-400 text-[11px] block font-semibold">
                                   {isArabic ? 'الملاحظة المسجلة:' : 'Memo:'}
                                 </span>
-                                <p className="text-slate-200 break-words mt-0.5 leading-relaxed">
+                                <p className="text-zinc-200 break-words mt-0.5 leading-relaxed">
                                   {tx.note}
                                 </p>
                               </div>
@@ -487,24 +487,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           )}
 
                           {/* Currency & Payment status row */}
-                          <div className="flex items-center justify-between text-xs py-1.5 px-3 rounded-xl bg-slate-900/60 border border-slate-800">
-                            <span className="text-slate-400 font-medium">
+                          <div className="flex items-center justify-between text-xs py-1.5 px-3 rounded-xl bg-[#13161F]/70 border border-zinc-800/70">
+                            <span className="text-zinc-400 font-medium">
                               {isArabic ? 'العملة وطريقة الدفع:' : 'Currency & Payment:'}
                             </span>
-                            <span className="font-bold text-emerald-300 font-mono">
+                            <span className="font-bold text-emerald-400 font-mono">
                               {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
                             </span>
                           </div>
 
                           {/* Date, Time, and Category Info */}
-                          <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-slate-800/60 text-slate-400">
+                          <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-zinc-800/60 text-zinc-400">
                             <div className="flex items-center gap-1.5">
-                              <Clock className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" />
+                              <Clock className="w-3.5 h-3.5 text-zinc-500 flex-shrink-0" />
                               <span>{formattedTime} • {formattedDate}</span>
                             </div>
                             <div className="flex items-center justify-end gap-1.5">
-                              <Tag className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" />
-                              <span className="text-slate-300 font-medium">
+                              <Tag className="w-3.5 h-3.5 text-zinc-500 flex-shrink-0" />
+                              <span className="text-zinc-300 font-medium">
                                 {translateCategory(tx.category, lang)}
                               </span>
                             </div>
