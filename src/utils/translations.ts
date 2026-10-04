@@ -6,7 +6,7 @@ export type Language = 'ar' | 'en';
 
 export const TRANSLATIONS = {
   ar: {
-    appName: 'فيرشير FairShare',
+    appName: 'FairShare',
     tagline: 'المتتبع الذكي للمصاريف والديون والتسويات',
     activityLog: 'سجل المعاملات',
     contactsAndNet: 'الأشخاص والأرصدة',
@@ -19,7 +19,7 @@ export const TRANSLATIONS = {
 
     // Financial Cards & Wallet Logic
     activeWalletTitle: 'كاش محفظتك الفعلي (المتاح معك)',
-    activeWalletSub: 'مرتبط بحساباتك: إذا استلمت كاش يزيد، وإذا دفعت كاش ينقص',
+    activeWalletSub: 'مرتبط بحساباتك: إذا استلمت كاش أو عوائد يزيد، وإذا دفعت كاش أو مصاريف ينقص',
     currentCashTitle: 'رصيد الكاش الحالي',
     editWallet: 'تعديل الكاش',
     saveWallet: 'حفظ الرصيد',
@@ -43,24 +43,33 @@ export const TRANSLATIONS = {
     totalReceived: 'إجمالي ما استلمته (+ كاش دخل جيبك)',
     totalPaid: 'إجمالي ما دفعته (- كاش خرج من جيبك)',
     
-    // Quick Input
+    // Quick Input Modes
+    tabDebt: 'معاملة شخص / دين',
+    tabDirect: 'مصاريف وعوائد نقدية',
     quickInputTitle: 'إدخال ذكي سريع',
-    quickInputSubtitle: 'تسجيل مبلغ مع إشارة (+ أو -) وتحديد العملة',
+    quickInputSubtitle: 'تسجيل دين مع شخص أو مصاريف وعوائد مرتبطة برصيدك مباشرة',
     contactName: 'اسم الشخص',
     contactPlaceholder: 'مثال: أحمد، سارة، عمر...',
-    signedAmount: 'المبلغ مع الإشارة (+ أو -)',
+    sourceOrPlace: 'الجهة / المكان / الوصف',
+    sourcePlaceholder: 'مثال: السوبرماركت، الراتب، مطعم، أرباح...',
+    signedAmount: 'المبلغ المحدد',
     theyGaveYou: 'هو أعطاك (+ كاش دخل محفظتك)',
     youPaidThem: 'أنت دفعته له (- كاش خرج من محفظتك)',
+    incomePlus: 'عوائد / إيراد (+ كاش دخل رصيدك)',
+    expenseMinus: 'مصاريف مباشرة (- كاش خرج من رصيدك)',
+    directNoticeIncome: 'هذه العوائد تزيد رصيد الكاش المتوفر لديك مباشرة.',
+    directNoticeExpense: 'هذه المصاريف تخصم من رصيد الكاش المتوفر لديك مباشرة.',
     smartInterpretation: 'التفسير الذكي للحركة',
     currentNet: 'الصافي الحالي مع الشخص:',
     afterEntry: 'الصافي بعد هذه الحركة:',
+    walletCashImpact: 'الأثر على رصيدك النقدي:',
     category: 'التصنيف',
     customCategoryLabel: 'اكتب اسم التصنيف المخصص:',
     customCategoryPlaceholder: 'مثال: صيانة سيارة، هدية، اشتراك نادي...',
     note: 'ملاحظة / وصف (اختياري)',
     notePlaceholder: 'مثال: حساب العشاء، تاكسي المطار، دفعة كاش...',
     recordEntry: 'تسجيل المعاملة',
-    duplicateWarning: 'تم تسجيل نفس المعاملة لهذا الشخص منذ قليل! يرجى التأكد قبل التكرار.',
+    duplicateWarning: 'تم تسجيل نفس المعاملة منذ قليل! يرجى التأكد قبل التكرار.',
 
     // Categories
     catGeneral: 'عام',
@@ -75,15 +84,18 @@ export const TRANSLATIONS = {
     catOther: 'أخرى (مخصص)',
 
     // Unified Feed
-    searchPlaceholder: 'ابحث بالاسم أو الملاحظة أو المبلغ...',
+    searchPlaceholder: 'ابحث بالاسم أو الملاحظة أو التصنيف...',
     searchContactsPlaceholder: 'ابحث عن أي شخص بالاسم أو الملاحظة...',
     all: 'الكل',
     receivedPlus: 'المستلم (+)',
     paidMinus: 'المدفوع (-)',
+    incomesPill: 'عوائد (+)',
+    expensesPill: 'مصاريف (-)',
+    debtsPill: 'ديون أشخاص',
     today: 'اليوم',
     yesterday: 'أمس',
     noTransactions: 'لا توجد معاملات مسجلة بعد',
-    noTransactionsSub: 'اضغط على زر الإدخال السريع (+) لإضافة أول معاملة موقعة.',
+    noTransactionsSub: 'اضغط على زر الإدخال السريع (+) لإضافة أول معاملة نقدية أو دين.',
     copyReceipt: 'نسخ إيصال المعاملة لواتساب',
     receiptCopied: 'تم نسخ الإيصال!',
     deleteTx: 'حذف المعاملة',
@@ -117,8 +129,8 @@ export const TRANSLATIONS = {
     confirmSettleBtn: 'تأكيد التسوية',
 
     // Actions & Feedback
-    resetDataConfirm: 'هل تريد إعادة تعيين البيانات لتجربة سيناريو أحمد (+10, -5, +500, -444)؟',
-    resetSuccess: 'تمت إعادة تعيين البيانات إلى سيناريو أحمد (الصافي = 61+)',
+    resetDataConfirm: 'هل تريد مسح وتصفير كافة البيانات والمعاملات ورصيد الكاش؟',
+    resetSuccess: 'تم مسح وتصفير كافة البيانات بنجاح (0.00).',
     settleSuccess: 'تمت تسوية الحساب بالكامل! الرصيد أصبح 0.00',
     txDeletedSuccess: 'تم حذف المعاملة من السجل.',
     walletUpdated: 'تم تحديث رصيد الكاش بنجاح.',
@@ -138,7 +150,7 @@ export const TRANSLATIONS = {
 
     // Financial Cards & Wallet Logic
     activeWalletTitle: 'Current Active Cash in Wallet',
-    activeWalletSub: 'Connected: receiving cash increases it, paying cash decreases it',
+    activeWalletSub: 'Connected: receiving cash or income increases it, paying cash or expenses decreases it',
     currentCashTitle: 'Current Cash Balance',
     editWallet: 'Edit Cash',
     saveWallet: 'Save Cash',
@@ -162,24 +174,33 @@ export const TRANSLATIONS = {
     totalReceived: 'Total Received (+ cash inflow)',
     totalPaid: 'Total Paid (- cash outflow)',
 
-    // Quick Input
+    // Quick Input Modes
+    tabDebt: 'Person Debt',
+    tabDirect: 'Direct Expenses & Income',
     quickInputTitle: 'Smart Quick Input',
-    quickInputSubtitle: 'Enter signed (+/-) amount and pick transaction currency',
+    quickInputSubtitle: 'Record a debt with a person or direct expenses/income connected to your cash balance',
     contactName: 'Person Name',
     contactPlaceholder: 'e.g. Ahmad, Sara, Omar...',
-    signedAmount: 'Signed Amount (+ or -)',
+    sourceOrPlace: 'Source / Place / Description',
+    sourcePlaceholder: 'e.g. Salary, Grocery store, Coffee shop, Freelance...',
+    signedAmount: 'Amount',
     theyGaveYou: 'They gave you (+ cash in wallet)',
     youPaidThem: 'You paid them (- cash out of wallet)',
+    incomePlus: 'Income / Inflow (+ cash into wallet)',
+    expenseMinus: 'Direct Expense (- cash out of wallet)',
+    directNoticeIncome: 'This income directly increases your available cash balance.',
+    directNoticeExpense: 'This expense directly decreases your available cash balance.',
     smartInterpretation: 'Smart Interpretation',
     currentNet: 'Current Net with person:',
     afterEntry: 'Projected Net After Entry:',
+    walletCashImpact: 'Impact on Cash Balance:',
     category: 'Category',
     customCategoryLabel: 'Write custom category name:',
     customCategoryPlaceholder: 'e.g. Car repair, Gift, Gym subscription...',
     note: 'Note / Description (Optional)',
     notePlaceholder: 'e.g. Dinner share, Uber, Cash refund...',
     recordEntry: 'Record Entry',
-    duplicateWarning: 'A transaction with this exact amount and contact was just recorded! Please verify before adding again.',
+    duplicateWarning: 'A transaction with this exact amount was just recorded! Please verify before adding again.',
 
     // Categories
     catGeneral: 'General',
@@ -194,15 +215,18 @@ export const TRANSLATIONS = {
     catOther: 'Other (Custom)',
 
     // Unified Feed
-    searchPlaceholder: 'Search by contact, note, or amount...',
+    searchPlaceholder: 'Search by contact, note, or category...',
     searchContactsPlaceholder: 'Search persons by name or note...',
     all: 'All',
     receivedPlus: 'Received (+)',
     paidMinus: 'Paid (-)',
+    incomesPill: 'Income (+)',
+    expensesPill: 'Expenses (-)',
+    debtsPill: 'Person Debts',
     today: 'Today',
     yesterday: 'Yesterday',
     noTransactions: 'No transactions found',
-    noTransactionsSub: 'Tap Quick Input (+) to record your first signed transaction.',
+    noTransactionsSub: 'Tap Quick Input (+) to record your first transaction.',
     copyReceipt: 'Copy receipt for WhatsApp',
     receiptCopied: 'Receipt copied!',
     deleteTx: 'Delete transaction',
@@ -236,8 +260,8 @@ export const TRANSLATIONS = {
     confirmSettleBtn: 'Confirm Settlement',
 
     // Actions & Feedback
-    resetDataConfirm: 'Reset data to re-test Ahmad scenario (+10, -5, +500, -444)?',
-    resetSuccess: 'Reset to Ahmad scenario (Net = +$61.00)',
+    resetDataConfirm: 'Clear all transactions, contacts, and cash balance to zero?',
+    resetSuccess: 'All records and cash balance reset to zero (0.00) successfully.',
     settleSuccess: 'Fully settled up! Balance is now 0.00',
     txDeletedSuccess: 'Transaction deleted from log.',
     walletUpdated: 'Current wallet cash updated.',

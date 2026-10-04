@@ -10,7 +10,7 @@
  *     Sum == 0 => "All settled up" (الحساب متسوي بالكامل)
  */
 
-import { NetBalance, SmartInterpretation, Transaction, SimplifiedDebt, Contact, CurrencyCode } from '../types';
+import { NetBalance, SmartInterpretation, Transaction, SimplifiedDebt, Contact, CurrencyCode, FlowType } from '../types';
 import { CURRENCY_CONFIG, convertFromBase, formatCurrencyValue } from './currencyRates';
 
 export { CURRENCY_CONFIG, formatCurrencyValue };
@@ -63,24 +63,72 @@ export function parseSignedAmount(rawInput: string | number): {
 }
 
 /**
- * Interprets a single signed transaction entry for a given contact.
+ * Interprets a single signed transaction entry for a given contact or direct flow.
  */
 export function interpretTransaction(
   contactName: string,
   signedAmountUSD: number,
   currencyCode: CurrencyCode = 'USD',
-  isArabic: boolean = false
+  isArabic: boolean = false,
+  flowType?: FlowType
 ): SmartInterpretation {
-  const name = contactName.trim() || (isArabic ? 'جهة الاتصال' : 'Contact');
-  const formatted = formatCurrencyValue(signedAmountUSD, currencyCode, isArabic);
+  const name = contactName.trim();
+  const formatted = formatCurrencyValue(Math.abs(signedAmountUSD), currencyCode, isArabic);
 
-  if (signedAmountUSD >= 0) {
-    const phrase = isArabic ? `${name} أعطاك ${formatted}` : `${name} gave you ${formatted}`;
-    const impact = isArabic ? `أنت مدين لـ ${name} بـ ${formatted}` : `You owe ${name} ${formatted}`;
+  // 1. Direct Income / Returns
+  if (flowType === 'INCOME') {
+    const title = name ? ` (${name})` : '';
+    const phrase = isArabic
+      ? `عوائد نقدية: تم استلام ${formatted}${title} وإضافتها إلى رصيدك`
+      : `Cash Income: ${formatted}${title} added directly to your cash balance`;
+    const impact = isArabic
+      ? `زاد رصيد الكاش المتوفر لديك بمقدار ${formatted}`
+      : `Increased your liquid cash by ${formatted}`;
 
     return {
-      rawInput: `+${signedAmountUSD}`,
-      parsedAmount: signedAmountUSD,
+      rawInput: `+${Math.abs(signedAmountUSD)}`,
+      parsedAmount: Math.abs(signedAmountUSD),
+      isValid: true,
+      direction: 'INCOME',
+      humanReadablePhrase: phrase,
+      financialImpactPhrase: impact,
+      badgeType: 'credit',
+      badgeLabel: `+ ${formatted}`,
+    };
+  }
+
+  // 2. Direct Expense
+  if (flowType === 'EXPENSE') {
+    const title = name ? ` (${name})` : '';
+    const phrase = isArabic
+      ? `مصاريف ونفقات: تم دفع ${formatted}${title} وخصمها من رصيدك`
+      : `Direct Expense: ${formatted}${title} deducted directly from your cash balance`;
+    const impact = isArabic
+      ? `نقص رصيد الكاش المتوفر لديك بمقدار ${formatted}`
+      : `Deducted from your liquid cash by ${formatted}`;
+
+    return {
+      rawInput: `-${Math.abs(signedAmountUSD)}`,
+      parsedAmount: -Math.abs(signedAmountUSD),
+      isValid: true,
+      direction: 'EXPENSE',
+      humanReadablePhrase: phrase,
+      financialImpactPhrase: impact,
+      badgeType: 'debit',
+      badgeLabel: `- ${formatted}`,
+    };
+  }
+
+  // 3. Person Debt: They gave you (+)
+  const personName = name || (isArabic ? 'الشخص' : 'Person');
+  if (signedAmountUSD >= 0 || flowType === 'THEY_GAVE_YOU') {
+    const absVal = Math.abs(signedAmountUSD);
+    const phrase = isArabic ? `${personName} أعطاك ${formatted}` : `${personName} gave you ${formatted}`;
+    const impact = isArabic ? `أنت مدين لـ ${personName} بـ ${formatted}` : `You owe ${personName} ${formatted}`;
+
+    return {
+      rawInput: `+${absVal}`,
+      parsedAmount: absVal,
       isValid: true,
       direction: 'THEY_GAVE_YOU',
       humanReadablePhrase: phrase,
@@ -89,12 +137,14 @@ export function interpretTransaction(
       badgeLabel: `+ ${formatted}`,
     };
   } else {
-    const phrase = isArabic ? `أنت دفعت لـ ${name} ${formatted}` : `You paid ${name} ${formatted}`;
-    const impact = isArabic ? `تم تسديد ${formatted} لـ ${name}` : `Debt to ${name} reduced by ${formatted}`;
+    // 4. Person Debt: You paid them (-)
+    const absVal = Math.abs(signedAmountUSD);
+    const phrase = isArabic ? `أنت دفعت لـ ${personName} ${formatted}` : `You paid ${personName} ${formatted}`;
+    const impact = isArabic ? `تم تسديد ${formatted} لـ ${personName}` : `Debt to ${personName} reduced by ${formatted}`;
 
     return {
-      rawInput: `${signedAmountUSD}`,
-      parsedAmount: signedAmountUSD,
+      rawInput: `-${absVal}`,
+      parsedAmount: -absVal,
       isValid: true,
       direction: 'YOU_PAID_THEM',
       humanReadablePhrase: phrase,
@@ -220,7 +270,7 @@ export function processQuickInput(
 
   const updatedTxs = [...existingTransactions, tempTx];
   const updatedNetBalance = calculateNetBalance(
-    tempTx.contactId,
+    tempTx.contactId || '',
     name,
     updatedTxs,
     currencyCode,
@@ -339,7 +389,7 @@ export function generateWhatsAppSummary(
   const dateLocale = isArabic ? 'ar-SA' : 'en-US';
 
   let text = isArabic
-    ? `*تقرير الحساب والمصاريف من تطبيق فيرشير (${contact.name})*\n`
+    ? `*تقرير الحساب والمصاريف من FairShare (${contact.name})*\n`
     : `*FairShare Ledger Summary for ${contact.name}*\n`;
 
   text += `📅 ${isArabic ? 'التاريخ:' : 'Date:'} ${new Date().toLocaleDateString(dateLocale, { month: 'short', day: 'numeric', year: 'numeric' })}\n`;
@@ -359,7 +409,7 @@ export function generateWhatsAppSummary(
   }
 
   text += `━━━━━━━━━━━━━━━━━━━━━\n`;
-  text += `_${isArabic ? 'تم الإنشاء بواسطة تطبيق فيرشير' : 'Sent via FairShare Expense Tracker'}_`;
+  text += `_${isArabic ? 'تم الإنشاء بواسطة FairShare' : 'Sent via FairShare Expense Tracker'}_`;
 
   return text;
 }

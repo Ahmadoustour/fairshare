@@ -9,8 +9,12 @@ import {
   Check,
   AlertCircle,
   PenTool,
+  Coins,
+  Receipt,
+  ArrowDownLeft,
+  ArrowUpRight,
 } from 'lucide-react';
-import { Contact, Transaction, ExpenseCategory, CurrencyCode } from '../types';
+import { Contact, Transaction, ExpenseCategory, CurrencyCode, FlowType } from '../types';
 import {
   parseSignedAmount,
   interpretTransaction,
@@ -46,13 +50,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   const t = TRANSLATIONS[lang];
   const currencyMeta = CURRENCY_CONFIG[currencyCode];
 
+  // Entry Mode: 'DEBT' (person debt) vs 'DIRECT' (direct expenses & income without debt!)
+  const [entryMode, setEntryMode] = useState<'DEBT' | 'DIRECT'>(initialContactName ? 'DEBT' : 'DEBT');
   const [contactInput, setContactInput] = useState(initialContactName);
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
   const [amountSign, setAmountSign] = useState<'+' | '-'>(initialSign);
   const [rawAmountValue, setRawAmountValue] = useState('');
   const [txCurrency, setTxCurrency] = useState<CurrencyCode>(currencyCode);
   
-  // Category state (Requirement 4: Other category support)
+  // Category state
   const [selectedCategoryKey, setSelectedCategoryKey] = useState<string>('General');
   const [customCategoryText, setCustomCategoryText] = useState('');
   
@@ -74,12 +80,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     { key: 'Shopping', name: t.catShopping, icon: '🛍️' },
     { key: 'Travel', name: t.catTravel, icon: '✈️' },
     { key: 'Loan & Repayment', name: t.catLoan, icon: '🤝' },
-    { key: 'Other', name: t.catOther, icon: '🏷️' }, // Requirement 4
+    { key: 'Other', name: t.catOther, icon: '🏷️' },
   ];
 
   useEffect(() => {
     if (isOpen) {
       if (initialContactName) {
+        setEntryMode('DEBT');
         setContactInput(initialContactName);
         const match = contacts.find(
           (c) => c.name.toLowerCase() === initialContactName.toLowerCase()
@@ -120,7 +127,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
   };
 
-  // The actual category string to save: custom text if "Other", or the category name
+  // The actual category string to save
   const finalCategory = useMemo(() => {
     if (selectedCategoryKey === 'Other') {
       return customCategoryText.trim() || t.catOther;
@@ -128,6 +135,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const found = categories.find((c) => c.key === selectedCategoryKey);
     return found ? found.name : selectedCategoryKey;
   }, [selectedCategoryKey, customCategoryText, categories, t.catOther]);
+
+  // Current active FlowType
+  const currentFlowType: FlowType = useMemo(() => {
+    if (entryMode === 'DIRECT') {
+      return amountSign === '+' ? 'INCOME' : 'EXPENSE';
+    }
+    return amountSign === '+' ? 'THEY_GAVE_YOU' : 'YOU_PAID_THEM';
+  }, [entryMode, amountSign]);
 
   // Convert entered amount in transaction's selected currency to base USD for unified accounting
   const signedAmountUSD = useMemo(() => {
@@ -139,13 +154,17 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
   // Live interpretation preview
   const smartInterpretation = useMemo(() => {
-    const name = contactInput.trim() || (isArabic ? 'الشخص' : 'Person');
     if (signedAmountUSD === 0) return null;
-    return interpretTransaction(name, signedAmountUSD, currencyCode, isArabic);
-  }, [contactInput, signedAmountUSD, currencyCode, isArabic]);
+    const defaultName = entryMode === 'DIRECT'
+      ? (amountSign === '+' ? (isArabic ? 'عوائد نقدية' : 'Income') : (isArabic ? 'مصاريف' : 'Expense'))
+      : (isArabic ? 'الشخص' : 'Person');
+    const name = contactInput.trim() || defaultName;
+    return interpretTransaction(name, signedAmountUSD, currencyCode, isArabic, currentFlowType);
+  }, [contactInput, signedAmountUSD, currencyCode, isArabic, currentFlowType, entryMode, amountSign]);
 
-  // Projected Net Balance
+  // Projected Net Balance for Debt mode
   const projectedNet = useMemo(() => {
+    if (entryMode !== 'DEBT') return null;
     const name = contactInput.trim();
     if (!name || signedAmountUSD === 0) return null;
 
@@ -163,6 +182,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       signedAmount: signedAmountUSD,
       category: finalCategory,
       date: new Date().toISOString(),
+      flowType: currentFlowType,
     };
 
     const newNet = calculateNetBalance(
@@ -177,27 +197,22 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       current: currentNet,
       updated: newNet,
     };
-  }, [contactInput, signedAmountUSD, selectedContact, transactions, finalCategory, currencyCode, isArabic]);
+  }, [entryMode, contactInput, signedAmountUSD, selectedContact, transactions, finalCategory, currencyCode, isArabic, currentFlowType]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const name = contactInput.trim();
-    if (!name || signedAmountUSD === 0 || isSubmitting) return;
+    if (signedAmountUSD === 0 || isSubmitting) return;
+
+    const isDirect = entryMode === 'DIRECT';
+    const fallbackDirectName = amountSign === '+'
+      ? (isArabic ? 'عوائد نقدية' : 'Cash Income')
+      : (isArabic ? 'مصاريف نقدية' : 'Direct Expense');
+    const name = contactInput.trim() || (isDirect ? fallbackDirectName : '');
+
+    if (!isDirect && !name) return;
 
     const now = Date.now();
-    if (now - lastSubmitTimeRef.current < 2500) {
-      setDuplicateWarning(t.duplicateWarning);
-      return;
-    }
-
-    const recentDuplicate = transactions.find((tx) => {
-      const isSameContact = tx.contactName.toLowerCase() === name.toLowerCase();
-      const isSameAmount = Math.abs(tx.signedAmount - signedAmountUSD) < 0.01;
-      const isWithinLastSeconds = now - new Date(tx.date).getTime() < 10000;
-      return isSameContact && isSameAmount && isWithinLastSeconds;
-    });
-
-    if (recentDuplicate) {
+    if (now - lastSubmitTimeRef.current < 2000) {
       setDuplicateWarning(t.duplicateWarning);
       return;
     }
@@ -205,16 +220,18 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     setIsSubmitting(true);
     lastSubmitTimeRef.current = now;
 
-    let contactId = selectedContact?.id;
+    let contactId = isDirect ? undefined : selectedContact?.id;
     let newContactName: string | undefined = undefined;
 
-    if (!contactId) {
-      const match = contacts.find((c) => c.name.toLowerCase() === name.toLowerCase());
-      if (match) {
-        contactId = match.id;
-      } else {
-        contactId = `c-${Date.now()}`;
-        newContactName = name;
+    if (!isDirect) {
+      if (!contactId) {
+        const match = contacts.find((c) => c.name.toLowerCase() === name.toLowerCase());
+        if (match) {
+          contactId = match.id;
+        } else {
+          contactId = `c-${Date.now()}`;
+          newContactName = name;
+        }
       }
     }
 
@@ -230,6 +247,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         category: finalCategory,
         note: note.trim() || undefined,
         date: new Date().toISOString(),
+        flowType: currentFlowType,
+        isDirectCashflow: isDirect,
       },
       newContactName
     );
@@ -238,6 +257,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   };
 
   if (!isOpen) return null;
+
+  const currentSymbol = isArabic ? currencyMeta.symbolAr : currencyMeta.symbolEn;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-sm transition-all duration-200">
@@ -267,11 +288,46 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-5">
-          {/* Contact Input */}
+        <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-4">
+          {/* Segmented Mode Selector: Person Debt vs Direct Cashflow (Requirement 4) */}
+          <div className="p-1 rounded-2xl bg-slate-950 border border-slate-800 grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setEntryMode('DEBT');
+                setDuplicateWarning(null);
+              }}
+              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                entryMode === 'DEBT'
+                  ? 'bg-slate-800 text-white shadow-sm border border-slate-700'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <User className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{t.tabDebt}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEntryMode('DIRECT');
+                setDuplicateWarning(null);
+              }}
+              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                entryMode === 'DIRECT'
+                  ? 'bg-emerald-500/20 text-emerald-300 shadow-sm border border-emerald-500/40'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Coins className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{t.tabDirect}</span>
+            </button>
+          </div>
+
+          {/* Contact or Source / Place Input */}
           <div className="relative">
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-              {t.contactName}
+              {entryMode === 'DEBT' ? t.contactName : t.sourceOrPlace}
             </label>
             <div className="relative flex items-center">
               <User className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} w-4 h-4 text-slate-400 pointer-events-none`} />
@@ -280,16 +336,20 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 value={contactInput}
                 onChange={(e) => {
                   setContactInput(e.target.value);
-                  setSelectedContact(null);
-                  setShowDropdown(true);
+                  if (entryMode === 'DEBT') {
+                    setSelectedContact(null);
+                    setShowDropdown(true);
+                  }
                   setDuplicateWarning(null);
                 }}
-                onFocus={() => setShowDropdown(true)}
-                placeholder={t.contactPlaceholder}
+                onFocus={() => {
+                  if (entryMode === 'DEBT') setShowDropdown(true);
+                }}
+                placeholder={entryMode === 'DEBT' ? t.contactPlaceholder : t.sourcePlaceholder}
                 className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-3 bg-slate-800/80 border border-slate-700 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition-all font-medium`}
-                required
+                required={entryMode === 'DEBT'}
               />
-              {contacts.length > 0 && (
+              {entryMode === 'DEBT' && contacts.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setShowDropdown(!showDropdown)}
@@ -300,8 +360,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               )}
             </div>
 
-            {/* Dropdown suggestions */}
-            {showDropdown && filteredContacts.length > 0 && (
+            {/* Dropdown suggestions for contacts in DEBT mode */}
+            {entryMode === 'DEBT' && showDropdown && filteredContacts.length > 0 && (
               <div className="absolute top-full left-0 right-0 mt-1.5 bg-slate-800/95 border border-slate-700/80 rounded-xl shadow-xl z-20 max-h-48 overflow-y-auto backdrop-blur-md">
                 {filteredContacts.map((contact) => (
                   <button
@@ -330,14 +390,16 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             )}
           </div>
 
-          {/* Signed Amount Buttons */}
+          {/* Direction Toggle Buttons (Adapted for Person Debts vs Expenses & Income) */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 {t.signedAmount}
               </label>
               <span className="text-xs text-slate-400 font-mono">
-                {amountSign === '+' ? t.theyGaveYou : t.youPaidThem}
+                {entryMode === 'DIRECT'
+                  ? (amountSign === '+' ? t.incomePlus : t.expenseMinus)
+                  : (amountSign === '+' ? t.theyGaveYou : t.youPaidThem)}
               </span>
             </div>
 
@@ -355,8 +417,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     : 'bg-slate-800/60 text-slate-400 border-slate-700/60 hover:bg-slate-800'
                 }`}
               >
-                <span className="font-bold text-sm">+</span>
-                <span>{t.theyGaveYou}</span>
+                <ArrowDownLeft className="w-4 h-4 text-emerald-400 stroke-[2.5]" />
+                <span>{entryMode === 'DIRECT' ? t.incomePlus : t.theyGaveYou}</span>
               </button>
 
               <button
@@ -371,10 +433,18 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     : 'bg-slate-800/60 text-slate-400 border-slate-700/60 hover:bg-slate-800'
                 }`}
               >
-                <span className="font-bold text-sm">-</span>
-                <span>{t.youPaidThem}</span>
+                <ArrowUpRight className="w-4 h-4 text-rose-400 stroke-[2.5]" />
+                <span>{entryMode === 'DIRECT' ? t.expenseMinus : t.youPaidThem}</span>
               </button>
             </div>
+
+            {/* Reassuring note for Direct flow (Requirement 4) */}
+            {entryMode === 'DIRECT' && (
+              <div className="mb-2 px-3 py-1.5 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px] text-teal-300/90 flex items-center gap-1.5">
+                <Coins className="w-3.5 h-3.5 text-teal-400 flex-shrink-0" />
+                <span>{amountSign === '+' ? t.directNoticeIncome : t.directNoticeExpense}</span>
+              </div>
+            )}
 
             {/* Amount Input with Integrated Transaction Currency Selector */}
             <div className="relative flex items-center">
@@ -409,7 +479,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                     <option key={code} value={code}>
-                      {code} ({meta.symbol.trim()})
+                      {code} ({isArabic ? meta.symbolAr : meta.symbolEn})
                     </option>
                   ))}
                 </select>
@@ -426,12 +496,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   </strong>
                 </span>
                 <span className="font-mono text-[10px] text-slate-500">
-                  1 USD = {getExchangeRateFromUSD(txCurrency).toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[txCurrency]?.symbol.trim()}
+                  1 USD = {getExchangeRateFromUSD(txCurrency).toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[txCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
                 </span>
               </div>
             )}
 
-            {/* Quick preset chips (Adapted for LBP vs others) */}
+            {/* Quick preset chips */}
             <div className="flex items-center gap-2 mt-2 overflow-x-auto pb-1">
               {(txCurrency === 'LBP'
                 ? [250000, 500000, 1000000, 2000000, 5000000]
@@ -443,7 +513,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => setRawAmountValue(val.toString())}
                   className="px-2.5 py-1 rounded-lg text-xs font-mono font-medium bg-slate-800/70 border border-slate-700 text-slate-300 hover:bg-slate-700 transition-colors whitespace-nowrap"
                 >
-                  {val.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[txCurrency]?.symbol.trim()}
+                  {val.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[txCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
                 </button>
               ))}
             </div>
@@ -457,7 +527,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
           )}
 
-          {/* Smart Live Interpretation */}
+          {/* Smart Live Interpretation (High quality, natural sentences) */}
           {smartInterpretation && (
             <div
               className={`p-3.5 rounded-2xl border transition-all animate-in fade-in-50 duration-200 ${
@@ -478,15 +548,21 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       : 'bg-rose-500/30 text-rose-300 border border-rose-500/40'
                   }`}
                 >
-                  {smartInterpretation.badgeType === 'credit' ? t.receivedPlus : t.paidMinus}
+                  {entryMode === 'DIRECT'
+                    ? (amountSign === '+' ? t.incomesPill : t.expensesPill)
+                    : (smartInterpretation.badgeType === 'credit' ? t.receivedPlus : t.paidMinus)}
                 </span>
               </div>
 
-              <p className="text-base font-bold text-white mb-1">
+              <p className="text-sm sm:text-base font-bold text-white mb-1 leading-snug">
                 "{smartInterpretation.humanReadablePhrase}"
               </p>
 
-              {projectedNet && (
+              <p className="text-xs text-slate-300 font-medium leading-relaxed">
+                {smartInterpretation.financialImpactPhrase}
+              </p>
+
+              {projectedNet && entryMode === 'DEBT' && (
                 <div className="mt-2 pt-2 border-t border-slate-700/50 flex flex-col gap-1 text-xs">
                   <div className="text-slate-300 flex items-center justify-between">
                     <span className="text-slate-400">{t.currentNet}</span>
@@ -503,7 +579,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
           )}
 
-          {/* Category Selector with "Other" (Requirement 4) */}
+          {/* Category Selector with "Other" */}
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5 flex items-center gap-1.5">
               <Tag className="w-3.5 h-3.5" /> {t.category}
@@ -529,7 +605,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               })}
             </div>
 
-            {/* Custom Category Input if "Other" (أخرى) is selected (Requirement 4) */}
+            {/* Custom Category Input if "Other" is selected */}
             {selectedCategoryKey === 'Other' && (
               <div className="mt-2.5 p-3 rounded-2xl bg-slate-800/90 border border-emerald-500/40 space-y-1.5 animate-in fade-in-50 duration-150">
                 <label className="block text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
@@ -566,9 +642,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           <div className="pt-2 pb-2">
             <button
               type="submit"
-              disabled={!contactInput.trim() || signedAmountUSD === 0 || isSubmitting}
+              disabled={(entryMode === 'DEBT' && !contactInput.trim()) || signedAmountUSD === 0 || isSubmitting}
               className={`w-full py-3.5 px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 shadow-lg transition-all ${
-                !contactInput.trim() || signedAmountUSD === 0 || isSubmitting
+                (entryMode === 'DEBT' && !contactInput.trim()) || signedAmountUSD === 0 || isSubmitting
                   ? 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
                   : amountSign === '+'
                   ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 hover:brightness-110 shadow-emerald-500/20 active:scale-[0.99]'
@@ -578,7 +654,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <Check className="w-4 h-4 stroke-[3]" />
               <span>
                 {t.recordEntry} ({amountSign}
-                {rawAmountValue || '0'} {currencyMeta.symbol.trim()})
+                {rawAmountValue || '0'} {currentSymbol})
               </span>
             </button>
           </div>

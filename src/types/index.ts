@@ -3,13 +3,15 @@
  * Designed for cross-platform compatibility (React Native / Expo, Flutter, React Web)
  */
 
-export type TransactionType = 'CREDIT' | 'DEBIT'; // CREDIT: they gave you (+), DEBIT: you paid them (-)
+export type TransactionType = 'CREDIT' | 'DEBIT' | 'EXPENSE' | 'INCOME';
+
+export type FlowType = 'THEY_GAVE_YOU' | 'YOU_PAID_THEM' | 'INCOME' | 'EXPENSE';
 
 export interface Transaction {
   id: string;
-  contactId: string;
+  contactId?: string;
   contactName: string;
-  signedAmount: number; // Base USD equivalent for accurate math
+  signedAmount: number; // Base USD equivalent for accurate math (+: inflow, -: outflow)
   originalAmount?: number; // Exact amount entered by user in original currency
   originalCurrency?: CurrencyCode; // Currency selected for this specific transaction
   category: ExpenseCategory;
@@ -17,6 +19,8 @@ export interface Transaction {
   date: string; // ISO string
   groupId?: string;
   settled?: boolean;
+  flowType?: FlowType;
+  isDirectCashflow?: boolean; // true for INCOME and EXPENSE (affects wallet cash, NOT debt!)
 }
 
 export type ExpenseCategory =
@@ -63,11 +67,11 @@ export interface SmartInterpretation {
   parsedAmount: number; // signed (+ or -)
   isValid: boolean;
   errorMessage?: string;
-  direction: 'THEY_GAVE_YOU' | 'YOU_PAID_THEM';
-  humanReadablePhrase: string; // e.g., "Ahmad gave you $10" or "You paid Ahmad $5"
-  financialImpactPhrase: string; // e.g., "You now owe Ahmad $10 more" or "You paid down debt to Ahmad"
+  direction: FlowType;
+  humanReadablePhrase: string;
+  financialImpactPhrase: string;
   badgeType: 'credit' | 'debit';
-  badgeLabel: string; // "+ Credit" or "- Debit"
+  badgeLabel: string;
 }
 
 export interface Group {

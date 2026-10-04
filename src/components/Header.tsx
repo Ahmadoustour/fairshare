@@ -48,6 +48,7 @@ export const Header: React.FC<HeaderProps> = ({
   onSecondaryCurrencyChange,
   lang,
   onLanguageChange,
+  transactions = [],
   contacts,
   currentWalletCashUSD,
   onUpdateWalletCash,
@@ -61,15 +62,21 @@ export const Header: React.FC<HeaderProps> = ({
   const [editWalletCurrency, setEditWalletCurrency] = useState<CurrencyCode>(walletCurrency);
   const [isSyncingRates, setIsSyncingRates] = useState(false);
 
-  // 1. Calculate persistent Net Debt Position and overall cashflows from contacts
-  let totalCashInflowUSD = 0;
-  let totalCashOutflowUSD = 0;
+  // 1. Calculate persistent Net Debt Position from contacts (debts only!)
   let netDebtPositionUSD = 0; // Positive = you owe people; Negative = people owe you
-
   contacts.forEach((c) => {
     netDebtPositionUSD += (c.netBalanceUSD ?? 0);
-    totalCashInflowUSD += (c.totalGivenUSD ?? 0);
-    totalCashOutflowUSD += (c.totalPaidUSD ?? 0);
+  });
+
+  // Calculate total cash inflows and outflows across all transactions (including direct income and expenses)
+  let totalCashInflowUSD = 0;
+  let totalCashOutflowUSD = 0;
+  transactions.forEach((tx) => {
+    if (tx.signedAmount > 0) {
+      totalCashInflowUSD += tx.signedAmount;
+    } else {
+      totalCashOutflowUSD += Math.abs(tx.signedAmount);
+    }
   });
 
   // 2. Active Wallet Cash (Physical cash in hand - stays raw and unaffected by top currency view!):
@@ -142,7 +149,7 @@ export const Header: React.FC<HeaderProps> = ({
             >
               {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                 <option key={code} value={code}>
-                  {code} ({meta.symbol.trim()})
+                  {code} ({isArabic ? meta.symbolAr : meta.symbolEn})
                 </option>
               ))}
             </select>
@@ -170,11 +177,11 @@ export const Header: React.FC<HeaderProps> = ({
                   value={walletCurrency}
                   onChange={(e) => onWalletCurrencyChange(e.target.value as CurrencyCode)}
                   className="bg-slate-900/90 border border-teal-500/40 text-xs font-mono font-bold text-teal-300 py-1 px-2 rounded-xl focus:outline-none focus:ring-1 focus:ring-teal-400 cursor-pointer shadow-sm hover:bg-slate-800 transition-colors"
-                  title="تغيير عملة الكاش الفعلي"
+                  title={isArabic ? 'تغيير عملة الكاش الفعلي' : 'Change wallet cash currency'}
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                     <option key={code} value={code}>
-                      {code} ({meta.symbol.trim()})
+                      {code} ({isArabic ? meta.symbolAr : meta.symbolEn})
                     </option>
                   ))}
                 </select>
@@ -202,7 +209,7 @@ export const Header: React.FC<HeaderProps> = ({
                     step="any"
                     value={walletInput}
                     onChange={(e) => setWalletInput(e.target.value)}
-                    placeholder="1000"
+                    placeholder="0.00"
                     className="w-full px-3 py-1.5 bg-slate-950 border border-teal-500/50 rounded-xl text-white font-mono text-sm focus:outline-none focus:ring-1 focus:ring-teal-400 font-bold"
                     autoFocus
                   />
@@ -213,7 +220,7 @@ export const Header: React.FC<HeaderProps> = ({
                   >
                     {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                       <option key={code} value={code}>
-                        {code} ({meta.symbol.trim()})
+                        {code} ({isArabic ? meta.symbolAr : meta.symbolEn})
                       </option>
                     ))}
                   </select>
@@ -270,7 +277,7 @@ export const Header: React.FC<HeaderProps> = ({
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                     <option key={code} value={code}>
-                      {code} ({meta.symbol.trim()})
+                      {code} ({isArabic ? meta.symbolAr : meta.symbolEn})
                     </option>
                   ))}
                 </select>
@@ -293,7 +300,7 @@ export const Header: React.FC<HeaderProps> = ({
                 ≈ {formatCurrencyValue(walletCashInBaseUSD, secondaryCurrency, isArabic)}
               </span>
               <span className="text-[10px] text-teal-400/80 font-mono whitespace-nowrap">
-                1 USD = {secondaryRate.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[secondaryCurrency]?.symbol.trim()}
+                1 USD = {secondaryRate.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[secondaryCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
               </span>
             </div>
           </div>

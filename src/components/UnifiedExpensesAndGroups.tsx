@@ -12,7 +12,8 @@ import {
   ChevronUp,
   Clock,
   FileText,
-  User,
+  Coins,
+  Receipt,
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { interpretTransaction } from '../utils/smartParser';
@@ -41,11 +42,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
 
-  const [filterType, setFilterType] = useState<'ALL' | 'CREDIT' | 'DEBIT'>('ALL');
+  type FilterMode = 'ALL' | 'EXPENSE' | 'INCOME' | 'CREDIT' | 'DEBIT';
+  const [filterType, setFilterType] = useState<FilterMode>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedTxId, setCopiedTxId] = useState<string | null>(null);
 
-  // Track expanded transaction card (Requirement 1: show full text on click/arrow!)
+  // Track expanded transaction card
   const [expandedTxId, setExpandedTxId] = useState<string | null>(null);
 
   // Delete modal state
@@ -57,6 +59,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   // Counts for filter pills
   const totalCount = transactions.length;
+  const expenseCount = useMemo(
+    () => transactions.filter((t) => t.flowType === 'EXPENSE').length,
+    [transactions]
+  );
+  const incomeCount = useMemo(
+    () => transactions.filter((t) => t.flowType === 'INCOME').length,
+    [transactions]
+  );
   const creditCount = useMemo(
     () => transactions.filter((t) => t.signedAmount > 0).length,
     [transactions]
@@ -70,6 +80,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const filteredTransactions = useMemo(() => {
     return transactions
       .filter((tx) => {
+        if (filterType === 'EXPENSE' && tx.flowType !== 'EXPENSE') return false;
+        if (filterType === 'INCOME' && tx.flowType !== 'INCOME') return false;
         if (filterType === 'CREDIT' && tx.signedAmount < 0) return false;
         if (filterType === 'DEBIT' && tx.signedAmount > 0) return false;
 
@@ -126,12 +138,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   const handleShareReceipt = (tx: Transaction, e: React.MouseEvent) => {
     e.stopPropagation();
-    const interp = interpretTransaction(tx.contactName, tx.signedAmount, currencyCode, isArabic);
+    const interp = interpretTransaction(tx.contactName, tx.signedAmount, currencyCode, isArabic, tx.flowType);
     const dateFormatted = new Date(tx.date).toLocaleDateString(isArabic ? 'ar-SA' : 'en-US');
-    const paymentPhrase = getPaymentMethodPhrase(tx.signedAmount >= 0, tx.originalCurrency || 'USD', isArabic);
+    const paymentPhrase = getPaymentMethodPhrase(tx.flowType || (tx.signedAmount >= 0), tx.originalCurrency || 'USD', isArabic);
     const text = isArabic
-      ? `*إيصال فيرشير*\n👤 الشخص: ${tx.contactName}\n📝 التفاصيل: "${interp.humanReadablePhrase}"\n💵 الحركة: ${paymentPhrase}\n📅 التاريخ: ${dateFormatted}\n🏷️ الفئة: ${tx.category}\n${tx.note ? `💬 ملاحظة: ${tx.note}\n` : ''}تطبيق فيرشير`
-      : `*FairShare Receipt*\n👤 Person: ${tx.contactName}\n📝 Details: "${interp.humanReadablePhrase}"\n💵 Status: ${paymentPhrase}\n📅 Date: ${dateFormatted}\n🏷️ Category: ${tx.category}\n${tx.note ? `💬 Note: ${tx.note}\n` : ''}via FairShare Tracker`;
+      ? `*إيصال FairShare*\n👤 الاسم / الجهة: ${tx.contactName}\n📝 التفاصيل: "${interp.humanReadablePhrase}"\n💵 الحركة: ${paymentPhrase}\n📅 التاريخ: ${dateFormatted}\n🏷️ الفئة: ${tx.category}\n${tx.note ? `💬 ملاحظة: ${tx.note}\n` : ''}عبر تطبيق FairShare`
+      : `*FairShare Receipt*\n👤 Name / Source: ${tx.contactName}\n📝 Details: "${interp.humanReadablePhrase}"\n💵 Status: ${paymentPhrase}\n📅 Date: ${dateFormatted}\n🏷️ Category: ${tx.category}\n${tx.note ? `💬 Note: ${tx.note}\n` : ''}via FairShare Tracker`;
 
     if (navigator.clipboard) {
       navigator.clipboard.writeText(text);
@@ -169,11 +181,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         </div>
       </div>
 
-      {/* Direction Filter Pills with Counts on ALL pills */}
+      {/* Direction & Flow Filter Pills with Counts on ALL pills */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
         <button
           onClick={() => setFilterType('ALL')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 flex-shrink-0 ${
             filterType === 'ALL'
               ? 'bg-slate-700 text-white shadow-sm border border-slate-600'
               : 'bg-slate-900/70 text-slate-400 hover:bg-slate-800 border border-slate-800/80'
@@ -186,8 +198,38 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         </button>
 
         <button
+          onClick={() => setFilterType('EXPENSE')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+            filterType === 'EXPENSE'
+              ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm'
+              : 'bg-slate-900/70 text-slate-400 hover:bg-slate-800 border border-slate-800/80'
+          }`}
+        >
+          <Receipt className="w-3.5 h-3.5 text-rose-400 stroke-[2.5]" />
+          <span>{t.expensesPill}</span>
+          <span className="font-mono text-[11px] px-1.5 py-0.2 rounded-md bg-rose-500/10 font-bold text-rose-300">
+            ({expenseCount})
+          </span>
+        </button>
+
+        <button
+          onClick={() => setFilterType('INCOME')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+            filterType === 'INCOME'
+              ? 'bg-teal-500/20 text-teal-300 border border-teal-500/40 shadow-sm'
+              : 'bg-slate-900/70 text-slate-400 hover:bg-slate-800 border border-slate-800/80'
+          }`}
+        >
+          <Coins className="w-3.5 h-3.5 text-teal-400 stroke-[2.5]" />
+          <span>{t.incomesPill}</span>
+          <span className="font-mono text-[11px] px-1.5 py-0.2 rounded-md bg-teal-500/10 font-bold text-teal-300">
+            ({incomeCount})
+          </span>
+        </button>
+
+        <button
           onClick={() => setFilterType('CREDIT')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
             filterType === 'CREDIT'
               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm'
               : 'bg-slate-900/70 text-slate-400 hover:bg-slate-800 border border-slate-800/80'
@@ -202,7 +244,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
         <button
           onClick={() => setFilterType('DEBIT')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
             filterType === 'DEBIT'
               ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm'
               : 'bg-slate-900/70 text-slate-400 hover:bg-slate-800 border border-slate-800/80'
@@ -243,10 +285,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     tx.contactName,
                     tx.signedAmount,
                     currencyCode,
-                    isArabic
+                    isArabic,
+                    tx.flowType
                   );
                   const isCredit = tx.signedAmount >= 0;
                   const isExpanded = expandedTxId === tx.id;
+                  const isDirect = !!tx.isDirectCashflow;
+                  const isIncome = tx.flowType === 'INCOME';
+                  const isExpense = tx.flowType === 'EXPENSE';
 
                   const formattedDate = new Date(tx.date).toLocaleDateString(
                     isArabic ? 'ar-SA' : 'en-US',
@@ -279,12 +325,26 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                       <div className="p-3.5 flex items-center justify-between gap-3">
                         {/* Avatar & Phrase */}
                         <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <div className="w-10 h-10 rounded-2xl flex items-center justify-center text-xs font-bold text-white shadow-sm flex-shrink-0 bg-slate-800 border border-slate-700">
-                            {tx.contactName.charAt(0).toUpperCase()}
+                          <div
+                            className={`w-10 h-10 rounded-2xl flex items-center justify-center text-xs font-bold text-white shadow-sm flex-shrink-0 border ${
+                              isIncome
+                                ? 'bg-teal-900/60 border-teal-500/40 text-teal-300'
+                                : isExpense
+                                ? 'bg-rose-900/60 border-rose-500/40 text-rose-300'
+                                : 'bg-slate-800 border-slate-700 text-white'
+                            }`}
+                          >
+                            {isIncome ? (
+                              <Coins className="w-5 h-5 text-teal-300" />
+                            ) : isExpense ? (
+                              <Receipt className="w-5 h-5 text-rose-300" />
+                            ) : (
+                              tx.contactName.charAt(0).toUpperCase()
+                            )}
                           </div>
 
                           <div className="min-w-0 flex-1">
-                            {/* Requirement 1: Full phrase without hiding or cutting words */}
+                            {/* Full phrase */}
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span
                                 className={`text-sm font-bold text-slate-100 ${
@@ -297,7 +357,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                             {/* Category & Payment Method & Note snippet */}
                             <div className="flex items-center gap-1.5 mt-1 text-xs text-slate-400 flex-wrap">
-                              {/* Requirement 2: Explicit sentence like "دفعت بالدولار" or "استلمت بالليرة اللبنانية" */}
                               <span
                                 className={`inline-flex items-center gap-1 text-[10px] sm:text-[11px] px-2 py-0.5 rounded-lg font-bold border ${
                                   isCredit
@@ -305,8 +364,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     : 'bg-rose-500/10 text-rose-300 border-rose-500/30'
                                 }`}
                               >
-                                {getPaymentMethodPhrase(isCredit, tx.originalCurrency || 'USD', isArabic)}
+                                {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
                               </span>
+
+                              {isDirect && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-md bg-teal-950/80 text-teal-300 border border-teal-800 font-bold">
+                                  {isIncome ? t.incomesPill : t.expensesPill}
+                                </span>
+                              )}
 
                               <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 font-medium">
                                 <Tag className="w-2.5 h-2.5" />
@@ -375,11 +440,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <Trash2 className="w-4 h-4" />
                           </button>
 
-                          {/* Expand Arrow Indicator (Requirement 1) */}
+                          {/* Expand Arrow Indicator */}
                           <button
                             type="button"
                             className="p-1 text-slate-400 hover:text-white rounded-lg transition-colors"
-                            title={isExpanded ? 'طي التفاصيل' : 'عرض التفاصيل كاملة'}
+                            title={isExpanded ? (isArabic ? 'طي التفاصيل' : 'Collapse details') : (isArabic ? 'عرض التفاصيل كاملة' : 'View full details')}
                           >
                             {isExpanded ? (
                               <ChevronUp className="w-4 h-4 text-emerald-400 stroke-[2.5]" />
@@ -390,7 +455,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         </div>
                       </div>
 
-                      {/* INLINE EXPANDED DETAILS (Requirement 1: shows complete phrase & notes completely untruncated) */}
+                      {/* INLINE EXPANDED DETAILS */}
                       {isExpanded && (
                         <div className="px-4 pb-4 pt-2 border-t border-slate-800/80 bg-slate-950/70 space-y-2.5 animate-in fade-in-50 duration-150">
                           {/* Full Readable Text Statement */}
@@ -427,7 +492,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               {isArabic ? 'العملة وطريقة الدفع:' : 'Currency & Payment:'}
                             </span>
                             <span className="font-bold text-emerald-300 font-mono">
-                              {getPaymentMethodPhrase(isCredit, tx.originalCurrency || 'USD', isArabic)}
+                              {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
                             </span>
                           </div>
 
@@ -466,7 +531,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           }
         }}
         lang={lang}
-        itemTitle={txToDelete ? `${txToDelete.contactName} (${formatCurrencyValue(txToDelete.signedAmount, currencyCode, isArabic)})` : undefined}
+        itemTitle={txToDelete ? `${txToDelete.contactName} (${formatCurrencyValue(Math.abs(txToDelete.signedAmount), currencyCode, isArabic)})` : undefined}
       />
     </div>
   );

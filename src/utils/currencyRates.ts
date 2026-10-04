@@ -9,6 +9,8 @@ import { CurrencyCode } from '../types';
 export interface CurrencyMeta {
   code: CurrencyCode;
   symbol: string;
+  symbolAr: string;
+  symbolEn: string;
   nameEn: string;
   nameAr: string;
   currencyInSentenceAr: string; // e.g. "بالدولار", "بالليرة اللبنانية"
@@ -20,6 +22,8 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   USD: {
     code: 'USD',
     symbol: '$',
+    symbolAr: '$',
+    symbolEn: '$',
     nameEn: 'US Dollar',
     nameAr: 'دولار أمريكي',
     currencyInSentenceAr: 'بالدولار',
@@ -28,7 +32,9 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   },
   SAR: {
     code: 'SAR',
-    symbol: 'ر.س ',
+    symbol: 'SAR',
+    symbolAr: 'ر.س',
+    symbolEn: 'SAR',
     nameEn: 'Saudi Riyal',
     nameAr: 'ريال سعودي',
     currencyInSentenceAr: 'بالريال السعودي',
@@ -37,7 +43,9 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   },
   AED: {
     code: 'AED',
-    symbol: 'د.إ ',
+    symbol: 'AED',
+    symbolAr: 'د.إ',
+    symbolEn: 'AED',
     nameEn: 'UAE Dirham',
     nameAr: 'درهم إماراتي',
     currencyInSentenceAr: 'بالدرهم الإماراتي',
@@ -46,7 +54,9 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   },
   LBP: {
     code: 'LBP',
-    symbol: 'ل.ل ',
+    symbol: 'LBP',
+    symbolAr: 'ل.ل',
+    symbolEn: 'LBP',
     nameEn: 'Lebanese Pound',
     nameAr: 'ليرة لبنانية',
     currencyInSentenceAr: 'بالليرة اللبنانية',
@@ -56,6 +66,8 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   EUR: {
     code: 'EUR',
     symbol: '€',
+    symbolAr: '€',
+    symbolEn: '€',
     nameEn: 'Euro',
     nameAr: 'يورو',
     currencyInSentenceAr: 'باليورو',
@@ -65,6 +77,8 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   GBP: {
     code: 'GBP',
     symbol: '£',
+    symbolAr: '£',
+    symbolEn: '£',
     nameEn: 'British Pound',
     nameAr: 'جنيه إسترليني',
     currencyInSentenceAr: 'بالجنيه الإسترليني',
@@ -73,7 +87,9 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   },
   EGP: {
     code: 'EGP',
-    symbol: 'ج.م ',
+    symbol: 'EGP',
+    symbolAr: 'ج.م',
+    symbolEn: 'EGP',
     nameEn: 'Egyptian Pound',
     nameAr: 'جنيه مصري',
     currencyInSentenceAr: 'بالجنيه المصري',
@@ -83,6 +99,8 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   TRY: {
     code: 'TRY',
     symbol: '₺',
+    symbolAr: '₺',
+    symbolEn: '₺',
     nameEn: 'Turkish Lira',
     nameAr: 'ليرة تركية',
     currencyInSentenceAr: 'بالليرة التركية',
@@ -92,6 +110,8 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   INR: {
     code: 'INR',
     symbol: '₹',
+    symbolAr: '₹',
+    symbolEn: '₹',
     nameEn: 'Indian Rupee',
     nameAr: 'روبية هندية',
     currencyInSentenceAr: 'بالروبية الهندية',
@@ -101,6 +121,8 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   CAD: {
     code: 'CAD',
     symbol: 'CA$',
+    symbolAr: 'CA$',
+    symbolEn: 'CA$',
     nameEn: 'Canadian Dollar',
     nameAr: 'دولار كندي',
     currencyInSentenceAr: 'بالدولار الكندي',
@@ -110,6 +132,8 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
   AUD: {
     code: 'AUD',
     symbol: 'AU$',
+    symbolAr: 'AU$',
+    symbolEn: 'AU$',
     nameEn: 'Australian Dollar',
     nameAr: 'دولار أسترالي',
     currencyInSentenceAr: 'بالدولار الأسترالي',
@@ -212,6 +236,7 @@ export function formatCurrencyValue(
   isArabic: boolean = false
 ): string {
   const meta = CURRENCY_CONFIG[currencyCode] || CURRENCY_CONFIG.USD;
+  const symbol = isArabic ? meta.symbolAr : meta.symbolEn;
   const converted = convertFromBase(amountInUSD, currencyCode);
 
   const hasDecimals = currencyCode !== 'LBP' && converted % 1 !== 0;
@@ -220,9 +245,12 @@ export function formatCurrencyValue(
     maximumFractionDigits: 2,
   });
 
-  return isArabic
-    ? `${formattedNumber} ${meta.symbol.trim()}`
-    : `${meta.symbol}${formattedNumber}`;
+  if (isArabic) {
+    return `${formattedNumber} ${symbol}`;
+  } else {
+    const isPrefix = ['$', '€', '£', '₹', 'CA$', 'AU$', '₺'].includes(symbol);
+    return isPrefix ? `${symbol}${formattedNumber}` : `${formattedNumber} ${symbol}`;
+  }
 }
 
 /**
@@ -234,34 +262,54 @@ export function formatRawInCurrency(
   isArabic: boolean = false
 ): string {
   const meta = CURRENCY_CONFIG[currencyCode] || CURRENCY_CONFIG.USD;
+  const symbol = isArabic ? meta.symbolAr : meta.symbolEn;
   const hasDecimals = currencyCode !== 'LBP' && amount % 1 !== 0;
   const formattedNumber = Math.abs(amount).toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
     minimumFractionDigits: hasDecimals ? 2 : 0,
     maximumFractionDigits: 2,
   });
 
-  return isArabic
-    ? `${formattedNumber} ${meta.symbol.trim()}`
-    : `${meta.symbol}${formattedNumber}`;
+  if (isArabic) {
+    return `${formattedNumber} ${symbol}`;
+  } else {
+    const isPrefix = ['$', '€', '£', '₹', 'CA$', 'AU$', '₺'].includes(symbol);
+    return isPrefix ? `${symbol}${formattedNumber}` : `${formattedNumber} ${symbol}`;
+  }
 }
 
 /**
- * Requirement 2: Returns natural payment phrase like "دفعت بالدولار" or "استلمت بالليرة اللبنانية"
- * Works for both old and new transactions!
+ * Returns natural payment phrase like "دفعت بالدولار" or "Paid in US Dollar"
+ * Also supports direct Income & Expenses flows!
  */
 export function getPaymentMethodPhrase(
-  isCredit: boolean, // true = credit (+, received), false = debit (-, paid)
+  flowOrIsCredit: boolean | 'THEY_GAVE_YOU' | 'YOU_PAID_THEM' | 'INCOME' | 'EXPENSE',
   currencyCode: CurrencyCode = 'USD',
-  isArabic: boolean = true
+  isArabic: boolean = false
 ): string {
   const meta = CURRENCY_CONFIG[currencyCode] || CURRENCY_CONFIG.USD;
+  const currencyStr = isArabic ? meta.currencyInSentenceAr : meta.currencyInSentenceEn;
+
+  if (typeof flowOrIsCredit === 'string') {
+    if (flowOrIsCredit === 'INCOME') {
+      return isArabic ? `عوائد نقدية ${currencyStr}` : `Cash Income ${currencyStr}`;
+    }
+    if (flowOrIsCredit === 'EXPENSE') {
+      return isArabic ? `مصاريف ونفقات ${currencyStr}` : `Direct Expense ${currencyStr}`;
+    }
+    const isCred = flowOrIsCredit === 'THEY_GAVE_YOU';
+    if (isArabic) {
+      return `${isCred ? 'استلمت' : 'دفعت'} ${currencyStr}`;
+    } else {
+      return `${isCred ? 'Received' : 'Paid'} ${currencyStr}`;
+    }
+  }
+
+  const isCredit = !!flowOrIsCredit;
   if (isArabic) {
     const action = isCredit ? 'استلمت' : 'دفعت';
-    const currencyStr = meta.currencyInSentenceAr || `بـ ${meta.nameAr}`;
     return `${action} ${currencyStr}`;
   } else {
     const action = isCredit ? 'Received' : 'Paid';
-    const currencyStr = meta.currencyInSentenceEn || `in ${meta.nameEn}`;
     return `${action} ${currencyStr}`;
   }
 }

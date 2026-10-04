@@ -157,7 +157,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="صديق، زميل عمل، سفر..."
+                placeholder={isArabic ? 'صديق، زميل عمل، سفر...' : 'Friend, colleague, travel...'}
                 className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white text-xs placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/50 font-medium`}
               />
             </div>

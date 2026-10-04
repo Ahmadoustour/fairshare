@@ -104,8 +104,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
       const contactTxs = transactions
         .filter(
           (t) =>
-            t.contactId === contact.id ||
-            t.contactName.toLowerCase() === contact.name.toLowerCase()
+            !t.isDirectCashflow &&
+            (t.contactId === contact.id ||
+            t.contactName.toLowerCase() === contact.name.toLowerCase())
         )
         .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 

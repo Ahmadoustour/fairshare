@@ -30,7 +30,7 @@ export default function App() {
     currency: 'USD',
     secondaryCurrency: 'LBP',
     language: 'ar',
-    currentWalletCashUSD: 1000,
+    currentWalletCashUSD: 0,
     hapticsEnabled: true,
     theme: 'dark',
   });
@@ -80,43 +80,47 @@ export default function App() {
   const t = TRANSLATIONS[lang];
   const currencyCode = settings.currency || 'USD';
 
-  // Record a new transaction (updates contact balance and wallet cash directly)
+  // Record a new transaction (updates contact balance if debt, and updates wallet cash directly)
   const handleAddTransaction = (
     txData: Omit<Transaction, 'id'>,
     newContactName?: string
   ) => {
-    let currentContacts = [...contacts];
+    const isDirect = !!txData.isDirectCashflow;
 
-    if (newContactName) {
-      const newContact: Contact = {
-        id: txData.contactId,
-        name: newContactName,
-        avatarColor: 'bg-emerald-600',
-        createdAt: new Date().toISOString(),
-        netBalanceUSD: txData.signedAmount,
-        totalGivenUSD: txData.signedAmount > 0 ? txData.signedAmount : 0,
-        totalPaidUSD: txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0,
-      };
-      currentContacts.push(newContact);
-    } else {
-      currentContacts = currentContacts.map((c) => {
-        if (c.id === txData.contactId || c.name.toLowerCase() === txData.contactName.toLowerCase()) {
-          const updatedNet = (c.netBalanceUSD || 0) + txData.signedAmount;
-          const updatedGiven = txData.signedAmount > 0 ? (c.totalGivenUSD || 0) + txData.signedAmount : (c.totalGivenUSD || 0);
-          const updatedPaid = txData.signedAmount < 0 ? (c.totalPaidUSD || 0) + Math.abs(txData.signedAmount) : (c.totalPaidUSD || 0);
-          return {
-            ...c,
-            netBalanceUSD: updatedNet,
-            totalGivenUSD: updatedGiven,
-            totalPaidUSD: updatedPaid,
-          };
-        }
-        return c;
-      });
+    if (!isDirect) {
+      let currentContacts = [...contacts];
+
+      if (newContactName) {
+        const newContact: Contact = {
+          id: txData.contactId || `c-${Date.now()}`,
+          name: newContactName,
+          avatarColor: 'bg-emerald-600',
+          createdAt: new Date().toISOString(),
+          netBalanceUSD: txData.signedAmount,
+          totalGivenUSD: txData.signedAmount > 0 ? txData.signedAmount : 0,
+          totalPaidUSD: txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0,
+        };
+        currentContacts.push(newContact);
+      } else if (txData.contactId) {
+        currentContacts = currentContacts.map((c) => {
+          if (c.id === txData.contactId || c.name.toLowerCase() === txData.contactName.toLowerCase()) {
+            const updatedNet = (c.netBalanceUSD || 0) + txData.signedAmount;
+            const updatedGiven = txData.signedAmount > 0 ? (c.totalGivenUSD || 0) + txData.signedAmount : (c.totalGivenUSD || 0);
+            const updatedPaid = txData.signedAmount < 0 ? (c.totalPaidUSD || 0) + Math.abs(txData.signedAmount) : (c.totalPaidUSD || 0);
+            return {
+              ...c,
+              netBalanceUSD: updatedNet,
+              totalGivenUSD: updatedGiven,
+              totalPaidUSD: updatedPaid,
+            };
+          }
+          return c;
+        });
+      }
+
+      setContacts(currentContacts);
+      storageService.saveContacts(currentContacts);
     }
-
-    setContacts(currentContacts);
-    storageService.saveContacts(currentContacts);
 
     const newTx: Transaction = {
       ...txData,
@@ -128,19 +132,36 @@ export default function App() {
     storageService.saveTransactions(updatedTxs);
 
     // Update active wallet cash with the exact cashflow in wallet's currency
+    // Both debt payments/receipts and direct expenses/returns impact wallet cash!
     const walletCurr = settings.walletCurrency || 'USD';
     const cashDelta = convertFromBase(txData.signedAmount, walletCurr);
-    const updatedWalletCash = (settings.currentWalletCashUSD ?? 1000) + cashDelta;
+    const updatedWalletCash = (settings.currentWalletCashUSD ?? 0) + cashDelta;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     setSettings(updatedSettings);
     storageService.saveSettings(updatedSettings);
 
-    const formatted = formatCurrencyValue(txData.signedAmount, currencyCode, isArabic);
-    showToast(
-      isArabic
-        ? `تم تسجيل المعاملة بنجاح: ${txData.contactName} (${formatted})`
-        : `Recorded successfully: ${txData.contactName} (${formatted})`
-    );
+    const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
+    if (isDirect) {
+      if (txData.flowType === 'INCOME') {
+        showToast(
+          isArabic
+            ? `تم تسجيل العوائد بنجاح (+${formatted}) في رصيد الكاش`
+            : `Income recorded (+${formatted}) to cash balance`
+        );
+      } else {
+        showToast(
+          isArabic
+            ? `تم تسجيل المصاريف بنجاح (-${formatted}) من رصيد الكاش`
+            : `Expense recorded (-${formatted}) from cash balance`
+        );
+      }
+    } else {
+      showToast(
+        isArabic
+          ? `تم تسجيل المعاملة بنجاح: ${txData.contactName} (${formatted})`
+          : `Recorded successfully: ${txData.contactName} (${formatted})`
+      );
+    }
   };
 
   // Delete transaction from history feed (NEVER alters contact balance or wallet cash!)
@@ -175,7 +196,7 @@ export default function App() {
     storageService.saveContacts(updatedContacts);
 
     // Update wallet cash with settlement payment
-    const updatedWalletCash = (settings.currentWalletCashUSD ?? 1000) + balancingSignedAmount;
+    const updatedWalletCash = (settings.currentWalletCashUSD ?? 0) + balancingSignedAmount;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     setSettings(updatedSettings);
     storageService.saveSettings(updatedSettings);
@@ -215,25 +236,33 @@ export default function App() {
     }
   };
 
-  // Reset demo data
+  // Reset data
   const handleResetData = () => {
     const fresh = storageService.resetToDefault();
     setContacts(fresh.contacts);
     setTransactions(fresh.transactions);
     setSettings({
       ...settings,
-      currentWalletCashUSD: 1000,
+      currentWalletCashUSD: 0,
     });
     storageService.saveSettings({
       ...settings,
-      currentWalletCashUSD: 1000,
+      currentWalletCashUSD: 0,
     });
     showToast(t.resetSuccess);
   };
 
-  // Currency change
+  // Currency change - Requirement 1: The cash number must NEVER change when changing currency!
   const handleCurrencyChange = (code: CurrencyCode) => {
-    const newSettings = { ...settings, currency: code };
+    const oldCurr = settings.currency || 'USD';
+    const newSettings: AppSettings = {
+      ...settings,
+      currency: code,
+      walletCurrency: code,
+      // currentWalletCashUSD remains exactly untouched!
+      secondaryCurrency:
+        settings.secondaryCurrency === code ? oldCurr : settings.secondaryCurrency,
+    };
     setSettings(newSettings);
     storageService.saveSettings(newSettings);
     showToast(
@@ -265,15 +294,11 @@ export default function App() {
     const oldCurr = settings.walletCurrency || 'USD';
     if (oldCurr === newCurr) return;
 
-    // Convert physical cash amount using real exchange rates
-    const currentCash = settings.currentWalletCashUSD ?? 1000;
-    const convertedCash = convertBetweenCurrencies(currentCash, oldCurr, newCurr);
-
+    // Requirement 1: The cash number must NEVER change when changing currency!
     const newSettings: AppSettings = {
       ...settings,
       walletCurrency: newCurr,
-      currentWalletCashUSD: convertedCash,
-      // If secondary was same as new currency, switch secondary to the old one
+      // currentWalletCashUSD remains exactly untouched!
       secondaryCurrency:
         settings.secondaryCurrency === newCurr ? oldCurr : settings.secondaryCurrency,
     };
@@ -339,7 +364,7 @@ export default function App() {
           onLanguageChange={handleLanguageChange}
           transactions={transactions}
           contacts={contacts}
-          currentWalletCashUSD={settings.currentWalletCashUSD ?? 1000}
+          currentWalletCashUSD={settings.currentWalletCashUSD ?? 0}
           onUpdateWalletCash={handleUpdateWalletCash}
           onShowToast={showToast}
         />
