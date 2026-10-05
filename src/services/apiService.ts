@@ -30,6 +30,8 @@ export interface AuthResponse {
   error?: string;
   devOtp?: string;
   email?: string;
+  emailSent?: boolean;
+  smtpError?: string;
 }
 
 export interface SyncResponse {
@@ -172,6 +174,7 @@ export const apiService = {
 
     return {
       success: true,
+      emailSent: false,
       message: 'تم تجهيز رمز التحقق لتأكيد حسابك بنجاح',
       email: cleanEmail,
       devOtp: clientOtp,
@@ -288,6 +291,7 @@ export const apiService = {
 
     return {
       success: true,
+      emailSent: false,
       message: 'تم إرسال رمز تحقق جديد بنجاح',
       devOtp: newOtp,
     };

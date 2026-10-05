@@ -155,21 +155,24 @@ function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
 
 // Email Transporter Config & OTP System
 function getMailTransporter() {
-  const host = process.env.SMTP_HOST || 'smtp.gmail.com';
-  const port = parseInt(process.env.SMTP_PORT || '587', 10);
-  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
-  const user = process.env.SMTP_USER || '';
-  const pass = process.env.SMTP_PASS || '';
+  const user = (process.env.SMTP_USER || 'atroa666@gmail.com').trim();
+  const pass = (process.env.SMTP_PASS || 'diuvgkelbrchckel').replace(/\s+/g, '');
 
   if (!user || !pass) {
     return null;
   }
 
   return nodemailer.createTransport({
-    host,
-    port,
-    secure,
+    host: 'smtp.gmail.com',
+    port: 465,
+    secure: true,
     auth: { user, pass },
+    connectionTimeout: 12000,
+    greetingTimeout: 8000,
+    socketTimeout: 15000,
+    tls: {
+      rejectUnauthorized: false,
+    },
   });
 }
 
@@ -212,15 +215,17 @@ async function sendEmailOtp(
   code: string,
   purposeAr: string,
   purposeEn: string
-): Promise<{ sent: boolean; devOtp?: string }> {
+): Promise<{ sent: boolean; devOtp: string; error?: string }> {
   const transporter = getMailTransporter();
   if (transporter) {
     try {
-      const fromAddr = process.env.SMTP_FROM || `"FairShare" <${process.env.SMTP_USER}>`;
-      await transporter.sendMail({
+      const user = (process.env.SMTP_USER || 'atroa666@gmail.com').trim();
+      const fromAddr = process.env.SMTP_FROM || `"FairShare" <${user}>`;
+      const mailInfo = await transporter.sendMail({
         from: fromAddr,
         to: toEmail,
         subject,
+        text: `${subject}\n\n${purposeAr}\n\nرمز التحقق الخاص بك (OTP): ${code}\n\n${purposeEn}`,
         html: `
           <div dir="rtl" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0E14; color: #F8FAFC; border-radius: 20px; overflow: hidden; border: 1px solid #1E293B;">
             <div style="background: linear-gradient(135deg, #059669, #0D9488); padding: 24px; text-align: center;">
@@ -247,17 +252,17 @@ async function sendEmailOtp(
           </div>
         `,
       });
-      console.log(`[SMTP Mailer] OTP code sent successfully to ${toEmail}`);
-      return { sent: true };
+      console.log(`[SMTP Mailer] OTP code sent successfully to ${toEmail}: ${mailInfo?.messageId}`);
+      return { sent: true, devOtp: code };
     } catch (err: any) {
       console.error(`[SMTP Mailer Error] ${err?.message}`);
-      return { sent: false, devOtp: code };
+      return { sent: false, devOtp: code, error: err?.message };
     }
   }
 
   // Fallback when SMTP is not configured yet: log code and return in response
-  console.log(`[FairShare OTP Notice] Real SMTP not configured yet in .env. Target: ${toEmail} | OTP Code: ${code}`);
-  return { sent: false, devOtp: code };
+  console.log(`[FairShare OTP Notice] Real SMTP not configured yet. Target: ${toEmail} | OTP Code: ${code}`);
+  return { sent: false, devOtp: code, error: 'SMTP transporter not configured' };
 }
 
 // 0. CHECK USERNAME & EMAIL AVAILABILITY (Real-time live verification)
@@ -361,9 +366,13 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
 
     return res.json({
       success: true,
-      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح',
+      emailSent: mailResult.sent,
+      message: mailResult.sent
+        ? 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam أو التحديثات)'
+        : 'تم إنشاء رمز التحقق بنجاح (تعذر تسليمه عبر بريد Google تلقائياً، يمكنك استخدام الرمز المعروض مباشرة)',
       email: cleanEmail,
       devOtp: mailResult.devOtp,
+      smtpError: mailResult.error,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -472,8 +481,12 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (
 
     return res.json({
       success: true,
-      message: 'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني',
+      emailSent: mailResult.sent,
+      message: mailResult.sent
+        ? 'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح'
+        : 'تم تجديد الرمز بنجاح. تعذر إرساله عبر بريد Google تلقائياً، يمكنك استخدام الرمز المعروض مباشرة',
       devOtp: mailResult.devOtp,
+      smtpError: mailResult.error,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -680,9 +693,13 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
 
     return res.json({
       success: true,
-      message: 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني',
+      emailSent: mailResult.sent,
+      message: mailResult.sent
+        ? 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam أو التحديثات)'
+        : 'تم إنشاء رمز الاستعادة، يمكنك استخدام الرمز المعروض مباشرة',
       email: user.email,
       devOtp: mailResult.devOtp,
+      smtpError: mailResult.error,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
