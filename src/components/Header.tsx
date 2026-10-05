@@ -23,7 +23,6 @@ import {
   syncRealExchangeRates,
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
   currentCurrency: CurrencyCode;
@@ -137,9 +136,6 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Right Controls: Theme, Language & Currency */}
         <div className="flex items-center gap-1.5 sm:gap-2">
-          {/* PWA Install Button */}
-          <PWAInstallButton lang={lang} />
-
           {/* Theme Mode Toggle (Night / Day) */}
           <button
             type="button"

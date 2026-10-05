@@ -21,6 +21,7 @@ import { QuickInputModal } from './components/QuickInputModal';
 import { UnifiedExpensesAndGroups } from './components/UnifiedExpensesAndGroups';
 import { ContactCardList } from './components/ContactCardList';
 import { NewContactModal } from './components/NewContactModal';
+import { PWAInstallBanner } from './components/PWAInstallButton';
 import { CheckCircle2 } from 'lucide-react';
 
 export default function App() {
@@ -423,6 +424,9 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Floating PWA Install Banner */}
+      <PWAInstallBanner lang={lang} />
 
       {/* Mobile Bottom Tab Bar (2 Unified Tabs + Floating Quick Input) */}
       <BottomTabBar
