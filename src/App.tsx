@@ -782,12 +782,17 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
+    <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
       {/* Authentication Gateway (Required before entering the app) */}
       {!authUser && (
         <AuthScreen
           onSuccess={handleAuthSuccess}
           lang={lang}
+          onLanguageChange={(newLang) => {
+            const updated = { ...settings, language: newLang };
+            setSettings(updated);
+            storageService.saveSettings(updated);
+          }}
         />
       )}
 

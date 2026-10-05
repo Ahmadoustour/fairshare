@@ -16,6 +16,7 @@ import {
   RefreshCw,
   ArrowLeft,
   ShieldCheck,
+  Globe,
 } from 'lucide-react';
 import { apiService, AuthUser } from '../services/apiService';
 import { Language } from '../utils/translations';
@@ -23,9 +24,10 @@ import { Language } from '../utils/translations';
 interface AuthScreenProps {
   onSuccess: (user: AuthUser) => void;
   lang: Language;
+  onLanguageChange?: (lang: Language) => void;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLanguageChange }) => {
   const isArabic = lang === 'ar';
   const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_OTP'>('LOGIN');
 
@@ -275,7 +277,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto">
       <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden my-auto animate-in zoom-in-95 duration-200">
         {/* Brand Header */}
-        <div className="p-6 text-center border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-[#151A27]/60">
+        <div className="relative p-6 text-center border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-[#151A27]/60">
+          {/* Language Switch Button */}
+          {onLanguageChange && (
+            <div className="absolute top-4 right-4 rtl:right-auto rtl:left-4 z-20">
+              <button
+                type="button"
+                onClick={() => onLanguageChange(isArabic ? 'en' : 'ar')}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-white dark:bg-[#1B2232] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#232C40] border border-slate-200 dark:border-slate-700 shadow-sm transition-all active:scale-95 cursor-pointer"
+                title={isArabic ? 'Switch to English' : 'التحويل للعربية'}
+              >
+                <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>{isArabic ? 'English' : 'عربي'}</span>
+              </button>
+            </div>
+          )}
+
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 mx-auto flex items-center justify-center text-white shadow-lg shadow-emerald-500/25 mb-3">
             <Scale className="w-6 h-6 stroke-[2.2]" />
           </div>
@@ -353,14 +370,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                   {isArabic ? 'اسم المستخدم أو البريد الإلكتروني' : 'Username or Email'}
                 </label>
                 <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
                   <input
                     type="text"
                     required
                     value={identifier}
+                    dir="ltr"
                     onChange={(e) => setIdentifier(e.target.value)}
                     placeholder={isArabic ? 'أدخل اسمك أو بريدك...' : 'Enter username or email...'}
-                    className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-mono text-left"
                   />
                 </div>
               </div>
@@ -370,14 +388,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                   {isArabic ? 'كلمة المرور' : 'Password'}
                 </label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
                   <input
                     type="password"
                     required
                     value={password}
+                    dir="ltr"
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-mono text-left"
                   />
                 </div>
               </div>
@@ -424,14 +443,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                   <span className="text-[10px] text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none z-10" />
                   <input
                     type="text"
                     required
                     value={username}
+                    dir="ltr"
                     onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
                     placeholder="user_2026"
-                    className={`w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-colors ${
+                    className={`w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-colors text-left ${
                       usernameStatus.isTaken === true
                         ? 'border-rose-500 dark:border-rose-500 focus:border-rose-500'
                         : usernameStatus.isTaken === false
@@ -439,15 +459,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                         : 'border-slate-200 dark:border-slate-800 focus:border-emerald-500'
                     }`}
                   />
-                  {usernameStatus.checking && (
-                    <RefreshCw className="w-3.5 h-3.5 text-amber-500 animate-spin absolute right-3 top-3" />
-                  )}
-                  {!usernameStatus.checking && usernameStatus.isTaken === true && (
-                    <AlertCircle className="w-4 h-4 text-rose-500 absolute right-3 top-3" />
-                  )}
-                  {!usernameStatus.checking && usernameStatus.isTaken === false && (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 absolute right-3 top-3" />
-                  )}
+                  <div className="absolute right-3 top-3 flex items-center pointer-events-none z-10">
+                    {usernameStatus.checking && (
+                      <RefreshCw className="w-3.5 h-3.5 text-amber-500 animate-spin" />
+                    )}
+                    {!usernameStatus.checking && usernameStatus.isTaken === true && (
+                      <AlertCircle className="w-4 h-4 text-rose-500" />
+                    )}
+                    {!usernameStatus.checking && usernameStatus.isTaken === false && (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                    )}
+                  </div>
                 </div>
 
                 {/* Live Username Feedback */}
@@ -480,14 +502,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                   <span className="text-[10px] text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none z-10" />
                   <input
                     type="email"
                     required
                     value={email}
+                    dir="ltr"
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="user@example.com"
-                    className={`w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-colors ${
+                    className={`w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-colors text-left ${
                       emailStatus.isTaken === true
                         ? 'border-rose-500 dark:border-rose-500 focus:border-rose-500'
                         : emailStatus.isTaken === false
@@ -495,15 +518,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                         : 'border-slate-200 dark:border-slate-800 focus:border-emerald-500'
                     }`}
                   />
-                  {emailStatus.checking && (
-                    <RefreshCw className="w-3.5 h-3.5 text-amber-500 animate-spin absolute right-3 top-3" />
-                  )}
-                  {!emailStatus.checking && emailStatus.isTaken === true && (
-                    <AlertCircle className="w-4 h-4 text-rose-500 absolute right-3 top-3" />
-                  )}
-                  {!emailStatus.checking && emailStatus.isTaken === false && (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 absolute right-3 top-3" />
-                  )}
+                  <div className="absolute right-3 top-3 flex items-center pointer-events-none z-10">
+                    {emailStatus.checking && (
+                      <RefreshCw className="w-3.5 h-3.5 text-amber-500 animate-spin" />
+                    )}
+                    {!emailStatus.checking && emailStatus.isTaken === true && (
+                      <AlertCircle className="w-4 h-4 text-rose-500" />
+                    )}
+                    {!emailStatus.checking && emailStatus.isTaken === false && (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                    )}
+                  </div>
                 </div>
 
                 {/* Live Email Feedback */}
@@ -536,15 +561,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                   <span className="text-[10px] text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
                   <input
                     type="password"
                     required
                     minLength={6}
                     value={password}
+                    dir="ltr"
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-mono text-left"
                   />
                 </div>
               </div>
@@ -558,9 +584,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                   <input
                     type="tel"
                     value={phone}
+                    dir="ltr"
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+961..."
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-mono"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-mono text-left"
                   />
                 </div>
 
