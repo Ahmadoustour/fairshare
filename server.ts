@@ -1,12 +1,42 @@
+process.env.DISABLE_HMR = 'true';
+
 import express from 'express';
+import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import nodemailer from 'nodemailer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Load local .env file variables if present
+const envFilePath = path.join(__dirname, '.env');
+if (fs.existsSync(envFilePath)) {
+  try {
+    const rawEnv = fs.readFileSync(envFilePath, 'utf-8');
+    for (const rawLine of rawEnv.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eqIdx = line.indexOf('=');
+      if (eqIdx > 0) {
+        const k = line.substring(0, eqIdx).trim();
+        let v = line.substring(eqIdx + 1).trim();
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+          v = v.slice(1, -1);
+        }
+        if (!process.env[k]) {
+          process.env[k] = v;
+        }
+      }
+    }
+  } catch {
+    // Ignore .env read errors
+  }
+}
+
 const app = express();
+const server = http.createServer(app);
 const PORT = process.env.PORT || 3000;
 
 app.use(express.json({ limit: '20mb' }));
@@ -65,8 +95,115 @@ function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
   fs.writeFileSync(LEDGERS_FILE, JSON.stringify(ledgers, null, 2), 'utf-8');
 }
 
-// 1. REGISTER ROUTE
-app.post('/api/auth/register', (req, res) => {
+// Email Transporter Config & OTP System
+function getMailTransporter() {
+  const host = process.env.SMTP_HOST || 'smtp.gmail.com';
+  const port = parseInt(process.env.SMTP_PORT || '587', 10);
+  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+  const user = process.env.SMTP_USER || '';
+  const pass = process.env.SMTP_PASS || '';
+
+  if (!user || !pass) {
+    return null;
+  }
+
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: { user, pass },
+  });
+}
+
+interface PendingRegistration {
+  userData: {
+    username: string;
+    email: string;
+    password: string;
+    name: string;
+    phone?: string;
+    age?: number;
+    avatarColor?: string;
+  };
+  otp: string;
+  expiresAt: number;
+}
+
+interface PendingPasswordReset {
+  userId: string;
+  email: string;
+  otp: string;
+  expiresAt: number;
+}
+
+interface PendingEmailChange {
+  userId: string;
+  oldEmail: string;
+  newEmail: string;
+  otp: string;
+  expiresAt: number;
+}
+
+const pendingRegistrations = new Map<string, PendingRegistration>();
+const pendingPasswordResets = new Map<string, PendingPasswordReset>();
+const pendingEmailChanges = new Map<string, PendingEmailChange>();
+
+async function sendEmailOtp(
+  toEmail: string,
+  subject: string,
+  code: string,
+  purposeAr: string,
+  purposeEn: string
+): Promise<{ sent: boolean; devOtp?: string }> {
+  const transporter = getMailTransporter();
+  if (transporter) {
+    try {
+      const fromAddr = process.env.SMTP_FROM || `"FairShare" <${process.env.SMTP_USER}>`;
+      await transporter.sendMail({
+        from: fromAddr,
+        to: toEmail,
+        subject,
+        html: `
+          <div dir="rtl" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0E14; color: #F8FAFC; border-radius: 20px; overflow: hidden; border: 1px solid #1E293B;">
+            <div style="background: linear-gradient(135deg, #059669, #0D9488); padding: 24px; text-align: center;">
+              <h1 style="margin: 0; color: #FFFFFF; font-size: 24px; font-weight: 800; letter-spacing: -0.5px;">FairShare</h1>
+              <p style="margin: 6px 0 0 0; color: #E6FFFA; font-size: 13px;">تطبيق إدارة المصاريف والديون الذكي</p>
+            </div>
+            <div style="padding: 28px 24px;">
+              <h2 style="font-size: 18px; font-weight: 700; color: #F1F5F9; margin-top: 0;">${subject}</h2>
+              <p style="font-size: 14px; color: #94A3B8; line-height: 1.6;">${purposeAr}</p>
+              
+              <div style="margin: 28px 0; background: #121622; border: 1px dashed #10B981; border-radius: 16px; padding: 20px; text-align: center;">
+                <span style="font-family: monospace; font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #10B981;">${code}</span>
+              </div>
+
+              <p style="font-size: 12px; color: #64748B; line-height: 1.5; margin-bottom: 0;">
+                • مدة صلاحية هذا الرمز هي 10 دقائق فقط.<br/>
+                • لا تشارك هذا الرمز مع أي شخص لحماية أمان حسابك.<br/>
+                • إذا لم تطلب هذا الرمز، يمكنك تجاهل هذا البريد بأمان.
+              </p>
+            </div>
+            <div style="background: #080A0F; padding: 14px; text-align: center; border-top: 1px solid #1E293B; font-size: 11px; color: #475569;">
+              ${purposeEn}
+            </div>
+          </div>
+        `,
+      });
+      console.log(`[SMTP Mailer] OTP code sent successfully to ${toEmail}`);
+      return { sent: true };
+    } catch (err: any) {
+      console.error(`[SMTP Mailer Error] ${err?.message}`);
+      return { sent: false, devOtp: code };
+    }
+  }
+
+  // Fallback when SMTP is not configured yet: log code and return in response
+  console.log(`[FairShare OTP Notice] Real SMTP not configured yet in .env. Target: ${toEmail} | OTP Code: ${code}`);
+  return { sent: false, devOtp: code };
+}
+
+// 1. REGISTER INIT ROUTE (Sends OTP to Email)
+app.post('/api/auth/register-init', async (req, res) => {
   try {
     const { username, email, password, name, phone, age, avatarColor } = req.body;
 
@@ -80,9 +217,15 @@ app.post('/api/auth/register', (req, res) => {
     const cleanUsername = String(username).trim().toLowerCase();
     const cleanEmail = String(email).trim().toLowerCase();
 
-    const users = getUsers();
+    // Basic email format check
+    if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+      return res.status(400).json({
+        success: false,
+        error: 'صيغة البريد الإلكتروني غير صحيحة، يرجى كتابة بريد صالح',
+      });
+    }
 
-    // STRICT CHECK: Cannot create a new account with an existing username or email!
+    const users = getUsers();
     const existingUser = users.find(
       (u) =>
         u.username.toLowerCase() === cleanUsername ||
@@ -102,11 +245,186 @@ app.post('/api/auth/register', (req, res) => {
       });
     }
 
+    // Generate 6-digit secure numeric code
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+
+    pendingRegistrations.set(cleanEmail, {
+      userData: {
+        username: String(username).trim(),
+        email: cleanEmail,
+        password: String(password).trim(),
+        name: String(name).trim(),
+        phone: phone ? String(phone).trim() : undefined,
+        age: age ? parseInt(String(age), 10) : undefined,
+        avatarColor: avatarColor || 'from-emerald-500 to-teal-600',
+      },
+      otp,
+      expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
+    });
+
+    const mailResult = await sendEmailOtp(
+      cleanEmail,
+      'رمز التحقق لتسجيل حساب جديد في FairShare',
+      otp,
+      'شكراً لانضمامك إلى FairShare. استخدم رمز التحقق التالي لتأكيد بريدك الإلكتروني وتفعيل حسابك:',
+      'Please use the 6-digit code above to verify your email address and activate your FairShare account.'
+    );
+
+    return res.json({
+      success: true,
+      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح',
+      email: cleanEmail,
+      devOtp: mailResult.devOtp,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+  }
+});
+
+// 2. REGISTER VERIFY OTP ROUTE
+app.post('/api/auth/register-verify', (req, res) => {
+  try {
+    const { email, otp } = req.body;
+
+    if (!email || !otp) {
+      return res.status(400).json({
+        success: false,
+        error: 'البريد الإلكتروني ورمز التحقق مطلوبان',
+      });
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanOtp = String(otp).trim();
+
+    const pending = pendingRegistrations.get(cleanEmail);
+    if (!pending) {
+      return res.status(400).json({
+        success: false,
+        error: 'طلب التحقق غير موجود أو انتهت صلاحيته، يرجى إعادة المحاولة من جديد',
+      });
+    }
+
+    if (Date.now() > pending.expiresAt) {
+      pendingRegistrations.delete(cleanEmail);
+      return res.status(400).json({
+        success: false,
+        error: 'انتهت صلاحية رمز التحقق (10 دقائق)، يرجى طلب رمز جديد',
+      });
+    }
+
+    if (pending.otp !== cleanOtp) {
+      return res.status(400).json({
+        success: false,
+        error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
+      });
+    }
+
+    // Success: Create the actual user
+    const users = getUsers();
+    const newUser: ServerUser = {
+      id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      username: pending.userData.username,
+      email: pending.userData.email,
+      passwordHash: pending.userData.password,
+      name: pending.userData.name,
+      phone: pending.userData.phone,
+      age: pending.userData.age,
+      avatarColor: pending.userData.avatarColor,
+      createdAt: new Date().toISOString(),
+    };
+
+    users.push(newUser);
+    saveUsers(users);
+    pendingRegistrations.delete(cleanEmail);
+
+    const safeUser = { ...newUser };
+    delete (safeUser as any).passwordHash;
+
+    return res.status(201).json({
+      success: true,
+      user: safeUser,
+      token: `tok_${newUser.id}_${Date.now()}`,
+      message: 'تم التحقق من البريد الإلكتروني وإنشاء الحساب بنجاح!',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+  }
+});
+
+// 3. REGISTER RESEND OTP ROUTE
+app.post('/api/auth/register-resend-otp', async (req, res) => {
+  try {
+    const { email } = req.body;
+    if (!email) {
+      return res.status(400).json({ success: false, error: 'البريد الإلكتروني مطلوب' });
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const pending = pendingRegistrations.get(cleanEmail);
+    if (!pending) {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يوجد طلب تسجيل معلق لهذا البريد، يرجى ملء بيانات التسجيل أولاً',
+      });
+    }
+
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    pending.otp = otp;
+    pending.expiresAt = Date.now() + 10 * 60 * 1000;
+    pendingRegistrations.set(cleanEmail, pending);
+
+    const mailResult = await sendEmailOtp(
+      cleanEmail,
+      'رمز تحقق جديد لتسجيل حساب FairShare',
+      otp,
+      'تم إنشاء رمز تحقق جديد بناءً على طلبك لتأكيد حسابك:',
+      'A new verification code was generated per your request.'
+    );
+
+    return res.json({
+      success: true,
+      message: 'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني',
+      devOtp: mailResult.devOtp,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+  }
+});
+
+// Direct Register (Fallback legacy endpoint)
+app.post('/api/auth/register', (req, res) => {
+  try {
+    const { username, email, password, name, phone, age, avatarColor } = req.body;
+
+    if (!username || !email || !password || !name) {
+      return res.status(400).json({
+        success: false,
+        error: 'جميع الحقول الأساسية مطلوبة (اسم المستخدم، البريد، كلمة المرور، والاسم)',
+      });
+    }
+
+    const cleanUsername = String(username).trim().toLowerCase();
+    const cleanEmail = String(email).trim().toLowerCase();
+    const users = getUsers();
+
+    const existingUser = users.find(
+      (u) =>
+        u.username.toLowerCase() === cleanUsername ||
+        u.email.toLowerCase() === cleanEmail
+    );
+
+    if (existingUser) {
+      return res.status(409).json({
+        success: false,
+        error: 'اسم المستخدم أو البريد الإلكتروني مسجل مسبقاً في السيرفر',
+      });
+    }
+
     const newUser: ServerUser = {
       id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       username: String(username).trim(),
       email: cleanEmail,
-      passwordHash: String(password).trim(), // In production use bcrypt
+      passwordHash: String(password).trim(),
       name: String(name).trim(),
       phone: phone ? String(phone).trim() : undefined,
       age: age ? parseInt(String(age), 10) : undefined,
@@ -130,7 +448,7 @@ app.post('/api/auth/register', (req, res) => {
   }
 });
 
-// 2. LOGIN ROUTE
+// 4. LOGIN ROUTE
 app.post('/api/auth/login', (req, res) => {
   try {
     const { identifier, password } = req.body;
@@ -166,6 +484,314 @@ app.post('/api/auth/login', (req, res) => {
       success: true,
       user: safeUser,
       token: `tok_${user.id}_${Date.now()}`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+  }
+});
+
+// 5. CHANGE PASSWORD - METHOD 1 (Direct with Old Password)
+app.post('/api/auth/change-password-direct', (req, res) => {
+  try {
+    const { userId, oldPassword, newPassword, confirmPassword } = req.body;
+
+    if (!userId || !oldPassword || !newPassword || !confirmPassword) {
+      return res.status(400).json({
+        success: false,
+        error: 'جميع الحقول مطلوبة (كلمة المرور الحالية، كلمة المرور الجديدة، وتأكيدها)',
+      });
+    }
+
+    const cleanOld = String(oldPassword).trim();
+    const cleanNew = String(newPassword).trim();
+    const cleanConfirm = String(confirmPassword).trim();
+
+    if (cleanNew !== cleanConfirm) {
+      return res.status(400).json({
+        success: false,
+        error: 'كلمتا المرور الجديدة والتأكيد غير متطابقتين',
+      });
+    }
+
+    if (cleanNew.length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل',
+      });
+    }
+
+    if (cleanNew === cleanOld) {
+      return res.status(400).json({
+        success: false,
+        error: 'كلمة المرور الجديدة مطابقة لكلمة المرور القديمة! يرجى اختيار كلمة مرور مختلفة',
+      });
+    }
+
+    const users = getUsers();
+    const userIdx = users.findIndex((u) => u.id === userId);
+    if (userIdx === -1) {
+      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+    }
+
+    if (users[userIdx].passwordHash !== cleanOld) {
+      return res.status(401).json({
+        success: false,
+        error: 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
+      });
+    }
+
+    users[userIdx].passwordHash = cleanNew;
+    saveUsers(users);
+
+    return res.json({
+      success: true,
+      message: 'تم تغيير كلمة المرور بنجاح ✓',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+  }
+});
+
+// 6. CHANGE PASSWORD - METHOD 2 (Forgot Old Password -> Send OTP to Email)
+app.post('/api/auth/send-reset-otp', async (req, res) => {
+  try {
+    const { userId, email } = req.body;
+    const users = getUsers();
+
+    let user: ServerUser | undefined;
+    if (userId) {
+      user = users.find((u) => u.id === userId);
+    } else if (email) {
+      const cleanEmail = String(email).trim().toLowerCase();
+      user = users.find((u) => u.email.toLowerCase() === cleanEmail);
+    }
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        error: 'لم يتم العثور على حساب مرتبط بهذا البريد أو المعرف',
+      });
+    }
+
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    pendingPasswordResets.set(user.id, {
+      userId: user.id,
+      email: user.email,
+      otp,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+
+    const mailResult = await sendEmailOtp(
+      user.email,
+      'رمز استعادة كلمة المرور - FairShare',
+      otp,
+      'لقد طلبت إعادة تعيين كلمة المرور الخاصة بحسابك. استخدم رمز التحقق التالي للمتابعة:',
+      'Password reset request. Use the verification code above to set a new password.'
+    );
+
+    return res.json({
+      success: true,
+      message: 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني',
+      email: user.email,
+      devOtp: mailResult.devOtp,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+  }
+});
+
+// 7. CHANGE PASSWORD - METHOD 2 (Confirm OTP & Set New Password)
+app.post('/api/auth/reset-password-with-otp', (req, res) => {
+  try {
+    const { userId, otp, newPassword, confirmPassword } = req.body;
+
+    if (!userId || !otp || !newPassword || !confirmPassword) {
+      return res.status(400).json({
+        success: false,
+        error: 'جميع الحقول مطلوبة (الرمز، كلمة المرور الجديدة، وتأكيدها)',
+      });
+    }
+
+    const cleanOtp = String(otp).trim();
+    const cleanNew = String(newPassword).trim();
+    const cleanConfirm = String(confirmPassword).trim();
+
+    if (cleanNew !== cleanConfirm) {
+      return res.status(400).json({
+        success: false,
+        error: 'كلمتا المرور الجديدة والتأكيد غير متطابقتين',
+      });
+    }
+
+    if (cleanNew.length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل',
+      });
+    }
+
+    const pending = pendingPasswordResets.get(userId);
+    if (!pending) {
+      return res.status(400).json({
+        success: false,
+        error: 'طلب استعادة كلمة المرور غير موجود أو انتهت صلاحيته',
+      });
+    }
+
+    if (Date.now() > pending.expiresAt) {
+      pendingPasswordResets.delete(userId);
+      return res.status(400).json({
+        success: false,
+        error: 'انتهت صلاحية رمز الاستعادة (10 دقائق)، يرجى طلب رمز جديد',
+      });
+    }
+
+    if (pending.otp !== cleanOtp) {
+      return res.status(400).json({
+        success: false,
+        error: 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة',
+      });
+    }
+
+    const users = getUsers();
+    const userIdx = users.findIndex((u) => u.id === userId);
+    if (userIdx === -1) {
+      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+    }
+
+    users[userIdx].passwordHash = cleanNew;
+    saveUsers(users);
+    pendingPasswordResets.delete(userId);
+
+    return res.json({
+      success: true,
+      message: 'تم إعادة تعيين كلمة المرور بنجاح ✓',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+  }
+});
+
+// 8. CHANGE EMAIL - SEND OTP TO CURRENT (OLD) EMAIL
+app.post('/api/auth/send-email-change-otp', async (req, res) => {
+  try {
+    const { userId, newEmail } = req.body;
+
+    if (!userId || !newEmail) {
+      return res.status(400).json({
+        success: false,
+        error: 'معرف المستخدم والبريد الجديد مطلوبان',
+      });
+    }
+
+    const cleanNewEmail = String(newEmail).trim().toLowerCase();
+    if (!cleanNewEmail.includes('@') || !cleanNewEmail.includes('.')) {
+      return res.status(400).json({
+        success: false,
+        error: 'صيغة البريد الإلكتروني الجديد غير صحيحة',
+      });
+    }
+
+    const users = getUsers();
+    const user = users.find((u) => u.id === userId);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+    }
+
+    if (user.email.toLowerCase() === cleanNewEmail) {
+      return res.status(400).json({
+        success: false,
+        error: 'البريد الجديد هو نفس البريد الحالي بالفعل!',
+      });
+    }
+
+    const emailTaken = users.find((u) => u.id !== userId && u.email.toLowerCase() === cleanNewEmail);
+    if (emailTaken) {
+      return res.status(409).json({
+        success: false,
+        error: 'هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر في السيرفر',
+      });
+    }
+
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    pendingEmailChanges.set(userId, {
+      userId,
+      oldEmail: user.email,
+      newEmail: cleanNewEmail,
+      otp,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+
+    // Send code to the current/old email to verify authorization!
+    const mailResult = await sendEmailOtp(
+      user.email,
+      'طلب تغيير البريد الإلكتروني لحساب FairShare',
+      otp,
+      `لقد تم طلب تغيير البريد الإلكتروني لحسابك إلى (${cleanNewEmail}). لتأكيد هذا الإجراء، أدخل رمز التحقق التالي:`,
+      `Email change request to ${cleanNewEmail}. Use the code above to authorize this change.`
+    );
+
+    return res.json({
+      success: true,
+      message: 'تم إرسال رمز التحقق إلى بريدك الحالي للموافقة على التغيير',
+      currentEmail: user.email,
+      devOtp: mailResult.devOtp,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+  }
+});
+
+// 9. CHANGE EMAIL - VERIFY OTP & UPDATE
+app.post('/api/auth/verify-email-change', (req, res) => {
+  try {
+    const { userId, otp } = req.body;
+
+    if (!userId || !otp) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم ورمز التحقق مطلوبان' });
+    }
+
+    const cleanOtp = String(otp).trim();
+    const pending = pendingEmailChanges.get(userId);
+    if (!pending) {
+      return res.status(400).json({
+        success: false,
+        error: 'طلب تغيير البريد غير موجود أو انتهت صلاحيته',
+      });
+    }
+
+    if (Date.now() > pending.expiresAt) {
+      pendingEmailChanges.delete(userId);
+      return res.status(400).json({
+        success: false,
+        error: 'انتهت صلاحية رمز التحقق (10 دقائق)، يرجى طلب رمز جديد',
+      });
+    }
+
+    if (pending.otp !== cleanOtp) {
+      return res.status(400).json({
+        success: false,
+        error: 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة',
+      });
+    }
+
+    const users = getUsers();
+    const userIdx = users.findIndex((u) => u.id === userId);
+    if (userIdx === -1) {
+      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+    }
+
+    users[userIdx].email = pending.newEmail;
+    saveUsers(users);
+    pendingEmailChanges.delete(userId);
+
+    const safeUser = { ...users[userIdx] };
+    delete (safeUser as any).passwordHash;
+
+    return res.json({
+      success: true,
+      user: safeUser,
+      message: 'تم تحديث البريد الإلكتروني بنجاح ✓',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -241,6 +867,180 @@ app.post('/api/sync/restore', (req, res) => {
   }
 });
 
+// 5. SEARCH USERS BY USERNAME (For online transactions)
+app.get('/api/users/search', (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
+    if (!q) {
+      return res.json({ success: true, users: [] });
+    }
+
+    const users = getUsers();
+    const matches = users
+      .filter(
+        (u) =>
+          u.username.toLowerCase().includes(q) ||
+          u.name.toLowerCase().includes(q)
+      )
+      .slice(0, 10)
+      .map((u) => ({
+        id: u.id,
+        username: u.username,
+        name: u.name,
+        avatarColor: u.avatarColor || 'from-emerald-500 to-teal-600',
+      }));
+
+    return res.json({ success: true, users: matches });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في البحث' });
+  }
+});
+
+// 6. ONLINE TRANSACTION CREATION & REAL RECIPIENT NOTIFICATION
+app.post('/api/transactions/create-online', async (req, res) => {
+  try {
+    const { senderUserId, senderUsername, senderName, targetUsername, transaction } = req.body;
+
+    if (!senderUsername || !targetUsername || !transaction) {
+      return res.status(400).json({
+        success: false,
+        error: 'بيانات المعاملة واسم المستخدم للمرسل والمستلم مطلوبة',
+      });
+    }
+
+    const cleanTargetUser = String(targetUsername).trim().toLowerCase().replace(/^@/, '');
+    const cleanSenderUser = String(senderUsername).trim().toLowerCase().replace(/^@/, '');
+
+    const users = getUsers();
+    const targetUser = users.find((u) => u.username.toLowerCase() === cleanTargetUser);
+    const sender = users.find((u) => u.id === senderUserId || u.username.toLowerCase() === cleanSenderUser);
+
+    let emailDispatched = false;
+    let devEmailNotice = '';
+
+    if (targetUser && targetUser.email) {
+      const amountVal = Math.abs(transaction.originalAmount || transaction.signedAmount || 0);
+      const curr = transaction.originalCurrency || 'USD';
+      const actionText =
+        transaction.signedAmount > 0
+          ? 'استلام / دفعة لصالحك'
+          : 'دين / دفعة عليك';
+
+      const emailResult = await sendEmailOtp(
+        targetUser.email,
+        `إشعار معاملة جديدة على FairShare من @${cleanSenderUser}`,
+        `#${transaction.id.slice(-6)}`,
+        `قام المستخدم @${cleanSenderUser} (${senderName || sender?.name || 'صديقك'}) بإضافة معاملة مالية جديدة معك:
+        المبلغ: ${amountVal} ${curr} (${actionText})
+        الحالة الحالية: بانتظار موافقتك وتأكيدك.
+        يرجى فتح تطبيق FairShare لمراجعة المعاملة وتأكيد صحتها رسمياً أو رفضها.`,
+        `New transaction request from @${cleanSenderUser} for ${amountVal} ${curr}. Please review and confirm in FairShare.`
+      );
+
+      emailDispatched = emailResult.sent;
+      devEmailNotice = emailResult.devOtp || '';
+    }
+
+    // Mirror to target user's online ledger in server
+    if (targetUser) {
+      const ledgers = getLedgers();
+      const targetLedgerKey = `${targetUser.id}_acc_main_ONLINE`;
+      const targetEntry = ledgers[targetLedgerKey] || {
+        contacts: [],
+        transactions: [],
+        walletCash: 0,
+        updatedAt: new Date().toISOString(),
+      };
+
+      // Invert signed amount for the counterparty
+      const mirroredTx = {
+        ...transaction,
+        id: `tx_mirror_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        contactName: senderName || `@${cleanSenderUser}`,
+        senderUsername: cleanSenderUser,
+        targetUsername: cleanTargetUser,
+        signedAmount: -transaction.signedAmount,
+        status: 'PENDING_APPROVAL',
+        isImmutable: false,
+        note: transaction.note ? `[من @${cleanSenderUser}] ${transaction.note}` : `[معاملة من @${cleanSenderUser}]`,
+      };
+
+      // Ensure sender is in target user's contacts
+      if (!targetEntry.contacts.some((c: any) => c.name.toLowerCase() === (senderName || cleanSenderUser).toLowerCase())) {
+        targetEntry.contacts.push({
+          id: `cnt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          name: senderName || `@${cleanSenderUser}`,
+          phone: sender?.phone || '',
+          netBalanceUSD: 0,
+          currency: transaction.originalCurrency || 'USD',
+          avatarColor: sender?.avatarColor || 'from-emerald-500 to-teal-600',
+          createdAt: new Date().toISOString(),
+          isOnlineVerified: true,
+        });
+      }
+
+      targetEntry.transactions.unshift(mirroredTx);
+      targetEntry.updatedAt = new Date().toISOString();
+      ledgers[targetLedgerKey] = targetEntry;
+      saveLedgers(ledgers);
+    }
+
+    return res.json({
+      success: true,
+      targetUserFound: !!targetUser,
+      targetEmail: targetUser ? targetUser.email : null,
+      emailSent: emailDispatched,
+      devNotice: devEmailNotice,
+      message: targetUser
+        ? `تم إرسال إشعار المعاملة إلى بريد @${cleanTargetUser} وإضافتها إلى حسابه بانتظار موافقته!`
+        : `تم تسجيل المعاملة بنجاح (المعرف @${cleanTargetUser} غير مسجل حالياً بالسيرفر)`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في معالجة المعاملة أونلاين' });
+  }
+});
+
+// 7. ONLINE TRANSACTION CONFIRMATION / REJECTION NOTIFICATION
+app.post('/api/transactions/respond-online', async (req, res) => {
+  try {
+    const { responderUsername, senderUsername, actionType, transactionId, amount, currency } = req.body;
+
+    if (!responderUsername || !senderUsername || !actionType) {
+      return res.status(400).json({ success: false, error: 'بيانات الرد غير مكتملة' });
+    }
+
+    const cleanSender = String(senderUsername).trim().toLowerCase().replace(/^@/, '');
+    const cleanResponder = String(responderUsername).trim().toLowerCase().replace(/^@/, '');
+
+    const users = getUsers();
+    const senderUser = users.find((u) => u.username.toLowerCase() === cleanSender);
+
+    if (senderUser && senderUser.email) {
+      const isConfirmed = actionType === 'CONFIRM';
+      await sendEmailOtp(
+        senderUser.email,
+        isConfirmed
+          ? `✓ تم تأكيد المعاملة المالية رسمياً بواسطة @${cleanResponder}`
+          : `✕ تم رفض المعاملة المالية بواسطة @${cleanResponder}`,
+        isConfirmed ? 'مؤكدة رسمياً' : 'مرفوضة',
+        isConfirmed
+          ? `قام @${cleanResponder} بمراجعة المعاملة المالية معك (${amount || ''} ${currency || ''}) وتأكيد صحتها رسمياً! أصبحت المعاملة موثقة في السيرفر وغير قابلة للحذف.`
+          : `قام @${cleanResponder} برفض المعاملة المالية رقم (${transactionId || ''}).`,
+        `Transaction response from @${cleanResponder}: ${actionType}`
+      );
+    }
+
+    return res.json({
+      success: true,
+      message: actionType === 'CONFIRM'
+        ? `تم توثيق المعاملة وإرسال إشعار التأكيد للمرسل @${cleanSender} بنجاح`
+        : `تم تسجيل رفض المعاملة وإشعار المرسل`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في معالجة الرد' });
+  }
+});
+
 // Server Health check
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', serverTime: new Date().toISOString() });
@@ -253,7 +1053,10 @@ async function startServer() {
   if (isDev) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -265,7 +1068,7 @@ async function startServer() {
     });
   }
 
-  app.listen(Number(PORT), '0.0.0.0', () => {
+  server.listen(Number(PORT), '0.0.0.0', () => {
     console.log(`FairShare Server running on http://0.0.0.0:${PORT}`);
   });
 }

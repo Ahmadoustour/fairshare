@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Scale,
   User,
@@ -12,6 +12,10 @@ import {
   AlertCircle,
   CheckCircle2,
   Sparkles,
+  KeyRound,
+  RefreshCw,
+  ArrowLeft,
+  ShieldCheck,
 } from 'lucide-react';
 import { apiService, AuthUser } from '../services/apiService';
 import { Language } from '../utils/translations';
@@ -23,7 +27,7 @@ interface AuthScreenProps {
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
   const isArabic = lang === 'ar';
-  const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
+  const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_OTP'>('LOGIN');
 
   // Form Fields
   const [identifier, setIdentifier] = useState('');
@@ -36,9 +40,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
   const [phone, setPhone] = useState('');
   const [age, setAge] = useState('');
 
+  // Verification OTP Fields
+  const [otpInput, setOtpInput] = useState('');
+  const [devOtp, setDevOtp] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
   // UI state
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  // Timer for resend cooldown
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const interval = setInterval(() => {
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [resendCooldown]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,7 +77,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
+  const handleStartRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
@@ -71,8 +90,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
       return;
     }
 
+    if (password.length < 6) {
+      setErrorMessage(
+        isArabic ? 'يجب أن تتكون كلمة المرور من 6 خانات على الأقل' : 'Password must be at least 6 characters'
+      );
+      return;
+    }
+
     setLoading(true);
-    const res = await apiService.register({
+    const res = await apiService.registerInit({
       username: username.trim().toLowerCase(),
       email: email.trim().toLowerCase(),
       password,
@@ -82,15 +108,70 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
     });
 
     setLoading(false);
-    if (res.success && res.user) {
-      onSuccess(res.user);
+    if (res.success) {
+      setDevOtp(res.devOtp || null);
+      setAuthMode('VERIFY_OTP');
+      setResendCooldown(60);
+      setOtpInput('');
+      setSuccessNotice(
+        isArabic
+          ? `تم إرسال رمز التحقق (OTP) إلى بريدك الإلكتروني: ${email.trim()}`
+          : `Verification OTP sent to: ${email.trim()}`
+      );
     } else {
       setErrorMessage(
         res.error ||
           (isArabic
-            ? 'تعذر إنشاء الحساب، يرجى المحاولة باسم مستخدم أو بريد مختلف'
-            : 'Could not create account')
+            ? 'تعذر بدء عملية التسجيل، يرجى المحاولة باسم مستخدم أو بريد مختلف'
+            : 'Could not initiate registration')
       );
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    const cleanOtp = otpInput.trim();
+    if (!cleanOtp || cleanOtp.length < 4) {
+      setErrorMessage(
+        isArabic ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'Please enter the 6-digit OTP code'
+      );
+      return;
+    }
+
+    setLoading(true);
+    const res = await apiService.registerVerify({
+      email: email.trim().toLowerCase(),
+      otp: cleanOtp,
+    });
+
+    setLoading(false);
+    if (res.success && res.user) {
+      onSuccess(res.user);
+    } else {
+      setErrorMessage(
+        res.error || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid or expired OTP')
+      );
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (resendCooldown > 0 || loading) return;
+    setErrorMessage(null);
+    setLoading(true);
+
+    const res = await apiService.registerResendOtp(email.trim().toLowerCase());
+    setLoading(false);
+
+    if (res.success) {
+      setDevOtp(res.devOtp || null);
+      setResendCooldown(60);
+      setSuccessNotice(
+        isArabic ? 'تم إرسال رمز تحقق جديد بنجاح إلى بريدك' : 'New code sent to your email'
+      );
+    } else {
+      setErrorMessage(res.error || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
     }
   };
 
@@ -109,39 +190,48 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
             {isArabic ? 'نظام الحسابات المالية والديون الموثقة' : 'Smart Accounts & Verified Debt Ledger'}
           </p>
 
-          {/* Mode Switcher Buttons */}
-          <div className="grid grid-cols-2 p-1 mt-4 bg-slate-200/70 dark:bg-[#1B2232] rounded-2xl text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('LOGIN');
-                setErrorMessage(null);
-              }}
-              className={`py-2 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                authMode === 'LOGIN'
-                  ? 'bg-white dark:bg-[#121622] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
-              }`}
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>{isArabic ? 'تسجيل الدخول' : 'Sign In'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('REGISTER');
-                setErrorMessage(null);
-              }}
-              className={`py-2 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                authMode === 'REGISTER'
-                  ? 'bg-white dark:bg-[#121622] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
-              }`}
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>{isArabic ? 'حساب جديد' : 'Register'}</span>
-            </button>
-          </div>
+          {/* Mode Switcher Buttons (only shown when not in OTP verification step) */}
+          {authMode !== 'VERIFY_OTP' ? (
+            <div className="grid grid-cols-2 p-1 mt-4 bg-slate-200/70 dark:bg-[#1B2232] rounded-2xl text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('LOGIN');
+                  setErrorMessage(null);
+                  setSuccessNotice(null);
+                }}
+                className={`py-2 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  authMode === 'LOGIN'
+                    ? 'bg-white dark:bg-[#121622] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                }`}
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>{isArabic ? 'تسجيل الدخول' : 'Sign In'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('REGISTER');
+                  setErrorMessage(null);
+                  setSuccessNotice(null);
+                }}
+                className={`py-2 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  authMode === 'REGISTER'
+                    ? 'bg-white dark:bg-[#121622] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>{isArabic ? 'حساب جديد' : 'Register'}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-center gap-2 mt-4 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-bold">
+              <Mail className="w-4 h-4" />
+              <span>{isArabic ? 'خطوة التحقق من البريد الإلكتروني' : 'Email Verification Step'}</span>
+            </div>
+          )}
         </div>
 
         {/* Form Body */}
@@ -153,7 +243,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
             </div>
           )}
 
-          {authMode === 'LOGIN' ? (
+          {successNotice && (
+            <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs flex items-start gap-2 animate-in fade-in">
+              <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5" />
+              <span className="leading-snug">{successNotice}</span>
+            </div>
+          )}
+
+          {authMode === 'LOGIN' && (
             <form onSubmit={handleLogin} className="space-y-3.5">
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -204,8 +301,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                 )}
               </button>
             </form>
-          ) : (
-            <form onSubmit={handleRegister} className="space-y-3">
+          )}
+
+          {authMode === 'REGISTER' && (
+            <form onSubmit={handleStartRegister} className="space-y-3">
               {/* Full Name */}
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
@@ -225,7 +324,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
               {/* Username (Unique) */}
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                  <span>{isArabic ? 'اسم المستخدم (فريد في السيرفر)' : 'Username (Unique)'}</span>
+                  <span>{isArabic ? 'اسم المستخدم (فريد بالسيرفر)' : 'Username (Unique)'}</span>
                   <span className="text-[10px] text-rose-500">*</span>
                 </label>
                 <div className="relative">
@@ -244,7 +343,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
               {/* Email (Unique) */}
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                  <span>{isArabic ? 'البريد الإلكتروني (فريد في السيرفر)' : 'Email (Unique)'}</span>
+                  <span>{isArabic ? 'البريد الإلكتروني للتحقق' : 'Email (For Verification)'}</span>
                   <span className="text-[10px] text-rose-500">*</span>
                 </label>
                 <div className="relative">
@@ -271,7 +370,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                   <input
                     type="password"
                     required
-                    minLength={4}
+                    minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
@@ -284,7 +383,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <div className="space-y-1">
                   <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    {isArabic ? 'رقم الهاتف (اختياري)' : 'Phone (opt)'}
+                    {isArabic ? 'الهاتف (اختياري)' : 'Phone (opt)'}
                   </label>
                   <input
                     type="tel"
@@ -317,18 +416,100 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang }) => {
                 className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/25 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2 mt-2"
               >
                 {loading ? (
-                  <span>{isArabic ? 'جارٍ التحقق وإنشاء الحساب...' : 'Creating account...'}</span>
+                  <span>{isArabic ? 'جارٍ إرسال رمز التحقق...' : 'Sending verification code...'}</span>
                 ) : (
                   <>
-                    <UserPlus className="w-4 h-4" />
-                    <span>{isArabic ? 'إنشاء الحساب والتسجيل بالسيرفر' : 'Create Server Account'}</span>
+                    <Mail className="w-4 h-4" />
+                    <span>{isArabic ? 'متابعة وإرسال رمز التحقق للايميل' : 'Continue & Verify Email'}</span>
                   </>
                 )}
               </button>
             </form>
           )}
 
-          <p className="text-[10px] text-center text-slate-400 dark:text-slate-500 pt-2 leading-relaxed">
+          {authMode === 'VERIFY_OTP' && (
+            <form onSubmit={handleVerifyOtp} className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-200">
+              <div className="text-center space-y-1">
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  {isArabic ? 'أدخل رمز التحقق (OTP) المرسل إلى بريدك:' : 'Enter the verification OTP sent to:'}
+                </p>
+                <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10 py-1 px-2.5 rounded-lg inline-block">
+                  {email}
+                </p>
+              </div>
+
+
+
+              <div className="space-y-1.5">
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={otpInput}
+                    onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
+                    placeholder="••••••"
+                    autoFocus
+                    className="w-full text-center tracking-[8px] font-mono text-lg font-extrabold py-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/50 dark:border-emerald-500/40 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-400 text-center">
+                  {isArabic ? 'رمز التحقق مكوّن من 6 أرقام وصالح لمدة 10 دقائق' : '6-digit code valid for 10 minutes'}
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading || otpInput.trim().length < 4}
+                className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/25 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
+              >
+                {loading ? (
+                  <span>{isArabic ? 'جارٍ التحقق وتفعيل الحساب...' : 'Verifying...'}</span>
+                ) : (
+                  <>
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>{isArabic ? 'تأكيد الرمز وإنشاء الحساب' : 'Verify & Activate Account'}</span>
+                  </>
+                )}
+              </button>
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('REGISTER');
+                    setErrorMessage(null);
+                    setSuccessNotice(null);
+                  }}
+                  className="text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 cursor-pointer font-semibold"
+                >
+                  <ArrowRight className={`w-3.5 h-3.5 ${isArabic ? '' : 'rotate-180'}`} />
+                  <span>{isArabic ? 'تعديل البيانات' : 'Edit details'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={resendCooldown > 0 || loading}
+                  onClick={handleResendOtp}
+                  className={`flex items-center gap-1 cursor-pointer font-bold ${
+                    resendCooldown > 0
+                      ? 'text-slate-400 cursor-not-allowed'
+                      : 'text-emerald-600 dark:text-emerald-400 hover:underline'
+                  }`}
+                >
+                  <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+                  <span>
+                    {resendCooldown > 0
+                      ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} ${resendCooldown}s`
+                      : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                  </span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          <p className="text-[10px] text-center text-slate-400 dark:text-slate-500 pt-1 leading-relaxed">
             {isArabic
               ? 'ملاحظة الخصوصية: رمز القفل أو النمط يحفظ محلياً على جهازك فقط ولا يرسل للسيرفر أبداً.'
               : 'Privacy Note: Device passcodes and lock patterns stay strictly local on your phone.'}

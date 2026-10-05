@@ -1,6 +1,7 @@
 /**
  * API Service for FairShare Server
- * Handles User Registration, Login, and Server Backup/Sync
+ * Handles User Registration with OTP Verification, Login, Profile Updates (Email/Password),
+ * and Server Backup/Sync.
  * 
  * STRICT PRIVACY RULE:
  * Lock credentials (PIN code, Pattern path, and biometric keys) are NEVER sent
@@ -24,7 +25,10 @@ export interface AuthResponse {
   success: boolean;
   user?: AuthUser;
   token?: string;
+  message?: string;
   error?: string;
+  devOtp?: string;
+  email?: string;
 }
 
 export interface SyncResponse {
@@ -55,11 +59,24 @@ export const apiService = {
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user, token }));
   },
 
+  updateSessionUser(updates: Partial<AuthUser>) {
+    const current = this.getCurrentSession();
+    if (current) {
+      const updatedUser = { ...current.user, ...updates };
+      this.saveSession(updatedUser, current.token);
+      return updatedUser;
+    }
+    return null;
+  },
+
   clearSession() {
     localStorage.removeItem(AUTH_STORAGE_KEY);
   },
 
-  async register(params: {
+  /**
+   * 1. Register Step 1: Send OTP to email
+   */
+  async registerInit(params: {
     username: string;
     email: string;
     password: string;
@@ -69,7 +86,29 @@ export const apiService = {
     avatarColor?: string;
   }): Promise<AuthResponse> {
     try {
-      const res = await fetch('/api/auth/register', {
+      const res = await fetch('/api/auth/register-init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'تعذر الاتصال بالسيرفر. يرجى التحقق من اتصال الشبكة',
+      };
+    }
+  },
+
+  /**
+   * 2. Register Step 2: Verify OTP and activate account
+   */
+  async registerVerify(params: {
+    email: string;
+    otp: string;
+  }): Promise<AuthResponse> {
+    try {
+      const res = await fetch('/api/auth/register-verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
@@ -82,11 +121,48 @@ export const apiService = {
     } catch (err: any) {
       return {
         success: false,
-        error: 'تعذر الاتصال بالسيرفر. يرجى التحقق من اتصال الشبكة',
+        error: 'تعذر تأكيد رمز التحقق بالسيرفر',
       };
     }
   },
 
+  /**
+   * 3. Register: Resend OTP
+   */
+  async registerResendOtp(email: string): Promise<AuthResponse> {
+    try {
+      const res = await fetch('/api/auth/register-resend-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'تعذر إعادة إرسال الرمز',
+      };
+    }
+  },
+
+  /**
+   * Direct register fallback (legacy)
+   */
+  async register(params: {
+    username: string;
+    email: string;
+    password: string;
+    name: string;
+    phone?: string;
+    age?: number;
+    avatarColor?: string;
+  }): Promise<AuthResponse> {
+    return this.registerInit(params);
+  },
+
+  /**
+   * Login
+   */
   async login(params: {
     identifier: string;
     password: string;
@@ -107,6 +183,109 @@ export const apiService = {
         success: false,
         error: 'تعذر الاتصال بالسيرفر. يرجى التحقق من اتصال الشبكة',
       };
+    }
+  },
+
+  /**
+   * Change Password Method 1: With Old Password
+   */
+  async changePasswordDirect(params: {
+    userId: string;
+    oldPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }): Promise<{ success: boolean; message?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/auth/change-password-direct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: 'تعذر الاتصال بالسيرفر' };
+    }
+  },
+
+  /**
+   * Change Password Method 2 Step 1: Send Reset OTP to registered email
+   */
+  async sendPasswordResetOtp(params: {
+    userId?: string;
+    email?: string;
+  }): Promise<{ success: boolean; message?: string; error?: string; devOtp?: string; email?: string }> {
+    try {
+      const res = await fetch('/api/auth/send-reset-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: 'تعذر إرسال رمز الاستعادة' };
+    }
+  },
+
+  /**
+   * Change Password Method 2 Step 2: Confirm OTP and set new password
+   */
+  async resetPasswordWithOtp(params: {
+    userId: string;
+    otp: string;
+    newPassword: string;
+    confirmPassword: string;
+  }): Promise<{ success: boolean; message?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/auth/reset-password-with-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: 'تعذر إعادة تعيين كلمة المرور' };
+    }
+  },
+
+  /**
+   * Change Email Step 1: Send OTP to current (old) email for ownership verification
+   */
+  async sendEmailChangeOtp(params: {
+    userId: string;
+    newEmail: string;
+  }): Promise<{ success: boolean; message?: string; error?: string; devOtp?: string; currentEmail?: string }> {
+    try {
+      const res = await fetch('/api/auth/send-email-change-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: 'تعذر إرسال رمز التحقق' };
+    }
+  },
+
+  /**
+   * Change Email Step 2: Verify OTP and update email in database and session
+   */
+  async verifyEmailChange(params: {
+    userId: string;
+    otp: string;
+  }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/auth/verify-email-change', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.user) {
+        this.updateSessionUser({ email: data.user.email });
+      }
+      return data;
+    } catch (err: any) {
+      return { success: false, error: 'تعذر التحقق من الرمز' };
     }
   },
 
@@ -148,6 +327,64 @@ export const apiService = {
       return await res.json();
     } catch (err: any) {
       return { success: false, error: 'تعذر استرجاع السجلات من السيرفر' };
+    }
+  },
+
+  /**
+   * Search registered users by username for online transactions
+   */
+  async searchUsers(query: string): Promise<{ id: string; username: string; name: string; avatarColor?: string }[]> {
+    try {
+      const res = await fetch(`/api/users/search?q=${encodeURIComponent(query)}`);
+      const data = await res.json();
+      return data.success && Array.isArray(data.users) ? data.users : [];
+    } catch {
+      return [];
+    }
+  },
+
+  /**
+   * Create an online transaction and dispatch email notification to counterparty
+   */
+  async createOnlineTransaction(params: {
+    senderUserId: string;
+    senderUsername: string;
+    senderName: string;
+    targetUsername: string;
+    transaction: any;
+  }): Promise<{ success: boolean; targetUserFound?: boolean; emailSent?: boolean; message?: string }> {
+    try {
+      const res = await fetch('/api/transactions/create-online', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, message: 'تعذر إرسال إشعار المعاملة أونلاين' };
+    }
+  },
+
+  /**
+   * Confirm or reject an online transaction with mutual verification
+   */
+  async respondOnlineTransaction(params: {
+    responderUsername: string;
+    senderUsername: string;
+    actionType: 'CONFIRM' | 'REJECT';
+    transactionId: string;
+    amount?: number;
+    currency?: string;
+  }): Promise<{ success: boolean; message?: string }> {
+    try {
+      const res = await fetch('/api/transactions/respond-online', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, message: 'تعذر إرسال تأكيد المعاملة' };
     }
   },
 };

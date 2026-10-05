@@ -22,6 +22,7 @@ import {
 } from '../utils/smartParser';
 import { CURRENCY_CONFIG, convertToBase, formatCurrencyValue, getExchangeRateFromUSD } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
+import { apiService } from '../services/apiService';
 
 interface QuickInputModalProps {
   isOpen: boolean;
@@ -56,6 +57,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   const [entryMode, setEntryMode] = useState<'DEBT' | 'DIRECT'>(initialContactName ? 'DEBT' : 'DEBT');
   const [contactInput, setContactInput] = useState(initialContactName);
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
+  const [targetUsername, setTargetUsername] = useState('');
+  const [onlineSearchResults, setOnlineSearchResults] = useState<{ id: string; username: string; name: string; avatarColor?: string }[]>([]);
+  const [isSearchingUsers, setIsSearchingUsers] = useState(false);
   const [amountSign, setAmountSign] = useState<'+' | '-'>(initialSign);
   const [rawAmountValue, setRawAmountValue] = useState('');
   const [txCurrency, setTxCurrency] = useState<CurrencyCode>(currencyCode);
@@ -108,6 +112,27 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       setDuplicateWarning(null);
     }
   }, [isOpen, initialContactName, initialSign, contacts, currencyCode]);
+
+  useEffect(() => {
+    if (activeSyncMode !== 'ONLINE' || entryMode !== 'DEBT') {
+      setOnlineSearchResults([]);
+      return;
+    }
+    const cleanQ = contactInput.trim().replace(/^@/, '');
+    if (!cleanQ || cleanQ.length < 1) {
+      setOnlineSearchResults([]);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      setIsSearchingUsers(true);
+      const results = await apiService.searchUsers(cleanQ);
+      setOnlineSearchResults(results);
+      setIsSearchingUsers(false);
+    }, 200);
+
+    return () => clearTimeout(timer);
+  }, [contactInput, activeSyncMode, entryMode]);
 
   const filteredContacts = useMemo(() => {
     if (!contactInput.trim()) return contacts;
@@ -238,11 +263,19 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
 
     const parsedAmountVal = parseFloat(rawAmountValue.replace(/[^0-9.]/g, ''));
+    const finalTargetUser = activeSyncMode === 'ONLINE'
+      ? (targetUsername || contactInput.trim().replace(/^@/, ''))
+      : undefined;
+
+    const displayContactName = activeSyncMode === 'ONLINE' && !isDirect && finalTargetUser
+      ? `@${finalTargetUser}`
+      : name;
 
     onAddTransaction(
       {
         contactId,
-        contactName: name,
+        contactName: displayContactName,
+        targetUsername: finalTargetUser,
         signedAmount: signedAmountUSD,
         originalAmount: parsedAmountVal,
         originalCurrency: txCurrency,
@@ -331,9 +364,21 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
           {/* Contact or Source / Place Input */}
           <div className="relative">
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5">
-              {entryMode === 'DEBT' ? t.contactName : t.sourceOrPlace}
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                {entryMode === 'DEBT'
+                  ? activeSyncMode === 'ONLINE'
+                    ? (isArabic ? 'اسم المعرف بالسيرفر (@username)' : 'Counterparty Username (@username)')
+                    : t.contactName
+                  : t.sourceOrPlace}
+              </label>
+              {activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && (
+                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md">
+                  {isArabic ? 'توثيق أونلاين' : 'Online Sync'}
+                </span>
+              )}
+            </div>
+
             <div className="relative flex items-center">
               <User className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} w-4 h-4 text-slate-400 dark:text-zinc-400 pointer-events-none`} />
               <input
@@ -350,45 +395,99 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 onFocus={() => {
                   if (entryMode === 'DEBT') setShowDropdown(true);
                 }}
-                placeholder={entryMode === 'DEBT' ? t.contactPlaceholder : t.sourcePlaceholder}
-                className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:border-emerald-500 dark:focus:border-zinc-700 transition-all font-medium`}
+                placeholder={
+                  entryMode === 'DEBT'
+                    ? activeSyncMode === 'ONLINE'
+                      ? (isArabic ? 'اكتب اسم المعرف (مثال: @sami)...' : 'Enter username (e.g. @sami)...')
+                      : t.contactPlaceholder
+                    : t.sourcePlaceholder
+                }
+                className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:border-emerald-500 dark:focus:border-zinc-700 transition-all font-medium ${
+                  activeSyncMode === 'ONLINE' && entryMode === 'DEBT' ? 'font-mono' : ''
+                }`}
                 required={entryMode === 'DEBT'}
               />
-              {entryMode === 'DEBT' && contacts.length > 0 && (
+              {entryMode === 'DEBT' && (
                 <button
                   type="button"
                   onClick={() => setShowDropdown(!showDropdown)}
-                  className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200`}
+                  className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer`}
                 >
                   <ChevronDown className="w-4 h-4" />
                 </button>
               )}
             </div>
 
-            {/* Dropdown suggestions for contacts in DEBT mode */}
-            {entryMode === 'DEBT' && showDropdown && filteredContacts.length > 0 && (
+            {/* Dropdown suggestions: Server users in ONLINE mode vs local contacts in OFFLINE mode */}
+            {entryMode === 'DEBT' && showDropdown && (
               <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-700/80 rounded-xl shadow-xl z-20 max-h-48 overflow-y-auto backdrop-blur-md">
-                {filteredContacts.map((contact) => (
-                  <button
-                    key={contact.id}
-                    type="button"
-                    onClick={() => {
-                      setContactInput(contact.name);
-                      setSelectedContact(contact);
-                      setShowDropdown(false);
-                    }}
-                    className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-850 border border-slate-200 dark:border-zinc-750"
-                      >
-                        {contact.name.charAt(0).toUpperCase()}
-                      </div>
-                      <span className="text-sm font-medium text-slate-800 dark:text-zinc-200">{contact.name}</span>
+                {activeSyncMode === 'ONLINE' && onlineSearchResults.length > 0 ? (
+                  <div>
+                    <div className="px-3 py-1.5 text-[10px] font-bold text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-zinc-800">
+                      {isArabic ? 'المستخدمون المسجلون بالسيرفر' : 'Server Users Found'}
                     </div>
-                  </button>
-                ))}
+                    {onlineSearchResults.map((u) => (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => {
+                          setTargetUsername(u.username);
+                          setContactInput(`@${u.username}`);
+                          setSelectedContact(null);
+                          setShowDropdown(false);
+                        }}
+                        className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-7 h-7 rounded-lg bg-gradient-to-br ${
+                              u.avatarColor || 'from-emerald-500 to-teal-600'
+                            } flex items-center justify-center text-xs font-bold text-white shadow-xs flex-shrink-0`}
+                          >
+                            {u.name.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-xs font-bold font-mono text-emerald-600 dark:text-emerald-400 block truncate">
+                              @{u.username}
+                            </span>
+                            <span className="text-[11px] text-slate-500 dark:text-zinc-400 block truncate">
+                              {u.name}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : filteredContacts.length > 0 ? (
+                  <div>
+                    {activeSyncMode === 'ONLINE' && (
+                      <div className="px-3 py-1.5 text-[10px] font-bold text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-zinc-800">
+                        {isArabic ? 'جهات الاتصال السابقة' : 'Saved Contacts'}
+                      </div>
+                    )}
+                    {filteredContacts.map((contact) => (
+                      <button
+                        key={contact.id}
+                        type="button"
+                        onClick={() => {
+                          setContactInput(contact.name);
+                          setSelectedContact(contact);
+                          setShowDropdown(false);
+                        }}
+                        className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-850 border border-slate-200 dark:border-zinc-750"
+                          >
+                            {contact.name.charAt(0).toUpperCase()}
+                          </div>
+                          <span className="text-sm font-medium text-slate-800 dark:text-zinc-200">{contact.name}</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             )}
           </div>

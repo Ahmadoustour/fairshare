@@ -1,6 +1,26 @@
 <!doctype html>
 <html lang="en">
   <head>
+    <script>
+      (function() {
+        const _origConsoleError = console.error;
+        const _origConsoleWarn = console.warn;
+        function isVite(arg) {
+          if (!arg) return false;
+          if (typeof arg === 'string') return arg.includes('[vite]') || arg.includes('vite-plugin-pwa') || arg.includes('WebSocket');
+          if (arg instanceof Error) return (arg.message && (arg.message.includes('[vite]') || arg.message.includes('WebSocket'))) || (arg.stack && arg.stack.includes('[vite]'));
+          return false;
+        }
+        console.error = function (...args) {
+          if (args.some(isVite)) return;
+          _origConsoleError.apply(console, args);
+        };
+        console.warn = function (...args) {
+          if (args.some(isVite)) return;
+          _origConsoleWarn.apply(console, args);
+        };
+      })();
+    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>FairShare - Smart Expense & Settlement Tracker</title>

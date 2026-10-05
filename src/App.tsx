@@ -133,7 +133,51 @@ export default function App() {
       ...prev,
       currentWalletCashUSD: accCash,
     }));
+
+    if (acc.mode === 'ONLINE' && authUser) {
+      apiService.restoreLedger({
+        userId: authUser.id,
+        accountId: acc.id,
+        mode: 'ONLINE',
+      }).then((res) => {
+        if (res.success && res.hasData) {
+          if (res.transactions && res.transactions.length > 0) {
+            setTransactions(res.transactions);
+            storageService.saveTransactions(res.transactions, acc.id, 'ONLINE');
+          }
+          if (res.contacts && res.contacts.length > 0) {
+            setContacts(res.contacts);
+            storageService.saveContacts(res.contacts, acc.id, 'ONLINE');
+          }
+        }
+      });
+    }
   };
+
+  // Background sync for online mode to receive transactions from other users in real time
+  useEffect(() => {
+    if (activeAccount.mode !== 'ONLINE' || !authUser) return;
+
+    const interval = setInterval(async () => {
+      const res = await apiService.restoreLedger({
+        userId: authUser.id,
+        accountId: activeAccount.id,
+        mode: 'ONLINE',
+      });
+      if (res.success && res.hasData && Array.isArray(res.transactions)) {
+        if (res.transactions.length !== transactions.length) {
+          setTransactions(res.transactions);
+          storageService.saveTransactions(res.transactions, activeAccount.id, 'ONLINE');
+          if (Array.isArray(res.contacts) && res.contacts.length > 0) {
+            setContacts(res.contacts);
+            storageService.saveContacts(res.contacts, activeAccount.id, 'ONLINE');
+          }
+        }
+      }
+    }, 6000);
+
+    return () => clearInterval(interval);
+  }, [activeAccount.mode, activeAccount.id, authUser, transactions.length]);
 
   // Update HTML dir and lang based on selected language
   useEffect(() => {
@@ -240,11 +284,25 @@ export default function App() {
 
     const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
     if (isOnline) {
-      showToast(
-        isArabic
-          ? `تم إرسال القيد (${formatted}) وبانتظار تأكيد وصحة المعلومات من الطرف الآخر`
-          : `Online entry sent (+${formatted}) - awaiting peer verification`
-      );
+      if (authUser) {
+        apiService.createOnlineTransaction({
+          senderUserId: authUser.id,
+          senderUsername: authUser.username,
+          senderName: activeAccount.name,
+          targetUsername: newTx.targetUsername || newTx.contactName,
+          transaction: newTx,
+        }).then((res) => {
+          if (res.success && res.message) {
+            showToast(res.message);
+          }
+        });
+      } else {
+        showToast(
+          isArabic
+            ? `تم إرسال القيد (${formatted}) وبانتظار تأكيد وصحة المعلومات من الطرف الآخر`
+            : `Online entry sent (+${formatted}) - awaiting peer verification`
+        );
+      }
     } else if (isDirect) {
       if (txData.flowType === 'INCOME') {
         showToast(
@@ -576,7 +634,22 @@ export default function App() {
     });
 
     setTransactions(updated);
-    storageService.saveTransactions(updated);
+    storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
+
+    if (activeAccount.mode === 'ONLINE' && authUser) {
+      const targetTx = transactions.find((t) => t.id === txId);
+      const senderUser = targetTx?.senderUsername || targetTx?.contactName?.replace(/^@/, '');
+      if (senderUser) {
+        apiService.respondOnlineTransaction({
+          responderUsername: authUser.username,
+          senderUsername: senderUser,
+          actionType,
+          transactionId: txId,
+          amount: Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0),
+          currency: targetTx?.originalCurrency || currencyCode,
+        });
+      }
+    }
 
     showToast(
       actionType === 'CONFIRM'
@@ -751,6 +824,7 @@ export default function App() {
           {activeTab === 'ACCOUNT_SECURITY' && (
             <AccountSecurityView
               authUser={authUser}
+              onUpdateAuthUser={(u) => setAuthUser(u)}
               accounts={accounts}
               activeAccount={activeAccount}
               onUpdateAccount={handleUpdateAccount}

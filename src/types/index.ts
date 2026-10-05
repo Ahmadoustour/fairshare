@@ -40,6 +40,8 @@ export interface Transaction {
   status?: TxApprovalStatus; // 'CONFIRMED' | 'PENDING_APPROVAL' | 'REJECTED'
   initiatedBy?: string; // Name of person who registered it
   confirmedBy?: string; // Name of second person who verified it
+  senderUsername?: string;
+  targetUsername?: string;
   isImmutable?: boolean; // In online mode, confirmed transactions cannot be deleted!
   rejectionReason?: string;
 }
