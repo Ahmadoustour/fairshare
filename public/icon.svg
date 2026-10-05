@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#020617" />
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#059669" flood-opacity="0.35" />
+    </filter>
+  </defs>
+
+  <!-- Background Squircle -->
+  <rect width="512" height="512" rx="128" fill="url(#bgGrad)" />
+
+  <!-- Outer Glow Ring -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="none" stroke="#10B981" stroke-width="2" stroke-opacity="0.15" />
+
+  <!-- Center Emerald Emblem -->
+  <circle cx="256" cy="256" r="140" fill="url(#emeraldGrad)" filter="url(#shadow)" />
+
+  <!-- Fair Balance Scale Icon -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Center Mast -->
+    <line x1="256" y1="170" x2="256" y2="330" />
+    <!-- Stand Base -->
+    <line x1="200" y1="330" x2="312" y2="330" />
+    <!-- Center Top Pivot -->
+    <circle cx="256" cy="170" r="10" fill="#FFFFFF" />
+    <!-- Main Balance Beam -->
+    <line x1="160" y1="195" x2="352" y2="195" />
+    <!-- Left Strings -->
+    <line x1="160" y1="195" x2="135" y2="248" stroke-width="7" />
+    <line x1="160" y1="195" x2="185" y2="248" stroke-width="7" />
+    <!-- Left Pan -->
+    <path d="M 125 248 C 125 272, 195 272, 195 248 Z" fill="#FFFFFF" fill-opacity="0.25" stroke="#FFFFFF" stroke-width="10" />
+    <!-- Right Strings -->
+    <line x1="352" y1="195" x2="327" y2="248" stroke-width="7" />
+    <line x1="352" y1="195" x2="377" y2="248" stroke-width="7" />
+    <!-- Right Pan -->
+    <path d="M 317 248 C 317 272, 387 272, 387 248 Z" fill="#FFFFFF" fill-opacity="0.25" stroke="#FFFFFF" stroke-width="10" />
+  </g>
+</svg>
