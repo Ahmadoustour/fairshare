@@ -100,14 +100,17 @@ def draw_icon(x, y, w, h, is_maskable=False):
 
 def main():
     print("Generating PWA icons...")
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pub_dir = os.path.join(base_dir, "public")
+    os.makedirs(pub_dir, exist_ok=True)
     # 192x192
-    create_png(192, 192, lambda x, y, w, h: draw_icon(x, y, w, h, False), "/public/pwa-192x192.png")
+    create_png(192, 192, lambda x, y, w, h: draw_icon(x, y, w, h, False), os.path.join(pub_dir, "pwa-192x192.png"))
     # 512x512
-    create_png(512, 512, lambda x, y, w, h: draw_icon(x, y, w, h, False), "/public/pwa-512x512.png")
+    create_png(512, 512, lambda x, y, w, h: draw_icon(x, y, w, h, False), os.path.join(pub_dir, "pwa-512x512.png"))
     # 512x512 Maskable
-    create_png(512, 512, lambda x, y, w, h: draw_icon(x, y, w, h, True), "/public/pwa-maskable-512x512.png")
+    create_png(512, 512, lambda x, y, w, h: draw_icon(x, y, w, h, True), os.path.join(pub_dir, "pwa-maskable-512x512.png"))
     # 180x180 Apple Touch Icon
-    create_png(180, 180, lambda x, y, w, h: draw_icon(x, y, w, h, False), "/public/apple-touch-icon.png")
+    create_png(180, 180, lambda x, y, w, h: draw_icon(x, y, w, h, False), os.path.join(pub_dir, "apple-touch-icon.png"))
     print("Done generating PNG icons!")
 
 if __name__ == "__main__":
