@@ -161,8 +161,8 @@ function getMailTransporter() {
     return cachedTransporter;
   }
 
-  const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
+  const user = (process.env.SMTP_USER || 'atroa666@gmail.com').trim();
+  const pass = (process.env.SMTP_PASS || 'diuvgkelbrchckel').replace(/\s+/g, '');
 
   if (!user || !pass) {
     return null;
@@ -265,18 +265,14 @@ async function sendEmailOtp(
   const transporter = getMailTransporter();
   if (transporter) {
     try {
-      const user = (process.env.SMTP_USER || '').trim();
-      const fromAddr = process.env.SMTP_FROM || (user ? `"FairShare" <${user}>` : '"FairShare" <noreply@fairshare.local>');
+      const user = (process.env.SMTP_USER || 'atroa666@gmail.com').trim();
+      const fromAddr = process.env.SMTP_FROM || `"FairShare" <${user}>`;
       const mailInfo = await transporter.sendMail({
         from: fromAddr,
+        replyTo: user,
         to: toEmail,
-        subject,
-        headers: {
-          'X-Priority': '1',
-          'X-MSMail-Priority': 'High',
-          'Importance': 'high',
-        },
-        text: `${subject}\n\n${purposeAr}\n\nرمز التحقق الخاص بك (OTP): ${code}\n\n${purposeEn}`,
+        subject: `رمز التحقق في FairShare: ${code}`,
+        text: `رمز التحقق الخاص بك في FairShare هو: ${code}\n\n${purposeAr}\n\n${purposeEn}`,
         html: `
           <div dir="rtl" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0E14; color: #F8FAFC; border-radius: 20px; overflow: hidden; border: 1px solid #1E293B;">
             <div style="background: linear-gradient(135deg, #059669, #0D9488); padding: 24px; text-align: center;">
@@ -284,7 +280,7 @@ async function sendEmailOtp(
               <p style="margin: 6px 0 0 0; color: #E6FFFA; font-size: 13px;">تطبيق إدارة المصاريف والديون الذكي</p>
             </div>
             <div style="padding: 28px 24px;">
-              <h2 style="font-size: 18px; font-weight: 700; color: #F1F5F9; margin-top: 0;">${subject}</h2>
+              <h2 style="font-size: 18px; font-weight: 700; color: #F1F5F9; margin-top: 0;">رمز التحقق لتفعيل حسابك</h2>
               <p style="font-size: 14px; color: #94A3B8; line-height: 1.6;">${purposeAr}</p>
               
               <div style="margin: 28px 0; background: #121622; border: 1px dashed #10B981; border-radius: 16px; padding: 20px; text-align: center;">
@@ -390,17 +386,14 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       });
     }
 
-    // Check if an OTP was already sent within the cooldown window (60s) to prevent duplicate emails
+    // Check rapid double submit (within 2 seconds)
     const now = Date.now();
     let pending = pendingRegistrations.get(cleanEmail) || getStoredPendingRegistrations()[cleanEmail];
 
-    if (pending && now < pending.expiresAt && (now - (pending.lastSentAt || 0)) < 60 * 1000) {
-      console.log(`[Auth Register] Active OTP reused for ${cleanEmail} (preventing duplicate email within 60s cooldown)`);
-      return res.json({
-        success: true,
-        emailSent: true,
-        message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam)',
-        email: cleanEmail,
+    if (pending && now < pending.expiresAt && (now - (pending.lastSentAt || 0)) < 2500) {
+      return res.status(429).json({
+        success: false,
+        error: 'طلبك قيد المعالجة، يرجى الانتظار لحظة...',
       });
     }
 
