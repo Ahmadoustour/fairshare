@@ -177,6 +177,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
   const handleStartRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setErrorMessage(null);
 
     if (!username.trim() || !email.trim() || !password || !name.trim()) {
@@ -207,20 +208,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
     setLoading(false);
     if (res.success) {
-      setEmailSent(res.emailSent !== false);
+      setEmailSent(true);
       setAuthMode('VERIFY_OTP');
       setResendCooldown(60);
-      setOtpInput('');
+      setOtpInput(''); // Must remain empty - user enters the code received in Gmail
       setSuccessNotice(
         isArabic
-          ? `تم إرسال رمز التحقق إلى: ${email.trim()} (تفقد الوارد ومجلد Spam أو التحديثات)`
-          : `Verification OTP sent to: ${email.trim()} (Check Inbox, Spam or Updates)`
+          ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني: ${email.trim()} (يرجى مراجعة صندوق الوارد ومجلد Spam)`
+          : `Verification code sent to: ${email.trim()} (Please check Inbox and Spam folder)`
       );
     } else {
       setErrorMessage(
         res.error ||
           (isArabic
-            ? 'تعذر بدء عملية التسجيل، يرجى المحاولة باسم مستخدم أو بريد مختلف'
+            ? 'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً'
             : 'Could not initiate registration')
       );
     }
@@ -228,12 +229,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setErrorMessage(null);
 
     const cleanOtp = otpInput.trim();
-    if (!cleanOtp || cleanOtp.length < 4) {
+    if (!cleanOtp || cleanOtp.length < 6) {
       setErrorMessage(
-        isArabic ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'Please enter the 6-digit OTP code'
+        isArabic ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام كما وصلك في البريد' : 'Please enter the 6-digit OTP code from your email'
       );
       return;
     }
@@ -249,7 +251,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       onSuccess(res.user);
     } else {
       setErrorMessage(
-        res.error || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid or expired OTP')
+        res.error || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid or expired OTP')
       );
     }
   };
@@ -263,10 +265,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     setLoading(false);
 
     if (res.success) {
-      setEmailSent(res.emailSent !== false);
+      setEmailSent(true);
       setResendCooldown(60);
+      setOtpInput(''); // Keep empty
       setSuccessNotice(
-        isArabic ? 'تم إرسال رمز تحقق جديد بنجاح إلى بريدك' : 'New code sent to your email'
+        isArabic ? 'تم إرسال رمز تحقق جديد بنجاح إلى بريدك الإلكتروني (تفقد الوارد وSpam)' : 'New code sent to your email'
       );
     } else {
       setErrorMessage(res.error || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
@@ -679,7 +682,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
               <button
                 type="submit"
-                disabled={loading || otpInput.trim().length < 4}
+                disabled={loading || otpInput.trim().length < 6}
                 className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/25 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
               >
                 {loading ? (

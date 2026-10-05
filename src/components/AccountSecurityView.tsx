@@ -89,7 +89,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [newEmailInput, setNewEmailInput] = useState('');
   const [emailOtpSent, setEmailOtpSent] = useState(false);
   const [emailOtpInput, setEmailOtpInput] = useState('');
-  const [emailDevOtp, setEmailDevOtp] = useState<string | null>(null);
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
 
@@ -103,7 +102,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Forgot method
   const [forgotOtpSent, setForgotOtpSent] = useState(false);
   const [forgotOtpInput, setForgotOtpInput] = useState('');
-  const [forgotDevOtp, setForgotDevOtp] = useState<string | null>(null);
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
@@ -163,7 +161,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       setEmailOtpSent(true);
-      setEmailDevOtp(res.devOtp || null);
       onShowToast(isArabic ? 'تم إرسال رمز التحقق إلى بريدك الحالي' : 'OTP sent to current email');
     } else {
       setEmailError(res.error || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Error sending OTP'));
@@ -196,7 +193,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setEmailOtpSent(false);
       setNewEmailInput('');
       setEmailOtpInput('');
-      setEmailDevOtp(null);
       onShowToast(isArabic ? 'تم تحديث البريد الإلكتروني بنجاح ✓' : 'Email updated successfully');
     } else {
       setEmailError(res.error || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));
@@ -263,7 +259,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       setForgotOtpSent(true);
-      setForgotDevOtp(res.devOtp || null);
       onShowToast(isArabic ? 'تم إرسال رمز الاستعادة إلى بريدك المسجل' : 'Reset code sent to email');
     } else {
       setPasswordError(res.error || (isArabic ? 'تعذر إرسال رمز الاستعادة' : 'Error sending reset OTP'));
@@ -306,7 +301,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setForgotOtpInput('');
       setNewPasswordInput('');
       setConfirmPasswordInput('');
-      setForgotDevOtp(null);
       onShowToast(isArabic ? 'تمت استعادة وتعيين كلمة المرور بنجاح ✓' : 'Password reset successfully');
     } else {
       setPasswordError(res.error || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));

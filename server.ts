@@ -161,28 +161,33 @@ function getMailTransporter() {
     return cachedTransporter;
   }
 
-  const user = (process.env.SMTP_USER || 'atroa666@gmail.com').trim();
-  const pass = (process.env.SMTP_PASS || 'diuvgkelbrchckel').replace(/\s+/g, '');
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
 
   if (!user || !pass) {
     return null;
   }
 
-  cachedTransporter = nodemailer.createTransport({
-    host: 'smtp.gmail.com',
-    port: 465,
-    secure: true,
-    pool: true,
-    maxConnections: 3,
-    maxMessages: 100,
-    auth: { user, pass },
-    connectionTimeout: 10000,
-    greetingTimeout: 5000,
-    socketTimeout: 10000,
-    tls: {
-      rejectUnauthorized: false,
-    },
-  });
+  const host = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
+  const port = Number(process.env.SMTP_PORT) || 465;
+  const isGmail = host.includes('gmail.com');
+
+  if (isGmail) {
+    cachedTransporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: { user, pass },
+    });
+  } else {
+    cachedTransporter = nodemailer.createTransport({
+      host,
+      port,
+      secure: port === 465,
+      auth: { user, pass },
+      tls: {
+        rejectUnauthorized: false,
+      },
+    });
+  }
 
   return cachedTransporter;
 }
@@ -199,6 +204,7 @@ interface PendingRegistration {
   };
   otp: string;
   expiresAt: number;
+  lastSentAt: number;
 }
 
 interface PendingPasswordReset {
@@ -255,12 +261,12 @@ async function sendEmailOtp(
   code: string,
   purposeAr: string,
   purposeEn: string
-): Promise<{ sent: boolean; devOtp: string; error?: string }> {
+): Promise<{ sent: boolean; error?: string }> {
   const transporter = getMailTransporter();
   if (transporter) {
     try {
-      const user = (process.env.SMTP_USER || 'atroa666@gmail.com').trim();
-      const fromAddr = process.env.SMTP_FROM || `"FairShare" <${user}>`;
+      const user = (process.env.SMTP_USER || '').trim();
+      const fromAddr = process.env.SMTP_FROM || (user ? `"FairShare" <${user}>` : '"FairShare" <noreply@fairshare.local>');
       const mailInfo = await transporter.sendMail({
         from: fromAddr,
         to: toEmail,
@@ -298,16 +304,16 @@ async function sendEmailOtp(
         `,
       });
       console.log(`[SMTP Mailer] OTP code sent successfully to ${toEmail}: ${mailInfo?.messageId}`);
-      return { sent: true, devOtp: code };
+      return { sent: true };
     } catch (err: any) {
       console.error(`[SMTP Mailer Error] ${err?.message}`);
-      return { sent: false, devOtp: code, error: err?.message };
+      return { sent: false, error: err?.message };
     }
   }
 
-  // Fallback when SMTP is not configured yet: log code and return in response
-  console.log(`[FairShare OTP Notice] Real SMTP not configured yet. Target: ${toEmail} | OTP Code: ${code}`);
-  return { sent: false, devOtp: code, error: 'SMTP transporter not configured' };
+  // Fallback when SMTP is not configured
+  console.warn(`[FairShare OTP Warning] SMTP not configured. Cannot send OTP to ${toEmail}`);
+  return { sent: false, error: 'لم يتم ضبط إعدادات خادم البريد الإلكتروني (SMTP) في السيرفر' };
 }
 
 // 0. CHECK USERNAME & EMAIL AVAILABILITY (Real-time live verification)
@@ -384,7 +390,21 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       });
     }
 
-    // Generate 6-digit secure numeric code
+    // Check if an OTP was already sent within the cooldown window (60s) to prevent duplicate emails
+    const now = Date.now();
+    let pending = pendingRegistrations.get(cleanEmail) || getStoredPendingRegistrations()[cleanEmail];
+
+    if (pending && now < pending.expiresAt && (now - (pending.lastSentAt || 0)) < 60 * 1000) {
+      console.log(`[Auth Register] Active OTP reused for ${cleanEmail} (preventing duplicate email within 60s cooldown)`);
+      return res.json({
+        success: true,
+        emailSent: true,
+        message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam)',
+        email: cleanEmail,
+      });
+    }
+
+    // Generate fresh 6-digit secure numeric code
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
 
     const pendingData: PendingRegistration = {
@@ -398,27 +418,33 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
         avatarColor: avatarColor || 'from-emerald-500 to-teal-600',
       },
       otp,
-      expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
+      expiresAt: now + 10 * 60 * 1000, // 10 minutes
+      lastSentAt: now,
     };
 
     pendingRegistrations.set(cleanEmail, pendingData);
     saveStoredPendingRegistration(cleanEmail, pendingData);
 
-    // Send email immediately in background with code directly in subject for instant notification
-    sendEmailOtp(
+    // Send email and wait for confirmation from mailer
+    const mailRes = await sendEmailOtp(
       cleanEmail,
       `${otp} هو رمز التحقق الخاص بك في FairShare`,
       otp,
       'شكراً لانضمامك إلى FairShare. استخدم رمز التحقق التالي لتأكيد بريدك الإلكتروني وتفعيل حسابك:',
       'Please use the 6-digit code above to verify your email address and activate your FairShare account.'
-    ).catch((err) => {
-      console.error('[Background Email Send Error]', err);
-    });
+    );
+
+    if (!mailRes.sent) {
+      return res.status(500).json({
+        success: false,
+        error: mailRes.error ? `فشل إرسال بريد التحقق: ${mailRes.error}` : 'تعذر إرسال بريد التحقق، يرجى التأكد من البريد والمحاولة لاحقاً',
+      });
+    }
 
     return res.json({
       success: true,
       emailSent: true,
-      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam أو التحديثات)',
+      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam)',
       email: cleanEmail,
     });
   } catch (err: any) {
@@ -462,7 +488,8 @@ app.post(['/api/auth/register-verify', '/auth/register-verify'], (req, res) => {
       });
     }
 
-    if (pending.otp !== cleanOtp) {
+    if (pending.otp.trim() !== cleanOtp) {
+      console.log(`[Auth Verify Failed] Email: ${cleanEmail} | Received: "${cleanOtp}" | Expected: "${pending.otp}"`);
       return res.status(400).json({
         success: false,
         error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
@@ -523,22 +550,36 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (
       });
     }
 
+    const now = Date.now();
+    if (pending.lastSentAt && (now - pending.lastSentAt) < 30 * 1000) {
+      const waitSec = Math.ceil((30 * 1000 - (now - pending.lastSentAt)) / 1000);
+      return res.status(429).json({
+        success: false,
+        error: `يرجى الانتظار ${waitSec} ثانية قبل طلب رمز جديد`,
+      });
+    }
+
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
     pending.otp = otp;
-    pending.expiresAt = Date.now() + 10 * 60 * 1000;
+    pending.expiresAt = now + 10 * 60 * 1000;
+    pending.lastSentAt = now;
     pendingRegistrations.set(cleanEmail, pending);
     saveStoredPendingRegistration(cleanEmail, pending);
 
-    // Send email immediately in background so UI response is instant
-    sendEmailOtp(
+    const mailRes = await sendEmailOtp(
       cleanEmail,
       `${otp} هو رمز التحقق الجديد الخاص بك في FairShare`,
       otp,
       'تم إنشاء رمز تحقق جديد بناءً على طلبك لتأكيد حسابك:',
       'A new verification code was generated per your request.'
-    ).catch((err) => {
-      console.error('[Background Email Resend Error]', err);
-    });
+    );
+
+    if (!mailRes.sent) {
+      return res.status(500).json({
+        success: false,
+        error: mailRes.error ? `فشل إرسال بريد التحقق: ${mailRes.error}` : 'تعذر إرسال بريد التحقق',
+      });
+    }
 
     return res.json({
       success: true,
@@ -740,16 +781,20 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
       expiresAt: Date.now() + 10 * 60 * 1000,
     });
 
-    // Send email immediately in background so UI response is instant
-    sendEmailOtp(
+    const mailRes = await sendEmailOtp(
       user.email,
       `${otp} هو رمز استعادة كلمة المرور في FairShare`,
       otp,
       'لقد طلبت إعادة تعيين كلمة المرور الخاصة بحسابك. استخدم رمز التحقق التالي للمتابعة:',
       'Password reset request. Use the verification code above to set a new password.'
-    ).catch((err) => {
-      console.error('[Background Password Reset Email Error]', err);
-    });
+    );
+
+    if (!mailRes.sent) {
+      return res.status(500).json({
+        success: false,
+        error: mailRes.error ? `فشل إرسال بريد الاستعادة: ${mailRes.error}` : 'تعذر إرسال بريد الاستعادة',
+      });
+    }
 
     return res.json({
       success: true,
@@ -884,7 +929,6 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
       expiresAt: Date.now() + 10 * 60 * 1000,
     });
 
-    // Send code to the current/old email to verify authorization!
     const mailResult = await sendEmailOtp(
       user.email,
       'طلب تغيير البريد الإلكتروني لحساب FairShare',
@@ -893,11 +937,17 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
       `Email change request to ${cleanNewEmail}. Use the code above to authorize this change.`
     );
 
+    if (!mailResult.sent) {
+      return res.status(500).json({
+        success: false,
+        error: mailResult.error ? `فشل إرسال رمز التحقق: ${mailResult.error}` : 'تعذر إرسال رمز التحقق',
+      });
+    }
+
     return res.json({
       success: true,
       message: 'تم إرسال رمز التحقق إلى بريدك الحالي للموافقة على التغيير',
       currentEmail: user.email,
-      devOtp: mailResult.devOtp,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -1078,7 +1128,6 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const sender = users.find((u) => u.id === senderUserId || u.username.toLowerCase() === cleanSenderUser);
 
     let emailDispatched = false;
-    let devEmailNotice = '';
 
     if (targetUser && targetUser.email) {
       const amountVal = Math.abs(transaction.originalAmount || transaction.signedAmount || 0);
@@ -1100,7 +1149,6 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       );
 
       emailDispatched = emailResult.sent;
-      devEmailNotice = emailResult.devOtp || '';
     }
 
     // Mirror to target user's online ledger in server
@@ -1152,7 +1200,6 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       targetUserFound: !!targetUser,
       targetEmail: targetUser ? targetUser.email : null,
       emailSent: emailDispatched,
-      devNotice: devEmailNotice,
       message: targetUser
         ? `تم إرسال إشعار المعاملة إلى بريد @${cleanTargetUser} وإضافتها إلى حسابه بانتظار موافقته!`
         : `تم تسجيل المعاملة بنجاح (المعرف @${cleanTargetUser} غير مسجل حالياً بالسيرفر)`,

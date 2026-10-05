@@ -28,7 +28,6 @@ export interface AuthResponse {
   token?: string;
   message?: string;
   error?: string;
-  devOtp?: string;
   email?: string;
   emailSent?: boolean;
   smtpError?: string;
@@ -131,54 +130,22 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      const text = await res.text();
-      let data: any = null;
-      try {
-        data = JSON.parse(text);
-      } catch {}
+      const data = await res.json().catch(() => null);
 
-      if (res.ok && data) {
+      if (data) {
         return data;
       }
-      if (data && data.error && res.status !== 500 && res.status !== 404) {
-        return data;
-      }
+      return {
+        success: false,
+        error: `خطأ في استجابة السيرفر (${res.status})`,
+      };
     } catch (err: any) {
       console.warn('[Auth] Server register-init unreachable:', err);
+      return {
+        success: false,
+        error: 'تعذر الاتصال بالسيرفر، يرجى التأكد من اتصال الإنترنت والمحاولة ثانية',
+      };
     }
-
-    // Smart Local / Client Fallback when server is unreachable or experiencing cold-start errors
-    const clientOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    const cleanEmail = params.email.trim().toLowerCase();
-    const pendingKey = `pending_reg_${cleanEmail}`;
-    try {
-      localStorage.setItem(
-        pendingKey,
-        JSON.stringify({
-          userData: params,
-          otp: clientOtp,
-          expiresAt: Date.now() + 10 * 60 * 1000,
-        })
-      );
-    } catch {}
-
-    saveUserToFirestore({
-      id: `usr_${Date.now()}`,
-      username: params.username,
-      email: cleanEmail,
-      name: params.name,
-      phone: params.phone,
-      age: params.age,
-      avatarColor: params.avatarColor,
-    }).catch(() => {});
-
-    return {
-      success: true,
-      emailSent: false,
-      message: 'تم تجهيز رمز التحقق لتأكيد حسابك بنجاح',
-      email: cleanEmail,
-      devOtp: clientOtp,
-    };
   },
 
   /**
@@ -194,63 +161,26 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      const text = await res.text();
-      let data: any = null;
-      try {
-        data = JSON.parse(text);
-      } catch {}
+      const data = await res.json().catch(() => null);
 
       if (res.ok && data && data.success && data.user && data.token) {
         this.saveSession(data.user, data.token);
         return data;
       }
-      if (data && data.error && res.status !== 500 && res.status !== 404) {
+      if (data) {
         return data;
       }
+      return {
+        success: false,
+        error: `خطأ في التحقق من السيرفر (${res.status})`,
+      };
     } catch (err: any) {
       console.warn('[Auth] Server register-verify unreachable:', err);
+      return {
+        success: false,
+        error: 'تعذر الاتصال بالسيرفر للتحقق من الرمز',
+      };
     }
-
-    // Client/Local Fallback
-    const cleanEmail = params.email.trim().toLowerCase();
-    const pendingKey = `pending_reg_${cleanEmail}`;
-    try {
-      const raw = localStorage.getItem(pendingKey);
-      if (raw) {
-        const pending = JSON.parse(raw);
-        if (pending.otp === params.otp.trim()) {
-          const newUser: AuthUser = {
-            id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-            username: pending.userData.username,
-            email: cleanEmail,
-            name: pending.userData.name,
-            phone: pending.userData.phone,
-            age: pending.userData.age,
-            avatarColor: pending.userData.avatarColor || 'from-emerald-500 to-teal-600',
-            createdAt: new Date().toISOString(),
-          };
-          const token = `tok_${newUser.id}_${Date.now()}`;
-          this.saveSession(newUser, token);
-          localStorage.removeItem(pendingKey);
-          return {
-            success: true,
-            user: newUser,
-            token,
-            message: 'تم التحقق بنجاح وتفعيل الحساب!',
-          };
-        } else {
-          return {
-            success: false,
-            error: 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة',
-          };
-        }
-      }
-    } catch {}
-
-    return {
-      success: false,
-      error: 'تعذر التحقق من الرمز أو انتهت صلاحيته',
-    };
   },
 
   /**
@@ -263,38 +193,22 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
       });
-      const text = await res.text();
-      let data: any = null;
-      try {
-        data = JSON.parse(text);
-      } catch {}
+      const data = await res.json().catch(() => null);
 
-      if (res.ok && data) {
+      if (data) {
         return data;
       }
+      return {
+        success: false,
+        error: `خطأ في السيرفر (${res.status})`,
+      };
     } catch (err: any) {
       console.warn('[Auth] Server resend-otp unreachable:', err);
+      return {
+        success: false,
+        error: 'تعذر الاتصال بالسيرفر لإعادة إرسال الرمز',
+      };
     }
-
-    const cleanEmail = email.trim().toLowerCase();
-    const pendingKey = `pending_reg_${cleanEmail}`;
-    const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    try {
-      const raw = localStorage.getItem(pendingKey);
-      if (raw) {
-        const pending = JSON.parse(raw);
-        pending.otp = newOtp;
-        pending.expiresAt = Date.now() + 10 * 60 * 1000;
-        localStorage.setItem(pendingKey, JSON.stringify(pending));
-      }
-    } catch {}
-
-    return {
-      success: true,
-      emailSent: false,
-      message: 'تم إرسال رمز تحقق جديد بنجاح',
-      devOtp: newOtp,
-    };
   },
 
   /**
@@ -389,7 +303,7 @@ export const apiService = {
   async sendPasswordResetOtp(params: {
     userId?: string;
     email?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; devOtp?: string; email?: string }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; email?: string }> {
     try {
       const res = await fetch('/api/auth/send-reset-otp', {
         method: 'POST',
@@ -429,7 +343,7 @@ export const apiService = {
   async sendEmailChangeOtp(params: {
     userId: string;
     newEmail: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; devOtp?: string; currentEmail?: string }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string }> {
     try {
       const res = await fetch('/api/auth/send-email-change-otp', {
         method: 'POST',
