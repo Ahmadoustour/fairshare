@@ -9,6 +9,7 @@
  */
 
 import { Contact, Transaction, AppSyncMode } from '../types';
+import { saveLedgerToFirestore, getLedgerFromFirestore, saveUserToFirestore } from './firebase';
 
 export interface AuthUser {
   id: string;
@@ -57,6 +58,7 @@ export const apiService = {
 
   saveSession(user: AuthUser, token: string) {
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user, token }));
+    saveUserToFirestore(user).catch(() => {});
   },
 
   updateSessionUser(updates: Partial<AuthUser>) {
@@ -290,7 +292,7 @@ export const apiService = {
   },
 
   /**
-   * Syncs contacts and transactions to the server for cloud-backed protection against loss.
+   * Syncs contacts and transactions to the server and Firebase Firestore cloud database.
    * STRICT: PIN code and pattern are excluded!
    */
   async backupLedger(params: {
@@ -302,6 +304,13 @@ export const apiService = {
     walletCash: number;
   }): Promise<SyncResponse> {
     try {
+      // Direct backup to Firebase Firestore cloud database
+      saveLedgerToFirestore(params.userId, params.accountId, params.mode, {
+        contacts: params.contacts,
+        transactions: params.transactions,
+        walletCash: params.walletCash,
+      }).catch((err) => console.warn('[Backup] Firestore async error:', err));
+
       const res = await fetch('/api/sync/backup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -324,8 +333,40 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      return await res.json();
+      const data = await res.json();
+      if (data && data.success && data.hasData) {
+        return data;
+      }
+
+      // Fallback: If server has no records yet, try Firebase Firestore cloud database!
+      const firestoreData = await getLedgerFromFirestore(params.userId, params.accountId, params.mode);
+      if (firestoreData && (firestoreData.contacts?.length > 0 || firestoreData.transactions?.length > 0)) {
+        return {
+          success: true,
+          hasData: true,
+          contacts: firestoreData.contacts,
+          transactions: firestoreData.transactions,
+          walletCash: firestoreData.walletCash,
+          updatedAt: firestoreData.updatedAt,
+        };
+      }
+
+      return data;
     } catch (err: any) {
+      // In case server fetch fails (offline or server error), try Firestore directly
+      try {
+        const firestoreData = await getLedgerFromFirestore(params.userId, params.accountId, params.mode);
+        if (firestoreData) {
+          return {
+            success: true,
+            hasData: true,
+            contacts: firestoreData.contacts,
+            transactions: firestoreData.transactions,
+            walletCash: firestoreData.walletCash,
+            updatedAt: firestoreData.updatedAt,
+          };
+        }
+      } catch {}
       return { success: false, error: 'تعذر استرجاع السجلات من السيرفر' };
     }
   },
