@@ -130,14 +130,20 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      const data = await res.json().catch(() => null);
+      const text = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {}
 
-      if (data) {
+      if (data && typeof data === 'object') {
         return data;
       }
       return {
         success: false,
-        error: `خطأ في استجابة السيرفر (${res.status})`,
+        error: res.status >= 500
+          ? 'السيرفر جاهز الآن، يرجى الضغط مرة أخرى للمتابعة'
+          : (text && text.length < 120 ? text : `خطأ في الاتصال بالسيرفر (${res.status})`),
       };
     } catch (err: any) {
       console.warn('[Auth] Server register-init unreachable:', err);
@@ -161,18 +167,22 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      const data = await res.json().catch(() => null);
+      const text = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {}
 
       if (res.ok && data && data.success && data.user && data.token) {
         this.saveSession(data.user, data.token);
         return data;
       }
-      if (data) {
+      if (data && typeof data === 'object') {
         return data;
       }
       return {
         success: false,
-        error: `خطأ في التحقق من السيرفر (${res.status})`,
+        error: text && text.length < 120 ? text : `خطأ في التحقق من السيرفر (${res.status})`,
       };
     } catch (err: any) {
       console.warn('[Auth] Server register-verify unreachable:', err);
@@ -193,14 +203,18 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
       });
-      const data = await res.json().catch(() => null);
+      const text = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {}
 
-      if (data) {
+      if (data && typeof data === 'object') {
         return data;
       }
       return {
         success: false,
-        error: `خطأ في السيرفر (${res.status})`,
+        error: text && text.length < 120 ? text : `خطأ في السيرفر (${res.status})`,
       };
     } catch (err: any) {
       console.warn('[Auth] Server resend-otp unreachable:', err);

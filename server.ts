@@ -428,7 +428,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     );
 
     if (!mailRes.sent) {
-      return res.status(500).json({
+      return res.status(400).json({
         success: false,
         error: mailRes.error ? `فشل إرسال بريد التحقق: ${mailRes.error}` : 'تعذر إرسال بريد التحقق، يرجى التأكد من البريد والمحاولة لاحقاً',
       });
@@ -441,7 +441,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       email: cleanEmail,
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+    return res.status(400).json({ success: false, error: err.message || 'خطأ في معالجة طلب التسجيل' });
   }
 });
 
