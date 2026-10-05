@@ -44,7 +44,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
   // Verification OTP Fields
   const [otpInput, setOtpInput] = useState('');
-  const [devOtp, setDevOtp] = useState<string | null>(null);
   const [emailSent, setEmailSent] = useState<boolean | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
 
@@ -208,24 +207,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
     setLoading(false);
     if (res.success) {
-      setDevOtp(res.devOtp || null);
       setEmailSent(res.emailSent !== false);
       setAuthMode('VERIFY_OTP');
       setResendCooldown(60);
       setOtpInput('');
-      if (res.emailSent === false) {
-        setSuccessNotice(
-          isArabic
-            ? 'تم إنشاء رمز التحقق لتأكيد حسابك (يمكنك استخدام الرمز المباشر المعروض بالأسفل)'
-            : 'Verification code generated (you can use the instant code displayed below)'
-        );
-      } else {
-        setSuccessNotice(
-          isArabic
-            ? `تم إرسال رمز التحقق إلى: ${email.trim()} (تفقد الوارد ومجلد Spam أو التحديثات)`
-            : `Verification OTP sent to: ${email.trim()} (Check Inbox, Spam or Updates)`
-        );
-      }
+      setSuccessNotice(
+        isArabic
+          ? `تم إرسال رمز التحقق إلى: ${email.trim()} (تفقد الوارد ومجلد Spam أو التحديثات)`
+          : `Verification OTP sent to: ${email.trim()} (Check Inbox, Spam or Updates)`
+      );
     } else {
       setErrorMessage(
         res.error ||
@@ -273,20 +263,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     setLoading(false);
 
     if (res.success) {
-      setDevOtp(res.devOtp || null);
       setEmailSent(res.emailSent !== false);
       setResendCooldown(60);
-      if (res.emailSent === false) {
-        setSuccessNotice(
-          isArabic
-            ? 'تم تجديد الرمز بنجاح. يمكنك استخدامه من البطاقة بالأسفل'
-            : 'Code refreshed. You can use the code shown below'
-        );
-      } else {
-        setSuccessNotice(
-          isArabic ? 'تم إرسال رمز تحقق جديد بنجاح إلى بريدك' : 'New code sent to your email'
-        );
-      }
+      setSuccessNotice(
+        isArabic ? 'تم إرسال رمز تحقق جديد بنجاح إلى بريدك' : 'New code sent to your email'
+      );
     } else {
       setErrorMessage(res.error || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
     }
@@ -668,39 +649,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 </p>
               </div>
 
-              {/* Instant Verification Code (if email is delayed or SMTP restricted) */}
-              {devOtp && (
-                <div className="p-3.5 rounded-2xl bg-emerald-500/10 dark:bg-emerald-950/30 border border-emerald-500/30 text-center space-y-2">
-                  <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                    <Sparkles className="w-4 h-4 text-emerald-500 animate-pulse" />
-                    <span>
-                      {isArabic
-                        ? 'رمز التحقق المباشر (في حال تأخر وصول بريد Google):'
-                        : 'Instant Verification Code (if email is delayed):'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-center gap-3">
-                    <span className="font-mono text-2xl font-black tracking-[6px] text-emerald-600 dark:text-emerald-400 bg-white dark:bg-[#121622] px-3.5 py-1 rounded-xl border border-emerald-500/20 shadow-xs">
-                      {devOtp}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setOtpInput(devOtp)}
-                      className="px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow-xs transition-transform active:scale-95 cursor-pointer flex items-center gap-1"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{isArabic ? 'تعبئة الرمز تلقائياً' : 'Auto-fill'}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
               {/* Email Delivery Hints for Gmail */}
               <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 text-center leading-relaxed">
                 <p>
                   {isArabic
-                    ? '💡 نصيحة: إذا تأخر وصول البريد، تفقد مجلد "الرسائل غير المرغوب فيها" (Spam) أو تبويب "الترويجية/التحديثات" في حسابك على Gmail.'
-                    : '💡 Tip: If delayed, check Spam, Junk, or Updates folders in your Gmail.'}
+                    ? '💡 تفقد صندوق الوارد أو مجلد "الرسائل غير المرغوب فيها" (Spam / Updates) في بريدك الإلكتروني.'
+                    : '💡 Please check your Inbox or Spam / Updates folder in your email.'}
                 </p>
               </div>
 

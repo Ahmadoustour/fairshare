@@ -1,1 +1,11 @@
-[]
+[
+  {
+    "id": "usr_1791226706163_i61g",
+    "username": "verify_test_1791226698",
+    "email": "maskrimbo@gmail.com",
+    "passwordHash": "password123",
+    "name": "Verify Tester",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-05T18:58:26.163Z"
+  }
+]

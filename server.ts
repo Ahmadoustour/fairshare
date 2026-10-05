@@ -220,6 +220,35 @@ const pendingRegistrations = new Map<string, PendingRegistration>();
 const pendingPasswordResets = new Map<string, PendingPasswordReset>();
 const pendingEmailChanges = new Map<string, PendingEmailChange>();
 
+const PENDING_REG_FILE = path.join(DATA_DIR, 'pending_registrations.json');
+
+function getStoredPendingRegistrations(): Record<string, PendingRegistration> {
+  try {
+    if (fs.existsSync(PENDING_REG_FILE)) {
+      return JSON.parse(fs.readFileSync(PENDING_REG_FILE, 'utf-8'));
+    }
+  } catch {}
+  return {};
+}
+
+function saveStoredPendingRegistration(email: string, data: PendingRegistration) {
+  try {
+    const all = getStoredPendingRegistrations();
+    all[email] = data;
+    fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(all, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('[Storage Error] Failed to write pending registration:', err);
+  }
+}
+
+function deleteStoredPendingRegistration(email: string) {
+  try {
+    const all = getStoredPendingRegistrations();
+    delete all[email];
+    fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(all, null, 2), 'utf-8');
+  } catch {}
+}
+
 async function sendEmailOtp(
   toEmail: string,
   subject: string,
@@ -236,6 +265,11 @@ async function sendEmailOtp(
         from: fromAddr,
         to: toEmail,
         subject,
+        headers: {
+          'X-Priority': '1',
+          'X-MSMail-Priority': 'High',
+          'Importance': 'high',
+        },
         text: `${subject}\n\n${purposeAr}\n\nرمز التحقق الخاص بك (OTP): ${code}\n\n${purposeEn}`,
         html: `
           <div dir="rtl" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0E14; color: #F8FAFC; border-radius: 20px; overflow: hidden; border: 1px solid #1E293B;">
@@ -353,7 +387,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     // Generate 6-digit secure numeric code
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
 
-    pendingRegistrations.set(cleanEmail, {
+    const pendingData: PendingRegistration = {
       userData: {
         username: String(username).trim(),
         email: cleanEmail,
@@ -365,12 +399,15 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       },
       otp,
       expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
-    });
+    };
 
-    // Send email immediately in background so HTTP response is instant (zero UI lag)
+    pendingRegistrations.set(cleanEmail, pendingData);
+    saveStoredPendingRegistration(cleanEmail, pendingData);
+
+    // Send email immediately in background with code directly in subject for instant notification
     sendEmailOtp(
       cleanEmail,
-      'رمز التحقق لتسجيل حساب جديد في FairShare',
+      `${otp} هو رمز التحقق الخاص بك في FairShare`,
       otp,
       'شكراً لانضمامك إلى FairShare. استخدم رمز التحقق التالي لتأكيد بريدك الإلكتروني وتفعيل حسابك:',
       'Please use the 6-digit code above to verify your email address and activate your FairShare account.'
@@ -383,7 +420,6 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       emailSent: true,
       message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam أو التحديثات)',
       email: cleanEmail,
-      devOtp: otp,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -405,7 +441,11 @@ app.post(['/api/auth/register-verify', '/auth/register-verify'], (req, res) => {
     const cleanEmail = String(email).trim().toLowerCase();
     const cleanOtp = String(otp).trim();
 
-    const pending = pendingRegistrations.get(cleanEmail);
+    let pending = pendingRegistrations.get(cleanEmail);
+    if (!pending) {
+      pending = getStoredPendingRegistrations()[cleanEmail];
+    }
+
     if (!pending) {
       return res.status(400).json({
         success: false,
@@ -415,6 +455,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify'], (req, res) => {
 
     if (Date.now() > pending.expiresAt) {
       pendingRegistrations.delete(cleanEmail);
+      deleteStoredPendingRegistration(cleanEmail);
       return res.status(400).json({
         success: false,
         error: 'انتهت صلاحية رمز التحقق (10 دقائق)، يرجى طلب رمز جديد',
@@ -445,6 +486,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify'], (req, res) => {
     users.push(newUser);
     saveUsers(users);
     pendingRegistrations.delete(cleanEmail);
+    deleteStoredPendingRegistration(cleanEmail);
 
     const safeUser = { ...newUser };
     delete (safeUser as any).passwordHash;
@@ -469,7 +511,11 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (
     }
 
     const cleanEmail = String(email).trim().toLowerCase();
-    const pending = pendingRegistrations.get(cleanEmail);
+    let pending = pendingRegistrations.get(cleanEmail);
+    if (!pending) {
+      pending = getStoredPendingRegistrations()[cleanEmail];
+    }
+
     if (!pending) {
       return res.status(400).json({
         success: false,
@@ -481,11 +527,12 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (
     pending.otp = otp;
     pending.expiresAt = Date.now() + 10 * 60 * 1000;
     pendingRegistrations.set(cleanEmail, pending);
+    saveStoredPendingRegistration(cleanEmail, pending);
 
     // Send email immediately in background so UI response is instant
     sendEmailOtp(
       cleanEmail,
-      'رمز تحقق جديد لتسجيل حساب FairShare',
+      `${otp} هو رمز التحقق الجديد الخاص بك في FairShare`,
       otp,
       'تم إنشاء رمز تحقق جديد بناءً على طلبك لتأكيد حسابك:',
       'A new verification code was generated per your request.'
@@ -497,7 +544,6 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (
       success: true,
       emailSent: true,
       message: 'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح',
-      devOtp: otp,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -697,7 +743,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
     // Send email immediately in background so UI response is instant
     sendEmailOtp(
       user.email,
-      'رمز استعادة كلمة المرور - FairShare',
+      `${otp} هو رمز استعادة كلمة المرور في FairShare`,
       otp,
       'لقد طلبت إعادة تعيين كلمة المرور الخاصة بحسابك. استخدم رمز التحقق التالي للمتابعة:',
       'Password reset request. Use the verification code above to set a new password.'
@@ -710,7 +756,6 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
       emailSent: true,
       message: 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam أو التحديثات)',
       email: user.email,
-      devOtp: otp,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
