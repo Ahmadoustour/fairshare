@@ -17,7 +17,7 @@ const STORAGE_KEYS = {
 
 const DEFAULT_ACCOUNT: UserAccount = {
   id: 'acc_main',
-  name: 'أحمد',
+  name: 'حسابي الرئيسي',
   age: undefined,
   phone: '',
   avatarColor: 'from-emerald-500 to-teal-600',

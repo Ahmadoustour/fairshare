@@ -41,14 +41,48 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.json({ limit: '20mb' }));
 
-// Ensure server data directory exists for persistent server-side storage
-const DATA_DIR = path.join(__dirname, 'server-data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-requested-with, x-forwarded-uri');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(200);
+  }
+  next();
+});
+
+// Normalization middleware for Vercel URL rewrites
+app.use((req, res, next) => {
+  const forwardedUri = (req.headers['x-forwarded-uri'] || 
+                        req.headers['x-vercel-original-url'] || 
+                        req.headers['x-matched-path']) as string | undefined;
+  if (forwardedUri && (req.url === '/api' || req.url === '/' || req.url.startsWith('/api?'))) {
+    req.url = forwardedUri;
+  } else if (req.query && req.query.__url) {
+    req.url = String(req.query.__url);
+  }
+  next();
+});
+
+import os from 'os';
+
+const isVercel = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DATA_DIR = isVercel
+  ? path.join(os.tmpdir(), 'fairshare-server-data')
+  : path.join(__dirname, 'server-data');
+
+try {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+} catch (e) {
+  console.warn('[Storage] Warning initializing storage directory:', e);
 }
 
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const LEDGERS_FILE = path.join(DATA_DIR, 'ledgers.json');
+const BUNDLED_USERS_FILE = path.join(__dirname, 'server-data', 'users.json');
+const BUNDLED_LEDGERS_FILE = path.join(__dirname, 'server-data', 'ledgers.json');
 
 interface ServerUser {
   id: string;
@@ -71,28 +105,52 @@ interface ServerLedgerEntry {
 
 function getUsers(): ServerUser[] {
   try {
-    if (!fs.existsSync(USERS_FILE)) return [];
-    return JSON.parse(fs.readFileSync(USERS_FILE, 'utf-8'));
+    if (fs.existsSync(USERS_FILE)) {
+      return JSON.parse(fs.readFileSync(USERS_FILE, 'utf-8'));
+    }
+    if (fs.existsSync(BUNDLED_USERS_FILE)) {
+      return JSON.parse(fs.readFileSync(BUNDLED_USERS_FILE, 'utf-8'));
+    }
+    return [];
   } catch {
     return [];
   }
 }
 
 function saveUsers(users: ServerUser[]) {
-  fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf-8');
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('[Storage Error] Failed to write users:', err);
+  }
 }
 
 function getLedgers(): Record<string, ServerLedgerEntry> {
   try {
-    if (!fs.existsSync(LEDGERS_FILE)) return {};
-    return JSON.parse(fs.readFileSync(LEDGERS_FILE, 'utf-8'));
+    if (fs.existsSync(LEDGERS_FILE)) {
+      return JSON.parse(fs.readFileSync(LEDGERS_FILE, 'utf-8'));
+    }
+    if (fs.existsSync(BUNDLED_LEDGERS_FILE)) {
+      return JSON.parse(fs.readFileSync(BUNDLED_LEDGERS_FILE, 'utf-8'));
+    }
+    return {};
   } catch {
     return {};
   }
 }
 
 function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
-  fs.writeFileSync(LEDGERS_FILE, JSON.stringify(ledgers, null, 2), 'utf-8');
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(LEDGERS_FILE, JSON.stringify(ledgers, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('[Storage Error] Failed to write ledgers:', err);
+  }
 }
 
 // Email Transporter Config & OTP System
@@ -202,8 +260,39 @@ async function sendEmailOtp(
   return { sent: false, devOtp: code };
 }
 
+// 0. CHECK USERNAME & EMAIL AVAILABILITY (Real-time live verification)
+app.get(['/api/auth/check-availability', '/auth/check-availability'], (req, res) => {
+  try {
+    const rawUsername = req.query.username ? String(req.query.username).trim().toLowerCase() : '';
+    const rawEmail = req.query.email ? String(req.query.email).trim().toLowerCase() : '';
+
+    const users = getUsers();
+
+    let usernameTaken = false;
+    let emailTaken = false;
+
+    if (rawUsername) {
+      usernameTaken = users.some((u) => u.username && u.username.toLowerCase() === rawUsername);
+    }
+
+    if (rawEmail) {
+      emailTaken = users.some((u) => u.email && u.email.toLowerCase() === rawEmail);
+    }
+
+    return res.json({
+      success: true,
+      username: rawUsername,
+      usernameTaken,
+      email: rawEmail,
+      emailTaken,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'خطأ في التحقق' });
+  }
+});
+
 // 1. REGISTER INIT ROUTE (Sends OTP to Email)
-app.post('/api/auth/register-init', async (req, res) => {
+app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) => {
   try {
     const { username, email, password, name, phone, age, avatarColor } = req.body;
 
@@ -282,7 +371,7 @@ app.post('/api/auth/register-init', async (req, res) => {
 });
 
 // 2. REGISTER VERIFY OTP ROUTE
-app.post('/api/auth/register-verify', (req, res) => {
+app.post(['/api/auth/register-verify', '/auth/register-verify'], (req, res) => {
   try {
     const { email, otp } = req.body;
 
@@ -352,7 +441,7 @@ app.post('/api/auth/register-verify', (req, res) => {
 });
 
 // 3. REGISTER RESEND OTP ROUTE
-app.post('/api/auth/register-resend-otp', async (req, res) => {
+app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (req, res) => {
   try {
     const { email } = req.body;
     if (!email) {
@@ -392,7 +481,7 @@ app.post('/api/auth/register-resend-otp', async (req, res) => {
 });
 
 // Direct Register (Fallback legacy endpoint)
-app.post('/api/auth/register', (req, res) => {
+app.post(['/api/auth/register', '/auth/register'], (req, res) => {
   try {
     const { username, email, password, name, phone, age, avatarColor } = req.body;
 
@@ -449,7 +538,7 @@ app.post('/api/auth/register', (req, res) => {
 });
 
 // 4. LOGIN ROUTE
-app.post('/api/auth/login', (req, res) => {
+app.post(['/api/auth/login', '/auth/login'], (req, res) => {
   try {
     const { identifier, password } = req.body;
 
@@ -491,7 +580,7 @@ app.post('/api/auth/login', (req, res) => {
 });
 
 // 5. CHANGE PASSWORD - METHOD 1 (Direct with Old Password)
-app.post('/api/auth/change-password-direct', (req, res) => {
+app.post(['/api/auth/change-password-direct', '/auth/change-password-direct'], (req, res) => {
   try {
     const { userId, oldPassword, newPassword, confirmPassword } = req.body;
 
@@ -553,7 +642,7 @@ app.post('/api/auth/change-password-direct', (req, res) => {
 });
 
 // 6. CHANGE PASSWORD - METHOD 2 (Forgot Old Password -> Send OTP to Email)
-app.post('/api/auth/send-reset-otp', async (req, res) => {
+app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) => {
   try {
     const { userId, email } = req.body;
     const users = getUsers();
@@ -601,7 +690,7 @@ app.post('/api/auth/send-reset-otp', async (req, res) => {
 });
 
 // 7. CHANGE PASSWORD - METHOD 2 (Confirm OTP & Set New Password)
-app.post('/api/auth/reset-password-with-otp', (req, res) => {
+app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'], (req, res) => {
   try {
     const { userId, otp, newPassword, confirmPassword } = req.body;
 
@@ -673,7 +762,7 @@ app.post('/api/auth/reset-password-with-otp', (req, res) => {
 });
 
 // 8. CHANGE EMAIL - SEND OTP TO CURRENT (OLD) EMAIL
-app.post('/api/auth/send-email-change-otp', async (req, res) => {
+app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], async (req, res) => {
   try {
     const { userId, newEmail } = req.body;
 
@@ -743,7 +832,7 @@ app.post('/api/auth/send-email-change-otp', async (req, res) => {
 });
 
 // 9. CHANGE EMAIL - VERIFY OTP & UPDATE
-app.post('/api/auth/verify-email-change', (req, res) => {
+app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, res) => {
   try {
     const { userId, otp } = req.body;
 
@@ -801,7 +890,7 @@ app.post('/api/auth/verify-email-change', (req, res) => {
 // 3. BACKUP / SYNC TO SERVER
 // Explicit requirement: Transactions & Contacts are synced to the server to prevent loss.
 // Security lock (PIN / Pattern) is NEVER transferred or stored here!
-app.post('/api/sync/backup', (req, res) => {
+app.post(['/api/sync/backup', '/sync/backup'], (req, res) => {
   try {
     const { userId, accountId, mode, contacts, transactions, walletCash } = req.body;
 
@@ -832,7 +921,7 @@ app.post('/api/sync/backup', (req, res) => {
 });
 
 // 4. RESTORE / PULL FROM SERVER
-app.post('/api/sync/restore', (req, res) => {
+app.post(['/api/sync/restore', '/sync/restore'], (req, res) => {
   try {
     const { userId, accountId, mode } = req.body;
 
@@ -868,7 +957,7 @@ app.post('/api/sync/restore', (req, res) => {
 });
 
 // 5. SEARCH USERS BY USERNAME (For online transactions)
-app.get('/api/users/search', (req, res) => {
+app.get(['/api/users/search', '/users/search'], (req, res) => {
   try {
     const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
     if (!q) {
@@ -897,7 +986,7 @@ app.get('/api/users/search', (req, res) => {
 });
 
 // 6. ONLINE TRANSACTION CREATION & REAL RECIPIENT NOTIFICATION
-app.post('/api/transactions/create-online', async (req, res) => {
+app.post(['/api/transactions/create-online', '/transactions/create-online'], async (req, res) => {
   try {
     const { senderUserId, senderUsername, senderName, targetUsername, transaction } = req.body;
 
@@ -1001,7 +1090,7 @@ app.post('/api/transactions/create-online', async (req, res) => {
 });
 
 // 7. ONLINE TRANSACTION CONFIRMATION / REJECTION NOTIFICATION
-app.post('/api/transactions/respond-online', async (req, res) => {
+app.post(['/api/transactions/respond-online', '/transactions/respond-online'], async (req, res) => {
   try {
     const { responderUsername, senderUsername, actionType, transactionId, amount, currency } = req.body;
 
@@ -1042,7 +1131,7 @@ app.post('/api/transactions/respond-online', async (req, res) => {
 });
 
 // Server Health check
-app.get('/api/health', (_req, res) => {
+app.get(['/api/health', '/health', '/api'], (_req, res) => {
   res.json({ status: 'ok', serverTime: new Date().toISOString() });
 });
 

@@ -41,7 +41,7 @@ export default function App() {
   const [accounts, setAccounts] = useState<UserAccount[]>([]);
   const [activeAccount, setActiveAccount] = useState<UserAccount>({
     id: 'acc_main',
-    name: 'أحمد',
+    name: 'حسابي الرئيسي',
     phone: '',
     avatarColor: 'from-emerald-500 to-teal-600',
     createdAt: new Date().toISOString(),
