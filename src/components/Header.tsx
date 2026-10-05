@@ -4,6 +4,10 @@ import {
   ArrowDownLeft,
   Scale,
   ShieldCheck,
+  Shield,
+  Lock,
+  Eye,
+  EyeOff,
   Wallet,
   Edit2,
   Check,
@@ -13,7 +17,7 @@ import {
   Sun,
   Moon,
 } from 'lucide-react';
-import { CurrencyCode, Transaction, Contact } from '../types';
+import { CurrencyCode, Transaction, Contact, UserAccount } from '../types';
 import {
   CURRENCY_CONFIG,
   formatCurrencyValue,
@@ -41,6 +45,9 @@ interface HeaderProps {
   currentWalletCashUSD: number;
   onUpdateWalletCash: (newWalletCash: number, newWalletCurrency?: CurrencyCode) => void;
   onShowToast: (msg: string) => void;
+  hideBalances?: boolean;
+  onToggleHideBalances?: () => void;
+  showBalanceCards?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -59,6 +66,9 @@ export const Header: React.FC<HeaderProps> = ({
   currentWalletCashUSD,
   onUpdateWalletCash,
   onShowToast,
+  hideBalances = false,
+  onToggleHideBalances,
+  showBalanceCards = true,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -128,14 +138,30 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">{t.appName}</h1>
+              <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">{t.appName}</h1>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">{t.tagline}</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">{t.tagline}</p>
           </div>
         </div>
 
-        {/* Right Controls: Theme, Language & Currency */}
+        {/* Right Controls: Privacy Eye, Theme, Language & Currency */}
         <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Privacy Eye Toggle (ONLY security control in the top bar!) */}
+          {onToggleHideBalances && (
+            <button
+              type="button"
+              onClick={onToggleHideBalances}
+              className={`p-1.5 rounded-xl border transition-all active:scale-95 cursor-pointer ${
+                hideBalances
+                  ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                  : 'bg-white dark:bg-[#121721] text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 border-slate-200/90 dark:border-slate-800'
+              }`}
+              title={hideBalances ? (isArabic ? 'إظهار الأرصدة' : 'Show balances') : (isArabic ? 'إخفاء الأرصدة للسرية' : 'Hide balances for privacy')}
+            >
+              {hideBalances ? <EyeOff className="w-4 h-4 stroke-[2.2]" /> : <Eye className="w-4 h-4 stroke-[2]" />}
+            </button>
+          )}
+
           {/* Theme Mode Toggle (Night / Day) */}
           <button
             type="button"
@@ -185,7 +211,8 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Financial Overview Cards Grid */}
+      {/* Financial Overview Cards Grid - Only rendered on Contacts & Balances page! */}
+      {showBalanceCards && (
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {/* CARD 1: ACTIVE WALLET CASH (Physical cash in pocket that NEVER changes when switching app currency) */}
         <div className="p-4 rounded-2xl bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800/80 shadow-xs dark:shadow-md flex flex-col justify-between relative overflow-hidden transition-colors">
@@ -272,7 +299,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="flex items-baseline gap-2 pt-1">
                   {/* Exact Cash in Hand: DOES NOT MULTIPLY OR CHANGE WHEN TOP CURRENCY SWITCHES */}
                   <span className="text-2xl sm:text-3xl font-extrabold font-mono tracking-tight text-slate-950 dark:text-white tabular-nums">
-                    {formatRawInCurrency(activeWalletCash, walletCurrency, isArabic)}
+                    {hideBalances ? '••••••' : formatRawInCurrency(activeWalletCash, walletCurrency, isArabic)}
                   </span>
                   <span className="text-xs text-slate-500 dark:text-zinc-400 font-medium">
                     {isArabic ? 'كاش متاح بيدك' : 'Liquid cash'}
@@ -322,7 +349,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             <div className="flex items-baseline justify-between pt-0.5 gap-2">
               <span className="text-base sm:text-lg font-bold font-mono text-slate-900 dark:text-zinc-200 truncate tabular-nums">
-                ≈ {formatCurrencyValue(walletCashInBaseUSD, secondaryCurrency, isArabic)}
+                {hideBalances ? '••••••' : `≈ ${formatCurrencyValue(walletCashInBaseUSD, secondaryCurrency, isArabic)}`}
               </span>
               <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-mono whitespace-nowrap">
                 1 USD = {secondaryRate.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[secondaryCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
@@ -336,14 +363,14 @@ export const Header: React.FC<HeaderProps> = ({
               <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
               <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'دخل المحفظة:' : 'In:'}</span>
               <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
-                +{formatCurrencyValue(totalCashInflowUSD, currentCurrency, isArabic)}
+                {hideBalances ? '••••' : `+${formatCurrencyValue(totalCashInflowUSD, currentCurrency, isArabic)}`}
               </span>
             </div>
             <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
               <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
               <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'خرج منها:' : 'Out:'}</span>
               <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
-                -{formatCurrencyValue(totalCashOutflowUSD, currentCurrency, isArabic)}
+                {hideBalances ? '••••' : `-${formatCurrencyValue(totalCashOutflowUSD, currentCurrency, isArabic)}`}
               </span>
             </div>
           </div>
@@ -365,7 +392,7 @@ export const Header: React.FC<HeaderProps> = ({
                   isNetOwe ? 'text-amber-600 dark:text-amber-400' : isNetOwed ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-900 dark:text-white'
                 }`}
               >
-                {formatCurrencyValue(netDebtPositionUSD, currentCurrency, isArabic)}
+                {hideBalances ? '••••••' : formatCurrencyValue(netDebtPositionUSD, currentCurrency, isArabic)}
               </span>
               <span className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
                 {isNetOwe
@@ -386,11 +413,12 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="pt-2.5 mt-2 border-t border-slate-100 dark:border-zinc-850 text-[11px] flex items-center justify-between text-slate-700 dark:text-zinc-300">
             <span className="text-slate-500 dark:text-zinc-400">{t.netWorthTitle}:</span>
             <span className="font-bold text-slate-900 dark:text-zinc-100 font-mono tabular-nums">
-              {formatCurrencyValue(trueNetWorthUSD, currentCurrency, isArabic)}
+              {hideBalances ? '••••••' : formatCurrencyValue(trueNetWorthUSD, currentCurrency, isArabic)}
             </span>
           </div>
         </div>
       </div>
+      )}
     </header>
   );
 };

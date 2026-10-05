@@ -14,6 +14,9 @@ import {
   FileText,
   Coins,
   Receipt,
+  Lock,
+  XCircle,
+  ShieldCheck,
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { interpretTransaction } from '../utils/smartParser';
@@ -31,6 +34,8 @@ interface UnifiedExpensesAndGroupsProps {
   currencyCode: CurrencyCode;
   lang: Language;
   onDeleteTransaction: (id: string) => void;
+  hideBalances?: boolean;
+  onVerifyTransaction?: (tx: Transaction, action: 'CONFIRM' | 'REJECT') => void;
 }
 
 export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> = ({
@@ -38,6 +43,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   currencyCode,
   lang,
   onDeleteTransaction,
+  hideBalances = false,
+  onVerifyTransaction,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -378,6 +385,30 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 {translateCategory(tx.category, lang)}
                               </span>
 
+                              {/* Online Status Badges */}
+                              {tx.mode === 'ONLINE' && (
+                                <>
+                                  {tx.status === 'PENDING_APPROVAL' && (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded-md">
+                                      <Clock className="w-2.5 h-2.5 animate-pulse" />
+                                      <span>{isArabic ? 'بانتظار التأكيد' : 'Pending'}</span>
+                                    </span>
+                                  )}
+                                  {tx.status === 'CONFIRMED' && (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 rounded-md">
+                                      <ShieldCheck className="w-2.5 h-2.5" />
+                                      <span>{isArabic ? 'موثق أونلاين' : 'Verified'}</span>
+                                    </span>
+                                  )}
+                                  {tx.status === 'REJECTED' && (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-1.5 py-0.5 rounded-md">
+                                      <XCircle className="w-2.5 h-2.5" />
+                                      <span>{isArabic ? 'ملغي ومرفوض' : 'Rejected'}</span>
+                                    </span>
+                                  )}
+                                </>
+                              )}
+
                               {tx.note && !isExpanded && (
                                 <span className="text-slate-500 dark:text-zinc-500 truncate italic max-w-[150px]">
                                   "{tx.note}"
@@ -393,7 +424,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           <div className="flex flex-col items-end flex-shrink-0">
                             <div
                               className={`px-2.5 py-1.5 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs tabular-nums ${
-                                isCredit
+                                tx.status === 'REJECTED'
+                                  ? 'bg-slate-100 text-slate-400 border-slate-200 line-through dark:bg-slate-800 dark:text-slate-500'
+                                  : isCredit
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
                                   : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                               }`}
@@ -404,8 +437,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
                               )}
                               <span>
-                                {isCredit ? '+' : '-'}
-                                {formatTransactionInCurrency(tx, currencyCode, isArabic)}
+                                {hideBalances
+                                  ? '••••'
+                                  : `${isCredit ? '+' : '-'}${formatTransactionInCurrency(tx, currencyCode, isArabic)}`}
                               </span>
                             </div>
                             {tx.originalCurrency && tx.originalCurrency !== currencyCode && (
@@ -430,15 +464,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             )}
                           </button>
                           
-                          {/* Delete Button */}
-                          <button
-                            type="button"
-                            onClick={(e) => handleDeleteClick(tx, e)}
-                            title={t.deleteTx}
-                            className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-lg transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {/* Delete Button (Enforcing Online Immutability: Cannot delete confirmed online records!) */}
+                          {tx.isImmutable || (tx.mode === 'ONLINE' && tx.status === 'CONFIRMED') ? (
+                            <span
+                              title={isArabic ? 'سجل موثق أونلاين - غير قابل للحذف لمنع التلاعب' : 'Immutable verified online record - cannot be deleted'}
+                              className="p-1.5 text-amber-600 dark:text-amber-400 flex items-center justify-center cursor-help"
+                            >
+                              <Lock className="w-4 h-4" />
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => handleDeleteClick(tx, e)}
+                              title={t.deleteTx}
+                              className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
 
                           {/* Expand Arrow Indicator */}
                           <button
@@ -454,6 +497,40 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           </button>
                         </div>
                       </div>
+
+                      {/* PENDING APPROVAL ACTION BANNER (Online Mode) */}
+                      {tx.mode === 'ONLINE' && tx.status === 'PENDING_APPROVAL' && (
+                        <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
+                          <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300 font-semibold">
+                            <Clock className="w-3.5 h-3.5 animate-pulse text-amber-600 dark:text-amber-400 flex-shrink-0" />
+                            <span>{isArabic ? 'بانتظار تأكيد وصحة المعلومات بين الطرفين' : 'Pending verification between parties'}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onVerifyTransaction?.(tx, 'CONFIRM');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>{isArabic ? 'تأكيد وصحة' : 'Verify'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onVerifyTransaction?.(tx, 'REJECT');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>{isArabic ? 'إلغاء ورفض' : 'Reject'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {/* INLINE EXPANDED DETAILS */}
                       {isExpanded && (

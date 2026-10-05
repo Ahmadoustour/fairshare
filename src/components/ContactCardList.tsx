@@ -27,6 +27,7 @@ interface ContactCardListProps {
   onAddNewContact: () => void;
   onOpenQuickInputForContact: (contactName: string, defaultSign: '+' | '-') => void;
   onUpdateContact: (updatedContact: Contact) => void;
+  hideBalances?: boolean;
 }
 
 export const ContactCardList: React.FC<ContactCardListProps> = ({
@@ -39,6 +40,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   onAddNewContact,
   onOpenQuickInputForContact,
   onUpdateContact,
+  hideBalances = false,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -210,7 +212,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         </span>
                       </h4>
                       <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
-                        {net.humanReadableText}
+                        {hideBalances ? '••••••' : net.humanReadableText}
                       </p>
                     </div>
                   </div>
@@ -229,7 +231,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       {isYouOwe && <ArrowUpRight className="w-3 h-3 text-amber-600 dark:text-amber-400 stroke-[2.2]" />}
                       {isOwesYou && <ArrowDownLeft className="w-3 h-3 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />}
                       {isSettled && <CheckCircle className="w-3 h-3 text-slate-500 dark:text-zinc-400" />}
-                      <span>{net.shortSummary}</span>
+                      <span>{hideBalances ? '••••' : net.shortSummary}</span>
                     </div>
 
                     {/* Arrow Button */}
@@ -256,7 +258,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           {t.inlineWhatHeGave}
                         </span>
                         <span className="text-sm sm:text-base font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
-                          +{formatCurrencyValue(net.totalGivenToYou, currencyCode, isArabic)}
+                          {hideBalances ? '••••' : `+${formatCurrencyValue(net.totalGivenToYou, currencyCode, isArabic)}`}
                         </span>
                       </div>
 
@@ -265,7 +267,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           {t.inlineWhatYouPaid}
                         </span>
                         <span className="text-sm sm:text-base font-bold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
-                          -{formatCurrencyValue(net.totalPaidByYou, currencyCode, isArabic)}
+                          {hideBalances ? '••••' : `-${formatCurrencyValue(net.totalPaidByYou, currencyCode, isArabic)}`}
                         </span>
                       </div>
                     </div>

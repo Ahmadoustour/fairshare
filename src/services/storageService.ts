@@ -4,13 +4,26 @@
  * Cleaned of all mock/seed data - starts with a completely fresh, empty ledger
  */
 
-import { Contact, Transaction, Group, CurrencyCode, Language } from '../types';
+import { Contact, Transaction, Group, CurrencyCode, Language, UserAccount, AppSyncMode } from '../types';
 
 const STORAGE_KEYS = {
   TRANSACTIONS: 'fairshare_clean_txs_v1',
   CONTACTS: 'fairshare_clean_contacts_v1',
   GROUPS: 'fairshare_clean_groups_v1',
   SETTINGS: 'fairshare_clean_settings_v1',
+  ACCOUNTS: 'fairshare_user_accounts_v1',
+  ACTIVE_ACCOUNT_ID: 'fairshare_active_account_id_v1',
+};
+
+const DEFAULT_ACCOUNT: UserAccount = {
+  id: 'acc_main',
+  name: 'أحمد',
+  age: undefined,
+  phone: '',
+  avatarColor: 'from-emerald-500 to-teal-600',
+  createdAt: new Date().toISOString(),
+  mode: 'OFFLINE',
+  isCurrent: true,
 };
 
 // Purge legacy demo keys once on load
@@ -30,6 +43,17 @@ try {
   // Ignore in non-browser environments
 }
 
+export type LockMethod = 'pin' | 'pattern' | 'none';
+
+export interface SecurityConfig {
+  isEnabled: boolean;
+  method: LockMethod;
+  pinCode?: string; // e.g. "1234"
+  patternPath?: number[]; // e.g. [0, 1, 2, 4, 7]
+  biometricsEnabled: boolean;
+  hideBalances: boolean; // Privacy eye toggle!
+}
+
 export interface AppSettings {
   currency: CurrencyCode;
   walletCurrency?: CurrencyCode; // Currency of physical cash in pocket
@@ -38,7 +62,17 @@ export interface AppSettings {
   currentWalletCashUSD: number; // Exact current physical cash in hand (defaults to 0)
   hapticsEnabled: boolean;
   theme: 'dark' | 'light';
+  security?: SecurityConfig;
 }
+
+const DEFAULT_SECURITY: SecurityConfig = {
+  isEnabled: false,
+  method: 'none',
+  pinCode: '',
+  patternPath: [],
+  biometricsEnabled: false,
+  hideBalances: false,
+};
 
 const DEFAULT_SETTINGS: AppSettings = {
   currency: 'USD',
@@ -48,12 +82,32 @@ const DEFAULT_SETTINGS: AppSettings = {
   currentWalletCashUSD: 0,
   hapticsEnabled: true,
   theme: 'dark',
+  security: DEFAULT_SECURITY,
 };
 
 export const storageService = {
-  getContacts(): Contact[] {
-    const raw = localStorage.getItem(STORAGE_KEYS.CONTACTS);
+  getStorageKey(prefix: string, accountId?: string, mode?: AppSyncMode): string {
+    const accounts = this.getAccounts();
+    const activeId = accountId || localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+    const acc = accounts.find((a) => a.id === activeId);
+    const accMode = mode || acc?.mode || 'OFFLINE';
+    return `${prefix}_${activeId}_${accMode}`;
+  },
+
+  getContacts(accountId?: string, mode?: AppSyncMode): Contact[] {
+    const key = this.getStorageKey('fairshare_contacts', accountId, mode);
+    const raw = localStorage.getItem(key);
     if (!raw) {
+      // Check legacy once for initial migration
+      const legacy = localStorage.getItem(STORAGE_KEYS.CONTACTS);
+      if (legacy && key.includes('acc_main_OFFLINE')) {
+        localStorage.setItem(key, legacy);
+        try {
+          return JSON.parse(legacy);
+        } catch {
+          return [];
+        }
+      }
       return [];
     }
     try {
@@ -63,13 +117,30 @@ export const storageService = {
     }
   },
 
-  saveContacts(contacts: Contact[]): void {
-    localStorage.setItem(STORAGE_KEYS.CONTACTS, JSON.stringify(contacts));
+  saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
+    const key = this.getStorageKey('fairshare_contacts', accountId, mode);
+    localStorage.setItem(key, JSON.stringify(contacts));
   },
 
-  getTransactions(): Transaction[] {
-    const raw = localStorage.getItem(STORAGE_KEYS.TRANSACTIONS);
+  getTransactions(accountId?: string, mode?: AppSyncMode): Transaction[] {
+    const key = this.getStorageKey('fairshare_txs', accountId, mode);
+    const raw = localStorage.getItem(key);
     if (!raw) {
+      // Check legacy once for initial migration
+      const legacy = localStorage.getItem(STORAGE_KEYS.TRANSACTIONS);
+      if (legacy && key.includes('acc_main_OFFLINE')) {
+        localStorage.setItem(key, legacy);
+        try {
+          const parsed = JSON.parse(legacy);
+          return parsed.map((tx: any) => ({
+            ...tx,
+            originalAmount: tx.originalAmount ?? Math.abs(tx.signedAmount),
+            originalCurrency: tx.originalCurrency ?? 'USD',
+          }));
+        } catch {
+          return [];
+        }
+      }
       return [];
     }
     try {
@@ -84,8 +155,23 @@ export const storageService = {
     }
   },
 
-  saveTransactions(transactions: Transaction[]): void {
-    localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(transactions));
+  saveTransactions(transactions: Transaction[], accountId?: string, mode?: AppSyncMode): void {
+    const key = this.getStorageKey('fairshare_txs', accountId, mode);
+    localStorage.setItem(key, JSON.stringify(transactions));
+  },
+
+  getWalletCash(accountId?: string, mode?: AppSyncMode): number {
+    const key = this.getStorageKey('fairshare_wallet_cash', accountId, mode);
+    const raw = localStorage.getItem(key);
+    if (raw !== null) {
+      return parseFloat(raw) || 0;
+    }
+    return 0;
+  },
+
+  saveWalletCash(cash: number, accountId?: string, mode?: AppSyncMode): void {
+    const key = this.getStorageKey('fairshare_wallet_cash', accountId, mode);
+    localStorage.setItem(key, cash.toString());
   },
 
   getGroups(): Group[] {
@@ -136,5 +222,76 @@ export const storageService = {
     localStorage.removeItem(STORAGE_KEYS.CONTACTS);
     localStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
     localStorage.removeItem(STORAGE_KEYS.GROUPS);
+  },
+
+  getAccounts(): UserAccount[] {
+    const raw = localStorage.getItem(STORAGE_KEYS.ACCOUNTS);
+    if (!raw) {
+      this.saveAccounts([DEFAULT_ACCOUNT]);
+      return [DEFAULT_ACCOUNT];
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) && parsed.length > 0 ? parsed : [DEFAULT_ACCOUNT];
+    } catch {
+      return [DEFAULT_ACCOUNT];
+    }
+  },
+
+  saveAccounts(accounts: UserAccount[]): void {
+    localStorage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(accounts));
+  },
+
+  getActiveAccount(): UserAccount {
+    const accounts = this.getAccounts();
+    const activeId = localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
+    const found = accounts.find((a) => a.id === activeId);
+    if (found) return found;
+    const current = accounts.find((a) => a.isCurrent) || accounts[0] || DEFAULT_ACCOUNT;
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, current.id);
+    return current;
+  },
+
+  setActiveAccount(id: string): UserAccount {
+    const accounts = this.getAccounts();
+    const updated = accounts.map((a) => ({
+      ...a,
+      isCurrent: a.id === id,
+    }));
+    this.saveAccounts(updated);
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, id);
+    return updated.find((a) => a.id === id) || accounts[0];
+  },
+
+  createAccount(accountData: Omit<UserAccount, 'id' | 'createdAt'>): UserAccount {
+    const accounts = this.getAccounts();
+    const newAccount: UserAccount = {
+      ...accountData,
+      id: `acc_${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      isCurrent: true,
+    };
+    const updated: UserAccount[] = accounts.map((a) => ({ ...a, isCurrent: false }));
+    updated.push(newAccount);
+    this.saveAccounts(updated);
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, newAccount.id);
+    return newAccount;
+  },
+
+  updateAccount(id: string, updates: Partial<UserAccount>): UserAccount {
+    const accounts = this.getAccounts();
+    const updated: UserAccount[] = accounts.map((a) => (a.id === id ? { ...a, ...updates } : a));
+    this.saveAccounts(updated);
+    return updated.find((a) => a.id === id) || accounts[0];
+  },
+
+  deleteAccount(id: string): UserAccount {
+    const accounts = this.getAccounts();
+    if (accounts.length <= 1) return accounts[0];
+    const filtered: UserAccount[] = accounts.filter((a) => a.id !== id);
+    filtered[0].isCurrent = true;
+    this.saveAccounts(filtered);
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, filtered[0].id);
+    return filtered[0];
   },
 };

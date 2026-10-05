@@ -14,7 +14,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
 } from 'lucide-react';
-import { Contact, Transaction, ExpenseCategory, CurrencyCode, FlowType } from '../types';
+import { Contact, Transaction, ExpenseCategory, CurrencyCode, FlowType, AppSyncMode } from '../types';
 import {
   parseSignedAmount,
   interpretTransaction,
@@ -33,6 +33,7 @@ interface QuickInputModalProps {
   lang: Language;
   initialContactName?: string;
   initialSign?: '+' | '-';
+  activeSyncMode?: AppSyncMode;
 }
 
 export const QuickInputModal: React.FC<QuickInputModalProps> = ({
@@ -45,6 +46,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   lang,
   initialContactName = '',
   initialSign = '+',
+  activeSyncMode = 'OFFLINE',
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -249,6 +251,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         date: new Date().toISOString(),
         flowType: currentFlowType,
         isDirectCashflow: isDirect,
+        mode: activeSyncMode,
+        status: activeSyncMode === 'ONLINE' ? 'PENDING_APPROVAL' : 'CONFIRMED',
+        isImmutable: false,
       },
       newContactName
     );

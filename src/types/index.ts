@@ -7,6 +7,21 @@ export type TransactionType = 'CREDIT' | 'DEBIT' | 'EXPENSE' | 'INCOME';
 
 export type FlowType = 'THEY_GAVE_YOU' | 'YOU_PAID_THEM' | 'INCOME' | 'EXPENSE';
 
+export type AppSyncMode = 'OFFLINE' | 'ONLINE';
+
+export type TxApprovalStatus = 'CONFIRMED' | 'PENDING_APPROVAL' | 'REJECTED';
+
+export interface UserAccount {
+  id: string;
+  name: string;
+  age?: number;
+  phone?: string;
+  avatarColor: string;
+  createdAt: string;
+  mode: AppSyncMode;
+  isCurrent?: boolean;
+}
+
 export interface Transaction {
   id: string;
   contactId?: string;
@@ -21,6 +36,12 @@ export interface Transaction {
   settled?: boolean;
   flowType?: FlowType;
   isDirectCashflow?: boolean; // true for INCOME and EXPENSE (affects wallet cash, NOT debt!)
+  mode?: AppSyncMode; // 'OFFLINE' or 'ONLINE'
+  status?: TxApprovalStatus; // 'CONFIRMED' | 'PENDING_APPROVAL' | 'REJECTED'
+  initiatedBy?: string; // Name of person who registered it
+  confirmedBy?: string; // Name of second person who verified it
+  isImmutable?: boolean; // In online mode, confirmed transactions cannot be deleted!
+  rejectionReason?: string;
 }
 
 export type ExpenseCategory =
