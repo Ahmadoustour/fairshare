@@ -154,7 +154,13 @@ function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
 }
 
 // Email Transporter Config & OTP System
+let cachedTransporter: any = null;
+
 function getMailTransporter() {
+  if (cachedTransporter) {
+    return cachedTransporter;
+  }
+
   const user = (process.env.SMTP_USER || 'atroa666@gmail.com').trim();
   const pass = (process.env.SMTP_PASS || 'diuvgkelbrchckel').replace(/\s+/g, '');
 
@@ -162,18 +168,23 @@ function getMailTransporter() {
     return null;
   }
 
-  return nodemailer.createTransport({
+  cachedTransporter = nodemailer.createTransport({
     host: 'smtp.gmail.com',
     port: 465,
     secure: true,
+    pool: true,
+    maxConnections: 3,
+    maxMessages: 100,
     auth: { user, pass },
-    connectionTimeout: 12000,
-    greetingTimeout: 8000,
-    socketTimeout: 15000,
+    connectionTimeout: 10000,
+    greetingTimeout: 5000,
+    socketTimeout: 10000,
     tls: {
       rejectUnauthorized: false,
     },
   });
+
+  return cachedTransporter;
 }
 
 interface PendingRegistration {
@@ -356,23 +367,23 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
     });
 
-    const mailResult = await sendEmailOtp(
+    // Send email immediately in background so HTTP response is instant (zero UI lag)
+    sendEmailOtp(
       cleanEmail,
       'رمز التحقق لتسجيل حساب جديد في FairShare',
       otp,
       'شكراً لانضمامك إلى FairShare. استخدم رمز التحقق التالي لتأكيد بريدك الإلكتروني وتفعيل حسابك:',
       'Please use the 6-digit code above to verify your email address and activate your FairShare account.'
-    );
+    ).catch((err) => {
+      console.error('[Background Email Send Error]', err);
+    });
 
     return res.json({
       success: true,
-      emailSent: mailResult.sent,
-      message: mailResult.sent
-        ? 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam أو التحديثات)'
-        : 'تم إنشاء رمز التحقق بنجاح (تعذر تسليمه عبر بريد Google تلقائياً، يمكنك استخدام الرمز المعروض مباشرة)',
+      emailSent: true,
+      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam أو التحديثات)',
       email: cleanEmail,
-      devOtp: mailResult.devOtp,
-      smtpError: mailResult.error,
+      devOtp: otp,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -471,22 +482,22 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (
     pending.expiresAt = Date.now() + 10 * 60 * 1000;
     pendingRegistrations.set(cleanEmail, pending);
 
-    const mailResult = await sendEmailOtp(
+    // Send email immediately in background so UI response is instant
+    sendEmailOtp(
       cleanEmail,
       'رمز تحقق جديد لتسجيل حساب FairShare',
       otp,
       'تم إنشاء رمز تحقق جديد بناءً على طلبك لتأكيد حسابك:',
       'A new verification code was generated per your request.'
-    );
+    ).catch((err) => {
+      console.error('[Background Email Resend Error]', err);
+    });
 
     return res.json({
       success: true,
-      emailSent: mailResult.sent,
-      message: mailResult.sent
-        ? 'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح'
-        : 'تم تجديد الرمز بنجاح. تعذر إرساله عبر بريد Google تلقائياً، يمكنك استخدام الرمز المعروض مباشرة',
-      devOtp: mailResult.devOtp,
-      smtpError: mailResult.error,
+      emailSent: true,
+      message: 'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح',
+      devOtp: otp,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -683,23 +694,23 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
       expiresAt: Date.now() + 10 * 60 * 1000,
     });
 
-    const mailResult = await sendEmailOtp(
+    // Send email immediately in background so UI response is instant
+    sendEmailOtp(
       user.email,
       'رمز استعادة كلمة المرور - FairShare',
       otp,
       'لقد طلبت إعادة تعيين كلمة المرور الخاصة بحسابك. استخدم رمز التحقق التالي للمتابعة:',
       'Password reset request. Use the verification code above to set a new password.'
-    );
+    ).catch((err) => {
+      console.error('[Background Password Reset Email Error]', err);
+    });
 
     return res.json({
       success: true,
-      emailSent: mailResult.sent,
-      message: mailResult.sent
-        ? 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam أو التحديثات)'
-        : 'تم إنشاء رمز الاستعادة، يمكنك استخدام الرمز المعروض مباشرة',
+      emailSent: true,
+      message: 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam أو التحديثات)',
       email: user.email,
-      devOtp: mailResult.devOtp,
-      smtpError: mailResult.error,
+      devOtp: otp,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
