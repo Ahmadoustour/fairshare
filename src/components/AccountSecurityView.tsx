@@ -66,6 +66,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   onSaveSecurity,
   onLockNow,
   onLogout,
+  contacts,
+  transactions,
+  walletCash,
   onShowToast,
   lang,
 }) => {

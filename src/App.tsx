@@ -6,6 +6,7 @@
 import React, { useState, useEffect } from 'react';
 import { Contact, Transaction, Group, CurrencyCode, NetBalance, Language, UserAccount } from './types';
 import { storageService, AppSettings, SecurityConfig } from './services/storageService';
+import { offlineVaultService } from './services/offlineVaultService';
 import { generateWhatsAppSummary } from './utils/smartParser';
 import {
   formatCurrencyValue,
@@ -96,6 +97,37 @@ export default function App() {
 
   // Load persisted state on mount and sync free real exchange rates
   useEffect(() => {
+    // 1. Request persistent phone storage to prevent OS eviction
+    offlineVaultService.requestPersistentStorage();
+
+    // 2. Check and auto-restore from hidden secret vault if reinstalled or wiped
+    offlineVaultService.checkAndAutoRestore().then((vaultRes) => {
+      if (vaultRes.restored && vaultRes.details) {
+        const loadedAccounts = storageService.getAccounts();
+        const loadedActiveAccount = storageService.getActiveAccount();
+        setAccounts(loadedAccounts);
+        setActiveAccount(loadedActiveAccount);
+
+        const loadedSettings = storageService.getSettings();
+        const loadedContacts = storageService.getContacts(loadedActiveAccount.id, loadedActiveAccount.mode);
+        const loadedTransactions = storageService.getTransactions(loadedActiveAccount.id, loadedActiveAccount.mode);
+        const loadedWalletCash = storageService.getWalletCash(loadedActiveAccount.id, loadedActiveAccount.mode);
+
+        setContacts(loadedContacts);
+        setTransactions(loadedTransactions);
+        setSettings({
+          ...loadedSettings,
+          currentWalletCashUSD: loadedWalletCash,
+        });
+
+        showToast(
+          loadedSettings.language === 'ar'
+            ? `✓ تم استعادة بياناتك الأوفلاين تلقائياً من الملف السري المخفي (${vaultRes.details.transactionsRestored} معاملة، ${vaultRes.details.contactsRestored} صديق)`
+            : `✓ Restored offline data from secret vault (${vaultRes.details.transactionsRestored} transactions, ${vaultRes.details.contactsRestored} contacts)`
+        );
+      }
+    });
+
     const loadedAccounts = storageService.getAccounts();
     const loadedActiveAccount = storageService.getActiveAccount();
     setAccounts(loadedAccounts);
@@ -116,6 +148,9 @@ export default function App() {
     if (loadedSettings.security?.isEnabled) {
       setIsLocked(true);
     }
+
+    // Ensure hidden vault is synced with current data
+    offlineVaultService.syncToVault();
 
     // Sync real market rates from free open web endpoint (no api key required)
     syncRealExchangeRates();

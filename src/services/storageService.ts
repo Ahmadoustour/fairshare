@@ -85,7 +85,27 @@ const DEFAULT_SETTINGS: AppSettings = {
   security: DEFAULT_SECURITY,
 };
 
+type StorageChangeListener = () => void;
+let offlineChangeListeners: StorageChangeListener[] = [];
+
 export const storageService = {
+  subscribeOfflineChange(fn: StorageChangeListener) {
+    offlineChangeListeners.push(fn);
+    return () => {
+      offlineChangeListeners = offlineChangeListeners.filter((l) => l !== fn);
+    };
+  },
+
+  notifyOfflineChange() {
+    offlineChangeListeners.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // Ignore listener error
+      }
+    });
+  },
+
   getStorageKey(prefix: string, accountId?: string, mode?: AppSyncMode): string {
     const accounts = this.getAccounts();
     const activeId = accountId || localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
@@ -120,6 +140,9 @@ export const storageService = {
   saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_contacts', accountId, mode);
     localStorage.setItem(key, JSON.stringify(contacts));
+    if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
+      this.notifyOfflineChange();
+    }
   },
 
   getTransactions(accountId?: string, mode?: AppSyncMode): Transaction[] {
@@ -158,6 +181,9 @@ export const storageService = {
   saveTransactions(transactions: Transaction[], accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_txs', accountId, mode);
     localStorage.setItem(key, JSON.stringify(transactions));
+    if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
+      this.notifyOfflineChange();
+    }
   },
 
   getWalletCash(accountId?: string, mode?: AppSyncMode): number {
@@ -172,6 +198,9 @@ export const storageService = {
   saveWalletCash(cash: number, accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_wallet_cash', accountId, mode);
     localStorage.setItem(key, cash.toString());
+    if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
+      this.notifyOfflineChange();
+    }
   },
 
   getGroups(): Group[] {
