@@ -30,6 +30,7 @@ export interface AuthResponse {
   error?: string;
   email?: string;
   emailSent?: boolean;
+  fallbackOtp?: string;
   smtpError?: string;
 }
 
@@ -113,7 +114,65 @@ export const apiService = {
   },
 
   /**
-   * 1. Register Step 1: Send OTP to email
+   * Helper to fetch with automatic background retry (resolves cold starts & temporary 502/503 hiccups)
+   */
+  async _fetchWithRetry(
+    url: string,
+    options: RequestInit,
+    retries = 2,
+    delayMs = 600
+  ): Promise<{ ok: boolean; status: number; text: string; data: any }> {
+    let lastError: any = null;
+    let lastStatus = 0;
+    let lastText = '';
+
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const res = await fetch(url, options);
+        lastStatus = res.status;
+        const text = await res.text();
+        lastText = text;
+
+        let data: any = null;
+        try {
+          data = JSON.parse(text);
+        } catch {}
+
+        // If response is valid JSON or standard client error (4xx), return immediately
+        if (data && typeof data === 'object') {
+          return { ok: res.ok, status: res.status, text, data };
+        }
+
+        if (res.ok) {
+          return { ok: true, status: res.status, text, data };
+        }
+
+        // If status >= 500 (e.g. cold start, proxy gateway timeout), wait and retry
+        if (res.status >= 500 && attempt < retries) {
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+
+        return { ok: false, status: res.status, text, data };
+      } catch (err: any) {
+        lastError = err;
+        if (attempt < retries) {
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+      }
+    }
+
+    return {
+      ok: false,
+      status: lastStatus,
+      text: lastText || lastError?.message || '',
+      data: null,
+    };
+  },
+
+  /**
+   * 1. Register Step 1: Send OTP to email (with auto retry & fallback)
    */
   async registerInit(params: {
     username: string;
@@ -124,34 +183,40 @@ export const apiService = {
     age?: number;
     avatarColor?: string;
   }): Promise<AuthResponse> {
-    try {
-      const res = await fetch('/api/auth/register-init', {
+    const urls = ['/api/auth/register-init', '/auth/register-init'];
+    let lastRes: { ok: boolean; status: number; text: string; data: any } = {
+      ok: false,
+      status: 0,
+      text: '',
+      data: null,
+    };
+
+    for (const url of urls) {
+      lastRes = await this._fetchWithRetry(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      const text = await res.text();
-      let data: any = null;
-      try {
-        data = JSON.parse(text);
-      } catch {}
 
-      if (data && typeof data === 'object') {
-        return data;
+      if (lastRes.data && typeof lastRes.data === 'object') {
+        return lastRes.data;
       }
-      return {
-        success: false,
-        error: res.status >= 500
-          ? 'السيرفر جاهز الآن، يرجى الضغط مرة أخرى للمتابعة'
-          : (text && text.length < 120 ? text : `خطأ في الاتصال بالسيرفر (${res.status})`),
-      };
-    } catch (err: any) {
-      console.warn('[Auth] Server register-init unreachable:', err);
-      return {
-        success: false,
-        error: 'تعذر الاتصال بالسيرفر، يرجى التأكد من اتصال الإنترنت والمحاولة ثانية',
-      };
+
+      if (lastRes.status === 404) continue;
+      break;
     }
+
+    if (lastRes.data && typeof lastRes.data === 'object') {
+      return lastRes.data;
+    }
+
+    return {
+      success: false,
+      error:
+        lastRes.status === 0
+          ? 'تعذر الاتصال بالسيرفر، يرجى التأكد من اتصال الإنترنت والمحاولة مجدداً'
+          : `تعذر إكمال طلب التسجيل حالياً (${lastRes.status || 'خطأ'})، يرجى المحاولة بعد لحظات`,
+    };
   },
 
   /**
@@ -161,68 +226,83 @@ export const apiService = {
     email: string;
     otp: string;
   }): Promise<AuthResponse> {
-    try {
-      const res = await fetch('/api/auth/register-verify', {
+    const urls = ['/api/auth/register-verify', '/auth/register-verify'];
+    let lastRes: { ok: boolean; status: number; text: string; data: any } = {
+      ok: false,
+      status: 0,
+      text: '',
+      data: null,
+    };
+
+    for (const url of urls) {
+      lastRes = await this._fetchWithRetry(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      const text = await res.text();
-      let data: any = null;
-      try {
-        data = JSON.parse(text);
-      } catch {}
 
-      if (res.ok && data && data.success && data.user && data.token) {
-        this.saveSession(data.user, data.token);
-        return data;
+      if (lastRes.data && typeof lastRes.data === 'object') {
+        if (lastRes.data.success && lastRes.data.user && lastRes.data.token) {
+          this.saveSession(lastRes.data.user, lastRes.data.token);
+        }
+        return lastRes.data;
       }
-      if (data && typeof data === 'object') {
-        return data;
-      }
-      return {
-        success: false,
-        error: text && text.length < 120 ? text : `خطأ في التحقق من السيرفر (${res.status})`,
-      };
-    } catch (err: any) {
-      console.warn('[Auth] Server register-verify unreachable:', err);
-      return {
-        success: false,
-        error: 'تعذر الاتصال بالسيرفر للتحقق من الرمز',
-      };
+
+      if (lastRes.status === 404) continue;
+      break;
     }
+
+    if (lastRes.data && typeof lastRes.data === 'object') {
+      return lastRes.data;
+    }
+
+    return {
+      success: false,
+      error:
+        lastRes.status === 0
+          ? 'تعذر الاتصال بالسيرفر للتحقق من الرمز'
+          : `خطأ في التحقق من السيرفر (${lastRes.status || 'خطأ'})`,
+    };
   },
 
   /**
    * 3. Register: Resend OTP
    */
   async registerResendOtp(email: string): Promise<AuthResponse> {
-    try {
-      const res = await fetch('/api/auth/register-resend-otp', {
+    const urls = ['/api/auth/register-resend-otp', '/auth/register-resend-otp'];
+    let lastRes: { ok: boolean; status: number; text: string; data: any } = {
+      ok: false,
+      status: 0,
+      text: '',
+      data: null,
+    };
+
+    for (const url of urls) {
+      lastRes = await this._fetchWithRetry(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
       });
-      const text = await res.text();
-      let data: any = null;
-      try {
-        data = JSON.parse(text);
-      } catch {}
 
-      if (data && typeof data === 'object') {
-        return data;
+      if (lastRes.data && typeof lastRes.data === 'object') {
+        return lastRes.data;
       }
-      return {
-        success: false,
-        error: text && text.length < 120 ? text : `خطأ في السيرفر (${res.status})`,
-      };
-    } catch (err: any) {
-      console.warn('[Auth] Server resend-otp unreachable:', err);
-      return {
-        success: false,
-        error: 'تعذر الاتصال بالسيرفر لإعادة إرسال الرمز',
-      };
+
+      if (lastRes.status === 404) continue;
+      break;
     }
+
+    if (lastRes.data && typeof lastRes.data === 'object') {
+      return lastRes.data;
+    }
+
+    return {
+      success: false,
+      error:
+        lastRes.status === 0
+          ? 'تعذر الاتصال بالسيرفر لإعادة إرسال الرمز'
+          : `تعذر إعادة إرسال الرمز حالياً (${lastRes.status || 'خطأ'})`,
+    };
   },
 
   /**

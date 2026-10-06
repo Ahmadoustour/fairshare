@@ -1,1 +1,14 @@
-{}
+{
+  "test@example.com": {
+    "userData": {
+      "username": "testuser",
+      "email": "test@example.com",
+      "password": "password123",
+      "name": "Test User",
+      "avatarColor": "from-emerald-500 to-teal-600"
+    },
+    "otp": "246315",
+    "expiresAt": 1791278232029,
+    "lastSentAt": 1791277632029
+  }
+}

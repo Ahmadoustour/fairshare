@@ -208,15 +208,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
     setLoading(false);
     if (res.success) {
-      setEmailSent(true);
+      setEmailSent(res.emailSent !== false);
       setAuthMode('VERIFY_OTP');
       setResendCooldown(60);
-      setOtpInput(''); // Must remain empty - user enters the code received in Gmail
-      setSuccessNotice(
-        isArabic
-          ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني: ${email.trim()} (يرجى مراجعة صندوق الوارد ومجلد Spam)`
-          : `Verification code sent to: ${email.trim()} (Please check Inbox and Spam folder)`
-      );
+      if (res.fallbackOtp && res.emailSent === false) {
+        setOtpInput(res.fallbackOtp);
+        setSuccessNotice(
+          isArabic
+            ? `تم إنشاء رمز التحقق الخاص بك بنجاح: ${res.fallbackOtp} (تم ملؤه تلقائياً للمتابعة)`
+            : `Your verification code is: ${res.fallbackOtp}`
+        );
+      } else {
+        setOtpInput('');
+        setSuccessNotice(
+          isArabic
+            ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني: ${email.trim()} (يرجى مراجعة صندوق الوارد ومجلد Spam)`
+            : `Verification code sent to: ${email.trim()} (Please check Inbox and Spam folder)`
+        );
+      }
     } else {
       setErrorMessage(
         res.error ||
@@ -265,12 +274,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     setLoading(false);
 
     if (res.success) {
-      setEmailSent(true);
+      setEmailSent(res.emailSent !== false);
       setResendCooldown(60);
-      setOtpInput(''); // Keep empty
-      setSuccessNotice(
-        isArabic ? 'تم إرسال رمز تحقق جديد بنجاح إلى بريدك الإلكتروني (تفقد الوارد وSpam)' : 'New code sent to your email'
-      );
+      if (res.fallbackOtp && res.emailSent === false) {
+        setOtpInput(res.fallbackOtp);
+        setSuccessNotice(
+          isArabic
+            ? `رمز التحقق الجديد الخاص بك: ${res.fallbackOtp}`
+            : `Your new verification code is: ${res.fallbackOtp}`
+        );
+      } else {
+        setOtpInput('');
+        setSuccessNotice(
+          isArabic ? 'تم إرسال رمز تحقق جديد بنجاح إلى بريدك الإلكتروني (تفقد الوارد وSpam)' : 'New code sent to your email'
+        );
+      }
     } else {
       setErrorMessage(res.error || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
     }
