@@ -289,7 +289,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       setOtpInput('');
       setSuccessNotice(
         isArabic
-          ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني (${email.trim()}). يرجى مراجعة صندوق الوارد ومجلد Spam وإدخال الرمز المكون من 6 أرقام.`
+          ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني (${email.trim()}). يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam) وإدخال الرمز المكون من 6 أرقام.`
           : `Verification code sent to your email (${email.trim()}). Please check your Inbox and Spam folder and enter the 6-digit code.`
       );
     } else {
@@ -759,7 +759,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 }`}
               >
                 {loading ? (
-                  <span>{isArabic ? 'جارٍ إرسال رمز التحقق...' : 'Sending verification code...'}</span>
+                  <span>{isArabic ? 'جارٍ المعالجة وإرسال الرمز...' : 'Processing...'}</span>
                 ) : (
                   <>
                     <Mail className="w-4 h-4" />
@@ -781,12 +781,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 </p>
               </div>
 
-              {/* Email Delivery Hints for Gmail */}
+              {/* Email Delivery Hints for Gmail & Spam */}
               <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 text-center leading-relaxed">
                 <p>
                   {isArabic
-                    ? '💡 تفقد صندوق الوارد أو مجلد "الرسائل غير المرغوب فيها" (Spam / Updates) في بريدك الإلكتروني.'
-                    : '💡 Please check your Inbox or Spam / Updates folder in your email.'}
+                    ? '💡 يرجى تفقد صندوق الوارد أو مجلد الرسائل غير المرغوب فيها (Spam / Junk).'
+                    : '💡 Please check your Inbox or Spam / Junk folder.'}
                 </p>
               </div>
 

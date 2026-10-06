@@ -108,53 +108,74 @@ interface ServerLedgerEntry {
   updatedAt: string;
 }
 
+let memoryUsers: ServerUser[] | null = null;
+let memoryLedgers: Record<string, ServerLedgerEntry> | null = null;
+
 function getUsers(): ServerUser[] {
+  if (memoryUsers && memoryUsers.length > 0) {
+    return [...memoryUsers];
+  }
   try {
     if (fs.existsSync(USERS_FILE)) {
-      return JSON.parse(fs.readFileSync(USERS_FILE, 'utf-8'));
+      const data = JSON.parse(fs.readFileSync(USERS_FILE, 'utf-8'));
+      memoryUsers = Array.isArray(data) ? data : [];
+      return [...memoryUsers];
     }
     if (fs.existsSync(BUNDLED_USERS_FILE)) {
-      return JSON.parse(fs.readFileSync(BUNDLED_USERS_FILE, 'utf-8'));
+      const data = JSON.parse(fs.readFileSync(BUNDLED_USERS_FILE, 'utf-8'));
+      memoryUsers = Array.isArray(data) ? data : [];
+      return [...memoryUsers];
     }
-    return [];
-  } catch {
-    return [];
+  } catch (err) {
+    console.warn('[Storage] Read users warning:', err);
   }
+  memoryUsers = memoryUsers || [];
+  return [...memoryUsers];
 }
 
 function saveUsers(users: ServerUser[]) {
+  memoryUsers = [...users];
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf-8');
   } catch (err) {
-    console.error('[Storage Error] Failed to write users:', err);
+    console.warn('[Storage Warning] Saved users to memory, file write fallback:', err);
   }
 }
 
 function getLedgers(): Record<string, ServerLedgerEntry> {
+  if (memoryLedgers && Object.keys(memoryLedgers).length > 0) {
+    return { ...memoryLedgers };
+  }
   try {
     if (fs.existsSync(LEDGERS_FILE)) {
-      return JSON.parse(fs.readFileSync(LEDGERS_FILE, 'utf-8'));
+      const data = JSON.parse(fs.readFileSync(LEDGERS_FILE, 'utf-8'));
+      memoryLedgers = typeof data === 'object' && data !== null ? data : {};
+      return { ...memoryLedgers };
     }
     if (fs.existsSync(BUNDLED_LEDGERS_FILE)) {
-      return JSON.parse(fs.readFileSync(BUNDLED_LEDGERS_FILE, 'utf-8'));
+      const data = JSON.parse(fs.readFileSync(BUNDLED_LEDGERS_FILE, 'utf-8'));
+      memoryLedgers = typeof data === 'object' && data !== null ? data : {};
+      return { ...memoryLedgers };
     }
-    return {};
-  } catch {
-    return {};
+  } catch (err) {
+    console.warn('[Storage] Read ledgers warning:', err);
   }
+  memoryLedgers = memoryLedgers || {};
+  return { ...memoryLedgers };
 }
 
 function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
+  memoryLedgers = { ...ledgers };
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     fs.writeFileSync(LEDGERS_FILE, JSON.stringify(ledgers, null, 2), 'utf-8');
   } catch (err) {
-    console.error('[Storage Error] Failed to write ledgers:', err);
+    console.warn('[Storage Warning] Saved ledgers to memory, file write fallback:', err);
   }
 }
 
@@ -384,13 +405,13 @@ async function sendEmailOtp(
       });
 
       const timeoutPromise = new Promise<{ isTimeout: true }>((resolve) =>
-        setTimeout(() => resolve({ isTimeout: true }), 15000)
+        setTimeout(() => resolve({ isTimeout: true }), 12000)
       );
 
       const result = await Promise.race([sendPromise, timeoutPromise]);
       if (result && typeof result === 'object' && 'isTimeout' in result) {
-        console.warn(`[SMTP Mailer] Email dispatch to ${toEmail} timed out after 15s`);
-        return { sent: false, error: 'انتهت مهلة إرسال البريد' };
+        console.warn(`[SMTP Mailer] Email dispatch to ${toEmail} timed out after 12s`);
+        return { sent: false, error: 'استغرق خادم البريد وقتاً طويلاً للاستجابة' };
       }
 
       console.log(`[SMTP Mailer] OTP code sent successfully to ${toEmail}`);
@@ -519,32 +540,41 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     pendingRegistrations.set(cleanEmail, pendingData);
     saveStoredPendingRegistration(cleanEmail, pendingData);
 
-    // Send email and wait for confirmation from mailer
-    const mailRes = await sendEmailOtp(
-      cleanEmail,
-      `${otp} هو رمز التحقق الخاص بك في FairShare`,
-      otp,
-      'شكراً لانضمامك إلى FairShare. استخدم رمز التحقق التالي لتأكيد بريدك الإلكتروني وتفعيل حسابك:',
-      'Please use the 6-digit code above to verify your email address and activate your FairShare account.'
-    );
+    // Attempt email dispatch
+    let mailRes: { sent: boolean; error?: string } = { sent: false, error: '' };
+    try {
+      mailRes = await sendEmailOtp(
+        cleanEmail,
+        `${otp} هو رمز التحقق الخاص بك في FairShare`,
+        otp,
+        'شكراً لانضمامك إلى FairShare. استخدم رمز التحقق التالي لتأكيد بريدك الإلكتروني وتفعيل حسابك:',
+        'Please use the 6-digit code above to verify your email address and activate your FairShare account.'
+      );
+    } catch (e: any) {
+      mailRes = { sent: false, error: e?.message || 'خطأ في خادم البريد' };
+    }
 
     if (!mailRes.sent) {
       pendingRegistrations.delete(cleanEmail);
       deleteStoredPendingRegistration(cleanEmail);
-      return res.status(400).json({
+      return res.status(200).json({
         success: false,
-        error: `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني (${cleanEmail}). ${mailRes.error ? `السبب: ${mailRes.error}` : 'يرجى التأكد من البريد والمحاولة لاحقاً'}`,
+        error: `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني (${cleanEmail}). ${mailRes.error ? `السبب: ${mailRes.error}` : 'يرجى التأكد من كتابة البريد بشكل صحيح والمحاولة لاحقاً.'}`,
       });
     }
 
     return res.json({
       success: true,
       emailSent: true,
-      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam وإدخال الرمز)',
       email: cleanEmail,
+      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها Spam وإدخال الرمز المكون من 6 أرقام)',
     });
   } catch (err: any) {
-    return res.status(400).json({ success: false, error: err.message || 'خطأ في معالجة طلب التسجيل' });
+    console.error('[Register Init Catch Error]', err);
+    return res.status(200).json({
+      success: false,
+      error: err.message || 'حدث خطأ غير متوقع أثناء معالجة طلب التسجيل',
+    });
   }
 });
 
@@ -621,7 +651,11 @@ app.post(['/api/auth/register-verify', '/auth/register-verify'], (req, res) => {
       message: 'تم التحقق من البريد الإلكتروني وإنشاء الحساب بنجاح!',
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+    console.error('[Register Verify Error]', err);
+    return res.status(200).json({
+      success: false,
+      error: err.message || 'حدث خطأ في التحقق من الرمز، يرجى المحاولة ثانية',
+    });
   }
 });
 
@@ -662,18 +696,23 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (
     pendingRegistrations.set(cleanEmail, pending);
     saveStoredPendingRegistration(cleanEmail, pending);
 
-    const mailRes = await sendEmailOtp(
-      cleanEmail,
-      `${otp} هو رمز التحقق الجديد الخاص بك في FairShare`,
-      otp,
-      'تم إنشاء رمز تحقق جديد بناءً على طلبك لتأكيد حسابك:',
-      'A new verification code was generated per your request.'
-    );
+    let mailRes: { sent: boolean; error?: string } = { sent: false, error: '' };
+    try {
+      mailRes = await sendEmailOtp(
+        cleanEmail,
+        `${otp} هو رمز التحقق الجديد الخاص بك في FairShare`,
+        otp,
+        'تم إنشاء رمز تحقق جديد بناءً على طلبك لتأكيد حسابك:',
+        'A new verification code was generated per your request.'
+      );
+    } catch (e: any) {
+      mailRes = { sent: false, error: e?.message || 'خطأ في خادم البريد' };
+    }
 
     if (!mailRes.sent) {
-      return res.status(400).json({
+      return res.status(200).json({
         success: false,
-        error: `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني (${cleanEmail}). يرجى المحاولة لاحقاً`,
+        error: `تعذر إعادة إرسال رمز التحقق إلى بريدك الإلكتروني (${cleanEmail}). ${mailRes.error ? `السبب: ${mailRes.error}` : 'يرجى التأكد من البريد والمحاولة لاحقاً'}`,
       });
     }
 
@@ -683,11 +722,15 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (
       message: 'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى مراجعة الوارد وSpam)',
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+    console.error('[Register Resend Error]', err);
+    return res.status(200).json({
+      success: false,
+      error: err.message || 'حدث خطأ في إعادة إرسال رمز التحقق',
+    });
   }
 });
 
-// Direct Register (Fallback legacy endpoint)
+// Direct Register (Fallback endpoint for instant registration without waiting for email)
 app.post(['/api/auth/register', '/auth/register'], (req, res) => {
   try {
     const { username, email, password, name, phone, age, avatarColor } = req.body;
@@ -727,7 +770,9 @@ app.post(['/api/auth/register', '/auth/register'], (req, res) => {
     if (existingUser) {
       return res.status(409).json({
         success: false,
-        error: 'اسم المستخدم أو البريد الإلكتروني مسجل مسبقاً في السيرفر',
+        error: existingUser.username.toLowerCase() === cleanUsername
+          ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر'
+          : 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر',
       });
     }
 
@@ -753,9 +798,14 @@ app.post(['/api/auth/register', '/auth/register'], (req, res) => {
       success: true,
       user: safeUser,
       token: `tok_${newUser.id}_${Date.now()}`,
+      message: 'تم إنشاء الحساب بنجاح!',
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+    console.error('[Direct Register Error]', err);
+    return res.status(200).json({
+      success: false,
+      error: err.message || 'خطأ في معالجة طلب التسجيل',
+    });
   }
 });
 

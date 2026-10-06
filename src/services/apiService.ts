@@ -314,7 +314,7 @@ export const apiService = {
   },
 
   /**
-   * Direct register fallback (legacy)
+   * Direct register: creates account immediately and logs in without waiting for email OTP
    */
   async register(params: {
     username: string;
@@ -325,7 +325,51 @@ export const apiService = {
     age?: number;
     avatarColor?: string;
   }): Promise<AuthResponse> {
-    return this.registerInit(params);
+    const urls = ['/api/auth/register', '/auth/register'];
+    let lastRes: { ok: boolean; status: number; text: string; data: any } = {
+      ok: false,
+      status: 0,
+      text: '',
+      data: null,
+    };
+
+    for (const url of urls) {
+      lastRes = await this._fetchWithRetry(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+
+      if (lastRes.data && typeof lastRes.data === 'object') {
+        if (lastRes.data.success) {
+          if (lastRes.data.user && lastRes.data.token) {
+            this.saveSession(lastRes.data.user, lastRes.data.token);
+          }
+          return lastRes.data;
+        }
+        if (lastRes.data.error) {
+          return lastRes.data;
+        }
+      }
+
+      if (lastRes.status === 404) continue;
+      break;
+    }
+
+    if (lastRes.data && typeof lastRes.data === 'object') {
+      if (lastRes.data.success) {
+        if (lastRes.data.user && lastRes.data.token) {
+          this.saveSession(lastRes.data.user, lastRes.data.token);
+        }
+        return lastRes.data;
+      }
+      if (lastRes.data.error) return lastRes.data;
+    }
+
+    return {
+      success: false,
+      error: 'تعذر إتمام التسجيل المباشر حالياً، يرجى التأكد من اتصال الإنترنت وإعادة المحاولة',
+    };
   },
 
   /**
