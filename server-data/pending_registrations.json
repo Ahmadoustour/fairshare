@@ -1,1 +1,14 @@
-{}
+{
+  "santorinosantori@gmail.com": {
+    "userData": {
+      "username": "santorino_final",
+      "email": "santorinosantori@gmail.com",
+      "password": "Password123",
+      "name": "Santorino Final",
+      "avatarColor": "from-emerald-500 to-teal-600"
+    },
+    "otp": "205106",
+    "expiresAt": 1791291865143,
+    "lastSentAt": 1791291265143
+  }
+}

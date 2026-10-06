@@ -200,21 +200,27 @@ function getMailTransporter() {
 
   if (isGmail) {
     cachedTransporter = nodemailer.createTransport({
-      service: 'gmail',
+      host: 'smtp.gmail.com',
+      port: 465,
+      secure: true,
+      pool: true,
+      maxConnections: 5,
+      maxMessages: 100,
       auth: { user, pass },
-      connectionTimeout: 15000,
-      greetingTimeout: 15000,
-      socketTimeout: 15000,
+      connectionTimeout: 7000,
+      greetingTimeout: 7000,
+      socketTimeout: 7000,
     });
   } else {
     cachedTransporter = nodemailer.createTransport({
       host,
       port,
       secure: port === 465,
+      pool: true,
       auth: { user, pass },
-      connectionTimeout: 15000,
-      greetingTimeout: 15000,
-      socketTimeout: 15000,
+      connectionTimeout: 7000,
+      greetingTimeout: 7000,
+      socketTimeout: 7000,
       tls: {
         rejectUnauthorized: false,
       },
@@ -405,12 +411,12 @@ async function sendEmailOtp(
       });
 
       const timeoutPromise = new Promise<{ isTimeout: true }>((resolve) =>
-        setTimeout(() => resolve({ isTimeout: true }), 12000)
+        setTimeout(() => resolve({ isTimeout: true }), 7000)
       );
 
       const result = await Promise.race([sendPromise, timeoutPromise]);
       if (result && typeof result === 'object' && 'isTimeout' in result) {
-        console.warn(`[SMTP Mailer] Email dispatch to ${toEmail} timed out after 12s`);
+        console.warn(`[SMTP Mailer] Email dispatch to ${toEmail} timed out after 7s`);
         return { sent: false, error: 'استغرق خادم البريد وقتاً طويلاً للاستجابة' };
       }
 
@@ -726,85 +732,6 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (
     return res.status(200).json({
       success: false,
       error: err.message || 'حدث خطأ في إعادة إرسال رمز التحقق',
-    });
-  }
-});
-
-// Direct Register (Fallback endpoint for instant registration without waiting for email)
-app.post(['/api/auth/register', '/auth/register'], (req, res) => {
-  try {
-    const { username, email, password, name, phone, age, avatarColor } = req.body;
-
-    if (!username || !email || !password || !name) {
-      return res.status(400).json({
-        success: false,
-        error: 'جميع الحقول الأساسية مطلوبة (اسم المستخدم، البريد، كلمة المرور، والاسم)',
-      });
-    }
-
-    const userVal = validateUsername(username);
-    if (!userVal.valid) {
-      return res.status(400).json({ success: false, error: userVal.error });
-    }
-
-    const emailVal = validateEmail(email);
-    if (!emailVal.valid) {
-      return res.status(400).json({ success: false, error: emailVal.error });
-    }
-
-    const passVal = validatePassword(password);
-    if (!passVal.valid) {
-      return res.status(400).json({ success: false, error: passVal.error });
-    }
-
-    const cleanUsername = String(username).trim().toLowerCase();
-    const cleanEmail = String(email).trim().toLowerCase();
-    const users = getUsers();
-
-    const existingUser = users.find(
-      (u) =>
-        u.username.toLowerCase() === cleanUsername ||
-        u.email.toLowerCase() === cleanEmail
-    );
-
-    if (existingUser) {
-      return res.status(409).json({
-        success: false,
-        error: existingUser.username.toLowerCase() === cleanUsername
-          ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر'
-          : 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر',
-      });
-    }
-
-    const newUser: ServerUser = {
-      id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      username: String(username).trim(),
-      email: cleanEmail,
-      passwordHash: String(password).trim(),
-      name: String(name).trim(),
-      phone: phone ? String(phone).trim() : undefined,
-      age: age ? parseInt(String(age), 10) : undefined,
-      avatarColor: avatarColor || 'from-emerald-500 to-teal-600',
-      createdAt: new Date().toISOString(),
-    };
-
-    users.push(newUser);
-    saveUsers(users);
-
-    const safeUser = { ...newUser };
-    delete (safeUser as any).passwordHash;
-
-    return res.status(201).json({
-      success: true,
-      user: safeUser,
-      token: `tok_${newUser.id}_${Date.now()}`,
-      message: 'تم إنشاء الحساب بنجاح!',
-    });
-  } catch (err: any) {
-    console.error('[Direct Register Error]', err);
-    return res.status(200).json({
-      success: false,
-      error: err.message || 'خطأ في معالجة طلب التسجيل',
     });
   }
 });
