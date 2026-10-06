@@ -161,7 +161,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       setEmailOtpSent(true);
-      onShowToast(isArabic ? 'تم إرسال رمز التحقق إلى بريدك الحالي' : 'OTP sent to current email');
+      onShowToast(isArabic ? 'تم إرسال رمز التحقق إلى بريدك الحالي بنجاح (تفقد الوارد وSpam)' : 'OTP sent to current email');
     } else {
       setEmailError(res.error || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Error sending OTP'));
     }
@@ -259,7 +259,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       setForgotOtpSent(true);
-      onShowToast(isArabic ? 'تم إرسال رمز الاستعادة إلى بريدك المسجل' : 'Reset code sent to email');
+      onShowToast(isArabic ? 'تم إرسال رمز الاستعادة إلى بريدك المسجل بنجاح (تفقد الوارد وSpam)' : 'Reset code sent to email');
     } else {
       setPasswordError(res.error || (isArabic ? 'تعذر إرسال رمز الاستعادة' : 'Error sending reset OTP'));
     }

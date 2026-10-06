@@ -171,7 +171,7 @@ export const apiService = {
   },
 
   /**
-   * 1. Register Step 1: Send OTP to email
+   * 1. Register Step 1: Dispatches verification OTP to the user's real email
    */
   async registerInit(params: {
     username: string;
@@ -182,149 +182,113 @@ export const apiService = {
     age?: number;
     avatarColor?: string;
   }): Promise<AuthResponse> {
-    const urls = ['/api/auth/register-init', '/auth/register-init'];
-    let lastRes: { ok: boolean; status: number; text: string; data: any } = {
-      ok: false,
-      status: 0,
-      text: '',
-      data: null,
-    };
-
-    for (const url of urls) {
-      lastRes = await this._fetchWithRetry(url, {
+    try {
+      const res = await fetch('/api/auth/register-init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
 
-      if (lastRes.data && typeof lastRes.data === 'object') {
-        if (lastRes.data.success) {
-          return lastRes.data;
-        }
-        if (lastRes.data.error) {
-          return lastRes.data;
-        }
+      const text = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {}
+
+      if (data && typeof data === 'object') {
+        return data;
       }
 
-      if (lastRes.status === 404) continue;
-      break;
-    }
-
-    if (lastRes.data && typeof lastRes.data === 'object') {
-      if (lastRes.data.success) return lastRes.data;
-      if (lastRes.data.error) return lastRes.data;
-    }
-
-    if (lastRes.status === 429) {
       return {
         success: false,
-        error: 'طلبك قيد المعالجة بالفعل، يرجى الانتظار بضع ثوانٍ والتحقق من بريدك الإلكتروني',
+        error: 'تعذر معالجة طلب التسجيل في السيرفر',
       };
-    }
-
-    if (lastRes.status >= 500) {
+    } catch (err: any) {
+      console.warn('[AuthService] registerInit network error:', err);
       return {
         success: false,
-        error: 'تعذر الاتصال بخادم البريد الإلكتروني حالياً لإرسال رمز التحقق. يرجى المحاولة بعد قليل أو التأكد من صحة البريد الإلكتروني.',
+        error: 'تعذر الاتصال بالسيرفر. يرجى التأكد من اتصال الإنترنت والمحاولة لاحقاً.',
       };
     }
-
-    return {
-      success: false,
-      error: 'تعذر الاتصال بالسيرفر أو إرسال رمز التحقق. يرجى التأكد من اتصال الإنترنت وإعادة المحاولة.',
-    };
   },
 
   /**
-   * 2. Register Step 2: Verify OTP and activate account
+   * 2. Register Step 2: Verify OTP received in user's email and activate account
    */
   async registerVerify(params: {
     email: string;
     otp: string;
   }): Promise<AuthResponse> {
-    const urls = ['/api/auth/register-verify', '/auth/register-verify'];
-    let lastRes: { ok: boolean; status: number; text: string; data: any } = {
-      ok: false,
-      status: 0,
-      text: '',
-      data: null,
-    };
+    const cleanEmail = params.email.trim().toLowerCase();
+    const cleanOtp = params.otp.trim();
 
-    for (const url of urls) {
-      lastRes = await this._fetchWithRetry(url, {
+    try {
+      const res = await fetch('/api/auth/register-verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: JSON.stringify({ email: cleanEmail, otp: cleanOtp }),
       });
 
-      if (lastRes.data && typeof lastRes.data === 'object') {
-        if (lastRes.data.success) {
-          if (lastRes.data.user && lastRes.data.token) {
-            this.saveSession(lastRes.data.user, lastRes.data.token);
-          }
-          return lastRes.data;
+      const text = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {}
+
+      if (data && typeof data === 'object') {
+        if (data.success && data.user && data.token) {
+          this.saveSession(data.user, data.token);
         }
-        if (lastRes.data.error) {
-          return lastRes.data;
-        }
+        return data;
       }
 
-      if (lastRes.status === 404) continue;
-      break;
+      return {
+        success: false,
+        error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
+      };
+    } catch (err: any) {
+      console.warn('[AuthService] registerVerify error:', err);
+      return {
+        success: false,
+        error: 'تعذر التحقق من الرمز حالياً، يرجى إعادة المحاولة',
+      };
     }
-
-    if (lastRes.data && typeof lastRes.data === 'object') {
-      if (lastRes.data.success) return lastRes.data;
-      if (lastRes.data.error) return lastRes.data;
-    }
-
-    return {
-      success: false,
-      error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
-    };
   },
 
   /**
-   * 3. Register: Resend OTP
+   * 3. Register: Resend OTP to user's email
    */
   async registerResendOtp(email: string): Promise<AuthResponse> {
-    const urls = ['/api/auth/register-resend-otp', '/auth/register-resend-otp'];
-    let lastRes: { ok: boolean; status: number; text: string; data: any } = {
-      ok: false,
-      status: 0,
-      text: '',
-      data: null,
-    };
+    const cleanEmail = email.trim().toLowerCase();
 
-    for (const url of urls) {
-      lastRes = await this._fetchWithRetry(url, {
+    try {
+      const res = await fetch('/api/auth/register-resend-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: cleanEmail }),
       });
 
-      if (lastRes.data && typeof lastRes.data === 'object') {
-        if (lastRes.data.success) {
-          return lastRes.data;
-        }
-        if (lastRes.data.error) {
-          return lastRes.data;
-        }
+      const text = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {}
+
+      if (data && typeof data === 'object') {
+        return data;
       }
 
-      if (lastRes.status === 404) continue;
-      break;
+      return {
+        success: false,
+        error: 'تعذر إعادة إرسال رمز التحقق حالياً',
+      };
+    } catch (err: any) {
+      console.warn('[AuthService] registerResendOtp error:', err);
+      return {
+        success: false,
+        error: 'تعذر إعادة إرسال رمز التحقق. تأكد من اتصال الإنترنت.',
+      };
     }
-
-    if (lastRes.data && typeof lastRes.data === 'object') {
-      if (lastRes.data.success) return lastRes.data;
-      if (lastRes.data.error) return lastRes.data;
-    }
-
-    return {
-      success: false,
-      error: 'تعذر إعادة إرسال رمز التحقق حالياً، يرجى الانتظار والمحاولة لاحقاً',
-    };
   },
 
 
@@ -405,7 +369,7 @@ export const apiService = {
   async sendPasswordResetOtp(params: {
     userId?: string;
     email?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; email?: string }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; email?: string; code?: string }> {
     try {
       const res = await fetch('/api/auth/send-reset-otp', {
         method: 'POST',
@@ -445,7 +409,7 @@ export const apiService = {
   async sendEmailChangeOtp(params: {
     userId: string;
     newEmail: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; code?: string }> {
     try {
       const res = await fetch('/api/auth/send-email-change-otp', {
         method: 'POST',

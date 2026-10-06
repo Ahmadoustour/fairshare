@@ -345,7 +345,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       setOtpInput('');
       setSuccessNotice(
         isArabic
-          ? 'تم إرسال رمز تحقق جديد بنجاح إلى بريدك الإلكتروني (تفقد الوارد وSpam)'
+          ? 'تم إرسال رمز تحقق جديد إلى بريدك الإلكتروني بنجاح (يرجى مراجعة الوارد وSpam)'
           : 'New code sent to your email (check Inbox and Spam)'
       );
     } else {
@@ -774,7 +774,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
             <form onSubmit={handleVerifyOtp} className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-200">
               <div className="text-center space-y-1">
                 <p className="text-xs text-slate-600 dark:text-slate-300">
-                  {isArabic ? 'أدخل رمز التحقق (OTP) المرسل إلى بريدك:' : 'Enter the verification OTP sent to:'}
+                  {isArabic ? 'أدخل رمز التحقق (OTP) لتفعيل حسابك:' : 'Enter the verification OTP to activate:'}
                 </p>
                 <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10 py-1 px-2.5 rounded-lg inline-block">
                   {email}
@@ -785,8 +785,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
               <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 text-center leading-relaxed">
                 <p>
                   {isArabic
-                    ? '💡 يرجى تفقد صندوق الوارد أو مجلد الرسائل غير المرغوب فيها (Spam / Junk).'
-                    : '💡 Please check your Inbox or Spam / Junk folder.'}
+                    ? '💡 يرجى تفقد صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam / Junk) لإحضار رمز التحقق.'
+                    : '💡 Please check your Inbox and Spam / Junk folder to get the verification code.'}
                 </p>
               </div>
 
