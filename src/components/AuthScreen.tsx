@@ -65,6 +65,63 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
+  // Validation Helpers
+  const isValidEmailFormat = (val: string): boolean => {
+    const clean = val.trim().toLowerCase();
+    const regex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+    if (!regex.test(clean) || clean.length < 6 || clean.length > 254) return false;
+    const parts = clean.split('@');
+    if (parts.length !== 2) return false;
+    const domain = parts[1];
+    if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.')) return false;
+    const tld = domain.split('.').pop();
+    return Boolean(tld && tld.length >= 2);
+  };
+
+  const validateUsernameFormat = (val: string): { valid: boolean; message: string | null } => {
+    const clean = val.trim();
+    if (!clean) return { valid: false, message: null };
+    if (clean.length < 3) {
+      return {
+        valid: false,
+        message: isArabic ? 'يجب أن يتكون اسم المستخدم من 3 أحرف على الأقل' : 'Must be at least 3 characters',
+      };
+    }
+    if (clean.length > 25) {
+      return {
+        valid: false,
+        message: isArabic ? 'الحد الأقصى لاسم المستخدم 25 حرفاً' : 'Maximum 25 characters',
+      };
+    }
+    if (!/^[a-zA-Z0-9._]+$/.test(clean)) {
+      return {
+        valid: false,
+        message: isArabic
+          ? 'أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات'
+          : 'English letters, numbers, dot, underscore only',
+      };
+    }
+    if (!/^[a-zA-Z0-9]/.test(clean)) {
+      return {
+        valid: false,
+        message: isArabic ? 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' : 'Must start with a letter or number',
+      };
+    }
+    if (/\.\./.test(clean) || /__/.test(clean)) {
+      return {
+        valid: false,
+        message: isArabic ? 'لا يمكن تكرار النقاط أو الشرطات المتتالية' : 'Consecutive dots/underscores not allowed',
+      };
+    }
+    return { valid: true, message: null };
+  };
+
+  // Live Password Criteria
+  const passHasMinLength = password.length >= 8;
+  const passHasLetter = /[a-zA-Z]/.test(password);
+  const passHasNumber = /[0-9]/.test(password);
+  const isPasswordValid = passHasMinLength && passHasLetter && passHasNumber;
+
   // Real-time debounced check for Username as user types
   useEffect(() => {
     if (authMode !== 'REGISTER') return;
@@ -73,13 +130,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       setUsernameStatus({ checking: false, isTaken: null, message: null });
       return;
     }
-    if (cleanUser.length < 3) {
+
+    const fmtCheck = validateUsernameFormat(cleanUser);
+    if (!fmtCheck.valid) {
       setUsernameStatus({
         checking: false,
-        isTaken: null,
-        message: isArabic
-          ? 'يجب أن يتكون اسم المستخدم من 3 أحرف على الأقل'
-          : 'Username must be at least 3 characters',
+        isTaken: true, // mark invalid so button remains disabled
+        message: fmtCheck.message,
       });
       return;
     }
@@ -115,12 +172,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       setEmailStatus({ checking: false, isTaken: null, message: null });
       return;
     }
-    const isValidFormat = cleanMail.includes('@') && cleanMail.includes('.') && cleanMail.length > 5;
-    if (!isValidFormat) {
+
+    if (!isValidEmailFormat(cleanMail)) {
       setEmailStatus({
         checking: false,
-        isTaken: null,
-        message: isArabic ? 'صيغة البريد غير مكتملة' : 'Incomplete email address',
+        isTaken: true, // mark invalid format so button remains disabled
+        message: isArabic ? 'صيغة البريد غير صحيحة، مثال: name@example.com' : 'Invalid email format (e.g. name@example.com)',
       });
       return;
     }
@@ -140,7 +197,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         setEmailStatus({
           checking: false,
           isTaken: false,
-          message: isArabic ? 'البريد الإلكتروني متاح للتسجيل ✓' : 'Email is available ✓',
+          message: isArabic ? 'البريد الإلكتروني صالح ومتاح للتسجيل ✓' : 'Email is valid & available ✓',
         });
       }
     }, 350);
@@ -180,18 +237,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     if (loading) return;
     setErrorMessage(null);
 
-    if (!username.trim() || !email.trim() || !password || !name.trim()) {
-      setErrorMessage(
-        isArabic
-          ? 'يرجى ملء جميع الحقول المطلوبة (الاسم، اسم المستخدم، البريد، وكلمة المرور)'
-          : 'Please fill all required fields'
-      );
+    if (!name.trim()) {
+      setErrorMessage(isArabic ? 'يرجى كتابة الاسم الكامل' : 'Please enter your full name');
       return;
     }
 
-    if (password.length < 6) {
+    const userCheck = validateUsernameFormat(username);
+    if (!userCheck.valid) {
+      setErrorMessage(userCheck.message || (isArabic ? 'اسم المستخدم غير صالح' : 'Invalid username'));
+      return;
+    }
+
+    if (!isValidEmailFormat(email)) {
+      setErrorMessage(isArabic ? 'يرجى كتابة بريد إلكتروني صالح (مثال: name@example.com)' : 'Please enter a valid email (e.g. name@example.com)');
+      return;
+    }
+
+    if (!isPasswordValid) {
       setErrorMessage(
-        isArabic ? 'يجب أن تتكون كلمة المرور من 6 خانات على الأقل' : 'Password must be at least 6 characters'
+        isArabic
+          ? 'يجب أن تتكون كلمة المرور من 8 خانات على الأقل وتتضمن أحرفاً وأرقاماً'
+          : 'Password must be at least 8 characters with both letters and numbers'
       );
       return;
     }
@@ -576,7 +642,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
               </div>
 
               {/* Password */}
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
                   <span>{isArabic ? 'كلمة المرور' : 'Password'}</span>
                   <span className="text-[10px] text-rose-500">*</span>
@@ -586,14 +652,58 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={8}
                     value={password}
                     dir="ltr"
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-mono text-left"
+                    className={`w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono text-left transition-colors ${
+                      password
+                        ? isPasswordValid
+                          ? 'border-emerald-500 dark:border-emerald-500 focus:border-emerald-500'
+                          : 'border-amber-500/80 dark:border-amber-500/70 focus:border-amber-500'
+                        : 'border-slate-200 dark:border-slate-800 focus:border-emerald-500'
+                    }`}
                   />
                 </div>
+
+                {/* Password Live Validation Badges */}
+                {password.length > 0 && (
+                  <div className="p-2.5 rounded-xl bg-slate-100/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 space-y-1.5 text-[11px] animate-in fade-in duration-150">
+                    <div className="flex items-center gap-1.5">
+                      {passHasMinLength ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      ) : (
+                        <span className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 ml-1 mr-1 shrink-0" />
+                      )}
+                      <span className={passHasMinLength ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-slate-500 dark:text-slate-400'}>
+                        {isArabic ? '8 خانات على الأقل' : 'At least 8 characters'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {passHasLetter ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      ) : (
+                        <span className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 ml-1 mr-1 shrink-0" />
+                      )}
+                      <span className={passHasLetter ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-slate-500 dark:text-slate-400'}>
+                        {isArabic ? 'حرف إنجليزي واحد على الأقل (A-Z)' : 'At least 1 letter (a-z)'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {passHasNumber ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      ) : (
+                        <span className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 ml-1 mr-1 shrink-0" />
+                      )}
+                      <span className={passHasNumber ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-slate-500 dark:text-slate-400'}>
+                        {isArabic ? 'رقم واحد على الأقل (0-9)' : 'At least 1 number (0-9)'}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Optional Phone & Age in grid */}
@@ -632,6 +742,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 type="submit"
                 disabled={
                   loading ||
+                  !name.trim() ||
+                  !validateUsernameFormat(username).valid ||
+                  !isValidEmailFormat(email) ||
+                  !isPasswordValid ||
                   usernameStatus.isTaken === true ||
                   emailStatus.isTaken === true ||
                   usernameStatus.checking ||
@@ -639,6 +753,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 }
                 className={`w-full py-3 rounded-2xl font-bold text-xs shadow-md transition-all active:scale-[0.98] flex items-center justify-center gap-2 mt-2 ${
                   loading ||
+                  !name.trim() ||
+                  !validateUsernameFormat(username).valid ||
+                  !isValidEmailFormat(email) ||
+                  !isPasswordValid ||
                   usernameStatus.isTaken === true ||
                   emailStatus.isTaken === true ||
                   usernameStatus.checking ||

@@ -12,5 +12,10 @@ export default function handler(req: any, res: any) {
     req.url = String(originalUrl);
   }
 
-  return app(req, res);
+  return new Promise((resolve, reject) => {
+    res.on('finish', resolve);
+    res.on('close', resolve);
+    res.on('error', reject);
+    app(req, res);
+  });
 }

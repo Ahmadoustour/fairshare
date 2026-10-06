@@ -261,6 +261,71 @@ function deleteStoredPendingRegistration(email: string) {
   } catch {}
 }
 
+function cleanFromAddress(user: string, envFrom?: string): string {
+  if (!envFrom || !envFrom.trim()) {
+    return `"FairShare" <${user}>`;
+  }
+  let cleaned = envFrom.trim();
+  if ((cleaned.startsWith('"') && cleaned.endsWith('"')) || (cleaned.startsWith("'") && cleaned.endsWith("'"))) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!cleaned.includes('<') && cleaned.includes('@')) {
+    return `"FairShare" <${cleaned}>`;
+  }
+  return cleaned;
+}
+
+function validateEmail(email: string): { valid: boolean; error?: string } {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean) return { valid: false, error: 'البريد الإلكتروني مطلوب' };
+  const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+  if (!emailRegex.test(clean) || clean.length < 6 || clean.length > 254) {
+    return { valid: false, error: 'صيغة البريد الإلكتروني غير صحيحة، يرجى كتابة بريد صالح (مثال: name@domain.com)' };
+  }
+  const parts = clean.split('@');
+  if (parts.length !== 2) return { valid: false, error: 'صيغة البريد الإلكتروني غير صحيحة' };
+  const domain = parts[1];
+  if (!domain.includes('.') || domain.endsWith('.') || domain.startsWith('.')) {
+    return { valid: false, error: 'نطاق البريد الإلكتروني غير صالح (مثال: gmail.com)' };
+  }
+  const tld = domain.split('.').pop();
+  if (!tld || tld.length < 2) {
+    return { valid: false, error: 'امتداد نطاق البريد غير مكتمل (مثال: .com)' };
+  }
+  return { valid: true };
+}
+
+function validateUsername(username: string): { valid: boolean; error?: string } {
+  const clean = String(username || '').trim();
+  if (!clean) return { valid: false, error: 'اسم المستخدم مطلوب' };
+  if (clean.length < 3) return { valid: false, error: 'اسم المستخدم يجب أن يتكون من 3 أحرف على الأقل' };
+  if (clean.length > 25) return { valid: false, error: 'اسم المستخدم يجب ألا يتجاوز 25 حرفاً' };
+  if (!/^[a-zA-Z0-9._]+$/.test(clean)) {
+    return { valid: false, error: 'اسم المستخدم يجب أن يحتوي على أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات' };
+  }
+  if (!/^[a-zA-Z0-9]/.test(clean)) {
+    return { valid: false, error: 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' };
+  }
+  if (/\.\./.test(clean) || /__/.test(clean)) {
+    return { valid: false, error: 'لا يمكن تكرار النقاط أو الشرطات المتتالية في اسم المستخدم' };
+  }
+  return { valid: true };
+}
+
+function validatePassword(password: string): { valid: boolean; error?: string } {
+  const clean = String(password || '');
+  if (!clean) return { valid: false, error: 'كلمة المرور مطلوبة' };
+  if (clean.length < 8) return { valid: false, error: 'يجب أن تتكون كلمة المرور من 8 خانات على الأقل' };
+  if (clean.length > 64) return { valid: false, error: 'كلمة المرور طويلة جداً (الحد الأقصى 64 خانة)' };
+  if (!/[a-zA-Z]/.test(clean)) {
+    return { valid: false, error: 'يجب أن تحتوي كلمة المرور على حرف إنجليزي واحد على الأقل' };
+  }
+  if (!/[0-9]/.test(clean)) {
+    return { valid: false, error: 'يجب أن تحتوي كلمة المرور على رقم واحد على الأقل' };
+  }
+  return { valid: true };
+}
+
 async function sendEmailOtp(
   toEmail: string,
   subject: string,
@@ -272,7 +337,7 @@ async function sendEmailOtp(
   if (transporter) {
     try {
       const user = (process.env.SMTP_USER || 'atroa666@gmail.com').trim();
-      const fromAddr = process.env.SMTP_FROM || `"FairShare" <${user}>`;
+      const fromAddr = cleanFromAddress(user, process.env.SMTP_FROM);
       const sendPromise = transporter.sendMail({
         from: fromAddr,
         replyTo: user,
@@ -356,7 +421,7 @@ app.get(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
       emailTaken,
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message || 'خطأ في التحقق' });
+    return res.json({ success: true, usernameTaken: false, emailTaken: false });
   }
 });
 
@@ -372,16 +437,23 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       });
     }
 
+    const userVal = validateUsername(username);
+    if (!userVal.valid) {
+      return res.status(400).json({ success: false, error: userVal.error });
+    }
+
+    const emailVal = validateEmail(email);
+    if (!emailVal.valid) {
+      return res.status(400).json({ success: false, error: emailVal.error });
+    }
+
+    const passVal = validatePassword(password);
+    if (!passVal.valid) {
+      return res.status(400).json({ success: false, error: passVal.error });
+    }
+
     const cleanUsername = String(username).trim().toLowerCase();
     const cleanEmail = String(email).trim().toLowerCase();
-
-    // Basic email format check
-    if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
-      return res.status(400).json({
-        success: false,
-        error: 'صيغة البريد الإلكتروني غير صحيحة، يرجى كتابة بريد صالح',
-      });
-    }
 
     const users = getUsers();
     const existingUser = users.find(
@@ -622,6 +694,21 @@ app.post(['/api/auth/register', '/auth/register'], (req, res) => {
         success: false,
         error: 'جميع الحقول الأساسية مطلوبة (اسم المستخدم، البريد، كلمة المرور، والاسم)',
       });
+    }
+
+    const userVal = validateUsername(username);
+    if (!userVal.valid) {
+      return res.status(400).json({ success: false, error: userVal.error });
+    }
+
+    const emailVal = validateEmail(email);
+    if (!emailVal.valid) {
+      return res.status(400).json({ success: false, error: emailVal.error });
+    }
+
+    const passVal = validatePassword(password);
+    if (!passVal.valid) {
+      return res.status(400).json({ success: false, error: passVal.error });
     }
 
     const cleanUsername = String(username).trim().toLowerCase();
