@@ -10,5 +10,17 @@
     "otp": "205106",
     "expiresAt": 1791291865143,
     "lastSentAt": 1791291265143
+  },
+  "test@test.com": {
+    "userData": {
+      "username": "test",
+      "email": "test@test.com",
+      "password": "Password123",
+      "name": "Test",
+      "avatarColor": "from-emerald-500 to-teal-600"
+    },
+    "otp": "149377",
+    "expiresAt": 1791312361599,
+    "lastSentAt": 1791311461599
   }
 }

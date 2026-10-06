@@ -39,12 +39,8 @@ const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 3000;
 
-app.use((req, res, next) => {
-  if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
-    return next();
-  }
-  express.json({ limit: '20mb' })(req, res, next);
-});
+app.use(express.json({ limit: '20mb' }));
+app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
@@ -199,8 +195,13 @@ function getMailTransporter() {
 
   if (isGmail) {
     cachedTransporter = nodemailer.createTransport({
-      service: 'gmail',
+      host: 'smtp.gmail.com',
+      port: 465,
+      secure: true,
       auth: { user, pass },
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 10000,
     });
   } else {
     const port = Number(process.env.SMTP_PORT) || 465;
@@ -212,6 +213,9 @@ function getMailTransporter() {
       tls: {
         rejectUnauthorized: false,
       },
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 10000,
     });
   }
 
@@ -366,13 +370,17 @@ async function sendEmailOtp(
   purposeEn: string
 ): Promise<SendOtpResult> {
   const cleanEmail = String(toEmail || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return { sent: false, error: 'البريد الإلكتروني المستلم غير صالح' };
+  }
+
   console.log(`[FairShare Mailer] Sending verification email to <${cleanEmail}>`);
 
   const transporter = getMailTransporter();
   if (!transporter) {
     return {
       sent: false,
-      error: 'لم يتم ضبط إعدادات خادم البريد الإلكتروني في السيرفر',
+      error: 'تعذر الاتصال بخادم البريد الإلكتروني حالياً. يرجى المحاولة بعد قليل أو التأكد من إعدادات البريد.',
     };
   }
 
@@ -413,12 +421,13 @@ async function sendEmailOtp(
     });
 
     const timeoutPromise = new Promise<{ isTimeout: true }>((resolve) =>
-      setTimeout(() => resolve({ isTimeout: true }), 10000)
+      setTimeout(() => resolve({ isTimeout: true }), 9500)
     );
 
     const result = await Promise.race([sendPromise, timeoutPromise]);
     if (result && typeof result === 'object' && 'isTimeout' in result) {
-      console.warn(`[FairShare SMTP] Mail dispatch to ${cleanEmail} timed out after 10s.`);
+      console.warn(`[FairShare SMTP] Mail dispatch to ${cleanEmail} timed out after 9.5s.`);
+      cachedTransporter = null;
       return { sent: false, error: 'استغرق خادم البريد وقتاً أطول من المعتاد للاستجابة' };
     }
 
@@ -426,7 +435,8 @@ async function sendEmailOtp(
     return { sent: true };
   } catch (err: any) {
     console.error(`[FairShare SMTP Error] ${err?.message}`);
-    return { sent: false, error: err?.message || 'خطأ في إرسال البريد' };
+    cachedTransporter = null;
+    return { sent: false, error: err?.message || 'تعذر إرسال البريد حالياً' };
   }
 }
 
@@ -462,7 +472,7 @@ app.get(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
 });
 
 // 1. REGISTER INIT ROUTE (Dispatches OTP with zero blockage)
-app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) => {
+app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register', '/auth/register', '/api/register', '/register'], async (req, res) => {
   try {
     const { username, email, password, name, phone, age, avatarColor } = req.body || {};
 
@@ -567,7 +577,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
 });
 
 // 2. REGISTER VERIFY OTP ROUTE
-app.post(['/api/auth/register-verify', '/auth/register-verify'], (req, res) => {
+app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verify-otp', '/auth/verify-otp'], (req, res) => {
   try {
     const { email, otp } = req.body || {};
 
@@ -648,7 +658,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify'], (req, res) => {
 });
 
 // 3. REGISTER RESEND OTP ROUTE
-app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (req, res) => {
+app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/auth/resend-otp', '/auth/resend-otp'], async (req, res) => {
   try {
     const { email } = req.body || {};
     if (!email) {
@@ -1311,6 +1321,14 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online'], a
 // Server Health check
 app.get(['/api/health', '/health', '/api'], (_req, res) => {
   res.json({ status: 'ok', serverTime: new Date().toISOString() });
+});
+
+// Catch-all for unmatched API routes to ensure JSON is returned and never Vite HTML
+app.all(['/api', '/api/*', '/auth', '/auth/*'], (req, res) => {
+  res.status(404).json({
+    success: false,
+    error: `المسار المطلوب ${req.method} ${req.originalUrl || req.url} غير موجود في السيرفر`,
+  });
 });
 
 // Global error handler to always return JSON and never crash with HTML 500

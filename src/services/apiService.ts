@@ -182,34 +182,59 @@ export const apiService = {
     age?: number;
     avatarColor?: string;
   }): Promise<AuthResponse> {
-    try {
-      const res = await fetch('/api/auth/register-init', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      });
+    const cleanParams = {
+      ...params,
+      username: params.username.trim().toLowerCase(),
+      email: params.email.trim().toLowerCase(),
+      name: params.name.trim(),
+    };
 
-      const text = await res.text();
-      let data: any = null;
-      try {
-        data = JSON.parse(text);
-      } catch {}
+    const endpoints = ['/api/auth/register-init', '/api/auth/register', '/auth/register-init'];
 
-      if (data && typeof data === 'object') {
-        return data;
+    for (const endpoint of endpoints) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+            body: JSON.stringify(cleanParams),
+          });
+
+          if (res.status === 404) {
+            break; // Try next endpoint alias
+          }
+
+          const text = await res.text();
+          let data: any = null;
+          try {
+            data = JSON.parse(text);
+          } catch {}
+
+          if (data && typeof data === 'object') {
+            return data;
+          }
+
+          if (attempt === 0 && (res.status >= 500 || !res.ok)) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+        } catch (err: any) {
+          console.warn(`[AuthService] registerInit network attempt ${attempt + 1} failed:`, err);
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+        }
       }
-
-      return {
-        success: false,
-        error: 'تعذر معالجة طلب التسجيل في السيرفر',
-      };
-    } catch (err: any) {
-      console.warn('[AuthService] registerInit network error:', err);
-      return {
-        success: false,
-        error: 'تعذر الاتصال بالسيرفر. يرجى التأكد من اتصال الإنترنت والمحاولة لاحقاً.',
-      };
     }
+
+    return {
+      success: false,
+      error: 'تعذر إتمام طلب التسجيل حالياً. يرجى التأكد من اتصال الإنترنت والمحاولة بعد قليل.',
+    };
   },
 
   /**
@@ -222,37 +247,53 @@ export const apiService = {
     const cleanEmail = params.email.trim().toLowerCase();
     const cleanOtp = params.otp.trim();
 
-    try {
-      const res = await fetch('/api/auth/register-verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, otp: cleanOtp }),
-      });
+    const endpoints = ['/api/auth/register-verify', '/api/auth/verify-otp', '/auth/register-verify'];
 
-      const text = await res.text();
-      let data: any = null;
-      try {
-        data = JSON.parse(text);
-      } catch {}
+    for (const endpoint of endpoints) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+            body: JSON.stringify({ email: cleanEmail, otp: cleanOtp }),
+          });
 
-      if (data && typeof data === 'object') {
-        if (data.success && data.user && data.token) {
-          this.saveSession(data.user, data.token);
+          if (res.status === 404) break;
+
+          const text = await res.text();
+          let data: any = null;
+          try {
+            data = JSON.parse(text);
+          } catch {}
+
+          if (data && typeof data === 'object') {
+            if (data.success && data.user && data.token) {
+              this.saveSession(data.user, data.token);
+            }
+            return data;
+          }
+
+          if (attempt === 0 && res.status >= 500) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+        } catch (err: any) {
+          console.warn(`[AuthService] registerVerify attempt ${attempt + 1} failed:`, err);
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
         }
-        return data;
       }
-
-      return {
-        success: false,
-        error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
-      };
-    } catch (err: any) {
-      console.warn('[AuthService] registerVerify error:', err);
-      return {
-        success: false,
-        error: 'تعذر التحقق من الرمز حالياً، يرجى إعادة المحاولة',
-      };
     }
+
+    return {
+      success: false,
+      error: 'رمز التحقق غير صحيح أو انتهت صلاحيته. يرجى التأكد من الرمز وإعادة المحاولة.',
+    };
   },
 
   /**
@@ -260,35 +301,50 @@ export const apiService = {
    */
   async registerResendOtp(email: string): Promise<AuthResponse> {
     const cleanEmail = email.trim().toLowerCase();
+    const endpoints = ['/api/auth/register-resend-otp', '/api/auth/resend-otp', '/auth/register-resend-otp'];
 
-    try {
-      const res = await fetch('/api/auth/register-resend-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail }),
-      });
+    for (const endpoint of endpoints) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+            body: JSON.stringify({ email: cleanEmail }),
+          });
 
-      const text = await res.text();
-      let data: any = null;
-      try {
-        data = JSON.parse(text);
-      } catch {}
+          if (res.status === 404) break;
 
-      if (data && typeof data === 'object') {
-        return data;
+          const text = await res.text();
+          let data: any = null;
+          try {
+            data = JSON.parse(text);
+          } catch {}
+
+          if (data && typeof data === 'object') {
+            return data;
+          }
+
+          if (attempt === 0 && res.status >= 500) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+        } catch (err: any) {
+          console.warn(`[AuthService] registerResendOtp attempt ${attempt + 1} failed:`, err);
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+        }
       }
-
-      return {
-        success: false,
-        error: 'تعذر إعادة إرسال رمز التحقق حالياً',
-      };
-    } catch (err: any) {
-      console.warn('[AuthService] registerResendOtp error:', err);
-      return {
-        success: false,
-        error: 'تعذر إعادة إرسال رمز التحقق. تأكد من اتصال الإنترنت.',
-      };
     }
+
+    return {
+      success: false,
+      error: 'تعذر إعادة إرسال رمز التحقق حالياً. يرجى التأكد من اتصال الإنترنت والمحاولة بعد قليل.',
+    };
   },
 
 
