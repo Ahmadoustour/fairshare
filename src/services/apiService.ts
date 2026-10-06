@@ -30,7 +30,6 @@ export interface AuthResponse {
   error?: string;
   email?: string;
   emailSent?: boolean;
-  fallbackOtp?: string;
   smtpError?: string;
 }
 
@@ -172,7 +171,7 @@ export const apiService = {
   },
 
   /**
-   * 1. Register Step 1: Send OTP to email (with auto retry & fallback)
+   * 1. Register Step 1: Send OTP to email
    */
   async registerInit(params: {
     username: string;
@@ -199,7 +198,12 @@ export const apiService = {
       });
 
       if (lastRes.data && typeof lastRes.data === 'object') {
-        return lastRes.data;
+        if (lastRes.data.success) {
+          return lastRes.data;
+        }
+        if (lastRes.data.error) {
+          return lastRes.data;
+        }
       }
 
       if (lastRes.status === 404) continue;
@@ -207,15 +211,13 @@ export const apiService = {
     }
 
     if (lastRes.data && typeof lastRes.data === 'object') {
-      return lastRes.data;
+      if (lastRes.data.success) return lastRes.data;
+      if (lastRes.data.error) return lastRes.data;
     }
 
     return {
       success: false,
-      error:
-        lastRes.status === 0
-          ? 'تعذر الاتصال بالسيرفر، يرجى التأكد من اتصال الإنترنت والمحاولة مجدداً'
-          : `تعذر إكمال طلب التسجيل حالياً (${lastRes.status || 'خطأ'})، يرجى المحاولة بعد لحظات`,
+      error: 'تعذر الاتصال بالسيرفر أو إرسال رمز التحقق. يرجى التأكد من اتصال الإنترنت وإعادة المحاولة.',
     };
   },
 
@@ -242,10 +244,15 @@ export const apiService = {
       });
 
       if (lastRes.data && typeof lastRes.data === 'object') {
-        if (lastRes.data.success && lastRes.data.user && lastRes.data.token) {
-          this.saveSession(lastRes.data.user, lastRes.data.token);
+        if (lastRes.data.success) {
+          if (lastRes.data.user && lastRes.data.token) {
+            this.saveSession(lastRes.data.user, lastRes.data.token);
+          }
+          return lastRes.data;
         }
-        return lastRes.data;
+        if (lastRes.data.error) {
+          return lastRes.data;
+        }
       }
 
       if (lastRes.status === 404) continue;
@@ -253,15 +260,13 @@ export const apiService = {
     }
 
     if (lastRes.data && typeof lastRes.data === 'object') {
-      return lastRes.data;
+      if (lastRes.data.success) return lastRes.data;
+      if (lastRes.data.error) return lastRes.data;
     }
 
     return {
       success: false,
-      error:
-        lastRes.status === 0
-          ? 'تعذر الاتصال بالسيرفر للتحقق من الرمز'
-          : `خطأ في التحقق من السيرفر (${lastRes.status || 'خطأ'})`,
+      error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
     };
   },
 
@@ -285,7 +290,12 @@ export const apiService = {
       });
 
       if (lastRes.data && typeof lastRes.data === 'object') {
-        return lastRes.data;
+        if (lastRes.data.success) {
+          return lastRes.data;
+        }
+        if (lastRes.data.error) {
+          return lastRes.data;
+        }
       }
 
       if (lastRes.status === 404) continue;
@@ -293,15 +303,13 @@ export const apiService = {
     }
 
     if (lastRes.data && typeof lastRes.data === 'object') {
-      return lastRes.data;
+      if (lastRes.data.success) return lastRes.data;
+      if (lastRes.data.error) return lastRes.data;
     }
 
     return {
       success: false,
-      error:
-        lastRes.status === 0
-          ? 'تعذر الاتصال بالسيرفر لإعادة إرسال الرمز'
-          : `تعذر إعادة إرسال الرمز حالياً (${lastRes.status || 'خطأ'})`,
+      error: 'تعذر إعادة إرسال رمز التحقق حالياً، يرجى الانتظار والمحاولة لاحقاً',
     };
   },
 

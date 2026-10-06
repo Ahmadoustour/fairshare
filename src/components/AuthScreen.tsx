@@ -68,14 +68,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   // Validation Helpers
   const isValidEmailFormat = (val: string): boolean => {
     const clean = val.trim().toLowerCase();
+    if (!clean || clean.length < 6 || clean.length > 128) return false;
+    if (clean.includes('..')) return false;
     const regex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
-    if (!regex.test(clean) || clean.length < 6 || clean.length > 254) return false;
+    if (!regex.test(clean)) return false;
     const parts = clean.split('@');
     if (parts.length !== 2) return false;
-    const domain = parts[1];
+    const [local, domain] = parts;
+    if (!local || local.length > 64) return false;
     if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.')) return false;
     const tld = domain.split('.').pop();
-    return Boolean(tld && tld.length >= 2);
+    return Boolean(tld && tld.length >= 2 && /^[a-zA-Z]{2,}$/.test(tld));
   };
 
   const validateUsernameFormat = (val: string): { valid: boolean; message: string | null } => {
@@ -105,6 +108,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       return {
         valid: false,
         message: isArabic ? 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' : 'Must start with a letter or number',
+      };
+    }
+    if (/[._]$/.test(clean)) {
+      return {
+        valid: false,
+        message: isArabic ? 'لا يمكن أن ينتهي اسم المستخدم بنقطة أو شرطة سفلية' : 'Cannot end with dot or underscore',
       };
     }
     if (/\.\./.test(clean) || /__/.test(clean)) {
@@ -277,21 +286,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       setEmailSent(res.emailSent !== false);
       setAuthMode('VERIFY_OTP');
       setResendCooldown(60);
-      if (res.fallbackOtp && res.emailSent === false) {
-        setOtpInput(res.fallbackOtp);
-        setSuccessNotice(
-          isArabic
-            ? `تم إنشاء رمز التحقق الخاص بك بنجاح: ${res.fallbackOtp} (تم ملؤه تلقائياً للمتابعة)`
-            : `Your verification code is: ${res.fallbackOtp}`
-        );
-      } else {
-        setOtpInput('');
-        setSuccessNotice(
-          isArabic
-            ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني: ${email.trim()} (يرجى مراجعة صندوق الوارد ومجلد Spam)`
-            : `Verification code sent to: ${email.trim()} (Please check Inbox and Spam folder)`
-        );
-      }
+      setOtpInput('');
+      setSuccessNotice(
+        isArabic
+          ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني (${email.trim()}). يرجى مراجعة صندوق الوارد ومجلد Spam وإدخال الرمز المكون من 6 أرقام.`
+          : `Verification code sent to your email (${email.trim()}). Please check your Inbox and Spam folder and enter the 6-digit code.`
+      );
     } else {
       setErrorMessage(
         res.error ||
@@ -342,19 +342,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     if (res.success) {
       setEmailSent(res.emailSent !== false);
       setResendCooldown(60);
-      if (res.fallbackOtp && res.emailSent === false) {
-        setOtpInput(res.fallbackOtp);
-        setSuccessNotice(
-          isArabic
-            ? `رمز التحقق الجديد الخاص بك: ${res.fallbackOtp}`
-            : `Your new verification code is: ${res.fallbackOtp}`
-        );
-      } else {
-        setOtpInput('');
-        setSuccessNotice(
-          isArabic ? 'تم إرسال رمز تحقق جديد بنجاح إلى بريدك الإلكتروني (تفقد الوارد وSpam)' : 'New code sent to your email'
-        );
-      }
+      setOtpInput('');
+      setSuccessNotice(
+        isArabic
+          ? 'تم إرسال رمز تحقق جديد بنجاح إلى بريدك الإلكتروني (تفقد الوارد وSpam)'
+          : 'New code sent to your email (check Inbox and Spam)'
+      );
     } else {
       setErrorMessage(res.error || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
     }

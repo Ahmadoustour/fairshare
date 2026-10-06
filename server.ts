@@ -39,7 +39,12 @@ const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 3000;
 
-app.use(express.json({ limit: '20mb' }));
+app.use((req, res, next) => {
+  if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
+    return next();
+  }
+  express.json({ limit: '20mb' })(req, res, next);
+});
 
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
@@ -176,9 +181,9 @@ function getMailTransporter() {
     cachedTransporter = nodemailer.createTransport({
       service: 'gmail',
       auth: { user, pass },
-      connectionTimeout: 4000,
-      greetingTimeout: 4000,
-      socketTimeout: 5000,
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 15000,
     });
   } else {
     cachedTransporter = nodemailer.createTransport({
@@ -186,9 +191,9 @@ function getMailTransporter() {
       port,
       secure: port === 465,
       auth: { user, pass },
-      connectionTimeout: 4000,
-      greetingTimeout: 4000,
-      socketTimeout: 5000,
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 15000,
       tls: {
         rejectUnauthorized: false,
       },
@@ -278,19 +283,23 @@ function cleanFromAddress(user: string, envFrom?: string): string {
 function validateEmail(email: string): { valid: boolean; error?: string } {
   const clean = String(email || '').trim().toLowerCase();
   if (!clean) return { valid: false, error: 'البريد الإلكتروني مطلوب' };
+  if (clean.length < 6 || clean.length > 128) {
+    return { valid: false, error: 'طول البريد الإلكتروني غير صالح (بين 6 و 128 حرفاً)' };
+  }
   const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
-  if (!emailRegex.test(clean) || clean.length < 6 || clean.length > 254) {
+  if (!emailRegex.test(clean) || clean.includes('..')) {
     return { valid: false, error: 'صيغة البريد الإلكتروني غير صحيحة، يرجى كتابة بريد صالح (مثال: name@domain.com)' };
   }
   const parts = clean.split('@');
   if (parts.length !== 2) return { valid: false, error: 'صيغة البريد الإلكتروني غير صحيحة' };
-  const domain = parts[1];
+  const [local, domain] = parts;
+  if (!local || local.length > 64) return { valid: false, error: 'اسم صندوق البريد غير صالح' };
   if (!domain.includes('.') || domain.endsWith('.') || domain.startsWith('.')) {
     return { valid: false, error: 'نطاق البريد الإلكتروني غير صالح (مثال: gmail.com)' };
   }
   const tld = domain.split('.').pop();
-  if (!tld || tld.length < 2) {
-    return { valid: false, error: 'امتداد نطاق البريد غير مكتمل (مثال: .com)' };
+  if (!tld || tld.length < 2 || !/^[a-zA-Z]{2,}$/.test(tld)) {
+    return { valid: false, error: 'امتداد نطاق البريد غير صالح (مثال: .com)' };
   }
   return { valid: true };
 }
@@ -305,6 +314,9 @@ function validateUsername(username: string): { valid: boolean; error?: string } 
   }
   if (!/^[a-zA-Z0-9]/.test(clean)) {
     return { valid: false, error: 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' };
+  }
+  if (/[._]$/.test(clean)) {
+    return { valid: false, error: 'لا يمكن أن ينتهي اسم المستخدم بنقطة أو شرطة سفلية' };
   }
   if (/\.\./.test(clean) || /__/.test(clean)) {
     return { valid: false, error: 'لا يمكن تكرار النقاط أو الشرطات المتتالية في اسم المستخدم' };
@@ -372,12 +384,12 @@ async function sendEmailOtp(
       });
 
       const timeoutPromise = new Promise<{ isTimeout: true }>((resolve) =>
-        setTimeout(() => resolve({ isTimeout: true }), 5000)
+        setTimeout(() => resolve({ isTimeout: true }), 15000)
       );
 
       const result = await Promise.race([sendPromise, timeoutPromise]);
       if (result && typeof result === 'object' && 'isTimeout' in result) {
-        console.warn(`[SMTP Mailer] Email dispatch to ${toEmail} timed out after 5s`);
+        console.warn(`[SMTP Mailer] Email dispatch to ${toEmail} timed out after 15s`);
         return { sent: false, error: 'انتهت مهلة إرسال البريد' };
       }
 
@@ -479,13 +491,10 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     const now = Date.now();
     let pending = pendingRegistrations.get(cleanEmail) || getStoredPendingRegistrations()[cleanEmail];
 
-    if (pending && now < pending.expiresAt && (now - (pending.lastSentAt || 0)) < 2500) {
-      return res.json({
-        success: true,
-        emailSent: true,
-        message: 'طلبك قيد المعالجة، يرجى إدخال رمز التحقق للمتابعة',
-        email: cleanEmail,
-        fallbackOtp: pending.otp,
+    if (pending && now < pending.expiresAt && (now - (pending.lastSentAt || 0)) < 3000) {
+      return res.status(429).json({
+        success: false,
+        error: 'طلبك قيد المعالجة بالفعل، يرجى الانتظار بضع ثوانٍ والتحقق من بريدك الإلكتروني',
       });
     }
 
@@ -520,21 +529,18 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     );
 
     if (!mailRes.sent) {
-      console.warn(`[FairShare OTP Notice] Mail delivery failed for ${cleanEmail}: ${mailRes.error}. Providing fallback OTP.`);
-      return res.json({
-        success: true,
-        emailSent: false,
-        fallbackOtp: otp,
-        message: 'تم إنشاء رمز التحقق بنجاح. يمكنك إدخال الرمز: ' + otp,
-        email: cleanEmail,
+      pendingRegistrations.delete(cleanEmail);
+      deleteStoredPendingRegistration(cleanEmail);
+      return res.status(400).json({
+        success: false,
+        error: `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني (${cleanEmail}). ${mailRes.error ? `السبب: ${mailRes.error}` : 'يرجى التأكد من البريد والمحاولة لاحقاً'}`,
       });
     }
 
     return res.json({
       success: true,
       emailSent: true,
-      fallbackOtp: otp,
-      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam)',
+      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى تفقد الوارد ومجلد Spam وإدخال الرمز)',
       email: cleanEmail,
     });
   } catch (err: any) {
@@ -665,19 +671,16 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp'], async (
     );
 
     if (!mailRes.sent) {
-      return res.json({
-        success: true,
-        emailSent: false,
-        fallbackOtp: otp,
-        message: 'تم إنشاء رمز تحقق جديد. رمزك هو: ' + otp,
+      return res.status(400).json({
+        success: false,
+        error: `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني (${cleanEmail}). يرجى المحاولة لاحقاً`,
       });
     }
 
     return res.json({
       success: true,
       emailSent: true,
-      fallbackOtp: otp,
-      message: 'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح',
+      message: 'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى مراجعة الوارد وSpam)',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -898,19 +901,15 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
     );
 
     if (!mailRes.sent) {
-      return res.json({
-        success: true,
-        emailSent: false,
-        fallbackOtp: otp,
-        message: 'تم إنشاء رمز استعادة كلمة المرور: ' + otp,
-        email: user.email,
+      return res.status(400).json({
+        success: false,
+        error: `تعذر إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني (${user.email}). ${mailRes.error ? `السبب: ${mailRes.error}` : 'يرجى المحاولة لاحقاً'}`,
       });
     }
 
     return res.json({
       success: true,
       emailSent: true,
-      fallbackOtp: otp,
       message: 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam أو التحديثات)',
       email: user.email,
     });
@@ -1050,20 +1049,16 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
     );
 
     if (!mailResult.sent) {
-      return res.json({
-        success: true,
-        emailSent: false,
-        fallbackOtp: otp,
-        message: 'تم إنشاء رمز التحقق لتغيير البريد: ' + otp,
-        currentEmail: user.email,
+      return res.status(400).json({
+        success: false,
+        error: `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني (${user.email}). ${mailResult.error ? `السبب: ${mailResult.error}` : 'يرجى المحاولة لاحقاً'}`,
       });
     }
 
     return res.json({
       success: true,
       emailSent: true,
-      fallbackOtp: otp,
-      message: 'تم إرسال رمز التحقق إلى بريدك الحالي للموافقة على التغيير',
+      message: 'تم إرسال رمز التحقق إلى بريدك الحالي للموافقة على التغيير (تفقد الوارد ومجلد Spam)',
       currentEmail: user.email,
     });
   } catch (err: any) {
@@ -1370,6 +1365,18 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online'], a
 // Server Health check
 app.get(['/api/health', '/health', '/api'], (_req, res) => {
   res.json({ status: 'ok', serverTime: new Date().toISOString() });
+});
+
+// Global error handler to always return JSON and never crash with HTML 500
+app.use((err: any, _req: any, res: any, next: any) => {
+  console.error('[FairShare Unhandled Error]', err);
+  if (res.headersSent) {
+    return next(err);
+  }
+  return res.status(200).json({
+    success: false,
+    error: err?.message || 'حدث خطأ في معالجة الطلب في السيرفر',
+  });
 });
 
 // Mount Vite or serve static assets
