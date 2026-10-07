@@ -10,6 +10,7 @@
 
 import { Contact, Transaction, AppSyncMode } from '../types';
 import { saveLedgerToFirestore, getLedgerFromFirestore, saveUserToFirestore } from './firebase';
+import { safeString } from '../utils/safeString';
 
 export interface AuthUser {
   id: string;
@@ -31,6 +32,29 @@ export interface AuthResponse {
   email?: string;
   emailSent?: boolean;
   smtpError?: string;
+}
+
+function normalizeAuthResponse(data: any): AuthResponse {
+  if (!data || typeof data !== 'object') {
+    return { success: false, error: 'استجابة غير صالحة من السيرفر' };
+  }
+  const isSuccess = Boolean(data.success);
+  let errorMsg: string | undefined = undefined;
+  if (!isSuccess) {
+    if (data.error) {
+      errorMsg = safeString(data.error);
+    } else if (data.message) {
+      errorMsg = safeString(data.message);
+    } else if (data.code) {
+      errorMsg = safeString(data);
+    }
+  }
+  return {
+    ...data,
+    success: isSuccess,
+    error: errorMsg,
+    message: data.message ? safeString(data.message) : undefined,
+  };
 }
 
 export interface SyncResponse {

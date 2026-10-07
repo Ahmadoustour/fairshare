@@ -46,5 +46,17 @@
     "otp": "712576",
     "expiresAt": 1791378955111,
     "lastSentAt": 1791378055111
+  },
+  "test_check@example.com": {
+    "userData": {
+      "username": "santori_check",
+      "email": "test_check@example.com",
+      "password": "Password123",
+      "name": "Santorino Check",
+      "avatarColor": "from-emerald-500 to-teal-600"
+    },
+    "otp": "269088",
+    "expiresAt": 1791380854247,
+    "lastSentAt": 1791379954247
   }
 }
