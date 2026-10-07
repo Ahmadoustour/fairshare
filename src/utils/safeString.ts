@@ -6,16 +6,6 @@
 export function safeString(val: any, fallback = ''): string {
   if (val === null || val === undefined) return fallback;
   if (typeof val === 'string') {
-    if (
-      val.includes('A server error has occurred') ||
-      val.includes('FUNCTION_INVOCATION') ||
-      val.includes('INTERNAL_SERVER_ERROR') ||
-      val.includes('Serverless Function') ||
-      val.includes('ECONNREFUSED') ||
-      val.includes('ETIMEDOUT')
-    ) {
-      return 'تعذر الاتصال بالخادم حالياً، يرجى المحاولة بعد قليل';
-    }
     return val;
   }
   if (typeof val === 'number' || typeof val === 'boolean') return String(val);

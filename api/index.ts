@@ -2,7 +2,17 @@ import app from '../server';
 
 export default function handler(req: any, res: any) {
   try {
-    // If Vercel rewrites or forwards path, resolve the true target URL
+    // 1. Ensure body is available and mark parsed so body-parser never hangs
+    if (req.body !== undefined && req.body !== null) {
+      if (typeof req.body === 'string') {
+        try {
+          req.body = JSON.parse(req.body);
+        } catch {}
+      }
+      req._body = true;
+    }
+
+    // 2. Resolve true URL for Vercel rewrites
     let originalUrl = 
       req.query?.__url ||
       req.headers['x-forwarded-uri'] ||
@@ -16,53 +26,16 @@ export default function handler(req: any, res: any) {
       } catch {}
     }
 
-    if (originalUrl && (req.url === '/api' || req.url === '/' || req.url.startsWith('/api?'))) {
+    if (originalUrl) {
       req.url = String(originalUrl);
     }
 
-    return new Promise((resolve) => {
-      let resolved = false;
-      const timer = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          if (!res.headersSent) {
-            try {
-              res.status(200).json({ success: false, error: 'استغرق الطلب وقتاً أطول من المتوقع، يرجى إعادة المحاولة' });
-            } catch {}
-          }
-          resolve(null);
-        }
-      }, 15000);
-
-      const cleanup = () => {
-        if (!resolved) {
-          resolved = true;
-          clearTimeout(timer);
-          resolve(null);
-        }
-      };
-
-      res.on('finish', cleanup);
-      res.on('close', cleanup);
-      res.on('error', (err: any) => {
-        console.error('[Vercel Handler Error]', err);
-        cleanup();
-      });
-
-      try {
-        app(req, res);
-      } catch (err: any) {
-        console.error('[Vercel Express Execution Error]', err);
-        if (!res.headersSent) {
-          try {
-            res.status(200).json({ success: false, error: err?.message || 'حدث خطأ في معالجة الطلب في السيرفر' });
-          } catch {}
-        }
-        cleanup();
-      }
-    });
+    // 3. Delegate directly to Express
+    return app(req, res);
   } catch (err: any) {
-    console.error('[Vercel Root Error]', err);
-    return res.status(200).json({ success: false, error: err?.message || 'Server error' });
+    console.error('[Vercel Handler Error]', err);
+    if (!res.headersSent) {
+      return res.status(500).json({ success: false, error: err?.message || 'Server error' });
+    }
   }
 }

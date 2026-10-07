@@ -49,14 +49,31 @@ const portFromArgs = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? Number(
 const PORT = portFromArgs || 3000;
 
 app.use((req, res, next) => {
-  if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'string') {
+      try {
+        req.body = JSON.parse(req.body);
+      } catch {}
+    }
     (req as any)._body = true;
+    return next();
   }
   next();
 });
 
-app.use(express.json({ limit: '20mb' }));
-app.use(express.urlencoded({ extended: true, limit: '20mb' }));
+app.use((req, res, next) => {
+  if ((req as any)._body) {
+    return next();
+  }
+  express.json({ limit: '20mb' })(req, res, next);
+});
+
+app.use((req, res, next) => {
+  if ((req as any)._body) {
+    return next();
+  }
+  express.urlencoded({ extended: true, limit: '20mb' })(req, res, next);
+});
 
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
