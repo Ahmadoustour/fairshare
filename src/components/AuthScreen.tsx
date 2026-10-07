@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { apiService, AuthUser } from '../services/apiService';
 import { Language } from '../utils/translations';
+import { safeString } from '../utils/safeString';
 
 interface AuthScreenProps {
   onSuccess: (user: AuthUser) => void;
@@ -246,7 +247,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     if (res.success && res.user) {
       onSuccess(res.user);
     } else {
-      setErrorMessage(res.error || (isArabic ? 'بيانات الدخول غير صحيحة' : 'Invalid login credentials'));
+      setErrorMessage(safeString(res.error) || (isArabic ? 'بيانات الدخول غير صحيحة' : 'Invalid login credentials'));
     }
   };
 
@@ -307,7 +308,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         }
       } else {
         setErrorMessage(
-          res.error ||
+          safeString(res.error) ||
             (isArabic
               ? 'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً'
               : 'Could not initiate registration')
@@ -318,7 +319,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(err?.message || (isArabic ? 'حدث خطأ غير متوقع أثناء معالجة الطلب' : 'Unexpected error during registration'));
+      setErrorMessage(safeString(err?.message || err) || (isArabic ? 'حدث خطأ غير متوقع أثناء معالجة الطلب' : 'Unexpected error during registration'));
       if (containerRef.current) {
         containerRef.current.scrollTop = 0;
       }
@@ -350,12 +351,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         onSuccess(res.user);
       } else {
         setErrorMessage(
-          res.error || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid or expired OTP')
+          safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid or expired OTP')
         );
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(err?.message || (isArabic ? 'حدث خطأ أثناء التحقق' : 'Verification error'));
+      setErrorMessage(safeString(err?.message || err) || (isArabic ? 'حدث خطأ أثناء التحقق' : 'Verification error'));
     }
   };
 
@@ -378,11 +379,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
             : 'New code sent to your email (check Inbox and Spam)'
         );
       } else {
-        setErrorMessage(res.error || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
+        setErrorMessage(safeString(res.error) || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(err?.message || (isArabic ? 'خطأ في إعادة الإرسال' : 'Error resending code'));
+      setErrorMessage(safeString(err?.message || err) || (isArabic ? 'خطأ في إعادة الإرسال' : 'Error resending code'));
     }
   };
 
@@ -469,14 +470,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           {errorMessage && (
             <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-start gap-2 animate-in fade-in">
               <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-              <span className="leading-snug">{errorMessage}</span>
+              <span className="leading-snug">{safeString(errorMessage)}</span>
             </div>
           )}
 
           {successNotice && (
             <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs flex items-start gap-2 animate-in fade-in">
               <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5" />
-              <span className="leading-snug">{successNotice}</span>
+              <span className="leading-snug">{safeString(successNotice)}</span>
             </div>
           )}
 
@@ -597,17 +598,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 )}
                 {!usernameStatus.checking && usernameStatus.isTaken === true && (
                   <p className="text-[11px] text-rose-500 flex items-center gap-1 mt-1 font-semibold">
-                    <span>{usernameStatus.message}</span>
+                    <span>{safeString(usernameStatus.message)}</span>
                   </p>
                 )}
                 {!usernameStatus.checking && usernameStatus.isTaken === false && (
                   <p className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1 mt-1 font-semibold">
-                    <span>{usernameStatus.message}</span>
+                    <span>{safeString(usernameStatus.message)}</span>
                   </p>
                 )}
                 {!usernameStatus.checking && usernameStatus.isTaken === null && usernameStatus.message && (
                   <p className="text-[11px] text-slate-400 mt-1 font-medium">
-                    {usernameStatus.message}
+                    {safeString(usernameStatus.message)}
                   </p>
                 )}
               </div>
@@ -656,17 +657,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 )}
                 {!emailStatus.checking && emailStatus.isTaken === true && (
                   <p className="text-[11px] text-rose-500 flex items-center gap-1 mt-1 font-semibold">
-                    <span>{emailStatus.message}</span>
+                    <span>{safeString(emailStatus.message)}</span>
                   </p>
                 )}
                 {!emailStatus.checking && emailStatus.isTaken === false && (
                   <p className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1 mt-1 font-semibold">
-                    <span>{emailStatus.message}</span>
+                    <span>{safeString(emailStatus.message)}</span>
                   </p>
                 )}
                 {!emailStatus.checking && emailStatus.isTaken === null && emailStatus.message && (
                   <p className="text-[11px] text-slate-400 mt-1 font-medium">
-                    {emailStatus.message}
+                    {safeString(emailStatus.message)}
                   </p>
                 )}
               </div>

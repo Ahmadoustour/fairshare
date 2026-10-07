@@ -39,6 +39,13 @@ const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 3000;
 
+app.use((req, res, next) => {
+  if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
+    (req as any)._body = true;
+  }
+  next();
+});
+
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
@@ -421,12 +428,12 @@ async function sendEmailOtp(
     });
 
     const timeoutPromise = new Promise<{ isTimeout: true }>((resolve) =>
-      setTimeout(() => resolve({ isTimeout: true }), 5000)
+      setTimeout(() => resolve({ isTimeout: true }), 12000)
     );
 
     const result = await Promise.race([sendPromise, timeoutPromise]);
     if (result && typeof result === 'object' && 'isTimeout' in result) {
-      console.warn(`[FairShare SMTP] Mail dispatch to ${cleanEmail} timed out after 5s.`);
+      console.warn(`[FairShare SMTP] Mail dispatch to ${cleanEmail} timed out after 12s.`);
       cachedTransporter = null;
       return { sent: false, error: 'استغرق خادم البريد وقتاً أطول من المعتاد للاستجابة' };
     }

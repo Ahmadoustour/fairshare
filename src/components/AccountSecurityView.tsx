@@ -23,6 +23,7 @@ import { AuthUser, apiService } from '../services/apiService';
 import { Language } from '../utils/translations';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
+import { safeString } from '../utils/safeString';
 
 interface AccountSecurityViewProps {
   authUser: AuthUser | null;
@@ -163,7 +164,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setEmailOtpSent(true);
       onShowToast(isArabic ? 'تم إرسال رمز التحقق إلى بريدك الحالي بنجاح (تفقد الوارد وSpam)' : 'OTP sent to current email');
     } else {
-      setEmailError(res.error || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Error sending OTP'));
+      setEmailError(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Error sending OTP'));
     }
   };
 
@@ -195,7 +196,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setEmailOtpInput('');
       onShowToast(isArabic ? 'تم تحديث البريد الإلكتروني بنجاح ✓' : 'Email updated successfully');
     } else {
-      setEmailError(res.error || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));
+      setEmailError(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));
     }
   };
 
@@ -241,7 +242,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setConfirmPasswordInput('');
       onShowToast(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓' : 'Password changed successfully');
     } else {
-      setPasswordError(res.error || (isArabic ? 'تعذر تغيير كلمة المرور' : 'Error updating password'));
+      setPasswordError(safeString(res.error) || (isArabic ? 'تعذر تغيير كلمة المرور' : 'Error updating password'));
     }
   };
 
@@ -261,7 +262,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setForgotOtpSent(true);
       onShowToast(isArabic ? 'تم إرسال رمز الاستعادة إلى بريدك المسجل بنجاح (تفقد الوارد وSpam)' : 'Reset code sent to email');
     } else {
-      setPasswordError(res.error || (isArabic ? 'تعذر إرسال رمز الاستعادة' : 'Error sending reset OTP'));
+      setPasswordError(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز الاستعادة' : 'Error sending reset OTP'));
     }
   };
 
@@ -303,7 +304,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setConfirmPasswordInput('');
       onShowToast(isArabic ? 'تمت استعادة وتعيين كلمة المرور بنجاح ✓' : 'Password reset successfully');
     } else {
-      setPasswordError(res.error || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));
+      setPasswordError(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));
     }
   };
 
@@ -719,7 +720,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     {emailError && (
                       <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-1.5">
                         <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                        <span>{emailError}</span>
+                        <span>{safeString(emailError)}</span>
                       </div>
                     )}
 
@@ -867,7 +868,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     {passwordError && (
                       <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-1.5">
                         <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                        <span>{passwordError}</span>
+                        <span>{safeString(passwordError)}</span>
                       </div>
                     )}
 

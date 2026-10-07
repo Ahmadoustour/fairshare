@@ -34,7 +34,7 @@ export interface AuthResponse {
   smtpError?: string;
 }
 
-function normalizeAuthResponse(data: any): AuthResponse {
+export function normalizeAuthResponse(data: any): AuthResponse {
   if (!data || typeof data !== 'object') {
     return { success: false, error: 'استجابة غير صالحة من السيرفر' };
   }
@@ -47,6 +47,8 @@ function normalizeAuthResponse(data: any): AuthResponse {
       errorMsg = safeString(data.message);
     } else if (data.code) {
       errorMsg = safeString(data);
+    } else {
+      errorMsg = safeString(data, 'حدث خطأ في معالجة الطلب');
     }
   }
   return {
@@ -244,7 +246,7 @@ export const apiService = {
           } catch {}
 
           if (data && typeof data === 'object') {
-            return data;
+            return normalizeAuthResponse(data);
           }
 
           if (attempt === 0 && (res.status >= 500 || !res.ok)) {
@@ -300,10 +302,11 @@ export const apiService = {
           } catch {}
 
           if (data && typeof data === 'object') {
-            if (data.success && data.user && data.token) {
-              this.saveSession(data.user, data.token);
+            const normalized = normalizeAuthResponse(data);
+            if (normalized.success && normalized.user && normalized.token) {
+              this.saveSession(normalized.user, normalized.token);
             }
-            return data;
+            return normalized;
           }
 
           if (attempt === 0 && res.status >= 500) {
@@ -354,7 +357,7 @@ export const apiService = {
           } catch {}
 
           if (data && typeof data === 'object') {
-            return data;
+            return normalizeAuthResponse(data);
           }
 
           if (attempt === 0 && res.status >= 500) {
@@ -398,11 +401,14 @@ export const apiService = {
       } catch {}
 
       if (res.ok && data && data.success && data.user && data.token) {
-        this.saveSession(data.user, data.token);
-        return data;
+        const normalized = normalizeAuthResponse(data);
+        if (normalized.user && normalized.token) {
+          this.saveSession(normalized.user, normalized.token);
+        }
+        return normalized;
       }
-      if (data && data.error && res.status !== 500 && res.status !== 404) {
-        return data;
+      if (data && typeof data === 'object') {
+        return normalizeAuthResponse(data);
       }
     } catch (err: any) {
       console.warn('[Auth] Server login unreachable:', err);
@@ -443,7 +449,13 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      return await res.json();
+      const data = await res.json();
+      return {
+        ...data,
+        success: Boolean(data?.success),
+        error: data?.error ? safeString(data.error) : undefined,
+        message: data?.message ? safeString(data.message) : undefined,
+      };
     } catch (err: any) {
       return { success: false, error: 'تعذر الاتصال بالسيرفر' };
     }
@@ -462,7 +474,13 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      return await res.json();
+      const data = await res.json();
+      return {
+        ...data,
+        success: Boolean(data?.success),
+        error: data?.error ? safeString(data.error) : undefined,
+        message: data?.message ? safeString(data.message) : undefined,
+      };
     } catch (err: any) {
       return { success: false, error: 'تعذر إرسال رمز الاستعادة' };
     }
@@ -483,7 +501,13 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      return await res.json();
+      const data = await res.json();
+      return {
+        ...data,
+        success: Boolean(data?.success),
+        error: data?.error ? safeString(data.error) : undefined,
+        message: data?.message ? safeString(data.message) : undefined,
+      };
     } catch (err: any) {
       return { success: false, error: 'تعذر إعادة تعيين كلمة المرور' };
     }
@@ -502,7 +526,13 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      return await res.json();
+      const data = await res.json();
+      return {
+        ...data,
+        success: Boolean(data?.success),
+        error: data?.error ? safeString(data.error) : undefined,
+        message: data?.message ? safeString(data.message) : undefined,
+      };
     } catch (err: any) {
       return { success: false, error: 'تعذر إرسال رمز التحقق' };
     }
@@ -525,7 +555,12 @@ export const apiService = {
       if (res.ok && data.success && data.user) {
         this.updateSessionUser({ email: data.user.email });
       }
-      return data;
+      return {
+        ...data,
+        success: Boolean(data?.success),
+        error: data?.error ? safeString(data.error) : undefined,
+        message: data?.message ? safeString(data.message) : undefined,
+      };
     } catch (err: any) {
       return { success: false, error: 'تعذر التحقق من الرمز' };
     }

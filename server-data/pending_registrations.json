@@ -70,5 +70,29 @@
     "otp": "220203",
     "expiresAt": 1791381049907,
     "lastSentAt": 1791380149907
+  },
+  "test1@example.com": {
+    "userData": {
+      "username": "testuser1",
+      "email": "test1@example.com",
+      "password": "Password123",
+      "name": "Test User",
+      "avatarColor": "from-emerald-500 to-teal-600"
+    },
+    "otp": "924329",
+    "expiresAt": 1791381633550,
+    "lastSentAt": 1791380733550
+  },
+  "ahmadalmeraabi@gmail.com": {
+    "userData": {
+      "username": "testuser2",
+      "email": "ahmadalmeraabi@gmail.com",
+      "password": "Password123",
+      "name": "Ahmad",
+      "avatarColor": "from-emerald-500 to-teal-600"
+    },
+    "otp": "399841",
+    "expiresAt": 1791382073515,
+    "lastSentAt": 1791381173515
   }
 }
