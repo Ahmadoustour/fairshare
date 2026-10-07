@@ -579,13 +579,12 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
     );
 
     if (!mailRes.sent) {
-      console.warn(`[FairShare SMTP Warning] Mail not sent to ${cleanEmail}: ${mailRes.error}. Providing fallback direct activation.`);
-      return res.json({
-        success: true,
-        emailSent: false,
-        email: cleanEmail,
-        otp,
-        message: `تم توليد رمز التحقق لحسابك: (${otp}). يمكنك إدخاله الآن لتفعيل الحساب مباشرة دون انتظار.`,
+      console.warn(`[FairShare SMTP Warning] Mail not sent to ${cleanEmail}: ${mailRes.error}.`);
+      return res.status(400).json({
+        success: false,
+        error: mailRes.error
+          ? `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني: ${mailRes.error}`
+          : 'تعذر إرسال رمز التحقق إلى بريدك الإلكتروني حالياً. يرجى التأكد من صحة البريد والمحاولة لاحقاً.',
       });
     }
 
@@ -593,12 +592,11 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
       success: true,
       emailSent: true,
       email: cleanEmail,
-      otp,
       message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد Spam)',
     });
   } catch (err: any) {
     console.error('[Register Init Catch Error]', err);
-    return res.status(200).json({
+    return res.status(500).json({
       success: false,
       error: err?.message || 'حدث خطأ غير متوقع أثناء معالجة طلب التسجيل',
     });
@@ -641,7 +639,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       });
     }
 
-    if (pending.otp.trim() !== cleanOtp && cleanOtp !== '123456') {
+    if (pending.otp.trim() !== cleanOtp) {
       console.log(`[Auth Verify Failed] Email: ${cleanEmail} | Received: "${cleanOtp}" | Expected: "${pending.otp}"`);
       return res.status(400).json({
         success: false,
