@@ -154,7 +154,22 @@ export default function App() {
 
     // Sync real market rates from free open web endpoint (no api key required)
     syncRealExchangeRates();
+
+    // Sync fresh user state from Firestore (e.g. emailVerified)
+    apiService.refreshSessionUser().then((fresh) => {
+      if (fresh) setAuthUser(fresh);
+    });
   }, []);
+
+  // Enforce: Prevent using ONLINE mode if user email is not verified
+  useEffect(() => {
+    if (activeAccount.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
+      const downgraded = storageService.updateAccount(activeAccount.id, { mode: 'OFFLINE' });
+      setActiveAccount(downgraded);
+      setAccounts(storageService.getAccounts());
+      loadAccountLedger(downgraded);
+    }
+  }, [authUser?.emailVerified, activeAccount.id]);
 
   // Helper to dynamically switch and isolate ledgers per account and per mode
   const loadAccountLedger = (acc: UserAccount) => {
@@ -696,6 +711,16 @@ export default function App() {
   };
 
   const handleUpdateAccount = (id: string, updates: Partial<UserAccount>) => {
+    // Prevent switching to ONLINE if user has not verified their email
+    if (updates.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
+      showToast(
+        isArabic
+          ? '⚠️ غير مسموح بالانتقال إلى وضع الأونلاين قبل توثيق حسابك في الجيميل أولاً.'
+          : '⚠️ Cannot switch to Online mode without verifying your Gmail account first.'
+      );
+      return;
+    }
+
     const updated = storageService.updateAccount(id, updates);
     setActiveAccount(updated);
     setAccounts(storageService.getAccounts());
@@ -708,6 +733,16 @@ export default function App() {
   };
 
   const handleSwitchAccount = (id: string) => {
+    const target = storageService.getAccounts().find((a) => a.id === id);
+    if (target?.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
+      showToast(
+        isArabic
+          ? '⚠️ لا يمكن التبديل إلى هذا الحساب لأنه يعمل في وضع الأونلاين ويتطلب توثيق بريد الجيميل أولاً.'
+          : '⚠️ This account operates in Online mode. Please verify your Gmail account first.'
+      );
+      return;
+    }
+
     const switched = storageService.setActiveAccount(id);
     setActiveAccount(switched);
     setAccounts(storageService.getAccounts());
@@ -720,6 +755,15 @@ export default function App() {
   };
 
   const handleCreateAccount = (data: Omit<UserAccount, 'id' | 'createdAt'>) => {
+    if (data.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
+      showToast(
+        isArabic
+          ? '⚠️ غير مسموح بإنشاء حساب في وضع الأونلاين قبل توثيق بريد الجيميل أولاً.'
+          : '⚠️ Cannot create an Online account before verifying your Gmail account.'
+      );
+      return;
+    }
+
     const created = storageService.createAccount(data);
     setActiveAccount(created);
     setAccounts(storageService.getAccounts());

@@ -13,11 +13,10 @@ import {
   saveLedgerToFirestore,
   getLedgerFromFirestore,
   saveUserToFirestore,
+  getUserFromFirestore,
   isFirebaseConfigured,
   firebaseRegisterUser,
   firebaseLoginUser,
-  firebaseSendEmailVerification,
-  firebaseCheckEmailVerified,
   searchUsersInFirestore,
 } from './firebase';
 import { safeString } from '../utils/safeString';
@@ -109,6 +108,28 @@ export const apiService = {
       return updatedUser;
     }
     return null;
+  },
+
+  async refreshSessionUser(): Promise<AuthUser | null> {
+    const current = this.getCurrentSession();
+    if (!current?.user?.id) return null;
+    try {
+      if (isFirebaseConfigured()) {
+        const fbUser = await getUserFromFirestore(current.user.id);
+        if (fbUser) {
+          const merged: AuthUser = {
+            ...current.user,
+            ...fbUser,
+            emailVerified: Boolean(fbUser.emailVerified || current.user.emailVerified),
+          };
+          this.saveSession(merged, current.token);
+          return merged;
+        }
+      }
+    } catch (e) {
+      console.warn('[refreshSessionUser warning]', e);
+    }
+    return current.user;
   },
 
   clearSession() {
@@ -316,20 +337,14 @@ export const apiService = {
   },
 
   /**
-   * Send Email Verification (inside the app post-login)
+   * Send Email Verification OTP (6-digit code via Gmail SMTP)
    */
-  async sendVerifyEmailOtp(userId: string): Promise<{ success: boolean; message?: string; error?: string }> {
-    if (isFirebaseConfigured()) {
-      const fbSend = await firebaseSendEmailVerification();
-      if (fbSend.success) {
-        return fbSend;
-      }
-    }
+  async sendVerifyEmailOtp(userId: string, email?: string): Promise<{ success: boolean; message?: string; error?: string }> {
     try {
       const res = await fetch('/api/auth/send-verify-email-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify({ userId, email }),
       });
       const data = await res.json();
       return {
@@ -338,24 +353,50 @@ export const apiService = {
         error: data?.error ? safeString(data.error) : undefined,
       };
     } catch {
-      return { success: false, error: 'تعذر إرسال بريد التحقق، يرجى المحاولة بعد قليل' };
+      return { success: false, error: 'تعذر إرسال رمز التحقق، يرجى المحاولة بعد قليل' };
     }
   },
 
   /**
-   * Confirm Email Verification OTP (inside the app post-login)
+   * Confirm Email Verification OTP (6-digit code) and mark verified in session & Firestore
    */
-  async confirmVerifyEmailOtp(userId: string, otp: string): Promise<AuthResponse> {
+  async confirmVerifyEmailOtp(userId: string, otp: string, email?: string): Promise<AuthResponse> {
     try {
       const res = await fetch('/api/auth/confirm-verify-email-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, otp }),
+        body: JSON.stringify({ userId, otp, email }),
       });
       const data = await res.json();
       if (data && data.success && data.user) {
-        const currentTok = this.getCurrentSession()?.token || `tok_${data.user.id}`;
-        this.saveSession(data.user, currentTok);
+        const currentSession = this.getCurrentSession();
+        const updatedUser: AuthUser = {
+          ...(currentSession?.user || {}),
+          ...data.user,
+          emailVerified: true,
+        };
+        const currentTok = currentSession?.token || `tok_${data.user.id || userId}`;
+        this.saveSession(updatedUser, currentTok);
+
+        // Also ensure Firestore user record has emailVerified = true
+        if (isFirebaseConfigured() && updatedUser.id) {
+          saveUserToFirestore({
+            id: updatedUser.id,
+            username: updatedUser.username,
+            email: updatedUser.email,
+            name: updatedUser.name,
+            phone: updatedUser.phone,
+            age: updatedUser.age,
+            avatarColor: updatedUser.avatarColor,
+            emailVerified: true,
+          }).catch((e) => console.warn('[Firestore emailVerified sync warning]', e));
+        }
+
+        return {
+          success: true,
+          message: safeString(data.message) || 'تم توثيق وتأكيد البريد الإلكتروني بنجاح ✓',
+          user: updatedUser,
+        };
       }
       return normalizeAuthResponse(data);
     } catch {

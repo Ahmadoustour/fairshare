@@ -609,36 +609,41 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
   }
 });
 
-// 2. SEND VERIFICATION OTP FOR ALREADY LOGGED IN USER (Verify email post-login)
+// 2. SEND VERIFICATION OTP FOR ALREADY LOGGED IN USER (Verify email post-login with 6-digit OTP)
 app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'], async (req, res) => {
   try {
-    const { userId } = req.body || {};
-    if (!userId) {
-      return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
+    const { userId, email } = req.body || {};
+    if (!userId && !email) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم أو البريد الإلكتروني مطلوب' });
     }
 
     const users = getUsers();
-    const user = users.find((u) => u.id === userId);
-    if (!user) {
-      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+    const user = users.find((u) => (userId && u.id === userId) || (email && u.email?.toLowerCase() === String(email).toLowerCase()));
+    const targetEmail = (user?.email || email || '').trim().toLowerCase();
+
+    if (!targetEmail || !targetEmail.includes('@')) {
+      return res.status(400).json({ success: false, error: 'عنوان البريد الإلكتروني غير صالح' });
     }
 
-    if (user.emailVerified) {
-      return res.json({ success: true, message: 'البريد الإلكتروني موثق بالفعل ✓' });
+    if (user?.emailVerified) {
+      return res.json({ success: true, message: 'البريد الإلكتروني موثق ومؤكد بالفعل ✓' });
     }
 
-    const cleanEmail = user.email.toLowerCase();
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
 
-    pendingEmailVerifications.set(user.id, {
-      userId: user.id,
-      email: cleanEmail,
+    // Store under both userId and targetEmail to ensure rock-solid lookup
+    const pendingData = {
+      userId: userId || user?.id || targetEmail,
+      email: targetEmail,
       otp,
       expiresAt: Date.now() + 15 * 60 * 1000,
-    });
+    };
+
+    if (userId) pendingEmailVerifications.set(userId, pendingData);
+    pendingEmailVerifications.set(targetEmail, pendingData);
 
     const mailRes = await sendEmailOtp(
-      cleanEmail,
+      targetEmail,
       `${otp} هو رمز تأكيد بريدك في FairShare`,
       otp,
       'طلب تأكيد البريد الإلكتروني لحسابك في FairShare. استخدم رمز التحقق التالي لتأكيد ملكية البريد:',
@@ -648,29 +653,32 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'], asy
     if (!mailRes.sent) {
       return res.status(400).json({
         success: false,
-        error: mailRes.error ? `تعذر إرسال رمز التحقق: ${mailRes.error}` : 'تعذر إرسال البريد حالياً، يرجى المحاولة بعد قليل.',
+        error: mailRes.error ? `تعذر إرسال رمز التحقق: ${mailRes.error}` : 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة بعد قليل.',
       });
     }
 
     return res.json({
       success: true,
-      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد Spam)',
+      message: 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد Spam)',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة طلب التأكيد' });
   }
 });
 
-// 3. CONFIRM EMAIL VERIFICATION OTP (After user enters OTP inside app)
+// 3. CONFIRM EMAIL VERIFICATION OTP (After user enters 6-digit OTP inside app)
 app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'], (req, res) => {
   try {
-    const { userId, otp } = req.body || {};
-    if (!userId || !otp) {
+    const { userId, email, otp } = req.body || {};
+    if ((!userId && !email) || !otp) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم ورمز التحقق مطلوبان' });
     }
 
     const cleanOtp = String(otp).trim();
-    const pending = pendingEmailVerifications.get(userId);
+    const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+    
+    // Look up by userId or email
+    let pending = (userId && pendingEmailVerifications.get(userId)) || (cleanEmail && pendingEmailVerifications.get(cleanEmail));
 
     if (!pending) {
       return res.status(400).json({
@@ -680,7 +688,9 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     }
 
     if (Date.now() > pending.expiresAt) {
-      pendingEmailVerifications.delete(userId);
+      if (userId) pendingEmailVerifications.delete(userId);
+      if (cleanEmail) pendingEmailVerifications.delete(cleanEmail);
+      if (pending.email) pendingEmailVerifications.delete(pending.email);
       return res.status(400).json({
         success: false,
         error: 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد',
@@ -690,22 +700,31 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     if (pending.otp.trim() !== cleanOtp) {
       return res.status(400).json({
         success: false,
-        error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
+        error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز المكون من 6 أرقام وإعادة المحاولة',
       });
     }
 
+    // Clean up pending
+    if (userId) pendingEmailVerifications.delete(userId);
+    if (cleanEmail) pendingEmailVerifications.delete(cleanEmail);
+    if (pending.email) pendingEmailVerifications.delete(pending.email);
+
     const users = getUsers();
-    const userIdx = users.findIndex((u) => u.id === userId);
-    if (userIdx === -1) {
-      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+    const userIdx = users.findIndex((u) => (userId && u.id === userId) || (cleanEmail && u.email?.toLowerCase() === cleanEmail) || (pending && u.email?.toLowerCase() === pending.email.toLowerCase()));
+
+    let safeUser: any = null;
+    if (userIdx !== -1) {
+      users[userIdx].emailVerified = true;
+      saveUsers(users);
+      safeUser = { ...users[userIdx] };
+      delete (safeUser as any).passwordHash;
+    } else {
+      safeUser = {
+        id: userId || `u_${Date.now()}`,
+        email: cleanEmail || pending.email,
+        emailVerified: true,
+      };
     }
-
-    users[userIdx].emailVerified = true;
-    saveUsers(users);
-    pendingEmailVerifications.delete(userId);
-
-    const safeUser = { ...users[userIdx] };
-    delete (safeUser as any).passwordHash;
 
     return res.json({
       success: true,

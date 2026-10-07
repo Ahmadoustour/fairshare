@@ -219,6 +219,25 @@ export async function saveUserToFirestore(user: {
 }
 
 /**
+ * Fetches user profile from Firebase Firestore cloud database.
+ */
+export async function getUserFromFirestore(userId: string): Promise<any | null> {
+  const db = getDbInstance();
+  if (!db || !userId) return null;
+  try {
+    const { doc, getDoc } = await import('firebase/firestore');
+    const snap = await getDoc(doc(db, 'fairshare_users', userId));
+    if (snap.exists()) {
+      return snap.data();
+    }
+    return null;
+  } catch (err) {
+    console.warn('[Firebase Firestore] Failed to get user from Firestore:', err);
+    return null;
+  }
+}
+
+/**
  * Registers user directly with Firebase Authentication (Web App mode).
  */
 export async function firebaseRegisterUser(
@@ -233,12 +252,10 @@ export async function firebaseRegisterUser(
   const auth = getAuthInstance();
   if (!auth) return { success: false, error: 'Firebase Auth is not initialized' };
   try {
-    const { createUserWithEmailAndPassword, updateProfile, sendEmailVerification } = await import('firebase/auth');
+    const { createUserWithEmailAndPassword, updateProfile } = await import('firebase/auth');
     const cred = await createUserWithEmailAndPassword(auth, email, pass);
     if (cred.user) {
       await updateProfile(cred.user, { displayName: name }).catch(() => {});
-      // Send verification email in background without blocking immediate login
-      sendEmailVerification(cred.user).catch((e) => console.warn('[Firebase Verification Email Warning]', e));
 
       const cleanUsername = (username || email.split('@')[0]).trim().toLowerCase();
       const userDoc = {
@@ -333,7 +350,7 @@ export async function firebaseLoginUser(
         age: profile?.age,
         avatarColor: profile?.avatarColor || 'from-emerald-500 to-teal-600',
         createdAt: profile?.createdAt || new Date().toISOString(),
-        emailVerified: cred.user.emailVerified,
+        emailVerified: Boolean(profile?.emailVerified || cred.user.emailVerified),
       };
 
       return { success: true, user: userObj };
