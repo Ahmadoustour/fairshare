@@ -4,7 +4,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
-import { app } from './api/app';
+import { app } from './api/app.js';
 
 const getDirname = (): string => {
   try {
