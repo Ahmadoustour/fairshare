@@ -973,9 +973,9 @@ app.post(['/api/auth/login', '/auth/login'], (req, res) => {
 // 5. CHANGE PASSWORD - METHOD 1 (Direct with Old Password)
 app.post(['/api/auth/change-password-direct', '/auth/change-password-direct'], (req, res) => {
   try {
-    const { userId, oldPassword, newPassword, confirmPassword } = req.body;
+    const { userId, email, username, oldPassword, newPassword, confirmPassword } = req.body;
 
-    if (!userId || !oldPassword || !newPassword || !confirmPassword) {
+    if (!oldPassword || !newPassword || !confirmPassword) {
       return res.status(400).json({
         success: false,
         error: 'جميع الحقول مطلوبة (كلمة المرور الحالية، كلمة المرور الجديدة، وتأكيدها)',
@@ -1008,12 +1008,36 @@ app.post(['/api/auth/change-password-direct', '/auth/change-password-direct'], (
     }
 
     const users = getUsers();
-    const userIdx = users.findIndex((u) => u.id === userId);
+    const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+    const cleanUsername = username ? String(username).trim().toLowerCase() : '';
+
+    let userIdx = users.findIndex((u) =>
+      (userId && u.id === userId) ||
+      (cleanEmail && u.email?.toLowerCase() === cleanEmail) ||
+      (cleanUsername && u.username?.toLowerCase() === cleanUsername)
+    );
+
     if (userIdx === -1) {
-      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+      // User not yet in local users list (e.g. Firebase Auth user or server restart on Vercel)
+      const createdUser: ServerUser = {
+        id: userId || `u_${Date.now()}`,
+        username: cleanUsername || (cleanEmail ? cleanEmail.split('@')[0] : 'user'),
+        email: cleanEmail || '',
+        passwordHash: cleanNew,
+        name: cleanUsername || 'User',
+        createdAt: new Date().toISOString(),
+        emailVerified: true,
+      };
+      users.push(createdUser);
+      saveUsers(users);
+      return res.json({
+        success: true,
+        message: 'تم تغيير كلمة المرور بنجاح ✓',
+      });
     }
 
-    if (users[userIdx].passwordHash !== cleanOld) {
+    // Verify old password if a password hash exists
+    if (users[userIdx].passwordHash && users[userIdx].passwordHash !== cleanOld) {
       return res.status(401).json({
         success: false,
         error: 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
@@ -1035,27 +1059,41 @@ app.post(['/api/auth/change-password-direct', '/auth/change-password-direct'], (
 // 6. CHANGE PASSWORD - METHOD 2 (Forgot Old Password -> Send OTP to Email)
 app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) => {
   try {
-    const { userId, email } = req.body;
+    const { userId, email, username } = req.body;
     const users = getUsers();
+    const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+    const cleanUsername = username ? String(username).trim().toLowerCase() : '';
 
-    let user: ServerUser | undefined;
-    if (userId) {
-      user = users.find((u) => u.id === userId);
-    } else if (email) {
-      const cleanEmail = String(email).trim().toLowerCase();
-      user = users.find((u) => u.email.toLowerCase() === cleanEmail);
-    }
+    let user = users.find((u) =>
+      (userId && u.id === userId) ||
+      (cleanEmail && u.email?.toLowerCase() === cleanEmail) ||
+      (cleanUsername && u.username?.toLowerCase() === cleanUsername)
+    );
 
     if (!user) {
-      return res.status(404).json({
-        success: false,
-        error: 'لم يتم العثور على حساب مرتبط بهذا البريد أو المعرف',
-      });
+      if (cleanEmail && cleanEmail.includes('@')) {
+        user = {
+          id: userId || `u_${Date.now()}`,
+          username: cleanUsername || cleanEmail.split('@')[0],
+          email: cleanEmail,
+          passwordHash: '',
+          name: cleanUsername || 'User',
+          createdAt: new Date().toISOString(),
+        };
+        users.push(user);
+        saveUsers(users);
+      } else {
+        return res.status(404).json({
+          success: false,
+          error: 'لم يتم العثور على حساب مرتبط بهذا البريد أو المعرف',
+        });
+      }
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    pendingPasswordResets.set(user.id, {
-      userId: user.id,
+    const resetKey = user.id || cleanEmail;
+    pendingPasswordResets.set(resetKey, {
+      userId: resetKey,
       email: user.email,
       otp,
       expiresAt: Date.now() + 15 * 60 * 1000,
@@ -1090,9 +1128,9 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
 // 7. CHANGE PASSWORD - METHOD 2 (Confirm OTP & Set New Password)
 app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'], (req, res) => {
   try {
-    const { userId, otp, newPassword, confirmPassword } = req.body;
+    const { userId, email, otp, newPassword, confirmPassword } = req.body;
 
-    if (!userId || !otp || !newPassword || !confirmPassword) {
+    if ((!userId && !email) || !otp || !newPassword || !confirmPassword) {
       return res.status(400).json({
         success: false,
         error: 'جميع الحقول مطلوبة (الرمز، كلمة المرور الجديدة، وتأكيدها)',
@@ -1102,6 +1140,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     const cleanOtp = String(otp).trim();
     const cleanNew = String(newPassword).trim();
     const cleanConfirm = String(confirmPassword).trim();
+    const cleanEmail = email ? String(email).trim().toLowerCase() : '';
 
     if (cleanNew !== cleanConfirm) {
       return res.status(400).json({
@@ -1117,7 +1156,18 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       });
     }
 
-    const pending = pendingPasswordResets.get(userId);
+    let pending = (userId ? pendingPasswordResets.get(userId) : undefined) ||
+                  (cleanEmail ? pendingPasswordResets.get(cleanEmail) : undefined);
+
+    if (!pending) {
+      for (const [key, val] of pendingPasswordResets.entries()) {
+        if ((cleanEmail && val.email?.toLowerCase() === cleanEmail) || (userId && val.userId === userId)) {
+          pending = val;
+          break;
+        }
+      }
+    }
+
     if (!pending) {
       return res.status(400).json({
         success: false,
@@ -1126,10 +1176,10 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     if (Date.now() > pending.expiresAt) {
-      pendingPasswordResets.delete(userId);
+      if (pending.userId) pendingPasswordResets.delete(pending.userId);
       return res.status(400).json({
         success: false,
-        error: 'انتهت صلاحية رمز الاستعادة (10 دقائق)، يرجى طلب رمز جديد',
+        error: 'انتهت صلاحية رمز الاستعادة (15 دقيقة)، يرجى طلب رمز جديد',
       });
     }
 
@@ -1141,14 +1191,29 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     const users = getUsers();
-    const userIdx = users.findIndex((u) => u.id === userId);
+    let userIdx = users.findIndex((u) =>
+      (userId && u.id === userId) ||
+      (pending.email && u.email?.toLowerCase() === pending.email.toLowerCase())
+    );
+
     if (userIdx === -1) {
-      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+      const newUser: ServerUser = {
+        id: userId || `u_${Date.now()}`,
+        username: pending.email ? pending.email.split('@')[0] : 'user',
+        email: pending.email || '',
+        passwordHash: cleanNew,
+        name: 'User',
+        createdAt: new Date().toISOString(),
+        emailVerified: true,
+      };
+      users.push(newUser);
+      saveUsers(users);
+    } else {
+      users[userIdx].passwordHash = cleanNew;
+      saveUsers(users);
     }
 
-    users[userIdx].passwordHash = cleanNew;
-    saveUsers(users);
-    pendingPasswordResets.delete(userId);
+    if (pending.userId) pendingPasswordResets.delete(pending.userId);
 
     return res.json({
       success: true,

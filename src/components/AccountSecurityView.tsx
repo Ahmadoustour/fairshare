@@ -277,6 +277,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setPasswordLoading(true);
     const res = await apiService.changePasswordDirect({
       userId: authUser.id,
+      email: authUser.email,
+      username: authUser.username,
       oldPassword: oldPasswordInput,
       newPassword: newPasswordInput,
       confirmPassword: confirmPasswordInput,
@@ -338,6 +340,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setPasswordLoading(true);
     const res = await apiService.resetPasswordWithOtp({
       userId: authUser.id,
+      email: authUser.email,
       otp: forgotOtpInput.trim(),
       newPassword: newPasswordInput,
       confirmPassword: confirmPasswordInput,

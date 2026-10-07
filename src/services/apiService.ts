@@ -17,6 +17,7 @@ import {
   isFirebaseConfigured,
   firebaseRegisterUser,
   firebaseLoginUser,
+  firebaseUpdatePassword,
   searchUsersInFirestore,
 } from './firebase';
 import { safeString } from '../utils/safeString';
@@ -672,7 +673,47 @@ export const apiService = {
     oldPassword: string;
     newPassword: string;
     confirmPassword: string;
+    email?: string;
+    username?: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
+    let firebaseSuccess = false;
+
+    // 1. If Firebase Auth is configured, attempt Firebase password update
+    if (isFirebaseConfigured()) {
+      try {
+        const fbRes = await firebaseUpdatePassword(params.oldPassword, params.newPassword);
+        if (fbRes.success) {
+          firebaseSuccess = true;
+        } else if (fbRes.error && (fbRes.error.includes('كلمة المرور القديمة') || fbRes.error.includes('ضعيفة'))) {
+          return { success: false, error: fbRes.error };
+        }
+      } catch (err: any) {
+        console.warn('[Firebase Change Password Warning]', err);
+      }
+    }
+
+    // 2. Update local storage registry fallback
+    try {
+      const usersKey = 'fairshare_local_users_v1';
+      const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
+      const cleanEmail = params.email?.trim().toLowerCase();
+      const cleanUser = params.username?.trim().toLowerCase();
+      const matchIdx = localUsers.findIndex(
+        (u: any) =>
+          (params.userId && u.id === params.userId) ||
+          (cleanEmail && u.email?.toLowerCase() === cleanEmail) ||
+          (cleanUser && u.username?.toLowerCase() === cleanUser)
+      );
+      if (matchIdx !== -1) {
+        if (!firebaseSuccess && localUsers[matchIdx].password && localUsers[matchIdx].password !== params.oldPassword) {
+          return { success: false, error: 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية' };
+        }
+        localUsers[matchIdx].password = params.newPassword;
+        localStorage.setItem(usersKey, JSON.stringify(localUsers));
+      }
+    } catch {}
+
+    // 3. Update server
     try {
       const res = await fetch('/api/auth/change-password-direct', {
         method: 'POST',
@@ -680,13 +721,24 @@ export const apiService = {
         body: JSON.stringify(params),
       });
       const data = await res.json();
+      if (data && data.success) {
+        return {
+          ...data,
+          success: true,
+          message: data.message ? safeString(data.message) : 'تم تغيير كلمة المرور بنجاح ✓',
+        };
+      }
+      if (firebaseSuccess) {
+        return { success: true, message: 'تم تغيير كلمة المرور بنجاح ✓' };
+      }
       return {
-        ...data,
-        success: Boolean(data?.success),
-        error: data?.error ? safeString(data.error) : undefined,
-        message: data?.message ? safeString(data.message) : undefined,
+        success: false,
+        error: data?.error ? safeString(data.error) : 'تعذر تغيير كلمة المرور',
       };
     } catch (err: any) {
+      if (firebaseSuccess) {
+        return { success: true, message: 'تم تغيير كلمة المرور بنجاح ✓' };
+      }
       return { success: false, error: 'تعذر الاتصال بالسيرفر' };
     }
   },
@@ -720,7 +772,8 @@ export const apiService = {
    * Change Password Method 2 Step 2: Confirm OTP and set new password
    */
   async resetPasswordWithOtp(params: {
-    userId: string;
+    userId?: string;
+    email?: string;
     otp: string;
     newPassword: string;
     confirmPassword: string;

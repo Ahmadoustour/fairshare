@@ -462,3 +462,31 @@ export async function searchUsersInFirestore(
   }
 }
 
+/**
+ * Updates user password in Firebase Authentication directly.
+ */
+export async function firebaseUpdatePassword(
+  oldPassword: string,
+  newPassword: string
+): Promise<{ success: boolean; error?: string }> {
+  const auth = getAuthInstance();
+  if (!auth?.currentUser || !auth.currentUser.email) {
+    return { success: false, error: 'المستخدم غير مسجل الدخول في فايربيز' };
+  }
+  try {
+    const { EmailAuthProvider, reauthenticateWithCredential, updatePassword } = await import('firebase/auth');
+    const credential = EmailAuthProvider.credential(auth.currentUser.email, oldPassword);
+    await reauthenticateWithCredential(auth.currentUser, credential);
+    await updatePassword(auth.currentUser, newPassword);
+    return { success: true };
+  } catch (err: any) {
+    let msg = err?.message || 'تعذر تغيير كلمة المرور في فايربيز';
+    if (err?.code === 'auth/wrong-password' || err?.code === 'auth/invalid-credential') {
+      msg = 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية';
+    } else if (err?.code === 'auth/weak-password') {
+      msg = 'كلمة المرور الجديدة ضعيفة جداً (يجب أن تتكون من 6 أحرف على الأقل)';
+    }
+    return { success: false, error: msg };
+  }
+}
+

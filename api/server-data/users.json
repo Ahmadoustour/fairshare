@@ -1,0 +1,11 @@
+[
+  {
+    "id": "test_u1",
+    "username": "testuser",
+    "email": "user@test.com",
+    "passwordHash": "new123456",
+    "name": "testuser",
+    "createdAt": "2026-10-07T20:10:18.652Z",
+    "emailVerified": true
+  }
+]
