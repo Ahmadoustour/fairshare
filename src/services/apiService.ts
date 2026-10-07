@@ -340,68 +340,111 @@ export const apiService = {
    * Send Email Verification OTP (6-digit code via Gmail SMTP)
    */
   async sendVerifyEmailOtp(userId: string, email?: string): Promise<{ success: boolean; message?: string; error?: string }> {
-    try {
-      const res = await fetch('/api/auth/send-verify-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, email }),
-      });
-      const data = await res.json();
-      return {
-        success: Boolean(data?.success),
-        message: data?.message ? safeString(data.message) : undefined,
-        error: data?.error ? safeString(data.error) : undefined,
-      };
-    } catch {
-      return { success: false, error: 'تعذر إرسال رمز التحقق، يرجى المحاولة بعد قليل' };
+    const cleanUserId = String(userId || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+
+    const endpoints = ['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'];
+    for (const endpoint of endpoints) {
+      try {
+        const result = await this._fetchWithRetry(
+          endpoint,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+            body: JSON.stringify({ userId: cleanUserId, email: cleanEmail }),
+          },
+          1,
+          800
+        );
+
+        if (result.status === 404) {
+          continue;
+        }
+
+        if (result.data && typeof result.data === 'object') {
+          return {
+            success: Boolean(result.data.success),
+            message: result.data.message ? safeString(result.data.message) : undefined,
+            error: result.data.error ? safeString(result.data.error) : (result.data.success ? undefined : 'تعذر إرسال رمز التحقق'),
+          };
+        }
+
+        if (result.text && result.text.includes('error')) {
+          return { success: false, error: safeString(result.text) };
+        }
+      } catch (err: any) {
+        console.warn(`[Auth] sendVerifyEmailOtp attempt on ${endpoint} failed:`, err);
+      }
     }
+
+    return { success: false, error: 'تعذر إرسال رمز التحقق، يرجى المحاولة بعد قليل' };
   },
 
   /**
    * Confirm Email Verification OTP (6-digit code) and mark verified in session & Firestore
    */
   async confirmVerifyEmailOtp(userId: string, otp: string, email?: string): Promise<AuthResponse> {
-    try {
-      const res = await fetch('/api/auth/confirm-verify-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, otp, email }),
-      });
-      const data = await res.json();
-      if (data && data.success && data.user) {
-        const currentSession = this.getCurrentSession();
-        const updatedUser: AuthUser = {
-          ...(currentSession?.user || {}),
-          ...data.user,
-          emailVerified: true,
-        };
-        const currentTok = currentSession?.token || `tok_${data.user.id || userId}`;
-        this.saveSession(updatedUser, currentTok);
+    const endpoints = ['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'];
+    for (const endpoint of endpoints) {
+      try {
+        const result = await this._fetchWithRetry(
+          endpoint,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+            body: JSON.stringify({ userId, otp, email }),
+          },
+          1,
+          800
+        );
 
-        // Also ensure Firestore user record has emailVerified = true
-        if (isFirebaseConfigured() && updatedUser.id) {
-          saveUserToFirestore({
-            id: updatedUser.id,
-            username: updatedUser.username,
-            email: updatedUser.email,
-            name: updatedUser.name,
-            phone: updatedUser.phone,
-            age: updatedUser.age,
-            avatarColor: updatedUser.avatarColor,
-            emailVerified: true,
-          }).catch((e) => console.warn('[Firestore emailVerified sync warning]', e));
+        if (result.status === 404) continue;
+
+        if (result.data && typeof result.data === 'object') {
+          const data = result.data;
+          if (data && data.success && data.user) {
+            const currentSession = this.getCurrentSession();
+            const updatedUser: AuthUser = {
+              ...(currentSession?.user || {}),
+              ...data.user,
+              emailVerified: true,
+            };
+            const currentTok = currentSession?.token || `tok_${data.user.id || userId}`;
+            this.saveSession(updatedUser, currentTok);
+
+            // Also ensure Firestore user record has emailVerified = true
+            if (isFirebaseConfigured() && updatedUser.id) {
+              saveUserToFirestore({
+                id: updatedUser.id,
+                username: updatedUser.username,
+                email: updatedUser.email,
+                name: updatedUser.name,
+                phone: updatedUser.phone,
+                age: updatedUser.age,
+                avatarColor: updatedUser.avatarColor,
+                emailVerified: true,
+              }).catch((e) => console.warn('[Firestore emailVerified sync warning]', e));
+            }
+
+            return {
+              success: true,
+              message: safeString(data.message) || 'تم توثيق وتأكيد البريد الإلكتروني بنجاح ✓',
+              user: updatedUser,
+            };
+          }
+          return normalizeAuthResponse(data);
         }
-
-        return {
-          success: true,
-          message: safeString(data.message) || 'تم توثيق وتأكيد البريد الإلكتروني بنجاح ✓',
-          user: updatedUser,
-        };
+      } catch (err: any) {
+        console.warn(`[Auth] confirmVerifyEmailOtp error on ${endpoint}:`, err);
       }
-      return normalizeAuthResponse(data);
-    } catch {
-      return { success: false, error: 'تعذر الاتصال بالسيرفر لتأكيد الرمز' };
     }
+    return { success: false, error: 'تعذر الاتصال بالسيرفر لتأكيد الرمز' };
   },
 
   /**

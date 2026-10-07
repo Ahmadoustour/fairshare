@@ -44,7 +44,9 @@ if (fs.existsSync(envFilePath)) {
 
 const app = express();
 const server = http.createServer(app);
-const PORT = process.env.PORT || 3000;
+const portArgIdx = process.argv.indexOf('--port');
+const portFromArgs = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? Number(process.argv[portArgIdx + 1]) : null;
+const PORT = portFromArgs || 3000;
 
 app.use((req, res, next) => {
   if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
@@ -68,9 +70,15 @@ app.use((req, res, next) => {
 
 // Normalization middleware for Vercel URL rewrites
 app.use((req, res, next) => {
-  const forwardedUri = (req.headers['x-forwarded-uri'] || 
-                        req.headers['x-vercel-original-url'] || 
-                        req.headers['x-matched-path']) as string | undefined;
+  let forwardedUri = (req.headers['x-forwarded-uri'] || 
+                      req.headers['x-vercel-original-url'] || 
+                      req.headers['x-matched-path']) as string | undefined;
+  if (!forwardedUri && typeof req.url === 'string' && req.url.includes('__url=')) {
+    try {
+      const u = new URL(req.url, 'http://localhost');
+      forwardedUri = u.searchParams.get('__url') || undefined;
+    } catch {}
+  }
   if (forwardedUri && (req.url === '/api' || req.url === '/' || req.url.startsWith('/api?'))) {
     req.url = forwardedUri;
   } else if (req.query && req.query.__url) {
@@ -198,50 +206,71 @@ function getMailTransporter() {
     return cachedTransporter;
   }
 
-  const user = (process.env.SMTP_USER || process.env.GMAIL_USER || process.env.GMAIL_EMAIL || process.env.EMAIL_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || process.env.GMAIL_PASS || process.env.GMAIL_PASSWORD || process.env.GMAIL_APP_PASSWORD || process.env.EMAIL_PASS || '').replace(/\s+/g, '');
+  const user = (
+    process.env.SMTP_USER ||
+    process.env.SMTP_USERNAME ||
+    process.env.GMAIL_USER ||
+    process.env.GMAIL_EMAIL ||
+    process.env.EMAIL_USER ||
+    process.env.MAIL_USER ||
+    process.env.MAIL_USERNAME ||
+    ''
+  ).trim();
+
+  const pass = (
+    process.env.SMTP_PASS ||
+    process.env.SMTP_PASSWORD ||
+    process.env.GMAIL_PASS ||
+    process.env.GMAIL_PASSWORD ||
+    process.env.GMAIL_APP_PASSWORD ||
+    process.env.EMAIL_PASS ||
+    process.env.EMAIL_PASSWORD ||
+    process.env.MAIL_PASS ||
+    process.env.MAIL_PASSWORD ||
+    ''
+  ).replace(/\s+/g, '');
 
   if (!user || !pass) {
     return null;
   }
 
-  const host = (process.env.SMTP_HOST || process.env.GMAIL_HOST || 'smtp.gmail.com').trim();
+  const rawHost = (process.env.SMTP_HOST || process.env.GMAIL_HOST || '').trim();
+  const host = rawHost || (user.includes('@gmail.com') ? 'smtp.gmail.com' : 'smtp.gmail.com');
   const isGmail = host.includes('gmail.com');
+  const rawPort = process.env.SMTP_PORT ? Number(process.env.SMTP_PORT) : 0;
+  const isSecure = process.env.SMTP_SECURE === 'true' || rawPort === 465 || (!rawPort && isGmail);
+  const port = rawPort || (isSecure ? 465 : 587);
 
-  if (isGmail) {
+  if (isGmail && (!rawPort || rawPort === 465)) {
     const transporter = nodemailer.createTransport({
-      host: 'smtp.gmail.com',
-      port: 465,
-      secure: true,
-      pool: false,
+      service: 'gmail',
       auth: { user, pass },
       tls: {
         rejectUnauthorized: false,
       },
-      connectionTimeout: 3000,
-      greetingTimeout: 3000,
-      socketTimeout: 3500,
-    });
-    if (!isVercel) cachedTransporter = transporter;
-    return transporter;
-  } else {
-    const port = Number(process.env.SMTP_PORT) || 465;
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      pool: false,
-      auth: { user, pass },
-      tls: {
-        rejectUnauthorized: false,
-      },
-      connectionTimeout: 3000,
-      greetingTimeout: 3000,
-      socketTimeout: 3500,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 12000,
     });
     if (!isVercel) cachedTransporter = transporter;
     return transporter;
   }
+
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure: isSecure,
+    pool: false,
+    auth: { user, pass },
+    tls: {
+      rejectUnauthorized: false,
+    },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 12000,
+  });
+  if (!isVercel) cachedTransporter = transporter;
+  return transporter;
 }
 
 interface PendingRegistration {
@@ -410,7 +439,7 @@ async function sendEmailOtp(
   if (!transporter) {
     return {
       sent: false,
-      error: 'تعذر الاتصال بخادم البريد الإلكتروني حالياً. يرجى المحاولة بعد قليل أو التأكد من إعدادات البريد.',
+      error: 'تعذر الاتصال بخادم البريد الإلكتروني. يرجى التأكد من ضبط متغيرات SMTP (SMTP_USER و SMTP_PASS).',
     };
   }
 
@@ -456,22 +485,28 @@ async function sendEmailOtp(
     });
 
     const timeoutPromise = new Promise<{ isTimeout: true }>((resolve) =>
-      setTimeout(() => resolve({ isTimeout: true }), 3500)
+      setTimeout(() => resolve({ isTimeout: true }), 12000)
     );
 
     const result = await Promise.race([sendPromise, timeoutPromise]);
     if (result && typeof result === 'object' && 'isTimeout' in result) {
-      console.warn(`[FairShare SMTP] Mail dispatch to ${cleanEmail} timed out after 3.5s.`);
+      console.warn(`[FairShare SMTP] Mail dispatch to ${cleanEmail} timed out after 12s.`);
       cachedTransporter = null;
-      return { sent: false, error: 'استغرق خادم البريد وقتاً أطول من المعتاد للاستجابة' };
+      return { sent: false, error: 'استغرق خادم البريد وقتاً أطول من المعتاد للاستجابة (مهلة 12 ثانية)' };
     }
 
     console.log(`[FairShare SMTP] Mail successfully delivered to ${cleanEmail}`);
     return { sent: true };
   } catch (err: any) {
-    console.error(`[FairShare SMTP Error] ${err?.message}`);
+    console.error(`[FairShare SMTP Error]`, err);
     cachedTransporter = null;
-    return { sent: false, error: err?.message || 'تعذر إرسال البريد حالياً' };
+    let errorDetail = err?.message || 'تعذر إرسال البريد حالياً';
+    if (err?.code === 'EAUTH' || err?.responseCode === 535) {
+      errorDetail = 'خطأ في المصادقة (535): تأكد من صحة البريد وكلمة مرور التطبيقات (App Password) المكونة من 16 حرفاً من حساب Google';
+    } else if (err?.code === 'ESOCKET' || err?.code === 'ETIMEDOUT') {
+      errorDetail = 'تعذر الاتصال بمنفذ البريد: انتهت مهلة الاتصال بالخادم';
+    }
+    return { sent: false, error: errorDetail };
   }
 }
 

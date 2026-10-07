@@ -3,11 +3,18 @@ import app from '../server';
 export default function handler(req: any, res: any) {
   try {
     // If Vercel rewrites or forwards path, resolve the true target URL
-    const originalUrl = 
+    let originalUrl = 
       req.query?.__url ||
       req.headers['x-forwarded-uri'] ||
       req.headers['x-vercel-original-url'] ||
       req.headers['x-matched-path'];
+
+    if (!originalUrl && typeof req.url === 'string' && req.url.includes('__url=')) {
+      try {
+        const u = new URL(req.url, 'http://localhost');
+        originalUrl = u.searchParams.get('__url');
+      } catch {}
+    }
 
     if (originalUrl && (req.url === '/api' || req.url === '/' || req.url.startsWith('/api?'))) {
       req.url = String(originalUrl);
@@ -25,7 +32,7 @@ export default function handler(req: any, res: any) {
           }
           resolve(null);
         }
-      }, 7500);
+      }, 15000);
 
       const cleanup = () => {
         if (!resolved) {
