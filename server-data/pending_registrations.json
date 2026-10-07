@@ -1,15 +1,15 @@
 {
   "santorinosantori@gmail.com": {
     "userData": {
-      "username": "santorino_final",
+      "username": "santorino_test",
       "email": "santorinosantori@gmail.com",
       "password": "Password123",
-      "name": "Santorino Final",
+      "name": "Santorino",
       "avatarColor": "from-emerald-500 to-teal-600"
     },
-    "otp": "205106",
-    "expiresAt": 1791291865143,
-    "lastSentAt": 1791291265143
+    "otp": "433668",
+    "expiresAt": 1791377824398,
+    "lastSentAt": 1791376924398
   },
   "test@test.com": {
     "userData": {
@@ -22,5 +22,29 @@
     "otp": "149377",
     "expiresAt": 1791312361599,
     "lastSentAt": 1791311461599
+  },
+  "test@example.com": {
+    "userData": {
+      "username": "testuser1",
+      "email": "test@example.com",
+      "password": "Password123",
+      "name": "Test User",
+      "avatarColor": "from-emerald-500 to-teal-600"
+    },
+    "otp": "337814",
+    "expiresAt": 1791377685023,
+    "lastSentAt": 1791376785023
+  },
+  "final_check@example.com": {
+    "userData": {
+      "username": "final_check_user",
+      "email": "final_check@example.com",
+      "password": "Password123",
+      "name": "Final Check",
+      "avatarColor": "from-emerald-500 to-teal-600"
+    },
+    "otp": "712576",
+    "expiresAt": 1791378955111,
+    "lastSentAt": 1791378055111
   }
 }

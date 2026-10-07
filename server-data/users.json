@@ -7,5 +7,23 @@
     "name": "Verify Tester",
     "avatarColor": "from-emerald-500 to-teal-600",
     "createdAt": "2026-10-05T18:58:26.163Z"
+  },
+  {
+    "id": "usr_1791377295857_u93v",
+    "username": "test_user_qa",
+    "email": "test_qa@example.com",
+    "passwordHash": "Password123",
+    "name": "Test QA",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-07T12:48:15.857Z"
+  },
+  {
+    "id": "usr_1791377860123_ohoi",
+    "username": "test_flow_verify",
+    "email": "flow_verify@example.com",
+    "passwordHash": "Password123",
+    "name": "Flow User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-07T12:57:40.123Z"
   }
 ]

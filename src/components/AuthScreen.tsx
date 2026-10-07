@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Scale,
   User,
@@ -29,6 +29,7 @@ interface AuthScreenProps {
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLanguageChange }) => {
   const isArabic = lang === 'ar';
+  const containerRef = useRef<HTMLDivElement>(null);
   const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_OTP'>('LOGIN');
 
   // Form Fields
@@ -46,6 +47,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   const [otpInput, setOtpInput] = useState('');
   const [emailSent, setEmailSent] = useState<boolean | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
+
+  // Automatically scroll modal to top when switching auth modes
+  useEffect(() => {
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+    window.scrollTo(0, 0);
+  }, [authMode]);
 
   // Live real-time check state for unique username and email
   const [usernameStatus, setUsernameStatus] = useState<{
@@ -271,34 +280,48 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       return;
     }
 
-    setLoading(true);
-    const res = await apiService.registerInit({
-      username: username.trim().toLowerCase(),
-      email: email.trim().toLowerCase(),
-      password,
-      name: name.trim(),
-      phone: phone.trim() || undefined,
-      age: age ? parseInt(age, 10) : undefined,
-    });
+    try {
+      setLoading(true);
+      const res = await apiService.registerInit({
+        username: username.trim().toLowerCase(),
+        email: email.trim().toLowerCase(),
+        password,
+        name: name.trim(),
+        phone: phone.trim() || undefined,
+        age: age ? parseInt(age, 10) : undefined,
+      });
 
-    setLoading(false);
-    if (res.success) {
-      setEmailSent(res.emailSent !== false);
-      setAuthMode('VERIFY_OTP');
-      setResendCooldown(60);
-      setOtpInput('');
-      setSuccessNotice(
-        isArabic
-          ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني (${email.trim()}). يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam) وإدخال الرمز المكون من 6 أرقام.`
-          : `Verification code sent to your email (${email.trim()}). Please check your Inbox and Spam folder and enter the 6-digit code.`
-      );
-    } else {
-      setErrorMessage(
-        res.error ||
-          (isArabic
-            ? 'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً'
-            : 'Could not initiate registration')
-      );
+      setLoading(false);
+      if (res.success) {
+        setEmailSent(res.emailSent !== false);
+        setAuthMode('VERIFY_OTP');
+        setResendCooldown(60);
+        setOtpInput('');
+        setSuccessNotice(
+          isArabic
+            ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني (${email.trim()}). يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam) وإدخال الرمز المكون من 6 أرقام.`
+            : `Verification code sent to your email (${email.trim()}). Please check your Inbox and Spam folder and enter the 6-digit code.`
+        );
+        if (containerRef.current) {
+          containerRef.current.scrollTop = 0;
+        }
+      } else {
+        setErrorMessage(
+          res.error ||
+            (isArabic
+              ? 'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً'
+              : 'Could not initiate registration')
+        );
+        if (containerRef.current) {
+          containerRef.current.scrollTop = 0;
+        }
+      }
+    } catch (err: any) {
+      setLoading(false);
+      setErrorMessage(err?.message || (isArabic ? 'حدث خطأ غير متوقع أثناء معالجة الطلب' : 'Unexpected error during registration'));
+      if (containerRef.current) {
+        containerRef.current.scrollTop = 0;
+      }
     }
   };
 
@@ -315,19 +338,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       return;
     }
 
-    setLoading(true);
-    const res = await apiService.registerVerify({
-      email: email.trim().toLowerCase(),
-      otp: cleanOtp,
-    });
+    try {
+      setLoading(true);
+      const res = await apiService.registerVerify({
+        email: email.trim().toLowerCase(),
+        otp: cleanOtp,
+      });
 
-    setLoading(false);
-    if (res.success && res.user) {
-      onSuccess(res.user);
-    } else {
-      setErrorMessage(
-        res.error || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid or expired OTP')
-      );
+      setLoading(false);
+      if (res.success && res.user) {
+        onSuccess(res.user);
+      } else {
+        setErrorMessage(
+          res.error || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid or expired OTP')
+        );
+      }
+    } catch (err: any) {
+      setLoading(false);
+      setErrorMessage(err?.message || (isArabic ? 'حدث خطأ أثناء التحقق' : 'Verification error'));
     }
   };
 
@@ -336,26 +364,35 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     setErrorMessage(null);
     setLoading(true);
 
-    const res = await apiService.registerResendOtp(email.trim().toLowerCase());
-    setLoading(false);
+    try {
+      const res = await apiService.registerResendOtp(email.trim().toLowerCase());
+      setLoading(false);
 
-    if (res.success) {
-      setEmailSent(res.emailSent !== false);
-      setResendCooldown(60);
-      setOtpInput('');
-      setSuccessNotice(
-        isArabic
-          ? 'تم إرسال رمز تحقق جديد إلى بريدك الإلكتروني بنجاح (يرجى مراجعة الوارد وSpam)'
-          : 'New code sent to your email (check Inbox and Spam)'
-      );
-    } else {
-      setErrorMessage(res.error || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
+      if (res.success) {
+        setEmailSent(res.emailSent !== false);
+        setResendCooldown(60);
+        setOtpInput('');
+        setSuccessNotice(
+          isArabic
+            ? 'تم إرسال رمز تحقق جديد إلى بريدك الإلكتروني بنجاح (يرجى مراجعة الوارد وSpam)'
+            : 'New code sent to your email (check Inbox and Spam)'
+        );
+      } else {
+        setErrorMessage(res.error || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
+      }
+    } catch (err: any) {
+      setLoading(false);
+      setErrorMessage(err?.message || (isArabic ? 'خطأ في إعادة الإرسال' : 'Error resending code'));
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto">
-      <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden my-auto animate-in zoom-in-95 duration-200">
+    <div
+      ref={containerRef}
+      className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/85 backdrop-blur-md"
+    >
+      <div className="min-h-full flex items-center justify-center p-4 py-8">
+        <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden relative shrink-0">
         {/* Brand Header */}
         <div className="relative p-6 text-center border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-[#151A27]/60">
           {/* Language Switch Button */}
@@ -771,7 +808,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           )}
 
           {authMode === 'VERIFY_OTP' && (
-            <form onSubmit={handleVerifyOtp} className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-200">
+            <form onSubmit={handleVerifyOtp} className="space-y-4">
               <div className="text-center space-y-1">
                 <p className="text-xs text-slate-600 dark:text-slate-300">
                   {isArabic ? 'أدخل رمز التحقق (OTP) لتفعيل حسابك:' : 'Enter the verification OTP to activate:'}
@@ -781,7 +818,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 </p>
               </div>
 
-              {/* Email Delivery Hints for Gmail & Spam */}
+              {/* Email Delivery Hints */}
               <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 text-center leading-relaxed">
                 <p>
                   {isArabic
@@ -800,12 +837,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     value={otpInput}
                     onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
                     placeholder="••••••"
-                    autoFocus
                     className="w-full text-center tracking-[8px] font-mono text-lg font-extrabold py-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/50 dark:border-emerald-500/40 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                   />
                 </div>
                 <p className="text-[10px] text-slate-400 text-center">
-                  {isArabic ? 'رمز التحقق مكوّن من 6 أرقام وصالح لمدة 10 دقائق' : '6-digit code valid for 10 minutes'}
+                  {isArabic ? 'رمز التحقق مكوّن من 6 أرقام وصالح لمدة 15 دقيقة' : '6-digit code valid for 15 minutes'}
                 </p>
               </div>
 
@@ -867,5 +903,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         </div>
       </div>
     </div>
-  );
+  </div>
+);
 };

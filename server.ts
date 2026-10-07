@@ -421,12 +421,12 @@ async function sendEmailOtp(
     });
 
     const timeoutPromise = new Promise<{ isTimeout: true }>((resolve) =>
-      setTimeout(() => resolve({ isTimeout: true }), 9500)
+      setTimeout(() => resolve({ isTimeout: true }), 5000)
     );
 
     const result = await Promise.race([sendPromise, timeoutPromise]);
     if (result && typeof result === 'object' && 'isTimeout' in result) {
-      console.warn(`[FairShare SMTP] Mail dispatch to ${cleanEmail} timed out after 9.5s.`);
+      console.warn(`[FairShare SMTP] Mail dispatch to ${cleanEmail} timed out after 5s.`);
       cachedTransporter = null;
       return { sent: false, error: 'استغرق خادم البريد وقتاً أطول من المعتاد للاستجابة' };
     }

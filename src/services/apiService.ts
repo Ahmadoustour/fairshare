@@ -194,6 +194,9 @@ export const apiService = {
     for (const endpoint of endpoints) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
+          const controller = new AbortController();
+          const timerId = setTimeout(() => controller.abort(), 9000);
+
           const res = await fetch(endpoint, {
             method: 'POST',
             headers: {
@@ -201,7 +204,10 @@ export const apiService = {
               'Accept': 'application/json',
             },
             body: JSON.stringify(cleanParams),
+            signal: controller.signal,
           });
+
+          clearTimeout(timerId);
 
           if (res.status === 404) {
             break; // Try next endpoint alias

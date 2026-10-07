@@ -5,12 +5,30 @@
       (function() {
         const _origConsoleError = console.error;
         const _origConsoleWarn = console.warn;
+        function isViteError(str) {
+          if (!str) return false;
+          const s = String(str);
+          return (
+            s.includes('[vite]') ||
+            s.includes('@vite/client') ||
+            s.includes('vite-plugin-pwa') ||
+            s.includes('WebSocket') ||
+            s.includes('createWebSocketModuleRunnerTransport')
+          );
+        }
+
         function isVite(arg) {
           if (!arg) return false;
-          if (typeof arg === 'string') return arg.includes('[vite]') || arg.includes('vite-plugin-pwa') || arg.includes('WebSocket');
-          if (arg instanceof Error) return (arg.message && (arg.message.includes('[vite]') || arg.message.includes('WebSocket'))) || (arg.stack && arg.stack.includes('[vite]'));
+          if (typeof arg === 'string') return isViteError(arg);
+          if (arg instanceof Error) {
+            return isViteError(arg.message) || isViteError(arg.stack);
+          }
+          if (typeof arg === 'object') {
+            return isViteError(arg.message) || isViteError(arg.filename) || isViteError(arg.reason);
+          }
           return false;
         }
+
         console.error = function (...args) {
           if (args.some(isVite)) return;
           _origConsoleError.apply(console, args);
@@ -19,6 +37,26 @@
           if (args.some(isVite)) return;
           _origConsoleWarn.apply(console, args);
         };
+
+        window.addEventListener('error', function(event) {
+          if (
+            isVite(event.message) ||
+            isVite(event.filename) ||
+            isVite(event.error)
+          ) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return true;
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function(event) {
+          if (isVite(event.reason)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return true;
+          }
+        }, true);
       })();
     </script>
     <meta charset="UTF-8" />
