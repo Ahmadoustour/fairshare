@@ -34,5 +34,15 @@
     "name": "Test Name",
     "avatarColor": "from-emerald-500 to-teal-600",
     "createdAt": "2026-10-07T15:34:22.184Z"
+  },
+  {
+    "id": "usr_1791391196444_44vv",
+    "username": "newuser_1791391196",
+    "email": "newuser_1791391196@test.com",
+    "passwordHash": "Password123",
+    "name": "New User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-07T16:39:56.444Z",
+    "emailVerified": false
   }
 ]

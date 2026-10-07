@@ -12,10 +12,9 @@ export function safeString(val: any, fallback = ''): string {
       val.includes('INTERNAL_SERVER_ERROR') ||
       val.includes('Serverless Function') ||
       val.includes('ECONNREFUSED') ||
-      val.includes('ETIMEDOUT') ||
-      val.includes('500')
+      val.includes('ETIMEDOUT')
     ) {
-      return 'تعذر الاتصال بالخادم مؤقتاً، تم تفعيل وضع التفعيل السريع لحسابك';
+      return 'تعذر الاتصال بالخادم حالياً، يرجى المحاولة بعد قليل';
     }
     return val;
   }
