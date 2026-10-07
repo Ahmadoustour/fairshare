@@ -18,6 +18,8 @@ import {
   Check,
   Edit2,
   AtSign,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
@@ -109,6 +111,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [oldPasswordInput, setOldPasswordInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showOldPassword, setShowOldPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   // Forgot method
   const [forgotOtpSent, setForgotOtpSent] = useState(false);
   const [forgotOtpInput, setForgotOtpInput] = useState('');
@@ -132,17 +137,41 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
 
   // Save Profile Changes
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
 
+    const trimmedName = name.trim();
+    const cleanPhone = phone.trim() || undefined;
+    const parsedAge = age ? parseInt(age, 10) : undefined;
+
+    // 1. Update active local sub-account
     onUpdateAccount(activeAccount.id, {
-      name: name.trim(),
-      phone: phone.trim() || undefined,
-      age: age ? parseInt(age, 10) : undefined,
+      name: trimmedName,
+      phone: cleanPhone,
+      age: parsedAge,
       avatarColor,
     });
+
+    // 2. If user is logged in, sync to server, Firestore, and auth session
+    if (authUser) {
+      const res = await apiService.updateProfile({
+        userId: authUser.id,
+        email: authUser.email,
+        username: authUser.username,
+        name: trimmedName,
+        phone: cleanPhone,
+        age: parsedAge,
+        avatarColor,
+      });
+
+      if (res.user && onUpdateAuthUser) {
+        onUpdateAuthUser(res.user);
+      }
+    }
+
     setIsEditingProfile(false);
+    onShowToast(isArabic ? 'تم حفظ وتحديث بياناتك الشخصية بنجاح ✓' : 'Profile updated successfully ✓');
   };
 
   // Handle Email Change - Step 1: Send OTP to current email
@@ -1072,44 +1101,77 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                             {isArabic ? 'كلمة المرور القديمة الحالية' : 'Current Old Password'}
                           </label>
-                          <input
-                            type="password"
-                            required
-                            value={oldPasswordInput}
-                            onChange={(e) => setOldPasswordInput(e.target.value)}
-                            placeholder="••••••••"
-                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
-                          />
+                          <div className="relative">
+                            <input
+                              type={showOldPassword ? 'text' : 'password'}
+                              required
+                              value={oldPasswordInput}
+                              onChange={(e) => setOldPasswordInput(e.target.value)}
+                              placeholder="••••••••"
+                              className="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono text-left"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowOldPassword(!showOldPassword)}
+                              tabIndex={-1}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-1"
+                              title={showOldPassword ? (isArabic ? 'إخفاء كلمة المرور' : 'Hide password') : (isArabic ? 'إظهار كلمة المرور' : 'Show password')}
+                            >
+                              {showOldPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
                         </div>
 
                         <div className="space-y-1">
                           <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                             {isArabic ? 'كلمة المرور الجديدة (6 أحرف على الأقل)' : 'New Password (6+ chars)'}
                           </label>
-                          <input
-                            type="password"
-                            required
-                            minLength={6}
-                            value={newPasswordInput}
-                            onChange={(e) => setNewPasswordInput(e.target.value)}
-                            placeholder="••••••••"
-                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
-                          />
+                          <div className="relative">
+                            <input
+                              type={showNewPassword ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              value={newPasswordInput}
+                              onChange={(e) => setNewPasswordInput(e.target.value)}
+                              placeholder="••••••••"
+                              className="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono text-left"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowNewPassword(!showNewPassword)}
+                              tabIndex={-1}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-1"
+                              title={showNewPassword ? (isArabic ? 'إخفاء كلمة المرور' : 'Hide password') : (isArabic ? 'إظهار كلمة المرور' : 'Show password')}
+                            >
+                              {showNewPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
                         </div>
 
                         <div className="space-y-1">
                           <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                             {isArabic ? 'تأكيد كلمة المرور الجديدة' : 'Confirm New Password'}
                           </label>
-                          <input
-                            type="password"
-                            required
-                            minLength={6}
-                            value={confirmPasswordInput}
-                            onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                            placeholder="••••••••"
-                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
-                          />
+                          <div className="relative">
+                            <input
+                              type={showConfirmPassword ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              value={confirmPasswordInput}
+                              onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                              placeholder="••••••••"
+                              className="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono text-left"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                              tabIndex={-1}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-1"
+                              title={showConfirmPassword ? (isArabic ? 'إخفاء كلمة المرور' : 'Hide password') : (isArabic ? 'إظهار كلمة المرور' : 'Show password')}
+                            >
+                              {showConfirmPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
                         </div>
 
                         <div className="flex items-center gap-2 pt-1">
@@ -1154,8 +1216,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </div>
                         ) : (
                           <form onSubmit={handleResetPasswordWithOtp} className="space-y-2.5 animate-in fade-in">
-
-
                             <div className="space-y-1">
                               <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                                 {isArabic ? 'رمز التحقق (6 أرقام من بريدك)' : '6-digit OTP Code'}
@@ -1175,30 +1235,52 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                                 {isArabic ? 'كلمة المرور الجديدة (6 أحرف على الأقل)' : 'New Password (6+ chars)'}
                               </label>
-                              <input
-                                type="password"
-                                required
-                                minLength={6}
-                                value={newPasswordInput}
-                                onChange={(e) => setNewPasswordInput(e.target.value)}
-                                placeholder="••••••••"
-                                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
-                              />
+                              <div className="relative">
+                                <input
+                                  type={showNewPassword ? 'text' : 'password'}
+                                  required
+                                  minLength={6}
+                                  value={newPasswordInput}
+                                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                                  placeholder="••••••••"
+                                  className="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono text-left"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowNewPassword(!showNewPassword)}
+                                  tabIndex={-1}
+                                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-1"
+                                  title={showNewPassword ? (isArabic ? 'إخفاء كلمة المرور' : 'Hide password') : (isArabic ? 'إظهار كلمة المرور' : 'Show password')}
+                                >
+                                  {showNewPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                </button>
+                              </div>
                             </div>
 
                             <div className="space-y-1">
                               <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                                 {isArabic ? 'تأكيد كلمة المرور الجديدة' : 'Confirm New Password'}
                               </label>
-                              <input
-                                type="password"
-                                required
-                                minLength={6}
-                                value={confirmPasswordInput}
-                                onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                                placeholder="••••••••"
-                                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
-                              />
+                              <div className="relative">
+                                <input
+                                  type={showConfirmPassword ? 'text' : 'password'}
+                                  required
+                                  minLength={6}
+                                  value={confirmPasswordInput}
+                                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                                  placeholder="••••••••"
+                                  className="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono text-left"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                                  tabIndex={-1}
+                                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-1"
+                                  title={showConfirmPassword ? (isArabic ? 'إخفاء كلمة المرور' : 'Hide password') : (isArabic ? 'إظهار كلمة المرور' : 'Show password')}
+                                >
+                                  {showConfirmPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                </button>
+                              </div>
                             </div>
 
                             <div className="flex items-center gap-2 pt-1">

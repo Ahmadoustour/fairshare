@@ -265,6 +265,31 @@ export default function App() {
   const t = TRANSLATIONS[lang];
   const currencyCode = settings.currency || 'USD';
 
+  // Synchronize ledger (contacts, transactions, wallet cash) to cloud & server
+  const syncCurrentLedger = (
+    updatedContacts: Contact[] = contacts,
+    updatedTransactions: Transaction[] = transactions,
+    updatedCash: number = settings.currentWalletCashUSD ?? 0
+  ) => {
+    if (authUser) {
+      apiService.backupLedger({
+        userId: authUser.id,
+        accountId: activeAccount.id,
+        mode: activeAccount.mode,
+        contacts: updatedContacts,
+        transactions: updatedTransactions,
+        walletCash: updatedCash,
+      }).catch((e) => console.warn('[Backup ledger warning]', e));
+    }
+  };
+
+  // Synchronize user accounts list to server & Firestore
+  const syncUserAccounts = (updatedAccounts: UserAccount[]) => {
+    if (authUser) {
+      apiService.saveUserAccounts(authUser.id, updatedAccounts).catch(() => {});
+    }
+  };
+
   // Record a new transaction (updates contact balance if debt, and updates wallet cash directly)
   const handleAddTransaction = (
     txData: Omit<Transaction, 'id'>,
@@ -331,6 +356,7 @@ export default function App() {
     setSettings(updatedSettings);
     storageService.saveSettings(updatedSettings);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash);
 
     const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
     if (isOnline) {
@@ -390,6 +416,7 @@ export default function App() {
     const updated = transactions.filter((t) => t.id !== id);
     setTransactions(updated);
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, updated);
     // contacts & wallet cash remain 100% UNTOUCHED!
     showToast(t.txDeletedSuccess);
   };
@@ -585,6 +612,7 @@ export default function App() {
     );
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, updatedTxs);
 
     showToast(t.contactUpdated);
   };
@@ -723,7 +751,9 @@ export default function App() {
 
     const updated = storageService.updateAccount(id, updates);
     setActiveAccount(updated);
-    setAccounts(storageService.getAccounts());
+    const updatedAccountsList = storageService.getAccounts();
+    setAccounts(updatedAccountsList);
+    syncUserAccounts(updatedAccountsList);
     loadAccountLedger(updated);
     showToast(
       isArabic
@@ -766,7 +796,9 @@ export default function App() {
 
     const created = storageService.createAccount(data);
     setActiveAccount(created);
-    setAccounts(storageService.getAccounts());
+    const newAccountsList = storageService.getAccounts();
+    setAccounts(newAccountsList);
+    syncUserAccounts(newAccountsList);
     loadAccountLedger(created);
     showToast(
       isArabic
@@ -778,13 +810,25 @@ export default function App() {
   const handleDeleteAccount = (id: string) => {
     const nextActive = storageService.deleteAccount(id);
     setActiveAccount(nextActive);
-    setAccounts(storageService.getAccounts());
+    const updatedAccountsList = storageService.getAccounts();
+    setAccounts(updatedAccountsList);
+    syncUserAccounts(updatedAccountsList);
     loadAccountLedger(nextActive);
     showToast(isArabic ? 'تم حذف الحساب' : 'Account deleted');
   };
 
   const handleAuthSuccess = async (user: AuthUser) => {
     setAuthUser(user);
+
+    // 1. Try restoring all user accounts (profiles) list from Cloud / Server
+    try {
+      const cloudAccounts = await apiService.getUserAccounts(user.id);
+      if (cloudAccounts && cloudAccounts.length > 0) {
+        storageService.saveAccounts(cloudAccounts);
+        setAccounts(cloudAccounts);
+      }
+    } catch {}
+
     const currentAcc = storageService.getActiveAccount();
     const updatedAcc = storageService.updateAccount(currentAcc.id, {
       name: user.name,
@@ -793,8 +837,9 @@ export default function App() {
       avatarColor: user.avatarColor,
     });
     setActiveAccount(updatedAcc);
+    syncUserAccounts(storageService.getAccounts());
 
-    // Try restoring ledger from server if exists
+    // 2. Try restoring ledger from server / Firestore if exists
     const restored = await apiService.restoreLedger({
       userId: user.id,
       accountId: updatedAcc.id,
@@ -813,7 +858,7 @@ export default function App() {
         storageService.saveWalletCash(restored.walletCash, updatedAcc.id, updatedAcc.mode);
         setSettings((prev) => ({ ...prev, currentWalletCashUSD: restored.walletCash ?? 0 }));
       }
-      showToast(isArabic ? `أهلاً بك يا ${user.name}! تم استرجاع بياناتك بنجاح` : `Welcome back ${user.name}!`);
+      showToast(isArabic ? `أهلاً بك يا ${user.name}! تم استرجاع حساباتك وسجلاتك بنجاح` : `Welcome back ${user.name}!`);
     } else {
       showToast(isArabic ? `مرحباً بك يا ${user.name}! تم الدخول بنجاح` : `Welcome ${user.name}!`);
     }

@@ -107,9 +107,12 @@ app.use((req, res, next) => {
 import os from 'os';
 
 const isVercel = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const ROOT_SERVER_DATA = path.join(process.cwd(), 'server-data');
 const DATA_DIR = isVercel
   ? path.join(os.tmpdir(), 'fairshare-server-data')
-  : path.join(__dirname, 'server-data');
+  : fs.existsSync(ROOT_SERVER_DATA)
+    ? ROOT_SERVER_DATA
+    : path.join(__dirname, 'server-data');
 
 try {
   if (!fs.existsSync(DATA_DIR)) {
@@ -121,8 +124,12 @@ try {
 
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const LEDGERS_FILE = path.join(DATA_DIR, 'ledgers.json');
-const BUNDLED_USERS_FILE = path.join(__dirname, 'server-data', 'users.json');
-const BUNDLED_LEDGERS_FILE = path.join(__dirname, 'server-data', 'ledgers.json');
+const BUNDLED_USERS_FILE = fs.existsSync(path.join(ROOT_SERVER_DATA, 'users.json'))
+  ? path.join(ROOT_SERVER_DATA, 'users.json')
+  : path.join(__dirname, 'server-data', 'users.json');
+const BUNDLED_LEDGERS_FILE = fs.existsSync(path.join(ROOT_SERVER_DATA, 'ledgers.json'))
+  ? path.join(ROOT_SERVER_DATA, 'ledgers.json')
+  : path.join(__dirname, 'server-data', 'ledgers.json');
 
 interface ServerUser {
   id: string;
@@ -176,6 +183,11 @@ function saveUsers(users: ServerUser[]) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf-8');
+    if (fs.existsSync(ROOT_SERVER_DATA) && USERS_FILE !== path.join(ROOT_SERVER_DATA, 'users.json')) {
+      try {
+        fs.writeFileSync(path.join(ROOT_SERVER_DATA, 'users.json'), JSON.stringify(users, null, 2), 'utf-8');
+      } catch {}
+    }
   } catch (err) {
     console.warn('[Storage Warning] Saved users to memory, file write fallback:', err);
   }
@@ -970,6 +982,30 @@ app.post(['/api/auth/login', '/auth/login'], (req, res) => {
   }
 });
 
+// SYNC CREDENTIALS (Sync updated password to server lambda memory)
+app.post(['/api/auth/sync-credentials', '/auth/sync-credentials'], (req, res) => {
+  try {
+    const { identifier, password } = req.body || {};
+    if (!identifier || !password) {
+      return res.status(400).json({ success: false });
+    }
+    const cleanId = String(identifier).trim().toLowerCase();
+    const cleanPass = String(password).trim();
+    const users = getUsers();
+    const user = users.find(
+      (u) => u.username.toLowerCase() === cleanId || u.email.toLowerCase() === cleanId || u.id === cleanId
+    );
+    if (user) {
+      user.passwordHash = cleanPass;
+      saveUsers(users);
+      return res.json({ success: true, updated: true });
+    }
+    return res.json({ success: true, updated: false });
+  } catch {
+    return res.status(500).json({ success: false });
+  }
+});
+
 // 5. CHANGE PASSWORD - METHOD 1 (Direct with Old Password)
 app.post(['/api/auth/change-password-direct', '/auth/change-password-direct'], (req, res) => {
   try {
@@ -1245,7 +1281,12 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
     }
 
     const users = getUsers();
-    const user = users.find((u) => u.id === userId);
+    const user = users.find(
+      (u) =>
+        (userId && u.id === userId) ||
+        (req.body.email && u.email.toLowerCase() === String(req.body.email).trim().toLowerCase()) ||
+        (req.body.username && u.username.toLowerCase() === String(req.body.username).trim().toLowerCase())
+    );
     if (!user) {
       return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
     }
@@ -1257,7 +1298,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
       });
     }
 
-    const emailTaken = users.find((u) => u.id !== userId && u.email.toLowerCase() === cleanNewEmail);
+    const emailTaken = users.find((u) => u.id !== user.id && u.email.toLowerCase() === cleanNewEmail);
     if (emailTaken) {
       return res.status(409).json({
         success: false,
@@ -1266,8 +1307,9 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    pendingEmailChanges.set(userId, {
-      userId,
+    const changeKey = user.id || userId;
+    pendingEmailChanges.set(changeKey, {
+      userId: changeKey,
       oldEmail: user.email,
       newEmail: cleanNewEmail,
       otp,
@@ -1310,7 +1352,16 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     }
 
     const cleanOtp = String(otp).trim();
-    const pending = pendingEmailChanges.get(userId);
+    let pending = pendingEmailChanges.get(userId);
+    if (!pending) {
+      for (const [key, val] of pendingEmailChanges.entries()) {
+        if (key === userId || val.userId === userId || val.oldEmail === userId || (req.body.email && val.oldEmail === req.body.email)) {
+          pending = val;
+          break;
+        }
+      }
+    }
+
     if (!pending) {
       return res.status(400).json({
         success: false,
@@ -1319,7 +1370,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     }
 
     if (Date.now() > pending.expiresAt) {
-      pendingEmailChanges.delete(userId);
+      pendingEmailChanges.delete(pending.userId);
       return res.status(400).json({
         success: false,
         error: 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد',
@@ -1334,15 +1385,32 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     }
 
     const users = getUsers();
-    const userIdx = users.findIndex((u) => u.id === userId);
+    let userIdx = users.findIndex(
+      (u) =>
+        (pending && (u.id === pending.userId || u.email.toLowerCase() === pending.oldEmail.toLowerCase())) ||
+        (userId && u.id === userId)
+    );
+
     if (userIdx === -1) {
-      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+      // Upsert if user record missing on Vercel
+      const newUser: ServerUser = {
+        id: userId || `u_${Date.now()}`,
+        username: pending.newEmail.split('@')[0],
+        email: pending.newEmail,
+        passwordHash: '',
+        name: 'User',
+        createdAt: new Date().toISOString(),
+        emailVerified: false,
+      };
+      users.push(newUser);
+      userIdx = users.length - 1;
+    } else {
+      users[userIdx].email = pending.newEmail;
+      users[userIdx].emailVerified = false;
     }
 
-    users[userIdx].email = pending.newEmail;
-    users[userIdx].emailVerified = false;
     saveUsers(users);
-    pendingEmailChanges.delete(userId);
+    pendingEmailChanges.delete(pending.userId);
 
     const safeUser = { ...users[userIdx] };
     delete (safeUser as any).passwordHash;
@@ -1354,6 +1422,65 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
+  }
+});
+
+// 10. UPDATE PROFILE (Name, Phone, Age, AvatarColor)
+app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
+  try {
+    const { userId, email, username, name, phone, age, avatarColor } = req.body || {};
+    if (!userId && !email && !username) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم أو البريد أو اسم المستخدم مطلوب' });
+    }
+
+    const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+    const cleanUsername = username ? String(username).trim().toLowerCase() : '';
+
+    const users = getUsers();
+    let userIdx = users.findIndex(
+      (u) =>
+        (userId && u.id === userId) ||
+        (cleanEmail && u.email?.toLowerCase() === cleanEmail) ||
+        (cleanUsername && u.username?.toLowerCase() === cleanUsername)
+    );
+
+    if (userIdx === -1) {
+      // Upsert user if missing
+      const newUser: ServerUser = {
+        id: userId || `u_${Date.now()}`,
+        username: cleanUsername || (cleanEmail ? cleanEmail.split('@')[0] : 'user'),
+        email: cleanEmail || '',
+        passwordHash: '',
+        name: name ? String(name).trim() : cleanUsername || 'User',
+        phone: phone ? String(phone).trim() : undefined,
+        age: age ? Number(age) : undefined,
+        avatarColor: avatarColor ? String(avatarColor) : undefined,
+        createdAt: new Date().toISOString(),
+      };
+      users.push(newUser);
+      saveUsers(users);
+      const safeUser = { ...newUser };
+      delete (safeUser as any).passwordHash;
+      return res.json({ success: true, user: safeUser, message: 'تم تحديث البيانات بنجاح ✓' });
+    }
+
+    if (name) users[userIdx].name = String(name).trim();
+    if (phone !== undefined) users[userIdx].phone = phone ? String(phone).trim() : undefined;
+    if (age !== undefined) users[userIdx].age = age ? Number(age) : undefined;
+    if (avatarColor) users[userIdx].avatarColor = String(avatarColor);
+
+    saveUsers(users);
+
+    const safeUser = { ...users[userIdx] };
+    delete (safeUser as any).passwordHash;
+
+    return res.json({
+      success: true,
+      user: safeUser,
+      message: 'تم تحديث البيانات بنجاح ✓',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في السيرفر' });
   }
 });
 
@@ -1423,6 +1550,57 @@ app.post(['/api/sync/restore', '/sync/restore'], (req, res) => {
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في استرجاع البيانات' });
+  }
+});
+
+// 5. USER ACCOUNTS SYNC (Sync sub-accounts list to server database)
+app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
+  try {
+    const { userId, accounts } = req.body || {};
+    if (!userId || !Array.isArray(accounts)) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم وقائمة الحسابات مطلوبة' });
+    }
+
+    const ledgers = getLedgers();
+    const accountsKey = `${userId}_accounts_list`;
+    ledgers[accountsKey] = {
+      contacts: [],
+      transactions: accounts,
+      walletCash: 0,
+      updatedAt: new Date().toISOString(),
+    };
+    saveLedgers(ledgers);
+
+    return res.json({ success: true, message: 'تم حفظ ومزامنة الحسابات مع السيرفر بنجاح ✓' });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في حفظ الحسابات' });
+  }
+});
+
+// 6. GET USER ACCOUNTS LIST
+app.post(['/api/sync/get-accounts', '/sync/get-accounts'], (req, res) => {
+  try {
+    const { userId } = req.body || {};
+    if (!userId) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
+    }
+
+    const ledgers = getLedgers();
+    const accountsKey = `${userId}_accounts_list`;
+    const entry = ledgers[accountsKey];
+
+    if (!entry || !Array.isArray(entry.transactions) || entry.transactions.length === 0) {
+      return res.json({ success: true, hasData: false, accounts: [] });
+    }
+
+    return res.json({
+      success: true,
+      hasData: true,
+      accounts: entry.transactions,
+      updatedAt: entry.updatedAt,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في جلب الحسابات' });
   }
 });
 

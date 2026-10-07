@@ -490,3 +490,67 @@ export async function firebaseUpdatePassword(
   }
 }
 
+/**
+ * Updates user email in Firebase Authentication directly.
+ */
+export async function firebaseUpdateEmail(
+  newEmail: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  const auth = getAuthInstance();
+  if (!auth || !auth.currentUser) {
+    return { success: false, error: 'لم يتم العثور على جلسة Firebase نشطة' };
+  }
+  try {
+    const { updateEmail } = await import('firebase/auth');
+    await updateEmail(auth.currentUser, newEmail);
+    return { success: true, message: 'تم تحديث البريد الإلكتروني في Firebase بنجاح' };
+  } catch (err: any) {
+    console.warn('[Firebase Update Email Warning]', err);
+    let msg = 'تعذر تحديث البريد في Firebase';
+    if (err?.code === 'auth/requires-recent-login') {
+      msg = 'يرجى تسجيل الدخول مجدداً لتأكيد تغيير البريد الإلكتروني أمنياً';
+    } else if (err?.code === 'auth/email-already-in-use') {
+      msg = 'هذا البريد الإلكتروني مستخدم بالفعل بحساب آخر';
+    } else if (err?.code === 'auth/invalid-email') {
+      msg = 'صيغة البريد الإلكتروني غير صالحة';
+    }
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Saves all user accounts (profiles) to Firebase Firestore cloud database.
+ */
+export async function saveAccountsToFirestore(userId: string, accounts: any[]): Promise<boolean> {
+  const db = getDbInstance();
+  if (!db || !userId) return false;
+  try {
+    const { doc, setDoc } = await import('firebase/firestore');
+    const docRef = doc(db, 'fairshare_user_accounts', userId);
+    await setDoc(docRef, { accounts, updatedAt: new Date().toISOString() }, { merge: true });
+    return true;
+  } catch (err) {
+    console.warn('[Firestore save accounts error]', err);
+    return false;
+  }
+}
+
+/**
+ * Retrieves all user accounts (profiles) from Firebase Firestore cloud database.
+ */
+export async function getAccountsFromFirestore(userId: string): Promise<any[] | null> {
+  const db = getDbInstance();
+  if (!db || !userId) return null;
+  try {
+    const { doc, getDoc } = await import('firebase/firestore');
+    const docRef = doc(db, 'fairshare_user_accounts', userId);
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return Array.isArray(data?.accounts) ? data.accounts : null;
+  } catch (err) {
+    console.warn('[Firestore get accounts error]', err);
+    return null;
+  }
+}
+

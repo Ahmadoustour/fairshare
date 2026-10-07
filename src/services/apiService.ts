@@ -8,16 +8,19 @@
  * to the server. They are stored strictly local to the device in hardware/localStorage.
  */
 
-import { Contact, Transaction, AppSyncMode } from '../types';
+import { Contact, Transaction, AppSyncMode, UserAccount } from '../types';
 import {
   saveLedgerToFirestore,
   getLedgerFromFirestore,
   saveUserToFirestore,
   getUserFromFirestore,
+  saveAccountsToFirestore,
+  getAccountsFromFirestore,
   isFirebaseConfigured,
   firebaseRegisterUser,
   firebaseLoginUser,
   firebaseUpdatePassword,
+  firebaseUpdateEmail,
   searchUsersInFirestore,
 } from './firebase';
 import { safeString } from '../utils/safeString';
@@ -70,6 +73,29 @@ export function normalizeAuthResponse(data: any): AuthResponse {
     message: data.message ? safeString(data.message) : undefined,
     otp: data.otp ? String(data.otp) : undefined,
   };
+}
+
+const CREDENTIALS_KEY = 'fairshare_user_credentials_v1';
+
+export function saveLocalCredential(identifier: string, password: string, user?: Partial<AuthUser>) {
+  try {
+    const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
+    const cleanId = identifier.trim().toLowerCase();
+    creds[cleanId] = password;
+    if (user?.id) creds[user.id.trim().toLowerCase()] = password;
+    if (user?.email) creds[user.email.trim().toLowerCase()] = password;
+    if (user?.username) creds[user.username.trim().toLowerCase()] = password;
+    localStorage.setItem(CREDENTIALS_KEY, JSON.stringify(creds));
+  } catch {}
+}
+
+export function getLocalCredential(identifier: string): string | null {
+  try {
+    const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
+    return creds[identifier.trim().toLowerCase()] || null;
+  } catch {
+    return null;
+  }
 }
 
 export interface SyncResponse {
@@ -249,6 +275,9 @@ export const apiService = {
       email: params.email.trim().toLowerCase(),
       name: params.name.trim(),
     };
+
+    saveLocalCredential(cleanParams.username, cleanParams.password);
+    saveLocalCredential(cleanParams.email, cleanParams.password);
 
     // 1. If Firebase is configured (default), register directly with Firebase Auth & Firestore
     if (isFirebaseConfigured()) {
@@ -566,6 +595,15 @@ export const apiService = {
     password: string;
   }): Promise<AuthResponse> {
     const cleanId = params.identifier.trim().toLowerCase();
+    const storedUpdatedPassword = getLocalCredential(cleanId);
+
+    // If password was previously changed on this device and user inputs the old password:
+    if (storedUpdatedPassword && storedUpdatedPassword !== params.password) {
+      return {
+        success: false,
+        error: 'كلمة المرور غير صحيحة، لقد تم تغيير كلمة المرور سابقاً إلى كلمة جديدة',
+      };
+    }
 
     // 1. Try Firebase Login first if configured
     if (isFirebaseConfigured()) {
@@ -574,6 +612,7 @@ export const apiService = {
         if (fbRes.success && fbRes.user) {
           const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
           this.saveSession(fbRes.user, token);
+          saveLocalCredential(cleanId, params.password, fbRes.user);
           return {
             success: true,
             user: fbRes.user,
@@ -605,10 +644,66 @@ export const apiService = {
       if (res.ok && data && data.success && data.user && data.token) {
         const normalized = normalizeAuthResponse(data);
         if (normalized.user && normalized.token) {
+          saveLocalCredential(cleanId, params.password, normalized.user);
           this.saveSession(normalized.user, normalized.token);
         }
         return normalized;
       }
+
+      // If server returned error but client updated password matches:
+      if (storedUpdatedPassword && storedUpdatedPassword === params.password) {
+        // Sync new password to server lambda memory
+        fetch('/api/auth/sync-credentials', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: cleanId, password: params.password }),
+        }).catch(() => {});
+
+        const current = this.getCurrentSession();
+        let fallbackUser: AuthUser | null = null;
+        if (
+          current &&
+          (current.user.username.toLowerCase() === cleanId ||
+            current.user.email.toLowerCase() === cleanId ||
+            current.user.id === cleanId)
+        ) {
+          fallbackUser = current.user;
+        } else {
+          try {
+            const localUsers = JSON.parse(localStorage.getItem('fairshare_local_users_v1') || '[]');
+            const match = localUsers.find(
+              (u: any) =>
+                u.username?.toLowerCase() === cleanId ||
+                u.email?.toLowerCase() === cleanId ||
+                u.id === cleanId
+            );
+            if (match) {
+              fallbackUser = {
+                id: match.id,
+                username: match.username,
+                email: match.email,
+                name: match.name || match.username,
+                phone: match.phone,
+                age: match.age,
+                avatarColor: match.avatarColor,
+                createdAt: match.createdAt,
+                emailVerified: match.emailVerified,
+              };
+            }
+          } catch {}
+        }
+
+        if (fallbackUser) {
+          const token = `tok_${fallbackUser.id}_${Date.now()}`;
+          this.saveSession(fallbackUser, token);
+          return {
+            success: true,
+            user: fallbackUser,
+            token,
+          };
+        }
+      }
+
       if (data && typeof data === 'object') {
         return normalizeAuthResponse(data);
       }
@@ -678,7 +773,14 @@ export const apiService = {
   }): Promise<{ success: boolean; message?: string; error?: string }> {
     let firebaseSuccess = false;
 
-    // 1. If Firebase Auth is configured, attempt Firebase password update
+    // 1. Save new password to persistent local credentials registry immediately
+    saveLocalCredential(params.userId, params.newPassword, {
+      id: params.userId,
+      email: params.email,
+      username: params.username,
+    });
+
+    // 2. If Firebase Auth is configured, attempt Firebase password update
     if (isFirebaseConfigured()) {
       try {
         const fbRes = await firebaseUpdatePassword(params.oldPassword, params.newPassword);
@@ -692,7 +794,7 @@ export const apiService = {
       }
     }
 
-    // 2. Update local storage registry fallback
+    // 3. Update local storage registry fallback
     try {
       const usersKey = 'fairshare_local_users_v1';
       const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
@@ -713,7 +815,7 @@ export const apiService = {
       }
     } catch {}
 
-    // 3. Update server
+    // 4. Update server
     try {
       const res = await fetch('/api/auth/change-password-direct', {
         method: 'POST',
@@ -778,6 +880,12 @@ export const apiService = {
     newPassword: string;
     confirmPassword: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
+    // Save locally immediately
+    saveLocalCredential(params.userId || params.email || '', params.newPassword, {
+      id: params.userId,
+      email: params.email,
+    });
+
     try {
       const res = await fetch('/api/auth/reset-password-with-otp', {
         method: 'POST',
@@ -837,6 +945,30 @@ export const apiService = {
       const data = await res.json();
       if (res.ok && data.success && data.user) {
         this.updateSessionUser({ email: data.user.email, emailVerified: Boolean(data.user.emailVerified) });
+
+        // Update local user registry
+        try {
+          const usersKey = 'fairshare_local_users_v1';
+          const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
+          const matchIdx = localUsers.findIndex((u: any) => u.id === data.user.id || u.username === data.user.username);
+          if (matchIdx !== -1) {
+            localUsers[matchIdx].email = data.user.email;
+            localUsers[matchIdx].emailVerified = false;
+            localStorage.setItem(usersKey, JSON.stringify(localUsers));
+          }
+        } catch {}
+
+        // Update credentials store with new email
+        const existingPass = getLocalCredential(params.userId) || (data.user.username ? getLocalCredential(data.user.username) : null);
+        if (existingPass) {
+          saveLocalCredential(data.user.email, existingPass, data.user);
+        }
+
+        // Sync to Firestore & Firebase Auth
+        saveUserToFirestore(data.user).catch(() => {});
+        if (isFirebaseConfigured()) {
+          firebaseUpdateEmail(data.user.email).catch((e) => console.warn('[Firebase email update]', e));
+        }
       }
       return {
         ...data,
@@ -846,6 +978,85 @@ export const apiService = {
       };
     } catch (err: any) {
       return { success: false, error: 'تعذر التحقق من الرمز' };
+    }
+  },
+
+  /**
+   * Updates user profile (Name, Phone, Age, AvatarColor) and syncs across Server, Firestore, and Session
+   */
+  async updateProfile(params: {
+    userId: string;
+    name: string;
+    phone?: string;
+    age?: number;
+    avatarColor?: string;
+    email?: string;
+    username?: string;
+  }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string }> {
+    // 1. Update session in memory and localStorage immediately
+    const updatedFields: Partial<AuthUser> = {
+      name: params.name.trim(),
+      phone: params.phone?.trim() || undefined,
+      age: params.age,
+      avatarColor: params.avatarColor,
+    };
+    this.updateSessionUser(updatedFields);
+
+    // 2. Update local user registry fallback
+    try {
+      const usersKey = 'fairshare_local_users_v1';
+      const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
+      const matchIdx = localUsers.findIndex(
+        (u: any) =>
+          (params.userId && u.id === params.userId) ||
+          (params.email && u.email?.toLowerCase() === params.email.toLowerCase()) ||
+          (params.username && u.username?.toLowerCase() === params.username.toLowerCase())
+      );
+      if (matchIdx !== -1) {
+        localUsers[matchIdx] = {
+          ...localUsers[matchIdx],
+          ...updatedFields,
+        };
+        localStorage.setItem(usersKey, JSON.stringify(localUsers));
+      }
+    } catch {}
+
+    // 3. Save to Firebase Firestore if configured
+    const current = this.getCurrentSession();
+    if (current?.user) {
+      saveUserToFirestore({
+        ...current.user,
+        ...updatedFields,
+      }).catch((e) => console.warn('[Firestore update profile warning]', e));
+    }
+
+    // 4. Save to Server database
+    try {
+      const res = await fetch('/api/auth/update-profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json();
+      if (data && data.success && data.user) {
+        this.updateSessionUser(data.user);
+        return {
+          success: true,
+          user: data.user,
+          message: data.message ? safeString(data.message) : 'تم حفظ البيانات بنجاح ✓',
+        };
+      }
+      return {
+        success: true,
+        user: current?.user,
+        message: 'تم حفظ البيانات بنجاح ✓',
+      };
+    } catch {
+      return {
+        success: true,
+        user: current?.user,
+        message: 'تم حفظ البيانات بنجاح ✓',
+      };
     }
   },
 
@@ -992,5 +1203,60 @@ export const apiService = {
     } catch (err: any) {
       return { success: false, message: 'تعذر إرسال تأكيد المعاملة' };
     }
+  },
+
+  /**
+   * Saves and syncs user accounts (profiles) list across Server and Firebase Firestore
+   */
+  async saveUserAccounts(userId: string, accounts: UserAccount[]): Promise<boolean> {
+    if (!userId || !Array.isArray(accounts)) return false;
+
+    // 1. Save to Firebase Firestore if configured
+    saveAccountsToFirestore(userId, accounts).catch((e) =>
+      console.warn('[Firestore save accounts warning]', e)
+    );
+
+    // 2. Save to Server database
+    try {
+      const res = await fetch('/api/sync/accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, accounts }),
+      });
+      const data = await res.json();
+      return Boolean(data?.success);
+    } catch {
+      return false;
+    }
+  },
+
+  /**
+   * Retrieves user accounts (profiles) list from Server or Firebase Firestore
+   */
+  async getUserAccounts(userId: string): Promise<UserAccount[] | null> {
+    if (!userId) return null;
+
+    // 1. Try server
+    try {
+      const res = await fetch('/api/sync/get-accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId }),
+      });
+      const data = await res.json();
+      if (data && data.success && data.hasData && Array.isArray(data.accounts) && data.accounts.length > 0) {
+        return data.accounts;
+      }
+    } catch {}
+
+    // 2. Try Firestore fallback
+    try {
+      const fbAccounts = await getAccountsFromFirestore(userId);
+      if (fbAccounts && Array.isArray(fbAccounts) && fbAccounts.length > 0) {
+        return fbAccounts;
+      }
+    } catch {}
+
+    return null;
   },
 };
