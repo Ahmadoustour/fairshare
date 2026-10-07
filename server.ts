@@ -1558,10 +1558,12 @@ app.use((err: any, _req: any, res: any, next: any) => {
 
 // Mount Vite or serve static assets
 async function startServer() {
+  if (isServerless) return;
   const isDev = process.env.NODE_ENV !== 'production';
 
   if (isDev) {
-    const { createServer: createViteServer } = await import('vite');
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
