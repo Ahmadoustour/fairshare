@@ -14,6 +14,8 @@ import {
   LogOut,
   Mail,
   AlertCircle,
+  CheckCircle2,
+  Check,
   Edit2,
   AtSign,
 } from 'lucide-react';
@@ -92,6 +94,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [emailOtpInput, setEmailOtpInput] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
+
+  // Post-Login Email Verification State
+  const [isVerifyingEmail, setIsVerifyingEmail] = useState(false);
+  const [verifyOtpSent, setVerifyOtpSent] = useState(false);
+  const [verifyOtpInput, setVerifyOtpInput] = useState('');
+  const [verifyLoading, setVerifyLoading] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
 
   // Password Change State
   const [isEditingPassword, setIsEditingPassword] = useState(false);
@@ -197,6 +206,45 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       onShowToast(isArabic ? 'تم تحديث البريد الإلكتروني بنجاح ✓' : 'Email updated successfully');
     } else {
       setEmailError(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));
+    }
+  };
+
+  // Post-Login Email Verification Handlers
+  const handleSendVerifyEmailOtp = async () => {
+    if (!authUser) return;
+    setVerifyError(null);
+    setVerifyLoading(true);
+    const res = await apiService.sendVerifyEmailOtp(authUser.id);
+    setVerifyLoading(false);
+    if (res.success) {
+      setVerifyOtpSent(true);
+      onShowToast(
+        isArabic
+          ? 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد وSpam)'
+          : 'Verification code sent to your email'
+      );
+    } else {
+      setVerifyError(safeString(res.error) || (isArabic ? 'تعذر إرسال الرمز' : 'Error sending code'));
+    }
+  };
+
+  const handleConfirmVerifyEmailOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authUser || !verifyOtpInput.trim()) return;
+    setVerifyError(null);
+    setVerifyLoading(true);
+    const res = await apiService.confirmVerifyEmailOtp(authUser.id, verifyOtpInput.trim());
+    setVerifyLoading(false);
+    if (res.success && res.user) {
+      if (onUpdateAuthUser) {
+        onUpdateAuthUser(res.user);
+      }
+      setIsVerifyingEmail(false);
+      setVerifyOtpSent(false);
+      setVerifyOtpInput('');
+      onShowToast(isArabic ? 'تم توثيق وتأكيد بريدك الإلكتروني بنجاح ✓' : 'Email verified successfully ✓');
+    } else {
+      setVerifyError(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));
     }
   };
 
@@ -686,28 +734,143 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <div className="flex items-center gap-2">
                     <Mail className="w-4 h-4 text-emerald-500" />
                     <div>
-                      <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                        {isArabic ? 'البريد الإلكتروني للحساب' : 'Account Email'}
-                      </h4>
-                      <p className="text-[11px] text-slate-500 font-mono">
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+                          {isArabic ? 'البريد الإلكتروني للحساب' : 'Account Email'}
+                        </h4>
+                        {authUser.emailVerified ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 flex items-center gap-1">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>{isArabic ? 'موثق ومؤكد ✓' : 'Verified ✓'}</span>
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-500 border border-amber-500/30 flex items-center gap-1">
+                            <AlertCircle className="w-3 h-3" />
+                            <span>{isArabic ? 'غير موثق' : 'Unverified'}</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 font-mono mt-0.5">
                         {authUser.email}
                       </p>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsEditingEmail(!isEditingEmail);
-                      setEmailOtpSent(false);
-                      setEmailError(null);
-                    }}
-                    className="px-2.5 py-1 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
-                  >
-                    <Edit2 className="w-3 h-3" />
-                    <span>{isArabic ? 'تعديل البريد' : 'Change'}</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {!authUser.emailVerified && !isVerifyingEmail && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsVerifyingEmail(true);
+                          setVerifyOtpSent(false);
+                          setVerifyError(null);
+                        }}
+                        className="px-2.5 py-1 rounded-xl text-xs font-bold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1 cursor-pointer transition-all"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>{isArabic ? 'تحقق من البريد' : 'Verify Email'}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsEditingEmail(!isEditingEmail);
+                        setEmailOtpSent(false);
+                        setEmailError(null);
+                      }}
+                      className="px-2.5 py-1 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Edit2 className="w-3 h-3" />
+                      <span>{isArabic ? 'تعديل البريد' : 'Change'}</span>
+                    </button>
+                  </div>
                 </div>
+
+                {/* Inline Post-Login Email Verification Box */}
+                {!authUser.emailVerified && isVerifyingEmail && (
+                  <div className="p-3.5 rounded-2xl bg-emerald-500/5 dark:bg-emerald-950/20 border border-emerald-500/30 space-y-3 animate-in fade-in">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                        <span>{isArabic ? 'تأكيد ملكية البريد الإلكتروني' : 'Verify Email Ownership'}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsVerifyingEmail(false)}
+                        className="text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        {isArabic ? 'إغلاق' : 'Close'}
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {isArabic
+                        ? `انقر لإرسال رمز تحقق مؤلف من 6 أرقام إلى بريدك (${authUser.email}) لتأكيد ملكيته وحماية حسابك.`
+                        : `Send a 6-digit verification code to (${authUser.email}) to verify ownership.`}
+                    </p>
+
+                    {verifyError && (
+                      <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-1.5">
+                        <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                        <span>{verifyError}</span>
+                      </div>
+                    )}
+
+                    {!verifyOtpSent ? (
+                      <button
+                        type="button"
+                        onClick={handleSendVerifyEmailOtp}
+                        disabled={verifyLoading}
+                        className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center justify-center gap-1.5"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>
+                          {verifyLoading
+                            ? (isArabic ? 'جارٍ إرسال الرمز...' : 'Sending code...')
+                            : (isArabic ? 'إرسال رمز التحقق إلى البريد' : 'Send Verification Code')}
+                        </span>
+                      </button>
+                    ) : (
+                      <form onSubmit={handleConfirmVerifyEmailOtp} className="space-y-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                            {isArabic ? 'رمز التحقق (6 أرقام)' : 'Verification Code (6 digits)'}
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={6}
+                            value={verifyOtpInput}
+                            onChange={(e) => setVerifyOtpInput(e.target.value.replace(/\D/g, ''))}
+                            placeholder="••••••"
+                            className="w-full px-3 py-2 text-center tracking-[6px] font-mono font-bold rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="submit"
+                            disabled={verifyLoading || verifyOtpInput.length < 6}
+                            className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs transition-all"
+                          >
+                            {verifyLoading
+                              ? (isArabic ? 'جارٍ التأكيد...' : 'Verifying...')
+                              : (isArabic ? 'تأكيد الرمز وتوثيق البريد' : 'Confirm & Verify')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSendVerifyEmailOtp}
+                            disabled={verifyLoading}
+                            className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                          >
+                            {isArabic ? 'إعادة الإرسال' : 'Resend'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
 
                 {isEditingEmail && (
                   <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 space-y-3 animate-in fade-in">

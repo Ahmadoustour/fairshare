@@ -25,6 +25,7 @@ export interface AuthUser {
   age?: number;
   avatarColor?: string;
   createdAt: string;
+  emailVerified?: boolean;
 }
 
 export interface AuthResponse {
@@ -251,7 +252,11 @@ export const apiService = {
         } catch {}
 
         if (data && typeof data === 'object') {
-          return normalizeAuthResponse(data);
+          const normalized = normalizeAuthResponse(data);
+          if (normalized.success && normalized.user && normalized.token) {
+            this.saveSession(normalized.user, normalized.token);
+          }
+          return normalized;
         }
       } catch (err: any) {
         console.warn('[AuthService] registerInit network attempt failed:', err);
@@ -260,8 +265,50 @@ export const apiService = {
 
     return {
       success: false,
-      error: 'تعذر الاتصال بالسيرفر لإرسال رمز التحقق. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.',
+      error: 'تعذر الاتصال بالسيرفر لإتمام عملية التسجيل. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.',
     };
+  },
+
+  /**
+   * Send Email Verification OTP (inside the app post-login)
+   */
+  async sendVerifyEmailOtp(userId: string): Promise<{ success: boolean; message?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/auth/send-verify-email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId }),
+      });
+      const data = await res.json();
+      return {
+        success: Boolean(data?.success),
+        message: data?.message ? safeString(data.message) : undefined,
+        error: data?.error ? safeString(data.error) : undefined,
+      };
+    } catch {
+      return { success: false, error: 'تعذر الاتصال بالسيرفر لإرسال رمز التحقق' };
+    }
+  },
+
+  /**
+   * Confirm Email Verification OTP (inside the app post-login)
+   */
+  async confirmVerifyEmailOtp(userId: string, otp: string): Promise<AuthResponse> {
+    try {
+      const res = await fetch('/api/auth/confirm-verify-email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, otp }),
+      });
+      const data = await res.json();
+      if (data && data.success && data.user) {
+        const currentTok = this.getCurrentSession()?.token || `tok_${data.user.id}`;
+        this.saveSession(data.user, currentTok);
+      }
+      return normalizeAuthResponse(data);
+    } catch {
+      return { success: false, error: 'تعذر الاتصال بالسيرفر لتأكيد الرمز' };
+    }
   },
 
   /**

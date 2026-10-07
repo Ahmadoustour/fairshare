@@ -802,11 +802,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 }`}
               >
                 {loading ? (
-                  <span>{isArabic ? 'جارٍ المعالجة وإرسال الرمز...' : 'Processing...'}</span>
+                  <span>{isArabic ? 'جارٍ إنشاء الحساب والدخول...' : 'Creating account...'}</span>
                 ) : (
                   <>
-                    <Mail className="w-4 h-4" />
-                    <span>{isArabic ? 'متابعة وإرسال رمز التحقق للايميل' : 'Continue & Verify Email'}</span>
+                    <UserPlus className="w-4 h-4" />
+                    <span>{isArabic ? 'إنشاء الحساب والدخول مباشرة' : 'Create Account & Enter'}</span>
                   </>
                 )}
               </button>

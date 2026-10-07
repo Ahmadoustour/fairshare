@@ -109,6 +109,7 @@ interface ServerUser {
   age?: number;
   avatarColor?: string;
   createdAt: string;
+  emailVerified?: boolean;
 }
 
 interface ServerLedgerEntry {
@@ -273,9 +274,17 @@ interface PendingEmailChange {
   expiresAt: number;
 }
 
+interface PendingEmailVerification {
+  userId: string;
+  email: string;
+  otp: string;
+  expiresAt: number;
+}
+
 const pendingRegistrations = new Map<string, PendingRegistration>();
 const pendingPasswordResets = new Map<string, PendingPasswordReset>();
 const pendingEmailChanges = new Map<string, PendingEmailChange>();
+const pendingEmailVerifications = new Map<string, PendingEmailVerification>();
 
 const PENDING_REG_FILE = path.join(DATA_DIR, 'pending_registrations.json');
 
@@ -497,7 +506,7 @@ app.get(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
   }
 });
 
-// 1. REGISTER INIT ROUTE (Dispatches OTP with zero blockage)
+// 1. REGISTER ROUTE (Direct registration with immediate login access)
 app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register', '/auth/register', '/api/register', '/register'], async (req, res) => {
   try {
     const { username, email, password, name, phone, age, avatarColor } = req.body || {};
@@ -547,55 +556,35 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
       });
     }
 
-    const now = Date.now();
-    // Generate fresh 6-digit secure numeric code
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-
-    const pendingData: PendingRegistration = {
-      userData: {
-        username: String(username).trim(),
-        email: cleanEmail,
-        password: String(password).trim(),
-        name: String(name).trim(),
-        phone: phone ? String(phone).trim() : undefined,
-        age: age ? parseInt(String(age), 10) : undefined,
-        avatarColor: avatarColor || 'from-emerald-500 to-teal-600',
-      },
-      otp,
-      expiresAt: now + 15 * 60 * 1000, // 15 minutes
-      lastSentAt: now,
+    // Direct User Creation & Instant Access
+    const newUser: ServerUser = {
+      id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      username: cleanUsername,
+      email: cleanEmail,
+      passwordHash: String(password).trim(),
+      name: String(name).trim(),
+      phone: phone ? String(phone).trim() : undefined,
+      age: age ? parseInt(String(age), 10) : undefined,
+      avatarColor: avatarColor || 'from-emerald-500 to-teal-600',
+      createdAt: new Date().toISOString(),
+      emailVerified: false,
     };
 
-    pendingRegistrations.set(cleanEmail, pendingData);
-    saveStoredPendingRegistration(cleanEmail, pendingData);
+    users.push(newUser);
+    saveUsers(users);
 
-    // Process and dispatch OTP safely
-    const mailRes = await sendEmailOtp(
-      cleanEmail,
-      `${otp} هو رمز التحقق الخاص بك في FairShare`,
-      otp,
-      'شكراً لانضمامك إلى FairShare. استخدم رمز التحقق التالي لتأكيد بريدك الإلكتروني وتفعيل حسابك:',
-      'Please use the 6-digit code above to verify your email address and activate your FairShare account.'
-    );
+    const safeUser = { ...newUser };
+    delete (safeUser as any).passwordHash;
+    const token = `tok_${newUser.id}_${Date.now()}`;
 
-    if (!mailRes.sent) {
-      console.warn(`[FairShare SMTP Warning] Mail not sent to ${cleanEmail}: ${mailRes.error}.`);
-      return res.status(400).json({
-        success: false,
-        error: mailRes.error
-          ? `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني: ${mailRes.error}`
-          : 'تعذر إرسال رمز التحقق إلى بريدك الإلكتروني حالياً. يرجى التأكد من صحة البريد والمحاولة لاحقاً.',
-      });
-    }
-
-    return res.json({
+    return res.status(201).json({
       success: true,
-      emailSent: true,
-      email: cleanEmail,
-      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد Spam)',
+      user: safeUser,
+      token,
+      message: 'تم إنشاء الحساب بنجاح والدخول مباشرة!',
     });
   } catch (err: any) {
-    console.error('[Register Init Catch Error]', err);
+    console.error('[Register Catch Error]', err);
     return res.status(500).json({
       success: false,
       error: err?.message || 'حدث خطأ غير متوقع أثناء معالجة طلب التسجيل',
@@ -603,7 +592,115 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
   }
 });
 
-// 2. REGISTER VERIFY OTP ROUTE
+// 2. SEND VERIFICATION OTP FOR ALREADY LOGGED IN USER (Verify email post-login)
+app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'], async (req, res) => {
+  try {
+    const { userId } = req.body || {};
+    if (!userId) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
+    }
+
+    const users = getUsers();
+    const user = users.find((u) => u.id === userId);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+    }
+
+    if (user.emailVerified) {
+      return res.json({ success: true, message: 'البريد الإلكتروني موثق بالفعل ✓' });
+    }
+
+    const cleanEmail = user.email.toLowerCase();
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+
+    pendingEmailVerifications.set(user.id, {
+      userId: user.id,
+      email: cleanEmail,
+      otp,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
+
+    const mailRes = await sendEmailOtp(
+      cleanEmail,
+      `${otp} هو رمز تأكيد بريدك في FairShare`,
+      otp,
+      'طلب تأكيد البريد الإلكتروني لحسابك في FairShare. استخدم رمز التحقق التالي لتأكيد ملكية البريد:',
+      'Please use the 6-digit code above to verify your email address.'
+    );
+
+    if (!mailRes.sent) {
+      return res.status(400).json({
+        success: false,
+        error: mailRes.error ? `تعذر إرسال رمز التحقق: ${mailRes.error}` : 'تعذر إرسال البريد حالياً، يرجى المحاولة بعد قليل.',
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: 'تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد Spam)',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة طلب التأكيد' });
+  }
+});
+
+// 3. CONFIRM EMAIL VERIFICATION OTP (After user enters OTP inside app)
+app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'], (req, res) => {
+  try {
+    const { userId, otp } = req.body || {};
+    if (!userId || !otp) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم ورمز التحقق مطلوبان' });
+    }
+
+    const cleanOtp = String(otp).trim();
+    const pending = pendingEmailVerifications.get(userId);
+
+    if (!pending) {
+      return res.status(400).json({
+        success: false,
+        error: 'طلب التحقق غير موجود أو انتهت صلاحيته، يرجى طلب رمز جديد',
+      });
+    }
+
+    if (Date.now() > pending.expiresAt) {
+      pendingEmailVerifications.delete(userId);
+      return res.status(400).json({
+        success: false,
+        error: 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد',
+      });
+    }
+
+    if (pending.otp.trim() !== cleanOtp) {
+      return res.status(400).json({
+        success: false,
+        error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
+      });
+    }
+
+    const users = getUsers();
+    const userIdx = users.findIndex((u) => u.id === userId);
+    if (userIdx === -1) {
+      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+    }
+
+    users[userIdx].emailVerified = true;
+    saveUsers(users);
+    pendingEmailVerifications.delete(userId);
+
+    const safeUser = { ...users[userIdx] };
+    delete (safeUser as any).passwordHash;
+
+    return res.json({
+      success: true,
+      user: safeUser,
+      message: 'تم تأكيد وتوثيق البريد الإلكتروني بنجاح ✓',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في تأكيد الرمز' });
+  }
+});
+
+// 4. LEGACY REGISTER VERIFY OTP ROUTE (for backward compatibility)
 app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verify-otp', '/auth/verify-otp'], (req, res) => {
   try {
     const { email, otp } = req.body || {};
@@ -659,6 +756,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       age: pending.userData.age,
       avatarColor: pending.userData.avatarColor,
       createdAt: new Date().toISOString(),
+      emailVerified: true,
     };
 
     users.push(newUser);
