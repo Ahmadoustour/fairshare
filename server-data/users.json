@@ -44,5 +44,15 @@
     "avatarColor": "from-emerald-500 to-teal-600",
     "createdAt": "2026-10-07T16:39:56.444Z",
     "emailVerified": false
+  },
+  {
+    "id": "usr_1791391507267_d0wq",
+    "username": "ahmad123",
+    "email": "ahmad@test.com",
+    "passwordHash": "Password123",
+    "name": "Ahmad",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-07T16:45:07.267Z",
+    "emailVerified": false
   }
 ]

@@ -20,7 +20,7 @@ export default function handler(req: any, res: any) {
           resolved = true;
           if (!res.headersSent) {
             try {
-              res.status(200).json({ success: false, error: 'استغرق الطلب وقتاً أطول من المتوقع، يمكنك استخدام رمز التفعيل المباشر' });
+              res.status(200).json({ success: false, error: 'استغرق الطلب وقتاً أطول من المتوقع، يرجى إعادة المحاولة' });
             } catch {}
           }
           resolve(null);

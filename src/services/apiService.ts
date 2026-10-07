@@ -13,6 +13,12 @@ import {
   saveLedgerToFirestore,
   getLedgerFromFirestore,
   saveUserToFirestore,
+  isFirebaseConfigured,
+  firebaseRegisterUser,
+  firebaseLoginUser,
+  firebaseSendEmailVerification,
+  firebaseCheckEmailVerified,
+  searchUsersInFirestore,
 } from './firebase';
 import { safeString } from '../utils/safeString';
 
@@ -204,7 +210,7 @@ export const apiService = {
   },
 
   /**
-   * 1. Register Step 1: Dispatches verification OTP or enables direct activation
+   * 1. Register: Registers account in Firebase (or server) and enables immediate login access
    */
   async registerInit(params: {
     username: string;
@@ -221,6 +227,46 @@ export const apiService = {
       email: params.email.trim().toLowerCase(),
       name: params.name.trim(),
     };
+
+    // 1. If Firebase is configured (default), register directly with Firebase Auth & Firestore
+    if (isFirebaseConfigured()) {
+      try {
+        const fbRes = await firebaseRegisterUser(
+          cleanParams.email,
+          cleanParams.password,
+          cleanParams.name,
+          cleanParams.username,
+          cleanParams.phone,
+          cleanParams.age,
+          cleanParams.avatarColor
+        );
+        if (fbRes.success && fbRes.user) {
+          const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
+          this.saveSession(fbRes.user, token);
+
+          // Synchronize with server in background if available
+          fetch('/api/auth/register-init', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(cleanParams),
+          }).catch(() => {});
+
+          return {
+            success: true,
+            user: fbRes.user,
+            token,
+            message: 'تم إنشاء الحساب بنجاح عبر فايربيز والدخول مباشرة!',
+          };
+        } else if (fbRes.error) {
+          return {
+            success: false,
+            error: fbRes.error,
+          };
+        }
+      } catch (fbErr: any) {
+        console.warn('[Firebase Register Catch]', fbErr);
+      }
+    }
 
     const endpoints = ['/api/auth/register-init', '/api/auth/register', '/auth/register-init'];
 
@@ -265,14 +311,20 @@ export const apiService = {
 
     return {
       success: false,
-      error: 'تعذر الاتصال بالسيرفر لإتمام عملية التسجيل. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.',
+      error: 'تعذر إتمام عملية التسجيل. يرجى التحقق من اتصال الإنترنت أو إعدادات فايربيز.',
     };
   },
 
   /**
-   * Send Email Verification OTP (inside the app post-login)
+   * Send Email Verification (inside the app post-login)
    */
   async sendVerifyEmailOtp(userId: string): Promise<{ success: boolean; message?: string; error?: string }> {
+    if (isFirebaseConfigured()) {
+      const fbSend = await firebaseSendEmailVerification();
+      if (fbSend.success) {
+        return fbSend;
+      }
+    }
     try {
       const res = await fetch('/api/auth/send-verify-email-otp', {
         method: 'POST',
@@ -286,7 +338,7 @@ export const apiService = {
         error: data?.error ? safeString(data.error) : undefined,
       };
     } catch {
-      return { success: false, error: 'تعذر الاتصال بالسيرفر لإرسال رمز التحقق' };
+      return { success: false, error: 'تعذر إرسال بريد التحقق، يرجى المحاولة بعد قليل' };
     }
   },
 
@@ -421,12 +473,37 @@ export const apiService = {
 
 
   /**
-   * Login
+   * Login: Signs in via Firebase Auth or Server
    */
   async login(params: {
     identifier: string;
     password: string;
   }): Promise<AuthResponse> {
+    const cleanId = params.identifier.trim().toLowerCase();
+
+    // 1. Try Firebase Login first if configured
+    if (isFirebaseConfigured()) {
+      try {
+        const fbRes = await firebaseLoginUser(cleanId, params.password);
+        if (fbRes.success && fbRes.user) {
+          const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
+          this.saveSession(fbRes.user, token);
+          return {
+            success: true,
+            user: fbRes.user,
+            token,
+          };
+        } else if (fbRes.error) {
+          return {
+            success: false,
+            error: fbRes.error,
+          };
+        }
+      } catch (fbErr: any) {
+        console.warn('[Firebase Login Warning]', fbErr);
+      }
+    }
+
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
@@ -452,8 +529,6 @@ export const apiService = {
     } catch (err: any) {
       console.warn('[Auth] Server login unreachable:', err);
     }
-
-    const cleanId = params.identifier.trim().toLowerCase();
 
     const current = this.getCurrentSession();
     if (
@@ -723,7 +798,14 @@ export const apiService = {
     try {
       const res = await fetch(`/api/users/search?q=${encodeURIComponent(query)}`);
       const data = await res.json();
-      return data.success && Array.isArray(data.users) ? data.users : [];
+      if (data.success && Array.isArray(data.users) && data.users.length > 0) {
+        return data.users;
+      }
+    } catch {}
+
+    // Direct Firestore search fallback (ideal for Vercel deployment)
+    try {
+      return await searchUsersInFirestore(query);
     } catch {
       return [];
     }

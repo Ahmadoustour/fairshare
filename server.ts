@@ -198,14 +198,14 @@ function getMailTransporter() {
     return cachedTransporter;
   }
 
-  const user = (process.env.SMTP_USER || 'atroa666@gmail.com').trim();
-  const pass = (process.env.SMTP_PASS || 'diuvgkelbrchckel').replace(/\s+/g, '');
+  const user = (process.env.SMTP_USER || process.env.GMAIL_USER || process.env.GMAIL_EMAIL || process.env.EMAIL_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || process.env.GMAIL_PASS || process.env.GMAIL_PASSWORD || process.env.GMAIL_APP_PASSWORD || process.env.EMAIL_PASS || '').replace(/\s+/g, '');
 
   if (!user || !pass) {
     return null;
   }
 
-  const host = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
+  const host = (process.env.SMTP_HOST || process.env.GMAIL_HOST || 'smtp.gmail.com').trim();
   const isGmail = host.includes('gmail.com');
 
   if (isGmail) {
@@ -415,8 +415,8 @@ async function sendEmailOtp(
   }
 
   try {
-    const user = (process.env.SMTP_USER || 'atroa666@gmail.com').trim();
-    const fromAddr = cleanFromAddress(user, process.env.SMTP_FROM);
+    const user = (process.env.SMTP_USER || process.env.GMAIL_USER || process.env.GMAIL_EMAIL || process.env.EMAIL_USER || '').trim();
+    const fromAddr = cleanFromAddress(user, process.env.SMTP_FROM || process.env.GMAIL_FROM || process.env.EMAIL_FROM);
     const sendPromise = transporter.sendMail({
       from: fromAddr,
       replyTo: user,
@@ -475,11 +475,28 @@ async function sendEmailOtp(
   }
 }
 
+// Public Firebase configuration endpoint (populated securely from environment variables)
+app.get(['/api/config/firebase', '/config/firebase'], (_req, res) => {
+  res.json({
+    apiKey: process.env.FIREBASE_API_KEY || '',
+    authDomain: process.env.FIREBASE_AUTH_DOMAIN || '',
+    projectId: process.env.FIREBASE_PROJECT_ID || '',
+    storageBucket: process.env.FIREBASE_STORAGE_BUCKET || '',
+    messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || '',
+    appId: process.env.FIREBASE_APP_ID || '',
+    measurementId: process.env.FIREBASE_MEASUREMENT_ID || '',
+  });
+});
+
 // 0. CHECK USERNAME & EMAIL AVAILABILITY (Real-time live verification)
-app.get(['/api/auth/check-availability', '/auth/check-availability'], (req, res) => {
+app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res) => {
   try {
-    const rawUsername = req.query.username ? String(req.query.username).trim().toLowerCase() : '';
-    const rawEmail = req.query.email ? String(req.query.email).trim().toLowerCase() : '';
+    const rawUsername = (req.query.username || req.body?.username)
+      ? String(req.query.username || req.body?.username).trim().toLowerCase()
+      : '';
+    const rawEmail = (req.query.email || req.body?.email)
+      ? String(req.query.email || req.body?.email).trim().toLowerCase()
+      : '';
 
     const users = getUsers();
 

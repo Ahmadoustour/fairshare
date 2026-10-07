@@ -9,7 +9,18 @@ export interface FirebaseWebConfig {
   storageBucket: string;
   messagingSenderId: string;
   appId: string;
+  measurementId?: string;
 }
+
+export const DEFAULT_FIREBASE_CONFIG: FirebaseWebConfig = {
+  apiKey: '',
+  authDomain: '',
+  projectId: '',
+  storageBucket: '',
+  messagingSenderId: '',
+  appId: '',
+  measurementId: '',
+};
 
 export function getActiveFirebaseConfig(): FirebaseWebConfig {
   try {
@@ -24,6 +35,7 @@ export function getActiveFirebaseConfig(): FirebaseWebConfig {
           storageBucket: String(parsed.storageBucket || '').trim(),
           messagingSenderId: String(parsed.messagingSenderId || '').trim(),
           appId: String(parsed.appId || '').trim(),
+          measurementId: String(parsed.measurementId || '').trim(),
         };
       }
     }
@@ -35,12 +47,13 @@ export function getActiveFirebaseConfig(): FirebaseWebConfig {
   }
 
   return {
-    apiKey: (import.meta.env.VITE_FIREBASE_API_KEY as string) || (import.meta.env.FIREBASE_API_KEY as string) || '',
-    authDomain: (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string) || (import.meta.env.FIREBASE_AUTH_DOMAIN as string) || '',
-    projectId: (import.meta.env.VITE_FIREBASE_PROJECT_ID as string) || (import.meta.env.FIREBASE_PROJECT_ID as string) || '',
-    storageBucket: (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string) || (import.meta.env.FIREBASE_STORAGE_BUCKET as string) || '',
-    messagingSenderId: (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string) || (import.meta.env.FIREBASE_MESSAGING_SENDER_ID as string) || '',
-    appId: (import.meta.env.VITE_FIREBASE_APP_ID as string) || (import.meta.env.FIREBASE_APP_ID as string) || '',
+    apiKey: (import.meta.env.FIREBASE_API_KEY as string) || '',
+    authDomain: (import.meta.env.FIREBASE_AUTH_DOMAIN as string) || '',
+    projectId: (import.meta.env.FIREBASE_PROJECT_ID as string) || '',
+    storageBucket: (import.meta.env.FIREBASE_STORAGE_BUCKET as string) || '',
+    messagingSenderId: (import.meta.env.FIREBASE_MESSAGING_SENDER_ID as string) || '',
+    appId: (import.meta.env.FIREBASE_APP_ID as string) || '',
+    measurementId: (import.meta.env.FIREBASE_MEASUREMENT_ID as string) || '',
   };
 }
 
@@ -64,13 +77,26 @@ export function initFirebaseWeb(config?: Partial<FirebaseWebConfig>): boolean {
   }
 }
 
+export function isFirebaseConfigured(): boolean {
+  const cfg = getActiveFirebaseConfig();
+  return Boolean(cfg.apiKey && cfg.apiKey !== 'YOUR_FIREBASE_API_KEY' && cfg.projectId);
+}
+
 // Initial bootstrap
 initFirebaseWeb();
 
-export const isFirebaseConfigured = (): boolean => {
-  const cfg = getActiveFirebaseConfig();
-  return Boolean(cfg.apiKey && cfg.apiKey !== 'YOUR_FIREBASE_API_KEY' && cfg.projectId);
-};
+// Asynchronous bootstrap from server environment if build-time variables were not injected
+if (typeof window !== 'undefined' && !isFirebaseConfigured()) {
+  fetch('/api/config/firebase')
+    .then((r) => r.json())
+    .then((cfg) => {
+      if (cfg && cfg.apiKey && cfg.projectId) {
+        (window as any).__FIREBASE_CONFIG__ = cfg;
+        initFirebaseWeb(cfg);
+      }
+    })
+    .catch(() => {});
+}
 
 export function saveFirebaseWebConfig(config: FirebaseWebConfig): boolean {
   try {
@@ -177,6 +203,7 @@ export async function saveUserToFirestore(user: {
   phone?: string;
   age?: number;
   avatarColor?: string;
+  emailVerified?: boolean;
 }): Promise<boolean> {
   const db = getDbInstance();
   if (!db) return false;
@@ -197,7 +224,11 @@ export async function saveUserToFirestore(user: {
 export async function firebaseRegisterUser(
   email: string,
   pass: string,
-  name: string
+  name: string,
+  username?: string,
+  phone?: string,
+  age?: number,
+  avatarColor?: string
 ): Promise<{ success: boolean; user?: any; error?: string }> {
   const auth = getAuthInstance();
   if (!auth) return { success: false, error: 'Firebase Auth is not initialized' };
@@ -206,8 +237,25 @@ export async function firebaseRegisterUser(
     const cred = await createUserWithEmailAndPassword(auth, email, pass);
     if (cred.user) {
       await updateProfile(cred.user, { displayName: name }).catch(() => {});
-      await sendEmailVerification(cred.user).catch(() => {});
-      return { success: true, user: cred.user };
+      // Send verification email in background without blocking immediate login
+      sendEmailVerification(cred.user).catch((e) => console.warn('[Firebase Verification Email Warning]', e));
+
+      const cleanUsername = (username || email.split('@')[0]).trim().toLowerCase();
+      const userDoc = {
+        id: cred.user.uid,
+        username: cleanUsername,
+        email: cred.user.email || email,
+        name: name.trim(),
+        phone: phone ? phone.trim() : undefined,
+        age: age || undefined,
+        avatarColor: avatarColor || 'from-emerald-500 to-teal-600',
+        createdAt: new Date().toISOString(),
+        emailVerified: cred.user.emailVerified || false,
+      };
+
+      await saveUserToFirestore(userDoc).catch((e) => console.warn('[Firestore save user warning]', e));
+
+      return { success: true, user: userDoc };
     }
     return { success: false, error: 'تعذر إنشاء الحساب في فايربيز' };
   } catch (err: any) {
@@ -215,9 +263,11 @@ export async function firebaseRegisterUser(
     if (err?.code === 'auth/email-already-in-use') {
       msg = 'البريد الإلكتروني مسجل مسبقاً في فايربيز، يرجى تسجيل الدخول مباشرة';
     } else if (err?.code === 'auth/weak-password') {
-      msg = 'كلمة المرور ضعيفة جداً، يرجى اختيار كلمة مرور أقوى';
+      msg = 'كلمة المرور ضعيفة جداً، يرجى اختيار كلمة مرور أقوى (6 خانات على الأقل)';
     } else if (err?.code === 'auth/invalid-email') {
       msg = 'صيغة البريد الإلكتروني غير صالحة';
+    } else if (err?.code === 'auth/network-request-failed') {
+      msg = 'تعذر الاتصال بسيرفر فايربيز، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً';
     }
     return { success: false, error: msg };
   }
@@ -225,17 +275,70 @@ export async function firebaseRegisterUser(
 
 /**
  * Logs in user directly with Firebase Authentication (Web App mode).
+ * Supports logging in with either Email or Username.
  */
 export async function firebaseLoginUser(
-  email: string,
+  identifier: string,
   pass: string
 ): Promise<{ success: boolean; user?: any; error?: string }> {
   const auth = getAuthInstance();
   if (!auth) return { success: false, error: 'Firebase Auth is not initialized' };
+
+  const cleanId = identifier.trim().toLowerCase();
+  let targetEmail = cleanId;
+
+  // If user entered a username instead of email, look up their email in Firestore
+  if (!cleanId.includes('@')) {
+    const db = getDbInstance();
+    if (db) {
+      try {
+        const { collection, query, where, getDocs } = await import('firebase/firestore');
+        const usersRef = collection(db, 'fairshare_users');
+        const q = query(usersRef, where('username', '==', cleanId));
+        const snap = await getDocs(q);
+        if (!snap.empty) {
+          const matched = snap.docs[0].data();
+          if (matched && matched.email) {
+            targetEmail = String(matched.email).toLowerCase().trim();
+          }
+        }
+      } catch (e) {
+        console.warn('[Firestore username lookup warning]', e);
+      }
+    }
+  }
+
   try {
     const { signInWithEmailAndPassword } = await import('firebase/auth');
-    const cred = await signInWithEmailAndPassword(auth, email, pass);
-    return { success: true, user: cred.user };
+    const cred = await signInWithEmailAndPassword(auth, targetEmail, pass);
+    if (cred.user) {
+      const db = getDbInstance();
+      let profile: any = null;
+      if (db) {
+        try {
+          const { doc, getDoc } = await import('firebase/firestore');
+          const snap = await getDoc(doc(db, 'fairshare_users', cred.user.uid));
+          if (snap.exists()) {
+            profile = snap.data();
+          }
+        } catch {}
+      }
+
+      const userObj = {
+        id: cred.user.uid,
+        username: profile?.username || cred.user.displayName || cleanId,
+        email: cred.user.email || targetEmail,
+        name: profile?.name || cred.user.displayName || cleanId,
+        phone: profile?.phone,
+        age: profile?.age,
+        avatarColor: profile?.avatarColor || 'from-emerald-500 to-teal-600',
+        createdAt: profile?.createdAt || new Date().toISOString(),
+        emailVerified: cred.user.emailVerified,
+      };
+
+      return { success: true, user: userObj };
+    }
+    return { success: false, error: 'تعذر تسجيل الدخول في فايربيز' };
   } catch (err: any) {
     let msg = err?.message || 'خطأ في تسجيل الدخول عبر فايربيز';
     if (
@@ -243,9 +346,47 @@ export async function firebaseLoginUser(
       err?.code === 'auth/wrong-password' ||
       err?.code === 'auth/invalid-credential'
     ) {
-      msg = 'البريد الإلكتروني أو كلمة المرور غير صحيحة';
+      msg = 'البريد الإلكتروني (أو اسم المستخدم) أو كلمة المرور غير صحيحة';
+    } else if (err?.code === 'auth/invalid-email') {
+      msg = 'صيغة البريد الإلكتروني غير صالحة';
+    } else if (err?.code === 'auth/too-many-requests') {
+      msg = 'تم تعليق المحاولات مؤقتاً بسبب تكرار كلمة المرور الخاطئة، يرجى المحاولة بعد قليل';
+    } else if (err?.code === 'auth/network-request-failed') {
+      msg = 'تعذر الاتصال بسيرفر فايربيز، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً';
     }
     return { success: false, error: msg };
+  }
+}
+
+/**
+ * Sends email verification via Firebase Authentication.
+ */
+export async function firebaseSendEmailVerification(): Promise<{ success: boolean; message?: string; error?: string }> {
+  const auth = getAuthInstance();
+  if (!auth?.currentUser) return { success: false, error: 'المستخدم غير مسجل الدخول' };
+  try {
+    const { sendEmailVerification } = await import('firebase/auth');
+    await sendEmailVerification(auth.currentUser);
+    return {
+      success: true,
+      message: 'تم إرسال رابط تأكيد البريد الإلكتروني من فايربيز بنجاح (يرجى مراجعة صندوق الوارد وSpam)',
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'تعذر إرسال بريد التحقق عبر فايربيز' };
+  }
+}
+
+/**
+ * Reloads the current user to verify if they clicked the confirmation email link in Firebase.
+ */
+export async function firebaseCheckEmailVerified(): Promise<{ verified: boolean; error?: string }> {
+  const auth = getAuthInstance();
+  if (!auth?.currentUser) return { verified: false, error: 'المستخدم غير مسجل الدخول' };
+  try {
+    await auth.currentUser.reload();
+    return { verified: Boolean(auth.currentUser.emailVerified) };
+  } catch (err: any) {
+    return { verified: false, error: err?.message };
   }
 }
 
@@ -265,3 +406,42 @@ export async function firebaseResetPassword(
     return { success: false, error: err?.message || 'تعذر إرسال رابط الاستعادة' };
   }
 }
+
+/**
+ * Searches users in Firestore by username or name.
+ */
+export async function searchUsersInFirestore(
+  queryText: string
+): Promise<Array<{ id: string; username: string; name: string; avatarColor?: string }>> {
+  const db = getDbInstance();
+  if (!db) return [];
+  const qClean = queryText.trim().toLowerCase();
+  if (!qClean) return [];
+
+  try {
+    const { collection, getDocs, limit, query } = await import('firebase/firestore');
+    const usersRef = collection(db, 'fairshare_users');
+    const snap = await getDocs(query(usersRef, limit(40)));
+    const results: Array<{ id: string; username: string; name: string; avatarColor?: string }> = [];
+
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      const uName = (data.username || '').toLowerCase();
+      const displayName = (data.name || '').toLowerCase();
+      if (uName.includes(qClean) || displayName.includes(qClean)) {
+        results.push({
+          id: data.id || docSnap.id,
+          username: data.username || docSnap.id,
+          name: data.name || data.username || 'مستخدم',
+          avatarColor: data.avatarColor || 'from-emerald-500 to-teal-600',
+        });
+      }
+    });
+
+    return results;
+  } catch (err) {
+    console.warn('[Firestore search users error]', err);
+    return [];
+  }
+}
+
