@@ -10,9 +10,12 @@ export function safeString(val: any, fallback = ''): string {
       val.includes('A server error has occurred') ||
       val.includes('FUNCTION_INVOCATION') ||
       val.includes('INTERNAL_SERVER_ERROR') ||
-      val.includes('Serverless Function')
+      val.includes('Serverless Function') ||
+      val.includes('ECONNREFUSED') ||
+      val.includes('ETIMEDOUT') ||
+      val.includes('500')
     ) {
-      return 'حدث خطأ مؤقت في استجابة السيرفر (500)، يرجى إعادة المحاولة';
+      return 'تعذر الاتصال بالخادم مؤقتاً، تم تفعيل وضع التفعيل السريع لحسابك';
     }
     return val;
   }

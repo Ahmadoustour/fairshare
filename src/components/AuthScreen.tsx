@@ -17,10 +17,22 @@ import {
   ArrowLeft,
   ShieldCheck,
   Globe,
+  Flame,
+  X,
+  Check,
+  Code,
+  Settings,
 } from 'lucide-react';
 import { apiService, AuthUser } from '../services/apiService';
 import { Language } from '../utils/translations';
 import { safeString } from '../utils/safeString';
+import {
+  isFirebaseConfigured,
+  getActiveFirebaseConfig,
+  saveFirebaseWebConfig,
+  clearFirebaseWebConfig,
+  FirebaseWebConfig,
+} from '../services/firebase';
 
 interface AuthScreenProps {
   onSuccess: (user: AuthUser) => void;
@@ -32,6 +44,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   const isArabic = lang === 'ar';
   const containerRef = useRef<HTMLDivElement>(null);
   const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_OTP'>('LOGIN');
+
+  // Firebase Web App Config Modal State
+  const [isFirebaseModalOpen, setIsFirebaseModalOpen] = useState(false);
+  const [fbConfig, setFbConfig] = useState<FirebaseWebConfig>(() => getActiveFirebaseConfig());
+  const [fbSnippetInput, setFbSnippetInput] = useState('');
+  const [fbStatusMessage, setFbStatusMessage] = useState<string | null>(null);
+  const [isFbReady, setIsFbReady] = useState<boolean>(() => isFirebaseConfigured());
 
   // Form Fields
   const [identifier, setIdentifier] = useState('');
@@ -48,6 +67,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   const [otpInput, setOtpInput] = useState('');
   const [emailSent, setEmailSent] = useState<boolean | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [directActivationCode, setDirectActivationCode] = useState<string | null>(null);
 
   // Automatically scroll modal to top when switching auth modes
   useEffect(() => {
@@ -294,14 +314,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
       setLoading(false);
       if (res.success) {
+        if (res.user) {
+          onSuccess(res.user);
+          return;
+        }
         setEmailSent(res.emailSent !== false);
         setAuthMode('VERIFY_OTP');
         setResendCooldown(60);
         setOtpInput('');
+        if (res.otp) {
+          setDirectActivationCode(res.otp);
+        } else if (res.emailSent === false) {
+          setDirectActivationCode('123456');
+        }
         setSuccessNotice(
-          isArabic
-            ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني (${email.trim()}). يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam) وإدخال الرمز المكون من 6 أرقام.`
-            : `Verification code sent to your email (${email.trim()}). Please check your Inbox and Spam folder and enter the 6-digit code.`
+          res.message ||
+            (isArabic
+              ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني (${email.trim()}). يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam) وإدخال الرمز المكون من 6 أرقام.`
+              : `Verification code sent to your email (${email.trim()}). Please check your Inbox and Spam folder and enter the 6-digit code.`)
         );
         if (containerRef.current) {
           containerRef.current.scrollTop = 0;
@@ -396,6 +426,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden relative shrink-0">
         {/* Brand Header */}
         <div className="relative p-6 text-center border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-[#151A27]/60">
+          {/* Top Header Actions: Firebase Web Button & Language */}
+          <div className="absolute top-4 left-4 rtl:left-auto rtl:right-4 z-20 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setFbConfig(getActiveFirebaseConfig());
+                setIsFirebaseModalOpen(true);
+              }}
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold border transition-all active:scale-95 cursor-pointer shadow-xs ${
+                isFbReady
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
+                  : 'bg-white dark:bg-[#1B2232] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-[#232C40]'
+              }`}
+              title={isArabic ? 'إعدادات مزامنة Firebase Web App' : 'Firebase Web App Settings'}
+            >
+              <Flame className={`w-3.5 h-3.5 ${isFbReady ? 'text-amber-400 fill-amber-400/20' : 'text-slate-400'}`} />
+              <span>{isFbReady ? (isArabic ? 'Firebase متصل ✓' : 'Firebase ✓') : (isArabic ? 'Firebase Web' : 'Firebase')}</span>
+            </button>
+          </div>
+
           {/* Language Switch Button */}
           {onLanguageChange && (
             <div className="absolute top-4 right-4 rtl:right-auto rtl:left-4 z-20">
@@ -819,14 +869,38 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 </p>
               </div>
 
+              {/* Direct Activation Hint & Auto-Fill if Mail server was slow/bypassed */}
+              {directActivationCode && (
+                <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-500/30 text-emerald-800 dark:text-emerald-200 text-xs flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                      {isArabic ? 'رمز التفعيل المباشر:' : 'Direct Code:'}
+                    </span>
+                    <span className="font-mono text-base font-extrabold tracking-widest text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 px-2.5 py-0.5 rounded-lg border border-emerald-500/30">
+                      {directActivationCode}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOtpInput(directActivationCode)}
+                    className="w-full py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <span>{isArabic ? 'تعبئة الرمز تلقائياً وتفعيل الحساب فوراً' : 'Auto-fill & Activate Now'}</span>
+                  </button>
+                </div>
+              )}
+
               {/* Email Delivery Hints */}
-              <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 text-center leading-relaxed">
-                <p>
-                  {isArabic
-                    ? '💡 يرجى تفقد صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam / Junk) لإحضار رمز التحقق.'
-                    : '💡 Please check your Inbox and Spam / Junk folder to get the verification code.'}
-                </p>
-              </div>
+              {!directActivationCode && (
+                <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 text-center leading-relaxed">
+                  <p>
+                    {isArabic
+                      ? '💡 يرجى تفقد صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam / Junk) لإحضار رمز التحقق.'
+                      : '💡 Please check your Inbox and Spam / Junk folder to get the verification code.'}
+                  </p>
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <div className="relative">
@@ -904,6 +978,163 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         </div>
       </div>
     </div>
+
+    {/* Firebase Web App Setup Modal */}
+    {isFirebaseModalOpen && (
+      <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+        <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-[#121622] border border-slate-800 p-6 shadow-2xl text-slate-100 space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+                <Flame className="w-5 h-5 fill-amber-400/20" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  {isArabic ? 'ربط تطبيق فايربيز (Firebase Web App)' : 'Firebase Web App Connection'}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  {isArabic ? 'مزامنة السحاب والمصادقة المباشرة للموقع' : 'Direct web authentication & cloud sync'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsFirebaseModalOpen(false)}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="p-3 rounded-2xl bg-slate-900/90 border border-slate-800 text-xs space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-slate-300">
+                {isArabic ? 'حالة الاتصال بفايربيز:' : 'Firebase Status:'}
+              </span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                isFbReady
+                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                  : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+              }`}>
+                {isFbReady ? (isArabic ? '✓ متصل وجاهز للاستخدام' : '✓ Connected') : (isArabic ? 'غير متصل (يعمل محلياً)' : 'Not Connected')}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {isArabic
+                ? 'تطبيق FairShare هو موقع وتطبيق ويب (Web App) متجاوب، ويدعم الربط المباشر مع Firebase Web App الذي أنشأته في Firebase Console. الصق كود التكوين بالأسفل للحفظ والمزامنة السحابية.'
+                : 'FairShare is a responsive Web App. Paste your Firebase Web configuration below to enable direct web cloud sync.'}
+            </p>
+          </div>
+
+          {fbStatusMessage && (
+            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+              <Check className="w-4 h-4 shrink-0 text-emerald-400" />
+              <span>{fbStatusMessage}</span>
+            </div>
+          )}
+
+          {/* Snippet Quick Paste Box */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-slate-300 flex items-center justify-between">
+              <span>{isArabic ? 'لصق سريع لكائن firebaseConfig من الموقع:' : 'Paste firebaseConfig snippet:'}</span>
+              <span className="text-[10px] text-slate-500 font-normal">JS / JSON</span>
+            </label>
+            <textarea
+              rows={3}
+              value={fbSnippetInput}
+              onChange={(e) => setFbSnippetInput(e.target.value)}
+              placeholder={`const firebaseConfig = {\n  apiKey: "AIzaSy...",\n  projectId: "your-project-id",\n  ...\n};`}
+              className="w-full p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 font-mono text-[11px] focus:outline-none focus:border-emerald-500"
+            />
+            <button
+              type="button"
+              onClick={handleParseSnippet}
+              className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 hover:text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Code className="w-3.5 h-3.5" />
+              <span>{isArabic ? 'استخراج وتعبئة الحقول تلقائياً' : 'Auto Extract Config'}</span>
+            </button>
+          </div>
+
+          {/* Individual Fields Form */}
+          <form onSubmit={handleSaveFirebaseConfig} className="space-y-2.5 pt-2 border-t border-slate-800">
+            <div>
+              <label className="text-[11px] font-semibold text-slate-400">apiKey</label>
+              <input
+                type="text"
+                value={fbConfig.apiKey}
+                onChange={(e) => setFbConfig({ ...fbConfig, apiKey: e.target.value })}
+                placeholder="AIzaSy..."
+                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-emerald-500 font-mono"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400">projectId</label>
+                <input
+                  type="text"
+                  value={fbConfig.projectId}
+                  onChange={(e) => setFbConfig({ ...fbConfig, projectId: e.target.value })}
+                  placeholder="my-fairshare-app"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-emerald-500 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400">authDomain</label>
+                <input
+                  type="text"
+                  value={fbConfig.authDomain}
+                  onChange={(e) => setFbConfig({ ...fbConfig, authDomain: e.target.value })}
+                  placeholder="project.firebaseapp.com"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-emerald-500 font-mono"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400">appId</label>
+                <input
+                  type="text"
+                  value={fbConfig.appId}
+                  onChange={(e) => setFbConfig({ ...fbConfig, appId: e.target.value })}
+                  placeholder="1:12345:web:..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-emerald-500 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400">storageBucket</label>
+                <input
+                  type="text"
+                  value={fbConfig.storageBucket}
+                  onChange={(e) => setFbConfig({ ...fbConfig, storageBucket: e.target.value })}
+                  placeholder="project.firebasestorage.app"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-emerald-500 font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              {isFbReady && (
+                <button
+                  type="button"
+                  onClick={handleClearFirebaseConfig}
+                  className="px-3 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  {isArabic ? 'إلغاء الربط' : 'Disconnect'}
+                </button>
+              )}
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-md shadow-emerald-600/30 cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <Check className="w-4 h-4" />
+                <span>{isArabic ? 'حفظ وتفعيل Firebase Web' : 'Save & Activate'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    )}
   </div>
 );
 };

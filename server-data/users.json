@@ -25,5 +25,14 @@
     "name": "Flow User",
     "avatarColor": "from-emerald-500 to-teal-600",
     "createdAt": "2026-10-07T12:57:40.123Z"
+  },
+  {
+    "id": "usr_1791387262184_nc0k",
+    "username": "verifieduser99",
+    "email": "test99@example.com",
+    "passwordHash": "Password123",
+    "name": "Test Name",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-07T15:34:22.184Z"
   }
 ]

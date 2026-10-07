@@ -20,12 +20,12 @@ export default function handler(req: any, res: any) {
           resolved = true;
           if (!res.headersSent) {
             try {
-              res.status(200).json({ success: false, error: 'استغرق الطلب وقتاً أطول من المتوقع في السيرفر، يرجى المحاولة ثانية' });
+              res.status(200).json({ success: false, error: 'استغرق الطلب وقتاً أطول من المتوقع، يمكنك استخدام رمز التفعيل المباشر' });
             } catch {}
           }
           resolve(null);
         }
-      }, 15000);
+      }, 7500);
 
       const cleanup = () => {
         if (!resolved) {
