@@ -1257,7 +1257,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
       pendingEmailChanges.delete(userId);
       return res.status(400).json({
         success: false,
-        error: 'انتهت صلاحية رمز التحقق (10 دقائق)، يرجى طلب رمز جديد',
+        error: 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد',
       });
     }
 
@@ -1275,6 +1275,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     }
 
     users[userIdx].email = pending.newEmail;
+    users[userIdx].emailVerified = false;
     saveUsers(users);
     pendingEmailChanges.delete(userId);
 
@@ -1284,7 +1285,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     return res.json({
       success: true,
       user: safeUser,
-      message: 'تم تحديث البريد الإلكتروني بنجاح ✓',
+      message: 'تم تحديث البريد الإلكتروني بنجاح ✓ يرجى تأكيد البريد الجديد للتمكن من استخدام الوضع الأونلاين',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });

@@ -783,7 +783,7 @@ export const apiService = {
       });
       const data = await res.json();
       if (res.ok && data.success && data.user) {
-        this.updateSessionUser({ email: data.user.email });
+        this.updateSessionUser({ email: data.user.email, emailVerified: Boolean(data.user.emailVerified) });
       }
       return {
         ...data,
