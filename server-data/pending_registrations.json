@@ -85,14 +85,26 @@
   },
   "ahmadalmeraabi@gmail.com": {
     "userData": {
-      "username": "testuser2",
+      "username": "ahmad123",
       "email": "ahmadalmeraabi@gmail.com",
       "password": "Password123",
       "name": "Ahmad",
       "avatarColor": "from-emerald-500 to-teal-600"
     },
-    "otp": "399841",
-    "expiresAt": 1791382073515,
-    "lastSentAt": 1791381173515
+    "otp": "222162",
+    "expiresAt": 1791382961212,
+    "lastSentAt": 1791382061212
+  },
+  "test_sim@example.com": {
+    "userData": {
+      "username": "testuser_sim",
+      "email": "test_sim@example.com",
+      "password": "Password123",
+      "name": "Sim",
+      "avatarColor": "from-emerald-500 to-teal-600"
+    },
+    "otp": "549946",
+    "expiresAt": 1791382666547,
+    "lastSentAt": 1791381766547
   }
 }

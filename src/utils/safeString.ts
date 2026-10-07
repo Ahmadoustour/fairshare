@@ -5,7 +5,17 @@
  */
 export function safeString(val: any, fallback = ''): string {
   if (val === null || val === undefined) return fallback;
-  if (typeof val === 'string') return val;
+  if (typeof val === 'string') {
+    if (
+      val.includes('A server error has occurred') ||
+      val.includes('FUNCTION_INVOCATION') ||
+      val.includes('INTERNAL_SERVER_ERROR') ||
+      val.includes('Serverless Function')
+    ) {
+      return 'حدث خطأ مؤقت في استجابة السيرفر (500)، يرجى إعادة المحاولة';
+    }
+    return val;
+  }
   if (typeof val === 'number' || typeof val === 'boolean') return String(val);
   if (typeof val === 'object') {
     if (typeof val.message === 'string' && val.message) {

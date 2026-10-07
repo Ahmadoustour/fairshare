@@ -13,13 +13,45 @@ export default function handler(req: any, res: any) {
     }
 
     return new Promise((resolve) => {
-      res.on('finish', resolve);
-      res.on('close', resolve);
+      let resolved = false;
+      const timer = setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          if (!res.headersSent) {
+            try {
+              res.status(200).json({ success: false, error: 'استغرق الطلب وقتاً أطول من المتوقع في السيرفر، يرجى المحاولة ثانية' });
+            } catch {}
+          }
+          resolve(null);
+        }
+      }, 15000);
+
+      const cleanup = () => {
+        if (!resolved) {
+          resolved = true;
+          clearTimeout(timer);
+          resolve(null);
+        }
+      };
+
+      res.on('finish', cleanup);
+      res.on('close', cleanup);
       res.on('error', (err: any) => {
         console.error('[Vercel All Handler Error]', err);
-        resolve(null);
+        cleanup();
       });
-      app(req, res);
+
+      try {
+        app(req, res);
+      } catch (err: any) {
+        console.error('[Vercel All Express Execution Error]', err);
+        if (!res.headersSent) {
+          try {
+            res.status(200).json({ success: false, error: err?.message || 'حدث خطأ في معالجة الطلب في السيرفر' });
+          } catch {}
+        }
+        cleanup();
+      }
     });
   } catch (err: any) {
     console.error('[Vercel All Root Error]', err);

@@ -186,7 +186,7 @@ function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
 let cachedTransporter: any = null;
 
 function getMailTransporter() {
-  if (cachedTransporter) {
+  if (cachedTransporter && !isVercel) {
     return cachedTransporter;
   }
 
@@ -201,32 +201,39 @@ function getMailTransporter() {
   const isGmail = host.includes('gmail.com');
 
   if (isGmail) {
-    cachedTransporter = nodemailer.createTransport({
+    const transporter = nodemailer.createTransport({
       host: 'smtp.gmail.com',
       port: 465,
       secure: true,
-      auth: { user, pass },
-      connectionTimeout: 8000,
-      greetingTimeout: 8000,
-      socketTimeout: 10000,
-    });
-  } else {
-    const port = Number(process.env.SMTP_PORT) || 465;
-    cachedTransporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
+      pool: false,
       auth: { user, pass },
       tls: {
         rejectUnauthorized: false,
       },
-      connectionTimeout: 8000,
-      greetingTimeout: 8000,
-      socketTimeout: 10000,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 12000,
     });
+    if (!isVercel) cachedTransporter = transporter;
+    return transporter;
+  } else {
+    const port = Number(process.env.SMTP_PORT) || 465;
+    const transporter = nodemailer.createTransport({
+      host,
+      port,
+      secure: port === 465,
+      pool: false,
+      auth: { user, pass },
+      tls: {
+        rejectUnauthorized: false,
+      },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 12000,
+    });
+    if (!isVercel) cachedTransporter = transporter;
+    return transporter;
   }
-
-  return cachedTransporter;
 }
 
 interface PendingRegistration {
@@ -425,6 +432,11 @@ async function sendEmailOtp(
           </div>
         </div>
       `,
+    });
+
+    // Guard against unhandled rejections if race times out first
+    sendPromise.catch((err: any) => {
+      console.warn('[FairShare SMTP Background Warning]', err?.message);
     });
 
     const timeoutPromise = new Promise<{ isTimeout: true }>((resolve) =>
@@ -1377,7 +1389,21 @@ async function startServer() {
   });
 }
 
-if (!process.env.VERCEL) {
+const isServerless = Boolean(
+  process.env.VERCEL || 
+  process.env.VERCEL_ENV || 
+  process.env.AWS_LAMBDA_FUNCTION_NAME || 
+  process.env.LAMBDA_TASK_ROOT
+);
+
+const isMainModule = Boolean(
+  process.argv[1] && (
+    process.argv[1].endsWith('server.ts') || 
+    process.argv[1].endsWith('server.js')
+  )
+);
+
+if (isMainModule && !isServerless) {
   startServer();
 }
 
