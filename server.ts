@@ -1531,6 +1531,49 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online'], a
   }
 });
 
+// Server Diagnostics & SMTP Debugger
+app.get(['/api/debug', '/api/debug/smtp', '/debug'], async (_req, res) => {
+  const envCheck = {
+    has_SMTP_USER: Boolean(process.env.SMTP_USER || process.env.GMAIL_USER),
+    SMTP_USER_preview: (process.env.SMTP_USER || process.env.GMAIL_USER || '').slice(0, 4) + '***',
+    has_SMTP_PASS: Boolean(process.env.SMTP_PASS || process.env.GMAIL_PASS || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASSWORD),
+    SMTP_PASS_length: (process.env.SMTP_PASS || process.env.GMAIL_PASS || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASSWORD || '').length,
+    has_SMTP_FROM: Boolean(process.env.SMTP_FROM || process.env.GMAIL_FROM),
+    node_version: process.version,
+    is_vercel: Boolean(process.env.VERCEL),
+  };
+
+  let smtpVerifyResult = 'not_tested';
+  let smtpVerifyError: any = null;
+
+  try {
+    const transporter = getMailTransporter();
+    if (!transporter) {
+      smtpVerifyResult = 'transporter_is_null_missing_credentials';
+    } else {
+      await transporter.verify();
+      smtpVerifyResult = 'verified_successfully';
+    }
+  } catch (err: any) {
+    smtpVerifyResult = 'failed';
+    smtpVerifyError = {
+      message: err?.message,
+      code: err?.code,
+      responseCode: err?.responseCode,
+    };
+  }
+
+  res.json({
+    status: 'debug_info',
+    timestamp: new Date().toISOString(),
+    environment: envCheck,
+    smtp: {
+      result: smtpVerifyResult,
+      error: smtpVerifyError,
+    },
+  });
+});
+
 // Server Health check
 app.get(['/api/health', '/health', '/api'], (_req, res) => {
   res.json({ status: 'ok', serverTime: new Date().toISOString() });
