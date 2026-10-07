@@ -372,8 +372,9 @@ export const apiService = {
           };
         }
 
-        if (result.text && result.text.includes('error')) {
-          return { success: false, error: safeString(result.text) };
+        if (!result.ok) {
+          const errMsg = result.data?.error || result.text || `خطأ في استجابة الخادم (${result.status})`;
+          return { success: false, error: safeString(errMsg) };
         }
       } catch (err: any) {
         console.warn(`[Auth] sendVerifyEmailOtp attempt on ${endpoint} failed:`, err);
