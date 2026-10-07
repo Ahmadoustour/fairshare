@@ -421,7 +421,7 @@ async function sendEmailOtp(
     });
 
     const timeoutPromise = new Promise<{ isTimeout: true }>((resolve) =>
-      setTimeout(() => resolve({ isTimeout: true }), 9500)
+      setTimeout(() => resolve({ isTimeout: true }), 5000)
     );
 
     const result = await Promise.race([sendPromise, timeoutPromise]);
