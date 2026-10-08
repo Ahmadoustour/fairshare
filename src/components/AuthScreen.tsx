@@ -266,21 +266,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     setLoading(true);
     setErrorMessage(null);
     setSuccessNotice(null);
-    const res = await apiService.sendPasswordResetOtp({
-      email: cleanId.includes('@') ? cleanId : undefined,
-      username: !cleanId.includes('@') ? cleanId : undefined,
-    });
-    setLoading(false);
-    if (res.success) {
-      setForgotStep('ENTER_OTP');
-      setForgotCooldown(60);
-      setSuccessNotice(
-        isArabic
-          ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-          : 'Verification code sent to your registered email (check Inbox & Spam)'
-      );
-    } else {
-      setErrorMessage(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Failed to send OTP'));
+
+    try {
+      const res = await apiService.sendPasswordResetOtp({
+        email: cleanId.includes('@') ? cleanId : undefined,
+        username: !cleanId.includes('@') ? cleanId : undefined,
+      });
+      setLoading(false);
+      if (res.success) {
+        setForgotStep('ENTER_OTP');
+        setForgotCooldown(60);
+        setSuccessNotice(
+          isArabic
+            ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+            : 'Verification code sent to your registered email (check Inbox & Spam)'
+        );
+      } else {
+        setErrorMessage(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Failed to send OTP'));
+      }
+    } catch (err: any) {
+      setLoading(false);
+      setErrorMessage(safeString(err?.message) || (isArabic ? 'حدث خطأ أثناء إرسال الرمز' : 'Error sending OTP'));
     }
   };
 
@@ -309,51 +315,77 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       return;
     }
 
-    setLoading(true);
-    const res = await apiService.resetPasswordWithOtp({
-      email: cleanId.includes('@') ? cleanId : undefined,
-      username: !cleanId.includes('@') ? cleanId : undefined,
-      otp: cleanOtp,
-      newPassword: cleanNew,
-      confirmPassword: cleanConfirm,
-    });
-
-    if (res.success) {
-      // Direct login with new password
-      const loginRes = await apiService.login({
-        identifier: cleanId,
-        password: cleanNew,
+    try {
+      setLoading(true);
+      const res = await apiService.resetPasswordWithOtp({
+        email: cleanId.includes('@') ? cleanId : undefined,
+        username: !cleanId.includes('@') ? cleanId : undefined,
+        otp: cleanOtp,
+        newPassword: cleanNew,
+        confirmPassword: cleanConfirm,
       });
-      setLoading(false);
-      if (loginRes.success && loginRes.user) {
-        onSuccess(loginRes.user);
+
+      if (res.success) {
+        // Direct login with new password
+        const loginRes = await apiService.login({
+          identifier: cleanId,
+          password: cleanNew,
+        });
+        setLoading(false);
+        if (loginRes.success && loginRes.user) {
+          onSuccess(loginRes.user);
+        } else {
+          setAuthMode('LOGIN');
+          setIdentifier(cleanId);
+          setPassword(cleanNew);
+          setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ يمكنك الآن تسجيل الدخول' : 'Password reset successfully! Please sign in.');
+        }
       } else {
-        setAuthMode('LOGIN');
-        setIdentifier(cleanId);
-        setPassword(cleanNew);
-        setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ يمكنك الآن تسجيل الدخول' : 'Password reset successfully! Please sign in.');
+        setLoading(false);
+        setErrorMessage(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP code'));
       }
-    } else {
+    } catch (err: any) {
       setLoading(false);
-      setErrorMessage(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP code'));
+      setErrorMessage(safeString(err?.message) || (isArabic ? 'حدث خطأ أثناء تغيير كلمة المرور' : 'Error resetting password'));
     }
   };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setErrorMessage(null);
     setLoading(true);
 
-    const res = await apiService.login({
-      identifier: identifier.trim(),
-      password,
-    });
+    const safetyTimer = setTimeout(() => {
+      setLoading(false);
+      setErrorMessage(
+        isArabic
+          ? 'استغرق تسجيل الدخول وقتاً أطول من المعتاد. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.'
+          : 'Login request timed out. Please check your network and try again.'
+      );
+    }, 8000);
 
-    setLoading(false);
-    if (res.success && res.user) {
-      onSuccess(res.user);
-    } else {
-      setErrorMessage(safeString(res.error) || (isArabic ? 'بيانات الدخول غير صحيحة' : 'Invalid login credentials'));
+    try {
+      const res = await apiService.login({
+        identifier: identifier.trim(),
+        password,
+      });
+      clearTimeout(safetyTimer);
+      setLoading(false);
+
+      if (res.success && res.user) {
+        onSuccess(res.user);
+      } else {
+        setErrorMessage(
+          safeString(res.error) || (isArabic ? 'بيانات الدخول غير صحيحة' : 'Invalid login credentials')
+        );
+      }
+    } catch (err: any) {
+      clearTimeout(safetyTimer);
+      setLoading(false);
+      setErrorMessage(
+        safeString(err?.message) || (isArabic ? 'حدث خطأ أثناء محاولة تسجيل الدخول' : 'An error occurred during login')
+      );
     }
   };
 

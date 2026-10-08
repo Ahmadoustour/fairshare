@@ -587,7 +587,7 @@ export const apiService = {
 
 
   /**
-   * Login: Signs in via Firebase Auth or Server
+   * Login: Signs in via Server endpoint (fast and authoritative) with safe Firebase and offline fallbacks
    */
   async login(params: {
     identifier: string;
@@ -595,37 +595,19 @@ export const apiService = {
   }): Promise<AuthResponse> {
     const cleanId = params.identifier.trim().toLowerCase();
 
-    // 1. Try Firebase Login first if configured
-    if (isFirebaseConfigured()) {
-      try {
-        const fbRes = await firebaseLoginUser(cleanId, params.password);
-        if (fbRes.success && fbRes.user) {
-          const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
-          this.saveSession(fbRes.user, token);
-          saveLocalCredential(cleanId, params.password, fbRes.user);
-          return {
-            success: true,
-            user: fbRes.user,
-            token,
-          };
-        } else if (fbRes.error) {
-          return {
-            success: false,
-            error: fbRes.error,
-          };
-        }
-      } catch (fbErr: any) {
-        console.warn('[Firebase Login Warning]', fbErr);
-      }
-    }
-
-    // 2. Call server auth endpoint (authoritative source of truth)
+    // 1. Call server auth endpoint FIRST (authoritative source of truth, fast and handles usernames & emails)
     try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
+
       const text = await res.text();
       let data: any = null;
       try {
@@ -638,14 +620,67 @@ export const apiService = {
           saveLocalCredential(cleanId, params.password, normalized.user);
           this.saveSession(normalized.user, normalized.token);
         }
+        // Non-blocking Firebase sync in background if configured and user has email
+        if (isFirebaseConfigured() && normalized.user?.email) {
+          firebaseLoginUser(normalized.user.email, params.password).catch(() => {});
+        }
         return normalized;
       }
 
       if (data && typeof data === 'object') {
+        // If server explicitly returned 401, check if Firebase has credentials for this account
+        if (res.status === 401 && isFirebaseConfigured()) {
+          try {
+            const fbRes = await firebaseLoginUser(cleanId, params.password);
+            if (fbRes.success && fbRes.user) {
+              const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
+              this.saveSession(fbRes.user, token);
+              saveLocalCredential(cleanId, params.password, fbRes.user);
+              return { success: true, user: fbRes.user, token };
+            }
+          } catch {}
+        }
         return normalizeAuthResponse(data);
       }
     } catch (err: any) {
-      console.warn('[Auth] Server login unreachable:', err);
+      console.warn('[Auth] Server login fetch error or timeout:', err);
+    }
+
+    // 2. If server was unreachable or timed out, try Firebase fallback
+    if (isFirebaseConfigured()) {
+      try {
+        const fbRes = await firebaseLoginUser(cleanId, params.password);
+        if (fbRes.success && fbRes.user) {
+          const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
+          this.saveSession(fbRes.user, token);
+          saveLocalCredential(cleanId, params.password, fbRes.user);
+          return {
+            success: true,
+            user: fbRes.user,
+            token,
+          };
+        } else if (fbRes.error && fbRes.error !== 'FIREBASE_REQUIRES_EMAIL') {
+          return {
+            success: false,
+            error: fbRes.error,
+          };
+        }
+      } catch (fbErr: any) {
+        console.warn('[Firebase Login Warning]', fbErr);
+      }
+    }
+
+    // 3. Fallback to cached local credentials (for offline/PWA mode)
+    const localPass = getLocalCredential(cleanId);
+    if (localPass && localPass === params.password) {
+      const existingSession = this.getCurrentSession();
+      if (existingSession?.user) {
+        return {
+          success: true,
+          user: existingSession.user,
+          token: existingSession.token,
+        };
+      }
     }
 
     return {

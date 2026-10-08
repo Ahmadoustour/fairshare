@@ -348,7 +348,14 @@ export async function firebaseLoginUser(
   const cleanId = identifier.trim().toLowerCase();
   let targetEmail = cleanId;
 
-  // If user entered a username instead of email, look up their email in Firestore
+  const withTimeout = <T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> => {
+    return Promise.race([
+      promise,
+      new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+    ]);
+  };
+
+  // If user entered a username instead of email, look up their email in Firestore (timeout 2.5s)
   if (!cleanId.includes('@')) {
     const db = getDbInstance();
     if (db) {
@@ -356,8 +363,8 @@ export async function firebaseLoginUser(
         const { collection, query, where, getDocs } = await import('firebase/firestore');
         const usersRef = collection(db, 'fairshare_users');
         const q = query(usersRef, where('username', '==', cleanId));
-        const snap = await getDocs(q);
-        if (!snap.empty) {
+        const snap = await withTimeout(getDocs(q), 2500, null as any);
+        if (snap && !snap.empty) {
           const matched = snap.docs[0].data();
           if (matched && matched.email) {
             targetEmail = String(matched.email).toLowerCase().trim();
@@ -369,17 +376,33 @@ export async function firebaseLoginUser(
     }
   }
 
+  // If identifier is not a valid email, Firebase Auth cannot authenticate directly
+  if (!targetEmail.includes('@')) {
+    return { success: false, error: 'FIREBASE_REQUIRES_EMAIL' };
+  }
+
   try {
     const { signInWithEmailAndPassword } = await import('firebase/auth');
-    const cred = await signInWithEmailAndPassword(auth, targetEmail, pass);
+    const cred = await withTimeout(
+      signInWithEmailAndPassword(auth, targetEmail, pass),
+      4000,
+      null as any
+    );
+    if (!cred) {
+      return { success: false, error: 'استغرق اتصال فايربيز وقتاً طويلاً' };
+    }
     if (cred.user) {
       const db = getDbInstance();
       let profile: any = null;
       if (db) {
         try {
           const { doc, getDoc } = await import('firebase/firestore');
-          const snap = await getDoc(doc(db, 'fairshare_users', cred.user.uid));
-          if (snap.exists()) {
+          const snap = await withTimeout(
+            getDoc(doc(db, 'fairshare_users', cred.user.uid)),
+            2000,
+            null as any
+          );
+          if (snap && snap.exists()) {
             profile = snap.data();
           }
         } catch {}

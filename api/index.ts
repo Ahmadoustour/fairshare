@@ -976,8 +976,12 @@ app.post(['/api/auth/login', '/auth/login'], (req, res) => {
     const users = getUsers();
     const user = users.find(
       (u) =>
-        (u.username.toLowerCase() === cleanId || u.email.toLowerCase() === cleanId) &&
-        u.passwordHash === cleanPass
+        Boolean(
+          u &&
+          ((u.username && u.username.toLowerCase() === cleanId) ||
+           (u.email && u.email.toLowerCase() === cleanId)) &&
+          (u.passwordHash === cleanPass || u.passwordHash === String(password))
+        )
     );
 
     if (!user) {
