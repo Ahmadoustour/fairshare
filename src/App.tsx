@@ -25,8 +25,10 @@ import { NewContactModal } from './components/NewContactModal';
 import { PWAInstallBanner } from './components/PWAInstallButton';
 import { SecurityLockScreen } from './components/SecurityLockScreen';
 import { VerificationConfirmModal } from './components/VerificationConfirmModal';
+import { SettleConfirmModal } from './components/SettleConfirmModal';
 import { AccountSecurityView } from './components/AccountSecurityView';
 import { AuthScreen } from './components/AuthScreen';
+import { PendingOnlineBanner } from './components/PendingOnlineBanner';
 import { apiService, AuthUser } from './services/apiService';
 import { CheckCircle2 } from 'lucide-react';
 
@@ -57,6 +59,7 @@ export default function App() {
     transaction: null,
     actionType: 'CONFIRM',
   });
+  const [singleTxToSettle, setSingleTxToSettle] = useState<Transaction | null>(null);
   const [settings, setSettings] = useState<AppSettings>({
     currency: 'USD',
     secondaryCurrency: 'LBP',
@@ -155,9 +158,23 @@ export default function App() {
     // Sync real market rates from free open web endpoint (no api key required)
     syncRealExchangeRates();
 
-    // Sync fresh user state from Firestore (e.g. emailVerified)
+    // Sync fresh user state from Firestore / Server (e.g. emailVerified, preferredCurrency)
     apiService.refreshSessionUser().then((fresh) => {
-      if (fresh) setAuthUser(fresh);
+      if (fresh) {
+        setAuthUser(fresh);
+        if (fresh.preferredCurrency) {
+          setSettings((prev) => {
+            const next = {
+              ...prev,
+              currency: fresh.preferredCurrency || prev.currency,
+              walletCurrency: fresh.walletCurrency || prev.walletCurrency || fresh.preferredCurrency,
+              secondaryCurrency: fresh.secondaryCurrency || prev.secondaryCurrency,
+            };
+            storageService.saveSettings(next);
+            return next;
+          });
+        }
+      }
     });
   }, []);
 
@@ -184,27 +201,47 @@ export default function App() {
       currentWalletCashUSD: accCash,
     }));
 
-    if (acc.mode === 'ONLINE' && authUser) {
+    if (authUser) {
       apiService.restoreLedger({
         userId: authUser.id,
         accountId: acc.id,
-        mode: 'ONLINE',
+        mode: acc.mode,
       }).then((res) => {
         if (res.success && res.hasData) {
           if (res.transactions && res.transactions.length > 0) {
             setTransactions(res.transactions);
-            storageService.saveTransactions(res.transactions, acc.id, 'ONLINE');
+            storageService.saveTransactions(res.transactions, acc.id, acc.mode);
           }
           if (res.contacts && res.contacts.length > 0) {
             setContacts(res.contacts);
-            storageService.saveContacts(res.contacts, acc.id, 'ONLINE');
+            storageService.saveContacts(res.contacts, acc.id, acc.mode);
+          }
+          if (typeof res.walletCash === 'number') {
+            const freshCash = res.walletCash;
+            storageService.saveWalletCash(freshCash, acc.id, acc.mode);
+            setSettings((prev) => ({
+              ...prev,
+              currentWalletCashUSD: freshCash,
+            }));
+          }
+          if (res.currency || res.walletCurrency || res.secondaryCurrency) {
+            setSettings((prev) => {
+              const next = {
+                ...prev,
+                currency: res.currency || prev.currency,
+                walletCurrency: res.walletCurrency || prev.walletCurrency,
+                secondaryCurrency: res.secondaryCurrency || prev.secondaryCurrency,
+              };
+              storageService.saveSettings(next);
+              return next;
+            });
           }
         }
       });
     }
   };
 
-  // Background sync for online mode to receive transactions from other users in real time
+  // Background sync for online mode to receive transactions and status updates in real time
   useEffect(() => {
     if (activeAccount.mode !== 'ONLINE' || !authUser) return;
 
@@ -215,19 +252,44 @@ export default function App() {
         mode: 'ONLINE',
       });
       if (res.success && res.hasData && Array.isArray(res.transactions)) {
-        if (res.transactions.length !== transactions.length) {
-          setTransactions(res.transactions);
-          storageService.saveTransactions(res.transactions, activeAccount.id, 'ONLINE');
+        const newTxs = res.transactions;
+        const lengthChanged = newTxs.length !== transactions.length;
+        const statusChanged = newTxs.some((ntx) => {
+          const match = transactions.find((otx) => otx.id === ntx.id);
+          return match && match.status !== ntx.status;
+        });
+
+        if (lengthChanged || statusChanged) {
+          // If a pending transaction just got confirmed or rejected by the other party, notify the user!
+          newTxs.forEach((ntx) => {
+            const match = transactions.find((otx) => otx.id === ntx.id);
+            if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'CONFIRMED') {
+              showToast(
+                settings.language === 'ar'
+                  ? `✓ تم تأكيد واعتماد المعاملة المالية رسمياً من الطرف الآخر (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'})!`
+                  : `✓ Transaction confirmed by counterparty!`
+              );
+            } else if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'REJECTED') {
+              showToast(
+                settings.language === 'ar'
+                  ? `✕ قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
+                  : `✕ Transaction rejected by counterparty`
+              );
+            }
+          });
+
+          setTransactions(newTxs);
+          storageService.saveTransactions(newTxs, activeAccount.id, 'ONLINE');
           if (Array.isArray(res.contacts) && res.contacts.length > 0) {
             setContacts(res.contacts);
             storageService.saveContacts(res.contacts, activeAccount.id, 'ONLINE');
           }
         }
       }
-    }, 6000);
+    }, 4500);
 
     return () => clearInterval(interval);
-  }, [activeAccount.mode, activeAccount.id, authUser, transactions.length]);
+  }, [activeAccount.mode, activeAccount.id, authUser, transactions, settings.language]);
 
   // Update HTML dir and lang based on selected language
   useEffect(() => {
@@ -265,11 +327,12 @@ export default function App() {
   const t = TRANSLATIONS[lang];
   const currencyCode = settings.currency || 'USD';
 
-  // Synchronize ledger (contacts, transactions, wallet cash) to cloud & server
+  // Synchronize ledger (contacts, transactions, wallet cash, currencies) to cloud & server
   const syncCurrentLedger = (
     updatedContacts: Contact[] = contacts,
     updatedTransactions: Transaction[] = transactions,
-    updatedCash: number = settings.currentWalletCashUSD ?? 0
+    updatedCash: number = settings.currentWalletCashUSD ?? 0,
+    currentSettings: AppSettings = settings
   ) => {
     if (authUser) {
       apiService.backupLedger({
@@ -279,6 +342,9 @@ export default function App() {
         contacts: updatedContacts,
         transactions: updatedTransactions,
         walletCash: updatedCash,
+        currency: currentSettings.currency || 'USD',
+        walletCurrency: currentSettings.walletCurrency || 'USD',
+        secondaryCurrency: currentSettings.secondaryCurrency || 'LBP',
       }).catch((e) => console.warn('[Backup ledger warning]', e));
     }
   };
@@ -296,10 +362,9 @@ export default function App() {
     newContactName?: string
   ) => {
     const isDirect = !!txData.isDirectCashflow;
+    let currentContacts = [...contacts];
 
     if (!isDirect) {
-      let currentContacts = [...contacts];
-
       if (newContactName) {
         const newContact: Contact = {
           id: txData.contactId || `c-${Date.now()}`,
@@ -427,40 +492,59 @@ export default function App() {
 
     const balancingSignedAmount = -netBalance.netAmount;
     const isOnline = activeAccount.mode === 'ONLINE';
+    const isCreditor = netBalance.status === 'OWES_YOU'; // The contact owes money to user (user is the creditor)
+    const isDebtor = netBalance.status === 'YOU_OWE'; // User owes money to contact (user is the debtor)
 
-    // In Online mode: sends a settlement request for peer confirmation!
-    if (isOnline) {
+    // CASE 1: In Online mode AND current user is DEBTOR (أنت مديون للطرف الآخر)
+    // Debtor CANNOT unilaterally erase their debt without creditor's approval!
+    // Must send a settlement request with PENDING_APPROVAL!
+    if (isOnline && isDebtor) {
       const settlementTx: Transaction = {
         id: `tx-settle-${Date.now()}`,
         contactId: contact.id,
         contactName: contact.name,
         signedAmount: balancingSignedAmount,
         originalAmount: Math.abs(balancingSignedAmount),
-        originalCurrency: 'USD',
+        originalCurrency: settings.currency || 'USD',
         category: 'Loan & Repayment',
-        note: isArabic ? 'طلب تصفية الحساب بالكامل وتسديد المتبقي' : 'Full settlement request',
+        note: isArabic ? 'طلب تأكيد سداد وتصفية كامل الدين' : 'Full debt settlement claim',
         date: new Date().toISOString(),
         settled: true,
-        flowType: balancingSignedAmount > 0 ? 'THEY_GAVE_YOU' : 'YOU_PAID_THEM',
+        flowType: 'YOU_PAID_THEM',
         mode: 'ONLINE',
         status: 'PENDING_APPROVAL',
         initiatedBy: activeAccount.name,
+        targetUsername: contact.name.replace(/^@/, ''),
+        senderUsername: authUser?.username,
         isImmutable: false,
       };
 
       const updatedTxs = [settlementTx, ...transactions];
       setTransactions(updatedTxs);
       storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+      syncCurrentLedger(contacts, updatedTxs);
+
+      if (authUser) {
+        apiService.createOnlineTransaction({
+          senderUserId: authUser.id,
+          senderUsername: authUser.username,
+          senderName: activeAccount.name,
+          targetUsername: contact.name.replace(/^@/, ''),
+          transaction: settlementTx,
+        });
+      }
 
       showToast(
         isArabic
-          ? `تم إرسال طلب تصفية الحساب وبانتظار تأكيد الطرف الآخر`
-          : `Settlement request sent for peer confirmation`
+          ? `تم إرسال طلب سداد وتصفية الحساب إلى الدائن (${contact.name}) وبانتظار تأكيد استلامه للمبلغ`
+          : `Settlement request sent to creditor - awaiting approval`
       );
       return;
     }
 
-    // Update contact balance to exactly 0.00
+    // CASE 2: Current user is CREDITOR (or in OFFLINE mode)
+    // The creditor received their money and confirms settlement directly!
+    // Balance is immediately cleared to 0.00!
     const updatedContacts = contacts.map((c) => {
       if (c.id === contact.id || c.name.toLowerCase() === contact.name.toLowerCase()) {
         return {
@@ -476,7 +560,7 @@ export default function App() {
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
-    // Update wallet cash with settlement payment
+    // Update wallet cash with received payment
     const updatedWalletCash = (settings.currentWalletCashUSD ?? 0) + balancingSignedAmount;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     setSettings(updatedSettings);
@@ -488,20 +572,185 @@ export default function App() {
       contactId: contact.id,
       contactName: contact.name,
       signedAmount: balancingSignedAmount,
+      originalAmount: Math.abs(balancingSignedAmount),
+      originalCurrency: settings.currency || 'USD',
       category: 'Loan & Repayment',
-      note: isArabic ? 'تسديد وتصفية كامل الحساب' : 'Full settlement payment',
+      note: isArabic
+        ? (isCreditor ? 'تأكيد استلام كامل المبلغ وتصفية الدين بواسطة الدائن ✓' : 'تسديد وتصفية كامل الحساب')
+        : (isCreditor ? 'Full payment received and settled by creditor ✓' : 'Full settlement payment'),
       date: new Date().toISOString(),
       settled: true,
+      flowType: balancingSignedAmount > 0 ? 'THEY_GAVE_YOU' : 'YOU_PAID_THEM',
+      mode: isOnline ? 'ONLINE' : 'OFFLINE',
+      status: 'CONFIRMED',
+      confirmedBy: activeAccount.name,
+      targetUsername: contact.name.replace(/^@/, ''),
+      senderUsername: authUser?.username,
+      isImmutable: isOnline,
     };
 
     const updated = [settlementTx, ...transactions];
     setTransactions(updated);
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
+
+    if (isOnline && authUser) {
+      apiService.createOnlineTransaction({
+        senderUserId: authUser.id,
+        senderUsername: authUser.username,
+        senderName: activeAccount.name,
+        targetUsername: contact.name.replace(/^@/, ''),
+        transaction: settlementTx,
+      });
+    }
 
     showToast(
       isArabic
-        ? `تمت تصفية الحساب مع ${contact.name}! الرصيد متسوي 0.00`
+        ? `تم تأكيد استلام المبلغ وتصفية الحساب مع ${contact.name}! الرصيد 0.00 ✓`
         : `Settled up with ${contact.name}! Balance is now 0.00`
+    );
+  };
+
+  // Prompt confirmation before settling an individual debt transaction
+  const handlePromptSettleSingleTransaction = (tx: Transaction) => {
+    if (tx.isDirectCashflow || tx.settled || tx.signedAmount === 0) return;
+    setSingleTxToSettle(tx);
+  };
+
+  // Execute settling an individual debt transaction after confirmation
+  const handleExecuteSettleSingleTransaction = (tx: Transaction) => {
+    if (tx.isDirectCashflow || tx.settled || tx.signedAmount === 0) return;
+
+    const isOnline = activeAccount.mode === 'ONLINE';
+    const isCreditor = tx.signedAmount < 0; // Negative signedAmount: You paid them -> they owe you -> YOU are CREDITOR
+    const isDebtor = tx.signedAmount > 0; // Positive signedAmount: They gave you -> you owe them -> YOU are DEBTOR
+
+    const targetContact = contacts.find(
+      (c) => c.id === tx.contactId || c.name.toLowerCase() === tx.contactName.toLowerCase()
+    );
+
+    // CASE 1: Online and DEBTOR -> send settlement request to creditor
+    if (isOnline && isDebtor) {
+      const settlementTx: Transaction = {
+        id: `tx-settle-single-${Date.now()}`,
+        contactId: tx.contactId,
+        contactName: tx.contactName,
+        signedAmount: -tx.signedAmount,
+        originalAmount: tx.originalAmount || Math.abs(tx.signedAmount),
+        originalCurrency: tx.originalCurrency || settings.currency || 'USD',
+        category: 'Loan & Repayment',
+        note: isArabic ? `طلب تأكيد سداد المعاملة #${tx.id.slice(-6)}` : `Settlement payment claim for tx #${tx.id.slice(-6)}`,
+        date: new Date().toISOString(),
+        settled: true,
+        flowType: 'YOU_PAID_THEM',
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+        initiatedBy: activeAccount.name,
+        targetUsername: tx.contactName.replace(/^@/, ''),
+        senderUsername: authUser?.username,
+        isImmutable: false,
+      };
+
+      const updatedTxs = [settlementTx, ...transactions];
+      setTransactions(updatedTxs);
+      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+      syncCurrentLedger(contacts, updatedTxs);
+
+      if (authUser) {
+        apiService.createOnlineTransaction({
+          senderUserId: authUser.id,
+          senderUsername: authUser.username,
+          senderName: activeAccount.name,
+          targetUsername: tx.contactName.replace(/^@/, ''),
+          transaction: settlementTx,
+        });
+      }
+
+      showToast(
+        isArabic
+          ? `تم إرسال إشعار سداد المعاملة إلى الدائن (${tx.contactName}) وبانتظار تأكيد استلامه`
+          : `Settlement request sent to creditor - awaiting receipt confirmation`
+      );
+      return;
+    }
+
+    // CASE 2: CREDITOR (or Offline mode) -> direct settlement confirmation
+    const balancingDelta = -tx.signedAmount;
+    let updatedContacts = [...contacts];
+
+    if (targetContact) {
+      updatedContacts = contacts.map((c) => {
+        if (c.id === targetContact.id || c.name.toLowerCase() === targetContact.name.toLowerCase()) {
+          const updatedNet = (c.netBalanceUSD || 0) + balancingDelta;
+          const updatedPaid = balancingDelta < 0 ? (c.totalPaidUSD || 0) + Math.abs(balancingDelta) : (c.totalPaidUSD || 0);
+          const updatedGiven = balancingDelta > 0 ? (c.totalGivenUSD || 0) + balancingDelta : (c.totalGivenUSD || 0);
+          return {
+            ...c,
+            netBalanceUSD: updatedNet,
+            totalPaidUSD: updatedPaid,
+            totalGivenUSD: updatedGiven,
+          };
+        }
+        return c;
+      });
+      setContacts(updatedContacts);
+      storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+    }
+
+    // Update wallet cash
+    const updatedWalletCash = (settings.currentWalletCashUSD ?? 0) + balancingDelta;
+    const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+    setSettings(updatedSettings);
+    storageService.saveSettings(updatedSettings);
+    storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+
+    // Mark current transaction as settled
+    const updatedTxs = transactions.map((t) =>
+      t.id === tx.id ? { ...t, settled: true } : t
+    );
+
+    // Record confirmation entry
+    const settlementTx: Transaction = {
+      id: `tx-settle-single-${Date.now()}`,
+      contactId: tx.contactId,
+      contactName: tx.contactName,
+      signedAmount: balancingDelta,
+      originalAmount: tx.originalAmount || Math.abs(balancingDelta),
+      originalCurrency: tx.originalCurrency || settings.currency || 'USD',
+      category: 'Loan & Repayment',
+      note: isArabic
+        ? `تأكيد استلام وسداد المعاملة #${tx.id.slice(-6)} بواسطة الدائن ✓`
+        : `Confirmed receipt & settled for tx #${tx.id.slice(-6)} ✓`,
+      date: new Date().toISOString(),
+      settled: true,
+      flowType: balancingDelta > 0 ? 'THEY_GAVE_YOU' : 'YOU_PAID_THEM',
+      mode: isOnline ? 'ONLINE' : 'OFFLINE',
+      status: 'CONFIRMED',
+      confirmedBy: activeAccount.name,
+      targetUsername: tx.contactName.replace(/^@/, ''),
+      senderUsername: authUser?.username,
+      isImmutable: isOnline,
+    };
+
+    const finalTxs = [settlementTx, ...updatedTxs];
+    setTransactions(finalTxs);
+    storageService.saveTransactions(finalTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, finalTxs, updatedWalletCash, updatedSettings);
+
+    if (isOnline && authUser) {
+      apiService.createOnlineTransaction({
+        senderUserId: authUser.id,
+        senderUsername: authUser.username,
+        senderName: activeAccount.name,
+        targetUsername: tx.contactName.replace(/^@/, ''),
+        transaction: settlementTx,
+      });
+    }
+
+    showToast(
+      isArabic
+        ? `✓ تم تأكيد استلام المبلغ وتسوية المعاملة بنجاح وتحديث الرصيد!`
+        : `Payment received and transaction settled successfully!`
     );
   };
 
@@ -547,6 +796,7 @@ export default function App() {
     };
     setSettings(newSettings);
     storageService.saveSettings(newSettings);
+    syncCurrentLedger(contacts, transactions, settings.currentWalletCashUSD ?? 0, newSettings);
     showToast(
       isArabic ? `تم تحويل العملة إلى ${code}` : `Currency changed to ${code}`
     );
@@ -570,6 +820,7 @@ export default function App() {
     setSettings(newSettings);
     storageService.saveSettings(newSettings);
     storageService.saveWalletCash(newCash, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, transactions, newCash, newSettings);
     showToast(t.walletUpdated);
   };
 
@@ -587,6 +838,7 @@ export default function App() {
     };
     setSettings(newSettings);
     storageService.saveSettings(newSettings);
+    syncCurrentLedger(contacts, transactions, settings.currentWalletCashUSD ?? 0, newSettings);
   };
 
   // Update secondary comparison currency
@@ -594,6 +846,7 @@ export default function App() {
     const newSettings = { ...settings, secondaryCurrency: newSec };
     setSettings(newSettings);
     storageService.saveSettings(newSettings);
+    syncCurrentLedger(contacts, transactions, settings.currentWalletCashUSD ?? 0, newSettings);
   };
 
   // Update Contact Details (name, phone, color, notes)
@@ -693,6 +946,9 @@ export default function App() {
     actionType: 'CONFIRM' | 'REJECT',
     reason?: string
   ) => {
+    let updatedContacts = [...contacts];
+    const targetTx = transactions.find((t) => t.id === txId);
+
     const updated = transactions.map((tx) => {
       if (tx.id !== txId) return tx;
       if (actionType === 'CONFIRM') {
@@ -711,11 +967,35 @@ export default function App() {
       }
     });
 
+    // If confirming, update contact balance immediately
+    if (actionType === 'CONFIRM' && targetTx) {
+      updatedContacts = updatedContacts.map((c) => {
+        if (
+          c.id === targetTx.contactId ||
+          c.name.toLowerCase() === targetTx.contactName.toLowerCase() ||
+          (targetTx.senderUsername && c.name.toLowerCase().includes(targetTx.senderUsername.toLowerCase()))
+        ) {
+          const updatedNet = (c.netBalanceUSD || 0) + targetTx.signedAmount;
+          const updatedGiven = targetTx.signedAmount > 0 ? (c.totalGivenUSD || 0) + targetTx.signedAmount : (c.totalGivenUSD || 0);
+          const updatedPaid = targetTx.signedAmount < 0 ? (c.totalPaidUSD || 0) + Math.abs(targetTx.signedAmount) : (c.totalPaidUSD || 0);
+          return {
+            ...c,
+            netBalanceUSD: updatedNet,
+            totalGivenUSD: updatedGiven,
+            totalPaidUSD: updatedPaid,
+          };
+        }
+        return c;
+      });
+      setContacts(updatedContacts);
+      storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+    }
+
     setTransactions(updated);
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, updated);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
-      const targetTx = transactions.find((t) => t.id === txId);
       const senderUser = targetTx?.senderUsername || targetTx?.contactName?.replace(/^@/, '');
       if (senderUser) {
         apiService.respondOnlineTransaction({
@@ -725,6 +1005,7 @@ export default function App() {
           transactionId: txId,
           amount: Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0),
           currency: targetTx?.originalCurrency || currencyCode,
+          reason,
         });
       }
     }
@@ -858,8 +1139,42 @@ export default function App() {
         storageService.saveWalletCash(restored.walletCash, updatedAcc.id, updatedAcc.mode);
         setSettings((prev) => ({ ...prev, currentWalletCashUSD: restored.walletCash ?? 0 }));
       }
-      showToast(isArabic ? `أهلاً بك يا ${user.name}! تم استرجاع حساباتك وسجلاتك بنجاح` : `Welcome back ${user.name}!`);
+      // Restore user's selected currency and wallet currency (never resets automatically!)
+      if (restored.currency || restored.walletCurrency || restored.secondaryCurrency || user.preferredCurrency) {
+        const chosenCurrency = (restored.currency || user.preferredCurrency || settings.currency || 'USD') as CurrencyCode;
+        const chosenWalletCurrency = (restored.walletCurrency || user.walletCurrency || chosenCurrency) as CurrencyCode;
+        const chosenSec = (restored.secondaryCurrency || user.secondaryCurrency || (chosenCurrency === 'USD' ? 'LBP' : 'USD')) as CurrencyCode;
+        setSettings((prev) => {
+          const next = {
+            ...prev,
+            currency: chosenCurrency,
+            walletCurrency: chosenWalletCurrency,
+            secondaryCurrency: chosenSec,
+            currentWalletCashUSD: typeof restored.walletCash === 'number' ? restored.walletCash : prev.currentWalletCashUSD,
+          };
+          storageService.saveSettings(next);
+          return next;
+        });
+      }
+      showToast(
+        isArabic
+          ? `أهلاً بك يا ${user.name}! تم استرجاع حسابك وسجلاتك ورصيدك والعملة المختارة بنجاح ✓`
+          : `Welcome back ${user.name}! Your balance, records, and currency were restored successfully.`
+      );
     } else {
+      // If user has a preferred currency saved in profile, restore it directly
+      if (user.preferredCurrency) {
+        const chosenCurrency = user.preferredCurrency as CurrencyCode;
+        setSettings((prev) => {
+          const next = {
+            ...prev,
+            currency: chosenCurrency,
+            walletCurrency: (user.walletCurrency || chosenCurrency) as CurrencyCode,
+          };
+          storageService.saveSettings(next);
+          return next;
+        });
+      }
       showToast(isArabic ? `مرحباً بك يا ${user.name}! تم الدخول بنجاح` : `Welcome ${user.name}!`);
     }
   };
@@ -869,6 +1184,15 @@ export default function App() {
     setAuthUser(null);
     showToast(isArabic ? 'تم تسجيل الخروج بنجاح' : 'Logged out successfully');
   };
+
+  const incomingPendingCount = transactions.filter((tx) => {
+    if (tx.mode !== 'ONLINE' || tx.status !== 'PENDING_APPROVAL') return false;
+    const myU = authUser?.username?.toLowerCase().trim();
+    if (myU && tx.targetUsername && tx.targetUsername.toLowerCase() === myU) return true;
+    if (myU && tx.senderUsername && tx.senderUsername.toLowerCase() !== myU) return true;
+    if (tx.note && tx.note.includes('[من @')) return true;
+    return false;
+  }).length;
 
   return (
     <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
@@ -919,6 +1243,17 @@ export default function App() {
           showBalanceCards={activeTab === 'CONTACTS'}
         />
 
+        {/* Smart In-App Direct Notification Banner for Online Approvals */}
+        {activeAccount.mode === 'ONLINE' && (
+          <PendingOnlineBanner
+            transactions={transactions}
+            authUser={authUser}
+            currencyCode={currencyCode}
+            lang={lang}
+            onVerifyTransaction={handleOpenVerifyModal}
+          />
+        )}
+
         {/* View Switcher: 3 Unified Clean Screens */}
         <main className="space-y-4">
           {/* TAB 1: Contacts & Balances (Default Screen upon opening!) */}
@@ -946,6 +1281,8 @@ export default function App() {
               onDeleteTransaction={handleDeleteTransaction}
               hideBalances={!!settings.security?.hideBalances}
               onVerifyTransaction={handleOpenVerifyModal}
+              onSettleSingleTransaction={handlePromptSettleSingleTransaction}
+              currentUsername={authUser?.username}
             />
           )}
 
@@ -995,6 +1332,7 @@ export default function App() {
           setIsQuickInputOpen(true);
         }}
         lang={lang}
+        pendingCount={incomingPendingCount}
       />
 
       {/* Quick Input Bottom Sheet with 'Other' Category support */}
@@ -1047,6 +1385,21 @@ export default function App() {
         onExecute={handleExecuteVerification}
         currencyCode={currencyCode}
         lang={lang}
+      />
+
+      {/* Single Debt Transaction Settle Confirm Modal */}
+      <SettleConfirmModal
+        isOpen={!!singleTxToSettle}
+        transaction={singleTxToSettle}
+        currencyCode={currencyCode}
+        lang={lang}
+        onClose={() => setSingleTxToSettle(null)}
+        onConfirm={() => {
+          if (singleTxToSettle) {
+            handleExecuteSettleSingleTransaction(singleTxToSettle);
+            setSingleTxToSettle(null);
+          }
+        }}
       />
     </div>
   );

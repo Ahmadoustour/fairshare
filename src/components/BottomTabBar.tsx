@@ -14,6 +14,7 @@ interface BottomTabBarProps {
   onTabChange: (tab: MainTab) => void;
   onOpenQuickInput: () => void;
   lang: Language;
+  pendingCount?: number;
 }
 
 export const BottomTabBar: React.FC<BottomTabBarProps> = ({
@@ -21,6 +22,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
   onTabChange,
   onOpenQuickInput,
   lang,
+  pendingCount = 0,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -52,19 +54,26 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
         <button
           type="button"
           onClick={() => onTabChange('FEED')}
-          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all cursor-pointer ${
+          className={`relative flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-all cursor-pointer ${
             activeTab === 'FEED'
               ? 'text-slate-950 dark:text-white font-bold'
               : 'text-slate-500 dark:text-zinc-500 hover:text-slate-800 dark:hover:text-zinc-300 font-medium'
           }`}
         >
-          <Receipt
-            className={`w-5 h-5 ${
-              activeTab === 'FEED'
-                ? 'text-emerald-600 dark:text-emerald-400 stroke-[2.4]'
-                : 'text-slate-400 dark:text-zinc-500'
-            }`}
-          />
+          <div className="relative">
+            <Receipt
+              className={`w-5 h-5 ${
+                activeTab === 'FEED'
+                  ? 'text-emerald-600 dark:text-emerald-400 stroke-[2.4]'
+                  : 'text-slate-400 dark:text-zinc-500'
+              }`}
+            />
+            {pendingCount > 0 && (
+              <span className="absolute -top-1.5 -right-2 px-1.5 py-0.2 min-w-4.5 h-4.5 rounded-full bg-amber-500 text-[10px] font-bold text-slate-950 flex items-center justify-center border-2 border-white dark:border-[#0E1117] animate-pulse">
+                {pendingCount}
+              </span>
+            )}
+          </div>
           <span className="text-[11px] tracking-tight">{t.activityLog}</span>
         </button>
 

@@ -137,26 +137,48 @@ export async function saveLedgerToFirestore(
   userId: string,
   accountId: string,
   mode: string,
-  data: { contacts: any[]; transactions: any[]; walletCash: number }
+  data: {
+    contacts: any[];
+    transactions: any[];
+    walletCash: number;
+    currency?: string;
+    walletCurrency?: string;
+    secondaryCurrency?: string;
+  }
 ): Promise<boolean> {
   const db = getDbInstance();
   if (!db) return false;
   try {
     const { doc, setDoc } = await import('firebase/firestore');
     const docRef = doc(db, 'fairshare_ledgers', `${userId}_${accountId}_${mode}`);
+    const finalData = {
+      userId,
+      accountId,
+      mode,
+      contacts: data.contacts || [],
+      transactions: data.transactions || [],
+      walletCash: Number(data.walletCash) || 0,
+      currency: data.currency || 'USD',
+      walletCurrency: data.walletCurrency || data.currency || 'USD',
+      secondaryCurrency: data.secondaryCurrency || 'LBP',
+      updatedAt: new Date().toISOString(),
+    };
+    await setDoc(docRef, finalData, { merge: true });
+
+    // Mirror to alternate mode for unified balance & currency
+    const altMode = mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+    const altDocRef = doc(db, 'fairshare_ledgers', `${userId}_${accountId}_${altMode}`);
     await setDoc(
-      docRef,
+      altDocRef,
       {
-        userId,
-        accountId,
-        mode,
-        contacts: data.contacts || [],
-        transactions: data.transactions || [],
         walletCash: Number(data.walletCash) || 0,
-        updatedAt: new Date().toISOString(),
+        currency: data.currency || 'USD',
+        walletCurrency: data.walletCurrency || data.currency || 'USD',
+        secondaryCurrency: data.secondaryCurrency || 'LBP',
       },
       { merge: true }
-    );
+    ).catch(() => {});
+
     return true;
   } catch (err) {
     console.warn('[Firebase Firestore] Failed to save ledger to Firestore:', err);
@@ -171,19 +193,38 @@ export async function getLedgerFromFirestore(
   userId: string,
   accountId: string,
   mode: string
-): Promise<{ contacts: any[]; transactions: any[]; walletCash: number; updatedAt?: string } | null> {
+): Promise<{
+  contacts: any[];
+  transactions: any[];
+  walletCash: number;
+  currency?: string;
+  walletCurrency?: string;
+  secondaryCurrency?: string;
+  updatedAt?: string;
+} | null> {
   const db = getDbInstance();
   if (!db) return null;
   try {
     const { doc, getDoc } = await import('firebase/firestore');
-    const docRef = doc(db, 'fairshare_ledgers', `${userId}_${accountId}_${mode}`);
-    const snap = await getDoc(docRef);
+    let docRef = doc(db, 'fairshare_ledgers', `${userId}_${accountId}_${mode}`);
+    let snap = await getDoc(docRef);
+
+    // Fallback: check alternate mode doc
+    if (!snap.exists()) {
+      const altMode = mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+      docRef = doc(db, 'fairshare_ledgers', `${userId}_${accountId}_${altMode}`);
+      snap = await getDoc(docRef);
+    }
+
     if (!snap.exists()) return null;
     const val = snap.data();
     return {
       contacts: val.contacts || [],
       transactions: val.transactions || [],
-      walletCash: val.walletCash || 0,
+      walletCash: typeof val.walletCash === 'number' ? val.walletCash : 0,
+      currency: val.currency || 'USD',
+      walletCurrency: val.walletCurrency || val.currency || 'USD',
+      secondaryCurrency: val.secondaryCurrency || 'LBP',
       updatedAt: val.updatedAt,
     };
   } catch (err) {
@@ -204,6 +245,9 @@ export async function saveUserToFirestore(user: {
   age?: number;
   avatarColor?: string;
   emailVerified?: boolean;
+  preferredCurrency?: string;
+  walletCurrency?: string;
+  secondaryCurrency?: string;
 }): Promise<boolean> {
   const db = getDbInstance();
   if (!db) return false;

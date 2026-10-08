@@ -8,7 +8,7 @@
  * to the server. They are stored strictly local to the device in hardware/localStorage.
  */
 
-import { Contact, Transaction, AppSyncMode, UserAccount } from '../types';
+import { Contact, Transaction, AppSyncMode, UserAccount, CurrencyCode } from '../types';
 import {
   saveLedgerToFirestore,
   getLedgerFromFirestore,
@@ -35,6 +35,9 @@ export interface AuthUser {
   avatarColor?: string;
   createdAt: string;
   emailVerified?: boolean;
+  preferredCurrency?: CurrencyCode;
+  walletCurrency?: CurrencyCode;
+  secondaryCurrency?: CurrencyCode;
 }
 
 export interface AuthResponse {
@@ -105,6 +108,9 @@ export interface SyncResponse {
   contacts?: Contact[];
   transactions?: Transaction[];
   walletCash?: number;
+  currency?: CurrencyCode;
+  walletCurrency?: CurrencyCode;
+  secondaryCurrency?: CurrencyCode;
   updatedAt?: string;
   error?: string;
 }
@@ -1071,6 +1077,9 @@ export const apiService = {
     contacts: Contact[];
     transactions: Transaction[];
     walletCash: number;
+    currency?: CurrencyCode;
+    walletCurrency?: CurrencyCode;
+    secondaryCurrency?: CurrencyCode;
   }): Promise<SyncResponse> {
     try {
       // Direct backup to Firebase Firestore cloud database
@@ -1109,13 +1118,16 @@ export const apiService = {
 
       // Fallback: If server has no records yet, try Firebase Firestore cloud database!
       const firestoreData = await getLedgerFromFirestore(params.userId, params.accountId, params.mode);
-      if (firestoreData && (firestoreData.contacts?.length > 0 || firestoreData.transactions?.length > 0)) {
+      if (firestoreData && (firestoreData.contacts?.length > 0 || firestoreData.transactions?.length > 0 || typeof firestoreData.walletCash === 'number')) {
         return {
           success: true,
           hasData: true,
           contacts: firestoreData.contacts,
           transactions: firestoreData.transactions,
           walletCash: firestoreData.walletCash,
+          currency: firestoreData.currency as any,
+          walletCurrency: firestoreData.walletCurrency as any,
+          secondaryCurrency: firestoreData.secondaryCurrency as any,
           updatedAt: firestoreData.updatedAt,
         };
       }
@@ -1132,6 +1144,9 @@ export const apiService = {
             contacts: firestoreData.contacts,
             transactions: firestoreData.transactions,
             walletCash: firestoreData.walletCash,
+            currency: firestoreData.currency as any,
+            walletCurrency: firestoreData.walletCurrency as any,
+            secondaryCurrency: firestoreData.secondaryCurrency as any,
             updatedAt: firestoreData.updatedAt,
           };
         }
@@ -1192,7 +1207,8 @@ export const apiService = {
     transactionId: string;
     amount?: number;
     currency?: string;
-  }): Promise<{ success: boolean; message?: string }> {
+    reason?: string;
+  }): Promise<{ success: boolean; message?: string; finalStatus?: string }> {
     try {
       const res = await fetch('/api/transactions/respond-online', {
         method: 'POST',

@@ -142,12 +142,18 @@ interface ServerUser {
   avatarColor?: string;
   createdAt: string;
   emailVerified?: boolean;
+  preferredCurrency?: string;
+  walletCurrency?: string;
+  secondaryCurrency?: string;
 }
 
 interface ServerLedgerEntry {
   contacts: any[];
   transactions: any[];
   walletCash: number;
+  currency?: string;
+  walletCurrency?: string;
+  secondaryCurrency?: string;
   updatedAt: string;
 }
 
@@ -972,6 +978,29 @@ app.post(['/api/auth/login', '/auth/login'], (req, res) => {
     const safeUser = { ...user };
     delete (safeUser as any).passwordHash;
 
+    // Attach saved currency preferences from ledgers if not present on user
+    const ledgers = getLedgers();
+    const userLedgerKeys = Object.keys(ledgers).filter((k) => k.startsWith(`${user.id}_`));
+    let latestLedger: ServerLedgerEntry | undefined;
+    for (const k of userLedgerKeys) {
+      const l = ledgers[k];
+      if (!latestLedger || (l.updatedAt && l.updatedAt > (latestLedger.updatedAt || ''))) {
+        latestLedger = l;
+      }
+    }
+
+    if (latestLedger) {
+      if (!safeUser.preferredCurrency && latestLedger.currency) {
+        safeUser.preferredCurrency = latestLedger.currency;
+      }
+      if (!safeUser.walletCurrency && (latestLedger.walletCurrency || latestLedger.currency)) {
+        safeUser.walletCurrency = latestLedger.walletCurrency || latestLedger.currency;
+      }
+      if (!safeUser.secondaryCurrency && latestLedger.secondaryCurrency) {
+        safeUser.secondaryCurrency = latestLedger.secondaryCurrency;
+      }
+    }
+
     return res.json({
       success: true,
       user: safeUser,
@@ -1489,27 +1518,58 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
 // Security lock (PIN / Pattern) is NEVER transferred or stored here!
 app.post(['/api/sync/backup', '/sync/backup'], (req, res) => {
   try {
-    const { userId, accountId, mode, contacts, transactions, walletCash } = req.body;
+    const { userId, accountId, mode, contacts, transactions, walletCash, currency, walletCurrency, secondaryCurrency } = req.body;
 
     if (!userId || !accountId) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم ومعرف الحساب مطلوبان' });
     }
 
-    const ledgerKey = `${userId}_${accountId}_${mode || 'OFFLINE'}`;
+    const currentMode = mode || 'OFFLINE';
+    const altMode = currentMode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+    const ledgerKey = `${userId}_${accountId}_${currentMode}`;
+    const altKey = `${userId}_${accountId}_${altMode}`;
+
     const ledgers = getLedgers();
+    const existing = ledgers[ledgerKey] || ledgers[altKey];
+
+    const finalCurrency = currency || existing?.currency || 'USD';
+    const finalWalletCurrency = walletCurrency || existing?.walletCurrency || finalCurrency;
+    const finalSecondaryCurrency = secondaryCurrency || existing?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
+    const finalWalletCash = typeof walletCash === 'number' ? walletCash : (existing?.walletCash ?? 0);
 
     ledgers[ledgerKey] = {
       contacts: Array.isArray(contacts) ? contacts : [],
       transactions: Array.isArray(transactions) ? transactions : [],
-      walletCash: typeof walletCash === 'number' ? walletCash : 0,
+      walletCash: finalWalletCash,
+      currency: finalCurrency,
+      walletCurrency: finalWalletCurrency,
+      secondaryCurrency: finalSecondaryCurrency,
       updatedAt: new Date().toISOString(),
     };
 
+    // Keep balance and currency UNIFIED across both OFFLINE and ONLINE modes on the server!
+    if (ledgers[altKey]) {
+      ledgers[altKey].walletCash = finalWalletCash;
+      ledgers[altKey].currency = finalCurrency;
+      ledgers[altKey].walletCurrency = finalWalletCurrency;
+      ledgers[altKey].secondaryCurrency = finalSecondaryCurrency;
+    }
+
     saveLedgers(ledgers);
+
+    // Also persist preferred currency to user profile
+    const users = getUsers();
+    const uIdx = users.findIndex((u) => u.id === userId);
+    if (uIdx !== -1) {
+      users[uIdx].preferredCurrency = finalCurrency;
+      users[uIdx].walletCurrency = finalWalletCurrency;
+      users[uIdx].secondaryCurrency = finalSecondaryCurrency;
+      saveUsers(users);
+    }
 
     return res.json({
       success: true,
-      message: 'تمت مزامنة المعاملات وجهات الاتصال مع السيرفر بنجاح لحمايتها من الضياع',
+      message: 'تمت مزامنة المعاملات وجهات الاتصال والرصيد والعملة مع السيرفر بنجاح لحمايتها من الضياع',
       updatedAt: ledgers[ledgerKey].updatedAt,
     });
   } catch (err: any) {
@@ -1526,9 +1586,21 @@ app.post(['/api/sync/restore', '/sync/restore'], (req, res) => {
       return res.status(400).json({ success: false, error: 'معرف المستخدم ومعرف الحساب مطلوبان' });
     }
 
-    const ledgerKey = `${userId}_${accountId}_${mode || 'OFFLINE'}`;
+    const currentMode = mode || 'OFFLINE';
+    const altMode = currentMode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+    const ledgerKey = `${userId}_${accountId}_${currentMode}`;
+    const altKey = `${userId}_${accountId}_${altMode}`;
+
     const ledgers = getLedgers();
-    const entry = ledgers[ledgerKey];
+    let entry = ledgers[ledgerKey];
+
+    // Fallback: Check the alternate mode if this specific mode has no entry
+    if (!entry && ledgers[altKey]) {
+      entry = ledgers[altKey];
+    }
+
+    const users = getUsers();
+    const user = users.find((u) => u.id === userId);
 
     if (!entry) {
       return res.json({
@@ -1537,6 +1609,9 @@ app.post(['/api/sync/restore', '/sync/restore'], (req, res) => {
         contacts: [],
         transactions: [],
         walletCash: 0,
+        currency: user?.preferredCurrency || 'USD',
+        walletCurrency: user?.walletCurrency || user?.preferredCurrency || 'USD',
+        secondaryCurrency: user?.secondaryCurrency || 'LBP',
       });
     }
 
@@ -1545,7 +1620,10 @@ app.post(['/api/sync/restore', '/sync/restore'], (req, res) => {
       hasData: true,
       contacts: entry.contacts || [],
       transactions: entry.transactions || [],
-      walletCash: entry.walletCash || 0,
+      walletCash: typeof entry.walletCash === 'number' ? entry.walletCash : 0,
+      currency: entry.currency || user?.preferredCurrency || 'USD',
+      walletCurrency: entry.walletCurrency || user?.walletCurrency || entry.currency || user?.preferredCurrency || 'USD',
+      secondaryCurrency: entry.secondaryCurrency || user?.secondaryCurrency || 'LBP',
       updatedAt: entry.updatedAt,
     });
   } catch (err: any) {
@@ -1691,6 +1769,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       const mirroredTx = {
         ...transaction,
         id: `tx_mirror_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        originalTxId: transaction.id,
         contactName: senderName || `@${cleanSenderUser}`,
         senderUsername: cleanSenderUser,
         targetUsername: cleanTargetUser,
@@ -1737,7 +1816,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 // 7. ONLINE TRANSACTION CONFIRMATION / REJECTION NOTIFICATION
 app.post(['/api/transactions/respond-online', '/transactions/respond-online'], async (req, res) => {
   try {
-    const { responderUsername, senderUsername, actionType, transactionId, amount, currency } = req.body;
+    const { responderUsername, senderUsername, actionType, transactionId, amount, currency, reason } = req.body;
 
     if (!responderUsername || !senderUsername || !actionType) {
       return res.status(400).json({ success: false, error: 'بيانات الرد غير مكتملة' });
@@ -1748,9 +1827,62 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online'], a
 
     const users = getUsers();
     const senderUser = users.find((u) => u.username.toLowerCase() === cleanSender);
+    const responderUser = users.find((u) => u.username.toLowerCase() === cleanResponder);
 
+    const isConfirmed = actionType === 'CONFIRM';
+    const finalStatus = isConfirmed ? 'CONFIRMED' : 'REJECTED';
+
+    // 1. Update ledgers in server storage for both users immediately
+    const ledgers = getLedgers();
+
+    const updateLedgerTransaction = (userObj: ServerUser | undefined, isSender: boolean) => {
+      if (!userObj) return;
+      for (const [key, entry] of Object.entries(ledgers)) {
+        if (!key.startsWith(`${userObj.id}_`) || !Array.isArray(entry.transactions)) continue;
+        let matched = false;
+        for (const tx of entry.transactions) {
+          const isMatch =
+            tx.id === transactionId ||
+            tx.originalTxId === transactionId ||
+            (transactionId && tx.id && (tx.id.includes(transactionId) || transactionId.includes(tx.id)));
+
+          if (isMatch) {
+            tx.status = finalStatus;
+            tx.confirmedBy = cleanResponder;
+            tx.isImmutable = isConfirmed;
+            if (reason) tx.rejectionReason = reason;
+            matched = true;
+
+            // If confirmed, update the netBalanceUSD of the related contact
+            if (isConfirmed && Array.isArray(entry.contacts)) {
+              const counterName = isSender ? cleanResponder : cleanSender;
+              const contact = entry.contacts.find((c: any) =>
+                c.name?.toLowerCase().includes(counterName) ||
+                (c.name && counterName.includes(c.name.toLowerCase()))
+              );
+              if (contact) {
+                contact.netBalanceUSD = (contact.netBalanceUSD || 0) + (tx.signedAmount || 0);
+                if (tx.signedAmount > 0) {
+                  contact.totalGivenUSD = (contact.totalGivenUSD || 0) + tx.signedAmount;
+                } else if (tx.signedAmount < 0) {
+                  contact.totalPaidUSD = (contact.totalPaidUSD || 0) + Math.abs(tx.signedAmount);
+                }
+              }
+            }
+          }
+        }
+        if (matched) {
+          entry.updatedAt = new Date().toISOString();
+        }
+      }
+    };
+
+    updateLedgerTransaction(responderUser, false);
+    updateLedgerTransaction(senderUser, true);
+    saveLedgers(ledgers);
+
+    // 2. Send email notification to sender if registered
     if (senderUser && senderUser.email) {
-      const isConfirmed = actionType === 'CONFIRM';
       await sendEmailOtp(
         senderUser.email,
         isConfirmed
@@ -1759,16 +1891,17 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online'], a
         isConfirmed ? 'مؤكدة رسمياً' : 'مرفوضة',
         isConfirmed
           ? `قام @${cleanResponder} بمراجعة المعاملة المالية معك (${amount || ''} ${currency || ''}) وتأكيد صحتها رسمياً! أصبحت المعاملة موثقة في السيرفر وغير قابلة للحذف.`
-          : `قام @${cleanResponder} برفض المعاملة المالية رقم (${transactionId || ''}).`,
+          : `قام @${cleanResponder} برفض المعاملة المالية رقم (${transactionId || ''})${reason ? `، والسبب: "${reason}"` : ''}.`,
         `Transaction response from @${cleanResponder}: ${actionType}`
       );
     }
 
     return res.json({
       success: true,
-      message: actionType === 'CONFIRM'
-        ? `تم توثيق المعاملة وإرسال إشعار التأكيد للمرسل @${cleanSender} بنجاح`
-        : `تم تسجيل رفض المعاملة وإشعار المرسل`,
+      finalStatus,
+      message: isConfirmed
+        ? `تم توثيق المعاملة وتحديث السجلات رسمياً للمستخدمين @${cleanSender} و @${cleanResponder}`
+        : `تم تسجيل رفض المعاملة وتحديث السجلات`,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في معالجة الرد' });

@@ -186,21 +186,58 @@ export const storageService = {
     }
   },
 
+  /**
+   * Cash Balance in Wallet:
+   * Unified across both OFFLINE and ONLINE modes so that cash in pocket is
+   * always the exact same balance and never splits or resets!
+   */
   getWalletCash(accountId?: string, mode?: AppSyncMode): number {
-    const key = this.getStorageKey('fairshare_wallet_cash', accountId, mode);
-    const raw = localStorage.getItem(key);
-    if (raw !== null) {
-      return parseFloat(raw) || 0;
+    const accounts = this.getAccounts();
+    const activeId = accountId || localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+    
+    // 1. Try unified key for this account first
+    const unifiedKey = `fairshare_wallet_cash_${activeId}`;
+    const rawUnified = localStorage.getItem(unifiedKey);
+    if (rawUnified !== null) {
+      return parseFloat(rawUnified) || 0;
     }
+
+    // 2. Check legacy mode-specific keys for fallback migration
+    const legacyOffline = localStorage.getItem(`fairshare_wallet_cash_${activeId}_OFFLINE`);
+    const legacyOnline = localStorage.getItem(`fairshare_wallet_cash_${activeId}_ONLINE`);
+    if (legacyOffline !== null) {
+      const val = parseFloat(legacyOffline) || 0;
+      localStorage.setItem(unifiedKey, val.toString());
+      return val;
+    }
+    if (legacyOnline !== null) {
+      const val = parseFloat(legacyOnline) || 0;
+      localStorage.setItem(unifiedKey, val.toString());
+      return val;
+    }
+
+    // 3. Fallback to settings
+    const settings = this.getSettings();
+    if (typeof settings.currentWalletCashUSD === 'number') {
+      return settings.currentWalletCashUSD;
+    }
+
     return 0;
   },
 
   saveWalletCash(cash: number, accountId?: string, mode?: AppSyncMode): void {
-    const key = this.getStorageKey('fairshare_wallet_cash', accountId, mode);
-    localStorage.setItem(key, cash.toString());
-    if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
-      this.notifyOfflineChange();
-    }
+    const activeId = accountId || localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+    const unifiedKey = `fairshare_wallet_cash_${activeId}`;
+    const cashStr = cash.toString();
+
+    // Save unified key
+    localStorage.setItem(unifiedKey, cashStr);
+
+    // Also mirror to legacy keys for seamless backwards compatibility
+    localStorage.setItem(`fairshare_wallet_cash_${activeId}_OFFLINE`, cashStr);
+    localStorage.setItem(`fairshare_wallet_cash_${activeId}_ONLINE`, cashStr);
+
+    this.notifyOfflineChange();
   },
 
   getGroups(): Group[] {

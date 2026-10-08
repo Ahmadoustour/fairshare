@@ -36,6 +36,8 @@ interface UnifiedExpensesAndGroupsProps {
   onDeleteTransaction: (id: string) => void;
   hideBalances?: boolean;
   onVerifyTransaction?: (tx: Transaction, action: 'CONFIRM' | 'REJECT') => void;
+  onSettleSingleTransaction?: (tx: Transaction) => void;
+  currentUsername?: string;
 }
 
 export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> = ({
@@ -45,6 +47,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   onDeleteTransaction,
   hideBalances = false,
   onVerifyTransaction,
+  onSettleSingleTransaction,
+  currentUsername,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -404,6 +408,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-1.5 py-0.5 rounded-md">
                                       <XCircle className="w-2.5 h-2.5" />
                                       <span>{isArabic ? 'ملغي ومرفوض' : 'Rejected'}</span>
+                                      {tx.rejectionReason && (
+                                        <span className="font-normal opacity-85 max-w-[140px] truncate">
+                                          ({tx.rejectionReason})
+                                        </span>
+                                      )}
                                     </span>
                                   )}
                                 </>
@@ -499,38 +508,72 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                       </div>
 
                       {/* PENDING APPROVAL ACTION BANNER (Online Mode) */}
-                      {tx.mode === 'ONLINE' && tx.status === 'PENDING_APPROVAL' && (
-                        <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
-                          <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300 font-semibold">
-                            <Clock className="w-3.5 h-3.5 animate-pulse text-amber-600 dark:text-amber-400 flex-shrink-0" />
-                            <span>{isArabic ? 'بانتظار تأكيد وصحة المعلومات بين الطرفين' : 'Pending verification between parties'}</span>
+                      {tx.mode === 'ONLINE' && tx.status === 'PENDING_APPROVAL' && (() => {
+                        const cleanMyUser = currentUsername?.toLowerCase().trim();
+                        const isSender = cleanMyUser && tx.senderUsername && tx.senderUsername.toLowerCase() === cleanMyUser;
+                        const counterName = isSender ? (tx.targetUsername || tx.contactName) : (tx.senderUsername || tx.contactName);
+
+                        if (isSender) {
+                          return (
+                            <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
+                              <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300 font-semibold min-w-0">
+                                <Clock className="w-3.5 h-3.5 animate-pulse text-amber-600 dark:text-amber-400 flex-shrink-0" />
+                                <span className="truncate">
+                                  {isArabic
+                                    ? `أرسلت المعاملة إلى @${counterName} - بانتظار موافقته واعتماده`
+                                    : `Sent to @${counterName} - awaiting approval`}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={(e) => handleDeleteClick(tx, e)}
+                                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer flex items-center gap-1"
+                              >
+                                <XCircle className="w-3 h-3" />
+                                <span>{isArabic ? 'إلغاء المعاملة' : 'Cancel'}</span>
+                              </button>
+                            </div>
+                          );
+                        }
+
+                        // Recipient / Counterparty view: Has direct Accept or Reject action
+                        return (
+                          <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
+                            <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300 font-semibold min-w-0">
+                              <Clock className="w-3.5 h-3.5 animate-pulse text-amber-600 dark:text-amber-400 flex-shrink-0" />
+                              <span className="truncate">
+                                {isArabic
+                                  ? `طلب وارد من @${counterName} - بانتظار موافقتك`
+                                  : `Incoming request from @${counterName} - awaiting your action`}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 flex-shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onVerifyTransaction?.(tx, 'CONFIRM');
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>{isArabic ? 'قبول واعتماد' : 'Accept'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onVerifyTransaction?.(tx, 'REJECT');
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>{isArabic ? 'رفض' : 'Reject'}</span>
+                              </button>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1.5 flex-shrink-0">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onVerifyTransaction?.(tx, 'CONFIRM');
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>{isArabic ? 'تأكيد وصحة' : 'Verify'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onVerifyTransaction?.(tx, 'REJECT');
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer"
-                            >
-                              <XCircle className="w-3.5 h-3.5" />
-                              <span>{isArabic ? 'إلغاء ورفض' : 'Reject'}</span>
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                        );
+                      })()}
 
                       {/* INLINE EXPANDED DETAILS */}
                       {isExpanded && (
@@ -572,6 +615,38 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
                             </span>
                           </div>
+
+                          {/* Settle Debt Button for this transaction */}
+                          {!tx.isDirectCashflow && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && (
+                            <div className="pt-1">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSettleSingleTransaction?.(tx);
+                                }}
+                                className="w-full py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
+                                <span>
+                                  {isArabic
+                                    ? tx.signedAmount < 0
+                                      ? 'تأكيد استلام وتسوية هذا الدين'
+                                      : 'تسديد هذه المعاملة (إرسال طلب)'
+                                    : tx.signedAmount < 0
+                                    ? 'Confirm Receipt & Settle Debt'
+                                    : 'Settle Debt (Send Request)'}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+
+                          {tx.settled && (
+                            <div className="flex items-center justify-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-semibold py-1.5 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                              <span>{isArabic ? 'تم سداد وتسوية هذه المعاملة بالكامل ✓' : 'Settled up in full ✓'}</span>
+                            </div>
+                          )}
 
                           {/* Date, Time, and Category Info */}
                           <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-slate-200/80 dark:border-zinc-800/60 text-slate-500 dark:text-zinc-400">
