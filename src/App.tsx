@@ -1214,11 +1214,11 @@ export default function App() {
   const handleAuthSuccess = async (user: AuthUser) => {
     setAuthUser(user);
 
-    // Apply wallet cash immediately if provided in user record
-    if (typeof user.walletCash === 'number') {
-      storageService.saveWalletCash(user.walletCash);
-      setSettings((prev) => ({ ...prev, currentWalletCashUSD: user.walletCash ?? 0 }));
-    }
+    // Completely clear prior ledger state in React so no balances from prior account bleed into this one!
+    setContacts([]);
+    setTransactions([]);
+    const initialCash = typeof user.walletCash === 'number' ? user.walletCash : 0;
+    setSettings((prev) => ({ ...prev, currentWalletCashUSD: initialCash }));
 
     // 1. Try restoring all user accounts (profiles) list from Cloud / Server
     let targetAcc: UserAccount | null = null;
@@ -1232,21 +1232,43 @@ export default function App() {
     } catch {}
 
     if (!targetAcc) {
-      const currentAcc = storageService.getActiveAccount();
-      const currentId = currentAcc && currentAcc.id !== 'acc_main' ? currentAcc.id : user.id;
-      targetAcc = storageService.updateAccount(currentId, {
-        id: user.id,
-        name: user.name,
-        phone: user.phone,
-        age: user.age,
-        avatarColor: user.avatarColor,
-        mode: user.emailVerified ? 'ONLINE' : 'OFFLINE',
-        isCurrent: true,
-      });
+      const existingAccounts = storageService.getAccounts().filter((a) => a && a.id !== 'acc_main');
+      const found = existingAccounts.find((a) => a.id === user.id);
+      if (found) {
+        targetAcc = found;
+      } else {
+        targetAcc = {
+          id: user.id,
+          name: user.name || user.username,
+          phone: user.phone || '',
+          age: user.age,
+          avatarColor: user.avatarColor || 'from-emerald-500 to-teal-600',
+          createdAt: user.createdAt || new Date().toISOString(),
+          mode: user.emailVerified ? 'ONLINE' : 'OFFLINE',
+          isCurrent: true,
+        };
+        const updatedAccounts = [...existingAccounts.map((a) => ({ ...a, isCurrent: false })), targetAcc];
+        storageService.saveAccounts(updatedAccounts);
+        setAccounts(updatedAccounts);
+      }
     }
 
+    storageService.setActiveAccount(targetAcc.id);
     setActiveAccount(targetAcc);
-    syncUserAccounts(storageService.getAccounts());
+
+    // Load THIS specific user's local ledger
+    const localContacts = storageService.getContacts(targetAcc.id, targetAcc.mode);
+    const localTxs = storageService.getTransactions(targetAcc.id, targetAcc.mode);
+    const localCash = storageService.getWalletCash(targetAcc.id, targetAcc.mode);
+
+    setContacts(localContacts);
+    setTransactions(localTxs);
+    if (typeof user.walletCash === 'number') {
+      storageService.saveWalletCash(user.walletCash, targetAcc.id, targetAcc.mode);
+      setSettings((prev) => ({ ...prev, currentWalletCashUSD: user.walletCash ?? 0 }));
+    } else if (localCash > 0) {
+      setSettings((prev) => ({ ...prev, currentWalletCashUSD: localCash }));
+    }
 
     // 2. Try restoring ledger from server / Firestore if exists
     const restored = await apiService.restoreLedger({
@@ -1254,12 +1276,12 @@ export default function App() {
       accountId: targetAcc.id,
       mode: targetAcc.mode,
     });
-    if (restored.success) {
-      if (restored.contacts && restored.contacts.length > 0) {
+    if (restored.success && (restored.hasData || (restored.contacts && restored.contacts.length > 0) || (restored.transactions && restored.transactions.length > 0) || typeof restored.walletCash === 'number')) {
+      if (restored.contacts) {
         setContacts(restored.contacts);
         storageService.saveContacts(restored.contacts, targetAcc.id, targetAcc.mode);
       }
-      if (restored.transactions && restored.transactions.length > 0) {
+      if (restored.transactions) {
         setTransactions(restored.transactions);
         storageService.saveTransactions(restored.transactions, targetAcc.id, targetAcc.mode);
       }
@@ -1310,6 +1332,10 @@ export default function App() {
   const handleLogout = () => {
     apiService.clearSession();
     setAuthUser(null);
+    setContacts([]);
+    setTransactions([]);
+    setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
+    localStorage.removeItem('fairshare_active_account_id_v1');
     showToast(isArabic ? 'تم تسجيل الخروج بنجاح' : 'Logged out successfully');
   };
 

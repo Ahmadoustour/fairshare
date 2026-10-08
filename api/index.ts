@@ -162,7 +162,7 @@ let memoryUsers: ServerUser[] | null = null;
 let memoryLedgers: Record<string, ServerLedgerEntry> | null = null;
 
 function getUsers(): ServerUser[] {
-  if (memoryUsers && memoryUsers.length > 0) {
+  if (memoryUsers !== null && memoryUsers.length > 0) {
     return [...memoryUsers];
   }
 
@@ -186,8 +186,7 @@ function getUsers(): ServerUser[] {
     } catch {}
   }
 
-  memoryUsers = [];
-  return [];
+  return memoryUsers ? [...memoryUsers] : [];
 }
 
 function saveUsers(users: ServerUser[]) {
@@ -989,7 +988,9 @@ app.post(['/api/auth/login', '/auth/login'], (req, res) => {
       });
     }
 
-    const cleanId = String(identifier).trim().toLowerCase();
+    const rawId = String(identifier).trim();
+    const cleanId = rawId.toLowerCase();
+    const cleanIdNoAt = cleanId.replace(/^@+/, '');
     const cleanPass = String(password).trim();
 
     const users = getUsers();
@@ -997,8 +998,10 @@ app.post(['/api/auth/login', '/auth/login'], (req, res) => {
       (u) =>
         Boolean(
           u &&
-          ((u.username && u.username.toLowerCase() === cleanId) ||
-           (u.email && u.email.toLowerCase() === cleanId)) &&
+          ((u.username && (u.username.toLowerCase() === cleanId || u.username.toLowerCase() === cleanIdNoAt)) ||
+           (u.email && u.email.toLowerCase() === cleanId) ||
+           (u.phone && (u.phone.trim() === rawId || u.phone.trim() === cleanId)) ||
+           (u.name && u.name.trim().toLowerCase() === cleanId)) &&
           (u.passwordHash === cleanPass || u.passwordHash === String(password))
         )
     );
@@ -1055,11 +1058,11 @@ app.post(['/api/auth/login', '/auth/login'], (req, res) => {
 // SYNC CREDENTIALS (Sync updated password to server lambda memory)
 app.post(['/api/auth/sync-credentials', '/auth/sync-credentials'], (req, res) => {
   try {
-    const { identifier, password } = req.body || {};
+    const { identifier, password, user: reqUser } = req.body || {};
     if (!identifier || !password) {
       return res.status(400).json({ success: false });
     }
-    const cleanId = String(identifier).trim().toLowerCase();
+    const cleanId = String(identifier).trim().toLowerCase().replace(/^@+/, '');
     const cleanPass = String(password).trim();
     const users = getUsers();
     let matched = false;
@@ -1068,22 +1071,33 @@ app.post(['/api/auth/sync-credentials', '/auth/sync-credentials'], (req, res) =>
       if (
         (u.username && u.username.toLowerCase() === cleanId) ||
         (u.email && u.email.toLowerCase() === cleanId) ||
-        u.id === cleanId
+        u.id === cleanId ||
+        (reqUser && reqUser.id && u.id === reqUser.id)
       ) {
         u.passwordHash = cleanPass;
+        if (reqUser) {
+          if (reqUser.name) u.name = reqUser.name;
+          if (reqUser.phone) u.phone = reqUser.phone;
+          if (reqUser.age) u.age = reqUser.age;
+          if (reqUser.avatarColor) u.avatarColor = reqUser.avatarColor;
+          if (reqUser.emailVerified) u.emailVerified = true;
+        }
         matched = true;
       }
     }
 
     if (!matched) {
       const newUser: ServerUser = {
-        id: cleanId.includes('@') ? `usr_${Date.now()}` : cleanId,
-        username: cleanId.includes('@') ? cleanId.split('@')[0] : cleanId,
-        email: cleanId.includes('@') ? cleanId : '',
+        id: reqUser?.id || (cleanId.includes('@') ? `usr_${Date.now()}` : cleanId),
+        username: reqUser?.username ? String(reqUser.username).trim().toLowerCase().replace(/^@+/, '') : (cleanId.includes('@') ? cleanId.split('@')[0] : cleanId),
+        email: reqUser?.email ? String(reqUser.email).trim().toLowerCase() : (cleanId.includes('@') ? cleanId : ''),
         passwordHash: cleanPass,
-        name: 'User',
-        createdAt: new Date().toISOString(),
-        emailVerified: true,
+        name: reqUser?.name || 'User',
+        phone: reqUser?.phone,
+        age: reqUser?.age,
+        avatarColor: reqUser?.avatarColor || 'from-emerald-500 to-teal-600',
+        createdAt: reqUser?.createdAt || new Date().toISOString(),
+        emailVerified: Boolean(reqUser?.emailVerified),
       };
       users.push(newUser);
     }

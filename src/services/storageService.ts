@@ -26,8 +26,6 @@ try {
     'fairshare_contacts',
     'fairshare_groups',
     'fairshare_settings',
-    'fairshare_local_users_v1',
-    'fairshare_user_credentials_v1',
   ];
   legacyKeys.forEach((key) => localStorage.removeItem(key));
 } catch {
@@ -192,15 +190,7 @@ export const storageService = {
       return parseFloat(rawUnified) || 0;
     }
 
-    // 2. Try global wallet cash (physical pocket money)
-    const rawGlobal = localStorage.getItem('fairshare_wallet_cash_global');
-    if (rawGlobal !== null) {
-      const val = parseFloat(rawGlobal) || 0;
-      localStorage.setItem(unifiedKey, val.toString());
-      return val;
-    }
-
-    // 3. Check legacy mode-specific keys for fallback migration
+    // 2. Check legacy mode-specific keys for this specific account
     const legacyOffline = localStorage.getItem(`fairshare_wallet_cash_${activeId}_OFFLINE`);
     const legacyOnline = localStorage.getItem(`fairshare_wallet_cash_${activeId}_ONLINE`);
     if (legacyOffline !== null) {
@@ -214,12 +204,7 @@ export const storageService = {
       return val;
     }
 
-    // 4. Fallback to settings
-    const settings = this.getSettings();
-    if (typeof settings.currentWalletCashUSD === 'number') {
-      return settings.currentWalletCashUSD;
-    }
-
+    // Do NOT inherit cash from other accounts! Default is clean 0 for any new or distinct account.
     return 0;
   },
 
@@ -228,13 +213,10 @@ export const storageService = {
     const unifiedKey = `fairshare_wallet_cash_${activeId}`;
     const cashStr = cash.toString();
 
-    // 1. Save global cash (represents real pocket cash shared across online & offline)
-    localStorage.setItem('fairshare_wallet_cash_global', cashStr);
-
-    // 2. Save unified key for this account
+    // 1. Save unified key strictly for this account
     localStorage.setItem(unifiedKey, cashStr);
 
-    // 3. Mirror to legacy keys for seamless backwards compatibility
+    // 2. Mirror to legacy keys for this account
     localStorage.setItem(`fairshare_wallet_cash_${activeId}_OFFLINE`, cashStr);
     localStorage.setItem(`fairshare_wallet_cash_${activeId}_ONLINE`, cashStr);
 

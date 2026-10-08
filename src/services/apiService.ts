@@ -81,15 +81,74 @@ export function normalizeAuthResponse(data: any): AuthResponse {
 }
 
 const CREDENTIALS_KEY = 'fairshare_user_credentials_v1';
+const USERS_REGISTRY_KEY = 'fairshare_registered_users_registry_v2';
+
+export interface StoredUserRecord {
+  user: AuthUser;
+  password?: string;
+  savedAt: string;
+}
+
+export function saveRegisteredUser(user: AuthUser, password?: string) {
+  try {
+    const raw = localStorage.getItem(USERS_REGISTRY_KEY);
+    const registry: Record<string, StoredUserRecord> = raw ? JSON.parse(raw) : {};
+    
+    registry[user.id] = {
+      user: { ...user },
+      password: password || registry[user.id]?.password,
+      savedAt: new Date().toISOString(),
+    };
+    
+    localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(registry));
+    
+    if (password) {
+      saveLocalCredential(user.username, password, user);
+      saveLocalCredential(user.email, password, user);
+      if (user.phone) saveLocalCredential(user.phone, password, user);
+    }
+  } catch {}
+}
+
+export function getRegisteredUsersList(): StoredUserRecord[] {
+  try {
+    const raw = localStorage.getItem(USERS_REGISTRY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Object.values(parsed);
+  } catch {
+    return [];
+  }
+}
+
+export function findLocalRegisteredUser(identifier: string): StoredUserRecord | null {
+  if (!identifier) return null;
+  const rawId = identifier.trim();
+  const cleanId = rawId.toLowerCase();
+  const cleanIdNoAt = cleanId.replace(/^@+/, '');
+  const all = getRegisteredUsersList();
+  
+  for (const record of all) {
+    const u = record.user;
+    if (!u) continue;
+    if (u.id === cleanId) return record;
+    if (u.username && (u.username.toLowerCase() === cleanId || u.username.toLowerCase().replace(/^@+/, '') === cleanIdNoAt)) return record;
+    if (u.email && u.email.toLowerCase() === cleanId) return record;
+    if (u.phone && (u.phone.trim() === rawId || u.phone.trim().toLowerCase() === cleanId)) return record;
+    if (u.name && u.name.trim().toLowerCase() === cleanId) return record;
+  }
+  return null;
+}
 
 export function saveLocalCredential(identifier: string, password: string, user?: Partial<AuthUser>) {
   try {
     const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
-    const cleanId = identifier.trim().toLowerCase();
+    const cleanId = identifier.trim().toLowerCase().replace(/^@+/, '');
     creds[cleanId] = password;
     if (user?.id) creds[user.id.trim().toLowerCase()] = password;
     if (user?.email) creds[user.email.trim().toLowerCase()] = password;
-    if (user?.username) creds[user.username.trim().toLowerCase()] = password;
+    if (user?.username) creds[user.username.trim().toLowerCase().replace(/^@+/, '')] = password;
+    if (user?.phone) creds[user.phone.trim().toLowerCase()] = password;
     localStorage.setItem(CREDENTIALS_KEY, JSON.stringify(creds));
   } catch {}
 }
@@ -97,7 +156,8 @@ export function saveLocalCredential(identifier: string, password: string, user?:
 export function getLocalCredential(identifier: string): string | null {
   try {
     const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
-    return creds[identifier.trim().toLowerCase()] || null;
+    const cleanId = identifier.trim().toLowerCase().replace(/^@+/, '');
+    return creds[cleanId] || creds[identifier.trim().toLowerCase()] || null;
   } catch {
     return null;
   }
@@ -178,6 +238,19 @@ export const apiService = {
     username?: string;
     email?: string;
   }): Promise<{ usernameTaken: boolean; emailTaken: boolean }> {
+    let usernameTaken = false;
+    let emailTaken = false;
+
+    const cleanUser = params.username ? params.username.trim().toLowerCase().replace(/^@+/, '') : '';
+    const cleanEmail = params.email ? params.email.trim().toLowerCase() : '';
+
+    if (cleanUser && findLocalRegisteredUser(cleanUser)) {
+      usernameTaken = true;
+    }
+    if (cleanEmail && findLocalRegisteredUser(cleanEmail)) {
+      emailTaken = true;
+    }
+
     try {
       const q = new URLSearchParams();
       if (params.username) q.set('username', params.username.trim());
@@ -187,8 +260,8 @@ export const apiService = {
         const data = await res.json();
         if (data.success) {
           return {
-            usernameTaken: !!data.usernameTaken,
-            emailTaken: !!data.emailTaken,
+            usernameTaken: usernameTaken || !!data.usernameTaken,
+            emailTaken: emailTaken || !!data.emailTaken,
           };
         }
       }
@@ -196,12 +269,10 @@ export const apiService = {
 
     // Fallback check against cached session
     const current = this.getCurrentSession();
-    let usernameTaken = false;
-    let emailTaken = false;
-    if (params.username && current?.user?.username?.toLowerCase() === params.username.toLowerCase().trim()) {
+    if (cleanUser && current?.user?.username?.toLowerCase().replace(/^@+/, '') === cleanUser) {
       usernameTaken = true;
     }
-    if (params.email && current?.user?.email?.toLowerCase() === params.email.toLowerCase().trim()) {
+    if (cleanEmail && current?.user?.email?.toLowerCase() === cleanEmail) {
       emailTaken = true;
     }
     return { usernameTaken, emailTaken };
@@ -277,15 +348,33 @@ export const apiService = {
     age?: number;
     avatarColor?: string;
   }): Promise<AuthResponse> {
+    const cleanUser = params.username.trim().toLowerCase().replace(/^@+/, '');
+    const cleanEmail = params.email.trim().toLowerCase();
     const cleanParams = {
       ...params,
-      username: params.username.trim().toLowerCase(),
-      email: params.email.trim().toLowerCase(),
+      username: cleanUser,
+      email: cleanEmail,
       name: params.name.trim(),
     };
 
+    // Check local registry first to block duplicates immediately
+    const localExisting = findLocalRegisteredUser(cleanUser) || findLocalRegisteredUser(cleanEmail);
+    if (localExisting) {
+      if (localExisting.user.username.toLowerCase().replace(/^@+/, '') === cleanUser) {
+        return {
+          success: false,
+          error: 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر أو تسجيل الدخول',
+        };
+      }
+      return {
+        success: false,
+        error: 'البريد الإلكتروني هذا مسجل مسبقاً، يرجى تسجيل الدخول أو استخدام بريد آخر',
+      };
+    }
+
     saveLocalCredential(cleanParams.username, cleanParams.password);
     saveLocalCredential(cleanParams.email, cleanParams.password);
+    if (cleanParams.phone) saveLocalCredential(cleanParams.phone, cleanParams.password);
 
     // 1. If Firebase is configured (default), register directly with Firebase Auth & Firestore
     if (isFirebaseConfigured()) {
@@ -302,6 +391,7 @@ export const apiService = {
         if (fbRes.success && fbRes.user) {
           const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
           this.saveSession(fbRes.user, token);
+          saveRegisteredUser(fbRes.user, cleanParams.password);
 
           // Synchronize with server in background if available
           fetch('/api/auth/register-init', {
@@ -360,6 +450,7 @@ export const apiService = {
           const normalized = normalizeAuthResponse(data);
           if (normalized.success && normalized.user && normalized.token) {
             this.saveSession(normalized.user, normalized.token);
+            saveRegisteredUser(normalized.user, cleanParams.password);
           }
           return normalized;
         }
@@ -618,7 +709,7 @@ export const apiService = {
       if (res.ok && data && data.success && data.user && data.token) {
         const normalized = normalizeAuthResponse(data);
         if (normalized.user && normalized.token) {
-          saveLocalCredential(cleanId, params.password, normalized.user);
+          saveRegisteredUser(normalized.user, params.password);
           this.saveSession(normalized.user, normalized.token);
         }
         // Non-blocking Firebase sync in background if configured and user has email
@@ -626,6 +717,35 @@ export const apiService = {
           firebaseLoginUser(normalized.user.email, params.password).catch(() => {});
         }
         return normalized;
+      }
+
+      // Check local user registry if server rejected or user is not found on server
+      const localRecord = findLocalRegisteredUser(cleanId);
+      const cleanPass = params.password.trim();
+      const localPass = localRecord?.password || getLocalCredential(cleanId);
+
+      if (localRecord?.user && localPass && (localPass === cleanPass || localPass === params.password)) {
+        const token = `tok_loc_${localRecord.user.id}_${Date.now()}`;
+        this.saveSession(localRecord.user, token);
+        saveRegisteredUser(localRecord.user, cleanPass);
+
+        // Re-sync user to server in background so server also learns about this user!
+        fetch('/api/auth/sync-credentials', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: localRecord.user.username,
+            password: cleanPass,
+            user: localRecord.user,
+          }),
+        }).catch(() => {});
+
+        return {
+          success: true,
+          user: localRecord.user,
+          token,
+          message: 'تم تسجيل الدخول بنجاح!',
+        };
       }
 
       if (data && typeof data === 'object') {
@@ -636,7 +756,7 @@ export const apiService = {
             if (fbRes.success && fbRes.user) {
               const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
               this.saveSession(fbRes.user, token);
-              saveLocalCredential(cleanId, params.password, fbRes.user);
+              saveRegisteredUser(fbRes.user, params.password);
               return { success: true, user: fbRes.user, token };
             }
           } catch {}
@@ -647,14 +767,31 @@ export const apiService = {
       console.warn('[Auth] Server login fetch error or timeout:', err);
     }
 
-    // 2. If server was unreachable or timed out, try Firebase fallback
+    // 2. If server was unreachable or timed out, check local user registry
+    const cleanPass = params.password.trim();
+    const localRecord = findLocalRegisteredUser(cleanId);
+    const localPass = localRecord?.password || getLocalCredential(cleanId);
+
+    if (localRecord?.user && localPass && (localPass === cleanPass || localPass === params.password)) {
+      const token = `tok_loc_${localRecord.user.id}_${Date.now()}`;
+      this.saveSession(localRecord.user, token);
+      saveRegisteredUser(localRecord.user, cleanPass);
+      return {
+        success: true,
+        user: localRecord.user,
+        token,
+        message: 'تم تسجيل الدخول بنجاح!',
+      };
+    }
+
+    // 3. Try Firebase fallback if configured
     if (isFirebaseConfigured()) {
       try {
         const fbRes = await firebaseLoginUser(cleanId, params.password);
         if (fbRes.success && fbRes.user) {
           const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
           this.saveSession(fbRes.user, token);
-          saveLocalCredential(cleanId, params.password, fbRes.user);
+          saveRegisteredUser(fbRes.user, params.password);
           return {
             success: true,
             user: fbRes.user,
@@ -668,19 +805,6 @@ export const apiService = {
         }
       } catch (fbErr: any) {
         console.warn('[Firebase Login Warning]', fbErr);
-      }
-    }
-
-    // 3. Fallback to cached local credentials (for offline/PWA mode)
-    const localPass = getLocalCredential(cleanId);
-    if (localPass && localPass === params.password) {
-      const existingSession = this.getCurrentSession();
-      if (existingSession?.user) {
-        return {
-          success: true,
-          user: existingSession.user,
-          token: existingSession.token,
-        };
       }
     }
 
