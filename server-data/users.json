@@ -49,12 +49,21 @@
     "id": "usr_1791391507267_d0wq",
     "username": "ahmad123",
     "email": "ahmad@test.com",
-    "passwordHash": "MySuperSecret999",
-    "name": "Ahmad Updated",
+    "passwordHash": "NextPass12345",
+    "name": "ahmad123",
     "avatarColor": "from-blue-500 to-indigo-600",
-    "createdAt": "2026-10-07T16:45:07.267Z",
-    "emailVerified": false,
+    "createdAt": "2026-10-07T20:20:08.350Z",
+    "emailVerified": true,
     "phone": "+963999999999",
     "age": 28
+  },
+  {
+    "id": "test_u1",
+    "username": "testuser",
+    "email": "user@test.com",
+    "passwordHash": "new123456",
+    "name": "testuser",
+    "createdAt": "2026-10-07T20:10:18.652Z",
+    "emailVerified": true
   }
 ]

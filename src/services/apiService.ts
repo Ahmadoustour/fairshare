@@ -767,6 +767,41 @@ export const apiService = {
   },
 
   /**
+   * Helper to ensure local users storage always has the updated password
+   */
+  updateLocalStoredPassword(userId: string, newPass: string, email?: string, username?: string) {
+    try {
+      const usersKey = 'fairshare_local_users_v1';
+      const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
+      const cleanEmail = email?.trim().toLowerCase();
+      const cleanUser = username?.trim().toLowerCase();
+      let found = false;
+
+      for (const u of localUsers) {
+        if (
+          (userId && u.id === userId) ||
+          (cleanEmail && u.email && u.email.toLowerCase() === cleanEmail) ||
+          (cleanUser && u.username && u.username.toLowerCase() === cleanUser)
+        ) {
+          u.password = newPass;
+          found = true;
+        }
+      }
+
+      if (!found && (cleanEmail || userId)) {
+        localUsers.push({
+          id: userId || `usr_${Date.now()}`,
+          email: cleanEmail || '',
+          username: cleanUser || (cleanEmail ? cleanEmail.split('@')[0] : 'user'),
+          password: newPass,
+        });
+      }
+
+      localStorage.setItem(usersKey, JSON.stringify(localUsers));
+    } catch {}
+  },
+
+  /**
    * Change Password Method 1: With Old Password
    */
   async changePasswordDirect(params: {
@@ -779,14 +814,7 @@ export const apiService = {
   }): Promise<{ success: boolean; message?: string; error?: string }> {
     let firebaseSuccess = false;
 
-    // 1. Save new password to persistent local credentials registry immediately
-    saveLocalCredential(params.userId, params.newPassword, {
-      id: params.userId,
-      email: params.email,
-      username: params.username,
-    });
-
-    // 2. If Firebase Auth is configured, attempt Firebase password update
+    // 1. If Firebase Auth is configured, attempt Firebase password update
     if (isFirebaseConfigured()) {
       try {
         const fbRes = await firebaseUpdatePassword(params.oldPassword, params.newPassword);
@@ -800,7 +828,54 @@ export const apiService = {
       }
     }
 
-    // 3. Update local storage registry fallback
+    // 2. Call server first (authoritative source of truth)
+    let serverRes: any = null;
+    let serverReachable = false;
+    try {
+      const res = await fetch('/api/auth/change-password-direct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      serverRes = await res.json();
+      serverReachable = true;
+    } catch (err: any) {
+      console.warn('[Server change-password-direct network error]', err);
+    }
+
+    if (serverRes && serverRes.success) {
+      saveLocalCredential(params.userId, params.newPassword, {
+        id: params.userId,
+        email: params.email,
+        username: params.username,
+      });
+      this.updateLocalStoredPassword(params.userId, params.newPassword, params.email, params.username);
+      return {
+        ...serverRes,
+        success: true,
+        message: serverRes.message ? safeString(serverRes.message) : 'تم تغيير كلمة المرور بنجاح ✓',
+      };
+    }
+
+    if (firebaseSuccess) {
+      saveLocalCredential(params.userId, params.newPassword, {
+        id: params.userId,
+        email: params.email,
+        username: params.username,
+      });
+      this.updateLocalStoredPassword(params.userId, params.newPassword, params.email, params.username);
+      return { success: true, message: 'تم تغيير كلمة المرور بنجاح ✓' };
+    }
+
+    // If server responded with an error, return server error
+    if (serverReachable && serverRes) {
+      return {
+        success: false,
+        error: serverRes.error ? safeString(serverRes.error) : 'تعذر تغيير كلمة المرور',
+      };
+    }
+
+    // 3. Fallback: Offline mode only when server is unreachable
     try {
       const usersKey = 'fairshare_local_users_v1';
       const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
@@ -813,42 +888,21 @@ export const apiService = {
           (cleanUser && u.username?.toLowerCase() === cleanUser)
       );
       if (matchIdx !== -1) {
-        if (!firebaseSuccess && localUsers[matchIdx].password && localUsers[matchIdx].password !== params.oldPassword) {
+        if (localUsers[matchIdx].password && localUsers[matchIdx].password !== params.oldPassword) {
           return { success: false, error: 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية' };
         }
         localUsers[matchIdx].password = params.newPassword;
         localStorage.setItem(usersKey, JSON.stringify(localUsers));
+        saveLocalCredential(params.userId, params.newPassword, {
+          id: params.userId,
+          email: params.email,
+          username: params.username,
+        });
+        return { success: true, message: 'تم تغيير كلمة المرور محلياً بنجاح ✓' };
       }
     } catch {}
 
-    // 4. Update server
-    try {
-      const res = await fetch('/api/auth/change-password-direct', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      });
-      const data = await res.json();
-      if (data && data.success) {
-        return {
-          ...data,
-          success: true,
-          message: data.message ? safeString(data.message) : 'تم تغيير كلمة المرور بنجاح ✓',
-        };
-      }
-      if (firebaseSuccess) {
-        return { success: true, message: 'تم تغيير كلمة المرور بنجاح ✓' };
-      }
-      return {
-        success: false,
-        error: data?.error ? safeString(data.error) : 'تعذر تغيير كلمة المرور',
-      };
-    } catch (err: any) {
-      if (firebaseSuccess) {
-        return { success: true, message: 'تم تغيير كلمة المرور بنجاح ✓' };
-      }
-      return { success: false, error: 'تعذر الاتصال بالسيرفر' };
-    }
+    return { success: false, error: 'تعذر الاتصال بالسيرفر' };
   },
 
   /**
@@ -857,6 +911,7 @@ export const apiService = {
   async sendPasswordResetOtp(params: {
     userId?: string;
     email?: string;
+    username?: string;
   }): Promise<{ success: boolean; message?: string; error?: string; email?: string; code?: string }> {
     try {
       const res = await fetch('/api/auth/send-reset-otp', {
@@ -882,16 +937,11 @@ export const apiService = {
   async resetPasswordWithOtp(params: {
     userId?: string;
     email?: string;
+    username?: string;
     otp: string;
     newPassword: string;
     confirmPassword: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
-    // Save locally immediately
-    saveLocalCredential(params.userId || params.email || '', params.newPassword, {
-      id: params.userId,
-      email: params.email,
-    });
-
     try {
       const res = await fetch('/api/auth/reset-password-with-otp', {
         method: 'POST',
@@ -899,11 +949,40 @@ export const apiService = {
         body: JSON.stringify(params),
       });
       const data = await res.json();
+
+      if (data && data.success) {
+        // Save locally to all persistent caches immediately
+        saveLocalCredential(params.userId || params.email || '', params.newPassword, {
+          id: params.userId,
+          email: params.email,
+          username: params.username,
+        });
+
+        this.updateLocalStoredPassword(params.userId || '', params.newPassword, params.email, params.username);
+
+        // Sync with sync-credentials endpoint for server memory consistency
+        if (params.email || params.userId) {
+          fetch('/api/auth/sync-credentials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              identifier: params.email || params.userId,
+              password: params.newPassword,
+            }),
+          }).catch(() => {});
+        }
+
+        return {
+          ...data,
+          success: true,
+          message: data.message ? safeString(data.message) : 'تم إعادة تعيين كلمة المرور بنجاح ✓',
+        };
+      }
+
       return {
         ...data,
-        success: Boolean(data?.success),
-        error: data?.error ? safeString(data.error) : undefined,
-        message: data?.message ? safeString(data.message) : undefined,
+        success: false,
+        error: data?.error ? safeString(data.error) : 'رمز التحقق غير صحيح أو انتهت صلاحيته',
       };
     } catch (err: any) {
       return { success: false, error: 'تعذر إعادة تعيين كلمة المرور' };

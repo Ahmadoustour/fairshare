@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   User,
   Shield,
@@ -20,6 +20,7 @@ import {
   AtSign,
   Eye,
   EyeOff,
+  RefreshCw,
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
@@ -117,8 +118,18 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Forgot method
   const [forgotOtpSent, setForgotOtpSent] = useState(false);
   const [forgotOtpInput, setForgotOtpInput] = useState('');
+  const [resetOtpCooldown, setResetOtpCooldown] = useState(0);
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+
+  // Countdown timer for password reset OTP
+  useEffect(() => {
+    if (resetOtpCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setResetOtpCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resetOtpCooldown]);
 
   // New Account State
   const [isAddingAccount, setIsAddingAccount] = useState(false);
@@ -334,11 +345,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     const res = await apiService.sendPasswordResetOtp({
       userId: authUser.id,
       email: authUser.email,
+      username: authUser.username,
     });
     setPasswordLoading(false);
 
     if (res.success) {
       setForgotOtpSent(true);
+      setResetOtpCooldown(60);
       onShowToast(isArabic ? 'تم إرسال رمز الاستعادة إلى بريدك المسجل بنجاح (تفقد الوارد وSpam)' : 'Reset code sent to email');
     } else {
       setPasswordError(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز الاستعادة' : 'Error sending reset OTP'));
@@ -370,6 +383,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     const res = await apiService.resetPasswordWithOtp({
       userId: authUser.id,
       email: authUser.email,
+      username: authUser.username,
       otp: forgotOtpInput.trim(),
       newPassword: newPasswordInput,
       confirmPassword: confirmPasswordInput,
@@ -379,6 +393,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (res.success) {
       setIsEditingPassword(false);
       setForgotOtpSent(false);
+      setResetOtpCooldown(0);
       setForgotOtpInput('');
       setNewPasswordInput('');
       setConfirmPasswordInput('');
@@ -1229,6 +1244,26 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 placeholder="••••••"
                                 className="w-full px-3 py-2 text-center tracking-[6px] rounded-xl bg-white dark:bg-[#121622] border-2 border-emerald-500/40 text-sm font-extrabold font-mono text-slate-900 dark:text-white"
                               />
+                            </div>
+
+                            {/* Resend OTP Section */}
+                            <div className="flex items-center justify-between text-[11px] px-1">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                {isArabic ? 'لم يصلك الرمز؟' : "Didn't receive code?"}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handleSendPasswordResetOtp}
+                                disabled={passwordLoading || resetOtpCooldown > 0}
+                                className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${passwordLoading ? 'animate-spin' : ''}`} />
+                                <span>
+                                  {resetOtpCooldown > 0
+                                    ? (isArabic ? `إعادة الإرسال بعد (${resetOtpCooldown} ثانية)` : `Resend in (${resetOtpCooldown}s)`)
+                                    : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                                </span>
+                              </button>
                             </div>
 
                             <div className="space-y-1">

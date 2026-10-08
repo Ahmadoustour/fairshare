@@ -1,20 +1,69 @@
 [
   {
+    "id": "usr_1791226706163_i61g",
+    "username": "verify_test_1791226698",
+    "email": "maskrimbo@gmail.com",
+    "passwordHash": "password123",
+    "name": "Verify Tester",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-05T18:58:26.163Z"
+  },
+  {
+    "id": "usr_1791377295857_u93v",
+    "username": "test_user_qa",
+    "email": "test_qa@example.com",
+    "passwordHash": "Password123",
+    "name": "Test QA",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-07T12:48:15.857Z"
+  },
+  {
+    "id": "usr_1791377860123_ohoi",
+    "username": "test_flow_verify",
+    "email": "flow_verify@example.com",
+    "passwordHash": "Password123",
+    "name": "Flow User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-07T12:57:40.123Z"
+  },
+  {
+    "id": "usr_1791387262184_nc0k",
+    "username": "verifieduser99",
+    "email": "test99@example.com",
+    "passwordHash": "Password123",
+    "name": "Test Name",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-07T15:34:22.184Z"
+  },
+  {
+    "id": "usr_1791391196444_44vv",
+    "username": "newuser_1791391196",
+    "email": "newuser_1791391196@test.com",
+    "passwordHash": "Password123",
+    "name": "New User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-07T16:39:56.444Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1791391507267_d0wq",
+    "username": "ahmad123",
+    "email": "ahmad@test.com",
+    "passwordHash": "NextPass12345",
+    "name": "ahmad123",
+    "avatarColor": "from-blue-500 to-indigo-600",
+    "createdAt": "2026-10-07T20:20:08.350Z",
+    "emailVerified": true,
+    "phone": "+963999999999",
+    "age": 28
+  },
+  {
     "id": "test_u1",
     "username": "testuser",
     "email": "user@test.com",
     "passwordHash": "new123456",
     "name": "testuser",
     "createdAt": "2026-10-07T20:10:18.652Z",
-    "emailVerified": true
-  },
-  {
-    "id": "usr_1791391507267_d0wq",
-    "username": "ahmad123",
-    "email": "ahmad@test.com",
-    "passwordHash": "NewPassword999",
-    "name": "ahmad123",
-    "createdAt": "2026-10-07T20:20:08.350Z",
     "emailVerified": true
   }
 ]

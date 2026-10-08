@@ -164,39 +164,74 @@ function getUsers(): ServerUser[] {
   if (memoryUsers && memoryUsers.length > 0) {
     return [...memoryUsers];
   }
-  try {
-    if (fs.existsSync(USERS_FILE)) {
-      const data = JSON.parse(fs.readFileSync(USERS_FILE, 'utf-8'));
-      memoryUsers = Array.isArray(data) ? data : [];
-      return [...memoryUsers];
-    }
-    if (fs.existsSync(BUNDLED_USERS_FILE)) {
-      const data = JSON.parse(fs.readFileSync(BUNDLED_USERS_FILE, 'utf-8'));
-      memoryUsers = Array.isArray(data) ? data : [];
-      return [...memoryUsers];
-    }
-  } catch (err) {
-    console.warn('[Storage] Read users warning:', err);
-  }
-  memoryUsers = memoryUsers || [];
-  return [...memoryUsers];
+
+  const loadedMap = new Map<string, ServerUser>();
+
+  const checkFile = (filePath: string) => {
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = fs.readFileSync(filePath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const u of parsed) {
+            if (u && (u.id || u.email || u.username)) {
+              const key = (u.id || u.email || u.username).toLowerCase();
+              if (!loadedMap.has(key)) {
+                loadedMap.set(key, { ...u });
+              } else {
+                const prev = loadedMap.get(key)!;
+                loadedMap.set(key, { ...prev, ...u });
+              }
+            }
+          }
+        }
+      }
+    } catch {}
+  };
+
+  checkFile(USERS_FILE);
+  checkFile(BUNDLED_USERS_FILE);
+  if (ROOT_SERVER_DATA) checkFile(path.join(ROOT_SERVER_DATA, 'users.json'));
+  checkFile(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
+  checkFile(path.join(__dirname, 'server-data', 'users.json'));
+
+  const result = Array.from(loadedMap.values());
+  memoryUsers = result;
+  return [...result];
 }
 
 function saveUsers(users: ServerUser[]) {
   memoryUsers = [...users];
+  const payload = JSON.stringify(users, null, 2);
+
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf-8');
-    if (fs.existsSync(ROOT_SERVER_DATA) && USERS_FILE !== path.join(ROOT_SERVER_DATA, 'users.json')) {
-      try {
-        fs.writeFileSync(path.join(ROOT_SERVER_DATA, 'users.json'), JSON.stringify(users, null, 2), 'utf-8');
-      } catch {}
-    }
+    fs.writeFileSync(USERS_FILE, payload, 'utf-8');
   } catch (err) {
-    console.warn('[Storage Warning] Saved users to memory, file write fallback:', err);
+    console.warn('[Storage Warning] Saved users to USERS_FILE fallback:', err);
   }
+
+  try {
+    if (ROOT_SERVER_DATA && fs.existsSync(ROOT_SERVER_DATA) && USERS_FILE !== path.join(ROOT_SERVER_DATA, 'users.json')) {
+      fs.writeFileSync(path.join(ROOT_SERVER_DATA, 'users.json'), payload, 'utf-8');
+    }
+  } catch {}
+
+  try {
+    const apiServerData = path.join(__dirname, 'server-data');
+    if (fs.existsSync(apiServerData) && USERS_FILE !== path.join(apiServerData, 'users.json')) {
+      fs.writeFileSync(path.join(apiServerData, 'users.json'), payload, 'utf-8');
+    }
+  } catch {}
+
+  try {
+    const apiServerDataFromCwd = path.join(process.cwd(), 'api', 'server-data');
+    if (fs.existsSync(apiServerDataFromCwd) && USERS_FILE !== path.join(apiServerDataFromCwd, 'users.json')) {
+      fs.writeFileSync(path.join(apiServerDataFromCwd, 'users.json'), payload, 'utf-8');
+    }
+  } catch {}
 }
 
 function getLedgers(): Record<string, ServerLedgerEntry> {
@@ -1076,16 +1111,16 @@ app.post(['/api/auth/change-password-direct', '/auth/change-password-direct'], (
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase() : '';
 
-    let userIdx = users.findIndex((u) =>
+    const matchedUsers = users.filter((u) =>
       (userId && u.id === userId) ||
-      (cleanEmail && u.email?.toLowerCase() === cleanEmail) ||
-      (cleanUsername && u.username?.toLowerCase() === cleanUsername)
+      (cleanEmail && u.email && u.email.toLowerCase() === cleanEmail) ||
+      (cleanUsername && u.username && u.username.toLowerCase() === cleanUsername)
     );
 
-    if (userIdx === -1) {
-      // User not yet in local users list (e.g. Firebase Auth user or server restart on Vercel)
+    if (matchedUsers.length === 0) {
+      // User not yet in local users list (e.g. Firebase Auth user or fresh instance)
       const createdUser: ServerUser = {
-        id: userId || `u_${Date.now()}`,
+        id: userId || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         username: cleanUsername || (cleanEmail ? cleanEmail.split('@')[0] : 'user'),
         email: cleanEmail || '',
         passwordHash: cleanNew,
@@ -1101,15 +1136,21 @@ app.post(['/api/auth/change-password-direct', '/auth/change-password-direct'], (
       });
     }
 
-    // Verify old password if a password hash exists
-    if (users[userIdx].passwordHash && users[userIdx].passwordHash !== cleanOld) {
-      return res.status(401).json({
-        success: false,
-        error: 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
-      });
+    // Verify old password: if any matched record has a passwordHash, check it against cleanOld
+    const hasExistingHash = matchedUsers.some((u) => Boolean(u.passwordHash));
+    if (hasExistingHash) {
+      const passwordMatches = matchedUsers.some((u) => u.passwordHash === cleanOld);
+      if (!passwordMatches) {
+        return res.status(401).json({
+          success: false,
+          error: 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
+        });
+      }
     }
 
-    users[userIdx].passwordHash = cleanNew;
+    for (const u of matchedUsers) {
+      u.passwordHash = cleanNew;
+    }
     saveUsers(users);
 
     return res.json({
@@ -1131,14 +1172,14 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
 
     let user = users.find((u) =>
       (userId && u.id === userId) ||
-      (cleanEmail && u.email?.toLowerCase() === cleanEmail) ||
-      (cleanUsername && u.username?.toLowerCase() === cleanUsername)
+      (cleanEmail && u.email && u.email.toLowerCase() === cleanEmail) ||
+      (cleanUsername && u.username && u.username.toLowerCase() === cleanUsername)
     );
 
     if (!user) {
       if (cleanEmail && cleanEmail.includes('@')) {
         user = {
-          id: userId || `u_${Date.now()}`,
+          id: userId || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           username: cleanUsername || cleanEmail.split('@')[0],
           email: cleanEmail,
           passwordHash: '',
@@ -1156,16 +1197,21 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const resetKey = user.id || cleanEmail;
-    pendingPasswordResets.set(resetKey, {
-      userId: resetKey,
-      email: user.email,
+    const targetEmail = (user.email || cleanEmail).toLowerCase();
+    const resetData: PendingPasswordReset = {
+      userId: user.id,
+      email: targetEmail,
       otp,
       expiresAt: Date.now() + 15 * 60 * 1000,
-    });
+    };
+
+    if (user.id) pendingPasswordResets.set(user.id, resetData);
+    if (userId) pendingPasswordResets.set(userId, resetData);
+    if (targetEmail) pendingPasswordResets.set(targetEmail, resetData);
+    if (cleanEmail) pendingPasswordResets.set(cleanEmail, resetData);
 
     const mailRes = await sendEmailOtp(
-      user.email,
+      targetEmail,
       `${otp} هو رمز استعادة كلمة المرور في FairShare`,
       otp,
       'لقد طلبت إعادة تعيين كلمة المرور الخاصة بحسابك. استخدم رمز التحقق التالي للمتابعة:',
@@ -1183,7 +1229,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
       success: true,
       emailSent: true,
       message: 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam)',
-      email: user.email,
+      email: targetEmail,
     });
   } catch (err: any) {
     return res.status(200).json({ success: false, error: err?.message || 'خطأ في معالجة طلب الاستعادة' });
@@ -1193,7 +1239,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
 // 7. CHANGE PASSWORD - METHOD 2 (Confirm OTP & Set New Password)
 app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'], (req, res) => {
   try {
-    const { userId, email, otp, newPassword, confirmPassword } = req.body;
+    const { userId, email, username, otp, newPassword, confirmPassword } = req.body;
 
     if ((!userId && !email) || !otp || !newPassword || !confirmPassword) {
       return res.status(400).json({
@@ -1206,6 +1252,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     const cleanNew = String(newPassword).trim();
     const cleanConfirm = String(confirmPassword).trim();
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+    const cleanUsername = username ? String(username).trim().toLowerCase() : '';
 
     if (cleanNew !== cleanConfirm) {
       return res.status(400).json({
@@ -1226,7 +1273,12 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
 
     if (!pending) {
       for (const [key, val] of pendingPasswordResets.entries()) {
-        if ((cleanEmail && val.email?.toLowerCase() === cleanEmail) || (userId && val.userId === userId)) {
+        if (
+          (cleanEmail && val.email?.toLowerCase() === cleanEmail) ||
+          (userId && val.userId === userId) ||
+          (key.toLowerCase() === cleanEmail) ||
+          (key === userId)
+        ) {
           pending = val;
           break;
         }
@@ -1242,43 +1294,53 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
 
     if (Date.now() > pending.expiresAt) {
       if (pending.userId) pendingPasswordResets.delete(pending.userId);
+      if (cleanEmail) pendingPasswordResets.delete(cleanEmail);
       return res.status(400).json({
         success: false,
         error: 'انتهت صلاحية رمز الاستعادة (15 دقيقة)، يرجى طلب رمز جديد',
       });
     }
 
-    if (pending.otp !== cleanOtp) {
+    if (pending.otp.trim() !== cleanOtp) {
       return res.status(400).json({
         success: false,
         error: 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة',
       });
     }
 
+    const targetEmail = (cleanEmail || pending.email || '').toLowerCase();
     const users = getUsers();
-    let userIdx = users.findIndex((u) =>
-      (userId && u.id === userId) ||
-      (pending.email && u.email?.toLowerCase() === pending.email.toLowerCase())
-    );
+    let updatedAny = false;
 
-    if (userIdx === -1) {
+    for (const u of users) {
+      const idMatch = Boolean(userId && u.id === userId);
+      const emailMatch = Boolean(targetEmail && u.email && u.email.toLowerCase() === targetEmail);
+      const userMatch = Boolean(cleanUsername && u.username && u.username.toLowerCase() === cleanUsername);
+      if (idMatch || emailMatch || userMatch) {
+        u.passwordHash = cleanNew;
+        updatedAny = true;
+      }
+    }
+
+    if (!updatedAny) {
       const newUser: ServerUser = {
-        id: userId || `u_${Date.now()}`,
-        username: pending.email ? pending.email.split('@')[0] : 'user',
-        email: pending.email || '',
+        id: userId || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        username: cleanUsername || (targetEmail ? targetEmail.split('@')[0] : 'user'),
+        email: targetEmail,
         passwordHash: cleanNew,
-        name: 'User',
+        name: cleanUsername || 'User',
         createdAt: new Date().toISOString(),
         emailVerified: true,
       };
       users.push(newUser);
-      saveUsers(users);
-    } else {
-      users[userIdx].passwordHash = cleanNew;
-      saveUsers(users);
     }
 
+    saveUsers(users);
+
     if (pending.userId) pendingPasswordResets.delete(pending.userId);
+    if (userId) pendingPasswordResets.delete(userId);
+    if (cleanEmail) pendingPasswordResets.delete(cleanEmail);
+    if (pending.email) pendingPasswordResets.delete(pending.email.toLowerCase());
 
     return res.json({
       success: true,
