@@ -23,6 +23,7 @@ import {
   firebaseForceSetPassword,
   firebaseUpdateEmail,
   searchUsersInFirestore,
+  checkFirebaseAvailability,
 } from './firebase';
 import { safeString } from '../utils/safeString';
 
@@ -251,6 +252,18 @@ export const apiService = {
       emailTaken = true;
     }
 
+    // Check Firebase Auth & Firestore in real time if configured
+    if (isFirebaseConfigured()) {
+      try {
+        const fbRes = await checkFirebaseAvailability({
+          username: cleanUser || undefined,
+          email: cleanEmail || undefined,
+        });
+        if (fbRes.usernameTaken) usernameTaken = true;
+        if (fbRes.emailTaken) emailTaken = true;
+      } catch {}
+    }
+
     try {
       const q = new URLSearchParams();
       if (params.username) q.set('username', params.username.trim());
@@ -461,7 +474,7 @@ export const apiService = {
 
     return {
       success: false,
-      error: 'تعذر إتمام عملية التسجيل. يرجى التحقق من اتصال الإنترنت أو إعدادات فايربيز.',
+      error: 'تعذر إتمام عملية التسجيل. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.',
     };
   },
 

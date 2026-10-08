@@ -450,12 +450,33 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           containerRef.current.scrollTop = 0;
         }
       } else {
-        setErrorMessage(
-          safeString(res.error) ||
-            (isArabic
-              ? 'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً'
-              : 'Could not initiate registration')
-        );
+        const rawErr = safeString(res.error) || '';
+        if (rawErr.includes('البريد') || rawErr.toLowerCase().includes('email')) {
+          setEmailStatus({
+            checking: false,
+            isTaken: true,
+            message: isArabic
+              ? 'هذا البريد مسجل مسبقاً، يمكنك تسجيل الدخول به مباشرة'
+              : 'This email is already registered, please sign in',
+          });
+          setErrorMessage(null);
+        } else if (rawErr.includes('المستخدم') || rawErr.toLowerCase().includes('username')) {
+          setUsernameStatus({
+            checking: false,
+            isTaken: true,
+            message: isArabic
+              ? 'اسم المستخدم هذا مسجل مسبقاً بالسيرفر، يرجى اختيار اسم آخر'
+              : 'This username is already taken',
+          });
+          setErrorMessage(null);
+        } else {
+          setErrorMessage(
+            rawErr ||
+              (isArabic
+                ? 'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً'
+                : 'Could not initiate registration')
+          );
+        }
         if (containerRef.current) {
           containerRef.current.scrollTop = 0;
         }

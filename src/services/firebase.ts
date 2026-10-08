@@ -282,6 +282,64 @@ export async function getUserFromFirestore(userId: string): Promise<any | null> 
 }
 
 /**
+ * Checks in real-time whether an email or username is already registered in Firebase Auth / Firestore.
+ */
+export async function checkFirebaseAvailability(params: {
+  username?: string;
+  email?: string;
+}): Promise<{ usernameTaken: boolean; emailTaken: boolean }> {
+  let usernameTaken = false;
+  let emailTaken = false;
+
+  if (!isFirebaseConfigured()) {
+    return { usernameTaken, emailTaken };
+  }
+
+  const cleanEmail = params.email ? params.email.trim().toLowerCase() : '';
+  const cleanUser = params.username ? params.username.trim().toLowerCase().replace(/^@+/, '') : '';
+
+  // 1. Check Email via Firebase Auth methods (fetchSignInMethodsForEmail)
+  if (cleanEmail && cleanEmail.includes('@')) {
+    const auth = getAuthInstance();
+    if (auth) {
+      try {
+        const { fetchSignInMethodsForEmail } = await import('firebase/auth');
+        const methods = await fetchSignInMethodsForEmail(auth, cleanEmail);
+        if (Array.isArray(methods) && methods.length > 0) {
+          emailTaken = true;
+        }
+      } catch (e: any) {
+        if (e?.code === 'auth/email-already-in-use') {
+          emailTaken = true;
+        }
+      }
+    }
+  }
+
+  // 2. Check Firestore fairshare_users collection
+  const db = getDbInstance();
+  if (db) {
+    try {
+      const { collection, query, where, getDocs, limit } = await import('firebase/firestore');
+      
+      if (cleanEmail && !emailTaken) {
+        const qEmail = query(collection(db, 'fairshare_users'), where('email', '==', cleanEmail), limit(1));
+        const snap = await getDocs(qEmail);
+        if (!snap.empty) emailTaken = true;
+      }
+
+      if (cleanUser && !usernameTaken) {
+        const qUser = query(collection(db, 'fairshare_users'), where('username', '==', cleanUser), limit(1));
+        const snap = await getDocs(qUser);
+        if (!snap.empty) usernameTaken = true;
+      }
+    } catch {}
+  }
+
+  return { usernameTaken, emailTaken };
+}
+
+/**
  * Registers user directly with Firebase Authentication (Web App mode).
  */
 export async function firebaseRegisterUser(
@@ -294,7 +352,7 @@ export async function firebaseRegisterUser(
   avatarColor?: string
 ): Promise<{ success: boolean; user?: any; error?: string }> {
   const auth = getAuthInstance();
-  if (!auth) return { success: false, error: 'Firebase Auth is not initialized' };
+  if (!auth) return { success: false, error: 'تعذر الاتصال بخدمة المصادقة' };
   try {
     const { createUserWithEmailAndPassword, updateProfile } = await import('firebase/auth');
     const cred = await createUserWithEmailAndPassword(auth, email, pass);
@@ -318,17 +376,17 @@ export async function firebaseRegisterUser(
 
       return { success: true, user: userDoc };
     }
-    return { success: false, error: 'تعذر إنشاء الحساب في فايربيز' };
+    return { success: false, error: 'تعذر إنشاء الحساب' };
   } catch (err: any) {
-    let msg = err?.message || 'خطأ في مصادقة فايربيز';
+    let msg = err?.message || 'خطأ في مصادقة الحساب';
     if (err?.code === 'auth/email-already-in-use') {
-      msg = 'البريد الإلكتروني مسجل مسبقاً في فايربيز، يرجى تسجيل الدخول مباشرة';
+      msg = 'البريد الإلكتروني مسجل مسبقاً، يرجى تسجيل الدخول مباشرة';
     } else if (err?.code === 'auth/weak-password') {
       msg = 'كلمة المرور ضعيفة جداً، يرجى اختيار كلمة مرور أقوى (6 خانات على الأقل)';
     } else if (err?.code === 'auth/invalid-email') {
       msg = 'صيغة البريد الإلكتروني غير صالحة';
     } else if (err?.code === 'auth/network-request-failed') {
-      msg = 'تعذر الاتصال بسيرفر فايربيز، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً';
+      msg = 'تعذر الاتصال بالسيرفر، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً';
     }
     return { success: false, error: msg };
   }
