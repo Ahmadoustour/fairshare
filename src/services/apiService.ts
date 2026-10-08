@@ -233,7 +233,7 @@ export const apiService = {
   },
 
   /**
-   * Real-time availability check for username and email
+   * Real-time availability check for username and email (Ultra-fast & Comprehensive)
    */
   async checkAvailability(params: {
     username?: string;
@@ -245,42 +245,72 @@ export const apiService = {
     const cleanUser = params.username ? params.username.trim().toLowerCase().replace(/^@+/, '') : '';
     const cleanEmail = params.email ? params.email.trim().toLowerCase() : '';
 
-    if (cleanUser && findLocalRegisteredUser(cleanUser)) {
-      usernameTaken = true;
-    }
-    if (cleanEmail && findLocalRegisteredUser(cleanEmail)) {
-      emailTaken = true;
+    // 1. Instant zero-latency check against local registered users and storage accounts
+    if (cleanUser) {
+      if (findLocalRegisteredUser(cleanUser)) {
+        usernameTaken = true;
+      }
+      try {
+        const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
+        if (Array.isArray(localAccounts) && localAccounts.some((a: any) => a?.username?.toLowerCase()?.replace(/^@+/, '') === cleanUser)) {
+          usernameTaken = true;
+        }
+      } catch {}
     }
 
-    // Check Firebase Auth & Firestore in real time if configured
-    if (isFirebaseConfigured()) {
+    if (cleanEmail) {
+      if (findLocalRegisteredUser(cleanEmail)) {
+        emailTaken = true;
+      }
       try {
-        const fbRes = await checkFirebaseAvailability({
-          username: cleanUser || undefined,
-          email: cleanEmail || undefined,
+        const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
+        if (Array.isArray(localAccounts) && localAccounts.some((a: any) => a?.email?.toLowerCase() === cleanEmail)) {
+          emailTaken = true;
+        }
+      } catch {}
+    }
+
+    // 2. Direct fast fetch to server endpoint with 2.5s abort controller
+    try {
+      const q = new URLSearchParams();
+      if (cleanUser) q.set('username', cleanUser);
+      if (cleanEmail) q.set('email', cleanEmail);
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2500);
+
+      const res = await fetch(`/api/auth/check-availability?${q.toString()}`, {
+        signal: controller.signal,
+        headers: { 'Accept': 'application/json' },
+      });
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          if (data.usernameTaken) usernameTaken = true;
+          if (data.emailTaken) emailTaken = true;
+        }
+      }
+    } catch {}
+
+    // 3. Fast parallel check against Firebase if configured (with 1.2s timeout so UI is never slow)
+    if (isFirebaseConfigured() && (!usernameTaken || !emailTaken)) {
+      try {
+        const fbPromise = checkFirebaseAvailability({
+          username: !usernameTaken ? cleanUser : undefined,
+          email: !emailTaken ? cleanEmail : undefined,
         });
+        const timeoutPromise = new Promise<{ usernameTaken: boolean; emailTaken: boolean }>((r) =>
+          setTimeout(() => r({ usernameTaken: false, emailTaken: false }), 1200)
+        );
+        const fbRes = await Promise.race([fbPromise, timeoutPromise]);
         if (fbRes.usernameTaken) usernameTaken = true;
         if (fbRes.emailTaken) emailTaken = true;
       } catch {}
     }
 
-    try {
-      const q = new URLSearchParams();
-      if (params.username) q.set('username', params.username.trim());
-      if (params.email) q.set('email', params.email.trim());
-      const res = await fetch(`/api/auth/check-availability?${q.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          return {
-            usernameTaken: usernameTaken || !!data.usernameTaken,
-            emailTaken: emailTaken || !!data.emailTaken,
-          };
-        }
-      }
-    } catch {}
-
-    // Fallback check against cached session
+    // 4. Cached session fallback
     const current = this.getCurrentSession();
     if (cleanUser && current?.user?.username?.toLowerCase().replace(/^@+/, '') === cleanUser) {
       usernameTaken = true;
@@ -288,6 +318,7 @@ export const apiService = {
     if (cleanEmail && current?.user?.email?.toLowerCase() === cleanEmail) {
       emailTaken = true;
     }
+
     return { usernameTaken, emailTaken };
   },
 
@@ -417,7 +448,7 @@ export const apiService = {
             success: true,
             user: fbRes.user,
             token,
-            message: 'تم إنشاء الحساب بنجاح عبر فايربيز والدخول مباشرة!',
+            message: 'تم إنشاء الحساب بنجاح والدخول مباشرة!',
           };
         } else if (fbRes.error) {
           return {

@@ -155,10 +155,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   const passHasNumber = /[0-9]/.test(password);
   const isPasswordValid = passHasMinLength && passHasLetter && passHasNumber;
 
-  // Real-time debounced check for Username as user types
+  // Real-time debounced check for Username as user types (Ultra-fast 150ms)
   useEffect(() => {
     if (authMode !== 'REGISTER') return;
-    const cleanUser = username.trim().toLowerCase();
+    const cleanUser = username.trim().toLowerCase().replace(/^@+/, '');
     if (!cleanUser) {
       setUsernameStatus({ checking: false, isTaken: null, message: null });
       return;
@@ -168,13 +168,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     if (!fmtCheck.valid) {
       setUsernameStatus({
         checking: false,
-        isTaken: true, // mark invalid so button remains disabled
+        isTaken: true, // Invalid format: treated as unavailable so button remains strictly disabled
         message: fmtCheck.message,
       });
       return;
     }
 
-    setUsernameStatus((prev) => ({ ...prev, checking: true, message: null }));
+    setUsernameStatus({ checking: true, isTaken: null, message: null });
     const timer = setTimeout(async () => {
       const res = await apiService.checkAvailability({ username: cleanUser });
       if (res.usernameTaken) {
@@ -192,12 +192,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           message: isArabic ? 'اسم المستخدم متاح للاستخدام ✓' : 'Username is available ✓',
         });
       }
-    }, 350);
+    }, 150);
 
     return () => clearTimeout(timer);
   }, [username, authMode, isArabic]);
 
-  // Real-time debounced check for Email as user types
+  // Real-time debounced check for Email as user types (Ultra-fast 150ms)
   useEffect(() => {
     if (authMode !== 'REGISTER') return;
     const cleanMail = email.trim().toLowerCase();
@@ -209,13 +209,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     if (!isValidEmailFormat(cleanMail)) {
       setEmailStatus({
         checking: false,
-        isTaken: true, // mark invalid format so button remains disabled
+        isTaken: true, // Invalid email format: treated as unavailable so button remains strictly disabled
         message: isArabic ? 'صيغة البريد غير صحيحة، مثال: name@example.com' : 'Invalid email format (e.g. name@example.com)',
       });
       return;
     }
 
-    setEmailStatus((prev) => ({ ...prev, checking: true, message: null }));
+    setEmailStatus({ checking: true, isTaken: null, message: null });
     const timer = setTimeout(async () => {
       const res = await apiService.checkAvailability({ email: cleanMail });
       if (res.emailTaken) {
@@ -223,7 +223,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           checking: false,
           isTaken: true,
           message: isArabic
-            ? 'هذا البريد مسجل مسبقاً، يمكنك تسجيل الدخول به مباشرة'
+            ? 'البريد الإلكتروني هذا مسجل مسبقاً بالسيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر'
             : 'This email is already registered',
         });
       } else {
@@ -233,7 +233,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           message: isArabic ? 'البريد الإلكتروني صالح ومتاح للتسجيل ✓' : 'Email is valid & available ✓',
         });
       }
-    }, 350);
+    }, 150);
 
     return () => clearTimeout(timer);
   }, [email, authMode, isArabic]);
@@ -740,7 +740,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     required
                     value={username}
                     dir="ltr"
-                    onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
+                    onChange={(e) => {
+                      const val = e.target.value.toLowerCase().replace(/[^a-z0-9._]/g, '');
+                      setUsername(val);
+                      setUsernameStatus({ checking: true, isTaken: null, message: null });
+                    }}
                     placeholder="user_2026"
                     className={`w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-colors text-left ${
                       usernameStatus.isTaken === true
@@ -799,7 +803,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     required
                     value={email}
                     dir="ltr"
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEmail(val);
+                      setEmailStatus({ checking: true, isTaken: null, message: null });
+                    }}
                     placeholder="user@example.com"
                     className={`w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-colors text-left ${
                       emailStatus.isTaken === true
@@ -959,10 +967,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   !validateUsernameFormat(username).valid ||
                   !isValidEmailFormat(email) ||
                   !isPasswordValid ||
-                  usernameStatus.isTaken === true ||
-                  emailStatus.isTaken === true ||
                   usernameStatus.checking ||
-                  emailStatus.checking
+                  emailStatus.checking ||
+                  usernameStatus.isTaken !== false ||
+                  emailStatus.isTaken !== false
                 }
                 className={`w-full py-3 rounded-2xl font-bold text-xs shadow-md transition-all active:scale-[0.98] flex items-center justify-center gap-2 mt-2 ${
                   loading ||
@@ -970,10 +978,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   !validateUsernameFormat(username).valid ||
                   !isValidEmailFormat(email) ||
                   !isPasswordValid ||
-                  usernameStatus.isTaken === true ||
-                  emailStatus.isTaken === true ||
                   usernameStatus.checking ||
-                  emailStatus.checking
+                  emailStatus.checking ||
+                  usernameStatus.isTaken !== false ||
+                  emailStatus.isTaken !== false
                     ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed shadow-none'
                     : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25 cursor-pointer'
                 }`}

@@ -162,10 +162,9 @@ let memoryUsers: ServerUser[] | null = null;
 let memoryLedgers: Record<string, ServerLedgerEntry> | null = null;
 
 function getUsers(): ServerUser[] {
-  if (memoryUsers !== null && memoryUsers.length > 0) {
-    return [...memoryUsers];
-  }
+  const usersMap = new Map<string, ServerUser>();
 
+  // 1. Read directly from disk files first for authoritative source of truth
   const targetFiles = [
     USERS_FILE,
     path.join(ROOT_SERVER_DATA, 'users.json'),
@@ -178,15 +177,35 @@ function getUsers(): ServerUser[] {
       if (fs.existsSync(filePath)) {
         const raw = fs.readFileSync(filePath, 'utf-8');
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          memoryUsers = parsed;
-          return [...parsed];
+        if (Array.isArray(parsed)) {
+          for (const u of parsed) {
+            if (u && (u.id || u.username || u.email)) {
+              const key = (u.id || u.username || u.email).toLowerCase();
+              if (!usersMap.has(key)) {
+                usersMap.set(key, u);
+              }
+            }
+          }
         }
       }
     } catch {}
   }
 
-  return memoryUsers ? [...memoryUsers] : [];
+  // 2. Merge in-memory users if any were added recently
+  if (Array.isArray(memoryUsers)) {
+    for (const u of memoryUsers) {
+      if (u && (u.id || u.username || u.email)) {
+        const key = (u.id || u.username || u.email).toLowerCase();
+        if (!usersMap.has(key)) {
+          usersMap.set(key, u);
+        }
+      }
+    }
+  }
+
+  const result = Array.from(usersMap.values());
+  memoryUsers = result;
+  return [...result];
 }
 
 function saveUsers(users: ServerUser[]) {
@@ -592,23 +611,37 @@ app.get(['/api/config/firebase', '/config/firebase'], (_req, res) => {
 app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res) => {
   try {
     const rawUsername = (req.query.username || req.body?.username)
-      ? String(req.query.username || req.body?.username).trim().toLowerCase()
+      ? String(req.query.username || req.body?.username).trim().toLowerCase().replace(/^@+/, '')
       : '';
     const rawEmail = (req.query.email || req.body?.email)
       ? String(req.query.email || req.body?.email).trim().toLowerCase()
       : '';
 
     const users = getUsers();
+    const storedPending = getStoredPendingRegistrations();
+    const pendingList = Object.values(storedPending || {});
 
     let usernameTaken = false;
     let emailTaken = false;
 
     if (rawUsername) {
-      usernameTaken = users.some((u) => u.username && u.username.toLowerCase() === rawUsername);
+      usernameTaken = users.some((u) => {
+        const uName = (u.username || '').toLowerCase().trim().replace(/^@+/, '');
+        return uName === rawUsername;
+      }) || pendingList.some((p) => {
+        const pName = (p.userData?.username || '').toLowerCase().trim().replace(/^@+/, '');
+        return pName === rawUsername;
+      });
     }
 
     if (rawEmail) {
-      emailTaken = users.some((u) => u.email && u.email.toLowerCase() === rawEmail);
+      emailTaken = users.some((u) => {
+        const uMail = (u.email || '').toLowerCase().trim();
+        return uMail === rawEmail;
+      }) || pendingList.some((p) => {
+        const pMail = (p.userData?.email || '').toLowerCase().trim();
+        return pMail === rawEmail;
+      });
     }
 
     return res.json({

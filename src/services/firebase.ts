@@ -447,7 +447,7 @@ export async function firebaseLoginUser(
       null as any
     );
     if (!cred) {
-      return { success: false, error: 'استغرق اتصال فايربيز وقتاً طويلاً' };
+      return { success: false, error: 'استغرق الاتصال بالسيرفر وقتاً طويلاً' };
     }
     if (cred.user) {
       const db = getDbInstance();
@@ -480,9 +480,9 @@ export async function firebaseLoginUser(
 
       return { success: true, user: userObj };
     }
-    return { success: false, error: 'تعذر تسجيل الدخول في فايربيز' };
+    return { success: false, error: 'تعذر تسجيل الدخول' };
   } catch (err: any) {
-    let msg = err?.message || 'خطأ في تسجيل الدخول عبر فايربيز';
+    let msg = err?.message || 'خطأ في تسجيل الدخول';
     if (
       err?.code === 'auth/user-not-found' ||
       err?.code === 'auth/wrong-password' ||
@@ -494,7 +494,7 @@ export async function firebaseLoginUser(
     } else if (err?.code === 'auth/too-many-requests') {
       msg = 'تم تعليق المحاولات مؤقتاً بسبب تكرار كلمة المرور الخاطئة، يرجى المحاولة بعد قليل';
     } else if (err?.code === 'auth/network-request-failed') {
-      msg = 'تعذر الاتصال بسيرفر فايربيز، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً';
+      msg = 'تعذر الاتصال بالسيرفر، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً';
     }
     return { success: false, error: msg };
   }
@@ -511,10 +511,10 @@ export async function firebaseSendEmailVerification(): Promise<{ success: boolea
     await sendEmailVerification(auth.currentUser);
     return {
       success: true,
-      message: 'تم إرسال رابط تأكيد البريد الإلكتروني من فايربيز بنجاح (يرجى مراجعة صندوق الوارد وSpam)',
+      message: 'تم إرسال رابط تأكيد البريد الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد وSpam)',
     };
   } catch (err: any) {
-    return { success: false, error: err?.message || 'تعذر إرسال بريد التحقق عبر فايربيز' };
+    return { success: false, error: err?.message || 'تعذر إرسال بريد التحقق' };
   }
 }
 
@@ -596,7 +596,7 @@ export async function firebaseUpdatePassword(
 ): Promise<{ success: boolean; error?: string }> {
   const auth = getAuthInstance();
   if (!auth?.currentUser || !auth.currentUser.email) {
-    return { success: false, error: 'المستخدم غير مسجل الدخول في فايربيز' };
+    return { success: false, error: 'المستخدم غير مسجل الدخول' };
   }
   try {
     const { EmailAuthProvider, reauthenticateWithCredential, updatePassword } = await import('firebase/auth');
@@ -605,7 +605,7 @@ export async function firebaseUpdatePassword(
     await updatePassword(auth.currentUser, newPassword);
     return { success: true };
   } catch (err: any) {
-    let msg = err?.message || 'تعذر تغيير كلمة المرور في فايربيز';
+    let msg = err?.message || 'تعذر تغيير كلمة المرور';
     if (err?.code === 'auth/wrong-password' || err?.code === 'auth/invalid-credential') {
       msg = 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية';
     } else if (err?.code === 'auth/weak-password') {
