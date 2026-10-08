@@ -535,6 +535,23 @@ export async function firebaseUpdatePassword(
 }
 
 /**
+ * Best-effort password update in Firebase Authentication without re-authenticating.
+ */
+export async function firebaseForceSetPassword(newPassword: string): Promise<boolean> {
+  try {
+    const auth = getAuthInstance();
+    if (auth?.currentUser) {
+      const { updatePassword } = await import('firebase/auth');
+      await updatePassword(auth.currentUser, newPassword);
+      return true;
+    }
+  } catch (e) {
+    console.warn('[Firebase force update password]', e);
+  }
+  return false;
+}
+
+/**
  * Updates user email in Firebase Authentication directly.
  */
 export async function firebaseUpdateEmail(

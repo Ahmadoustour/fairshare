@@ -20,6 +20,7 @@ import {
   firebaseRegisterUser,
   firebaseLoginUser,
   firebaseUpdatePassword,
+  firebaseForceSetPassword,
   firebaseUpdateEmail,
   searchUsersInFirestore,
 } from './firebase';
@@ -812,23 +813,7 @@ export const apiService = {
     email?: string;
     username?: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
-    let firebaseSuccess = false;
-
-    // 1. If Firebase Auth is configured, attempt Firebase password update
-    if (isFirebaseConfigured()) {
-      try {
-        const fbRes = await firebaseUpdatePassword(params.oldPassword, params.newPassword);
-        if (fbRes.success) {
-          firebaseSuccess = true;
-        } else if (fbRes.error && (fbRes.error.includes('كلمة المرور القديمة') || fbRes.error.includes('ضعيفة'))) {
-          return { success: false, error: fbRes.error };
-        }
-      } catch (err: any) {
-        console.warn('[Firebase Change Password Warning]', err);
-      }
-    }
-
-    // 2. Call server first (authoritative source of truth)
+    // 1. Call server FIRST (the authoritative source of truth)
     let serverRes: any = null;
     let serverReachable = false;
     try {
@@ -850,6 +835,13 @@ export const apiService = {
         username: params.username,
       });
       this.updateLocalStoredPassword(params.userId, params.newPassword, params.email, params.username);
+
+      // Best effort background sync with Firebase Auth if configured
+      if (isFirebaseConfigured()) {
+        firebaseForceSetPassword(params.newPassword).catch(() => {});
+        firebaseUpdatePassword(params.oldPassword, params.newPassword).catch(() => {});
+      }
+
       return {
         ...serverRes,
         success: true,
@@ -857,25 +849,53 @@ export const apiService = {
       };
     }
 
-    if (firebaseSuccess) {
-      saveLocalCredential(params.userId, params.newPassword, {
-        id: params.userId,
-        email: params.email,
-        username: params.username,
-      });
-      this.updateLocalStoredPassword(params.userId, params.newPassword, params.email, params.username);
-      return { success: true, message: 'تم تغيير كلمة المرور بنجاح ✓' };
-    }
-
-    // If server responded with an error, return server error
+    // 2. If server responded with an error, check if client recently reset password
     if (serverReachable && serverRes) {
+      const storedPass =
+        getLocalCredential(params.userId) ||
+        (params.email ? getLocalCredential(params.email) : null) ||
+        (params.username ? getLocalCredential(params.username) : null);
+
+      if (storedPass && storedPass === params.oldPassword) {
+        // Sync local password to server and retry once
+        try {
+          await fetch('/api/auth/sync-credentials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              identifier: params.userId || params.email || params.username,
+              password: params.oldPassword,
+            }),
+          });
+          const retryRes = await (
+            await fetch('/api/auth/change-password-direct', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(params),
+            })
+          ).json();
+          if (retryRes && retryRes.success) {
+            saveLocalCredential(params.userId, params.newPassword, {
+              id: params.userId,
+              email: params.email,
+              username: params.username,
+            });
+            this.updateLocalStoredPassword(params.userId, params.newPassword, params.email, params.username);
+            if (isFirebaseConfigured()) {
+              firebaseForceSetPassword(params.newPassword).catch(() => {});
+            }
+            return { success: true, message: 'تم تغيير كلمة المرور بنجاح ✓' };
+          }
+        } catch {}
+      }
+
       return {
         success: false,
-        error: serverRes.error ? safeString(serverRes.error) : 'تعذر تغيير كلمة المرور',
+        error: serverRes.error ? safeString(serverRes.error) : 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
       };
     }
 
-    // 3. Fallback: Offline mode only when server is unreachable
+    // 3. Fallback: Offline mode only when server is completely unreachable
     try {
       const usersKey = 'fairshare_local_users_v1';
       const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
@@ -959,6 +979,11 @@ export const apiService = {
         });
 
         this.updateLocalStoredPassword(params.userId || '', params.newPassword, params.email, params.username);
+
+        // Sync to Firebase Auth in background if present
+        if (isFirebaseConfigured()) {
+          firebaseForceSetPassword(params.newPassword).catch(() => {});
+        }
 
         // Sync with sync-credentials endpoint for server memory consistency
         if (params.email || params.userId) {

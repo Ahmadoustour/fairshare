@@ -65,5 +65,95 @@
     "name": "testuser",
     "createdAt": "2026-10-07T20:10:18.652Z",
     "emailVerified": true
+  },
+  {
+    "id": "usr_1791469299395_27pj",
+    "username": "santorino_test",
+    "email": "santorinosantori@gmail.com",
+    "passwordHash": "Password123",
+    "name": "Santorino",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-08T14:21:39.395Z",
+    "emailVerified": true
+  },
+  {
+    "id": "usr_1791469299395_zncx",
+    "username": "test",
+    "email": "test@test.com",
+    "passwordHash": "Password123",
+    "name": "Test",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-08T14:21:39.395Z",
+    "emailVerified": true
+  },
+  {
+    "id": "usr_1791469299395_le8l",
+    "username": "testuser1",
+    "email": "test@example.com",
+    "passwordHash": "Password123",
+    "name": "Test User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-08T14:21:39.395Z",
+    "emailVerified": true
+  },
+  {
+    "id": "usr_1791469299395_dw4q",
+    "username": "final_check_user",
+    "email": "final_check@example.com",
+    "passwordHash": "Password123",
+    "name": "Final Check",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-08T14:21:39.395Z",
+    "emailVerified": true
+  },
+  {
+    "id": "usr_1791469299395_jt3i",
+    "username": "santori_check",
+    "email": "test_check@example.com",
+    "passwordHash": "Password123",
+    "name": "Santorino Check",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-08T14:21:39.395Z",
+    "emailVerified": true
+  },
+  {
+    "id": "usr_1791469299395_mh41",
+    "username": "santori_test5s",
+    "email": "test_5s@example.com",
+    "passwordHash": "Password123",
+    "name": "Santorino Test",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-08T14:21:39.395Z",
+    "emailVerified": true
+  },
+  {
+    "id": "usr_1791469299395_hr9o",
+    "username": "testuser1",
+    "email": "test1@example.com",
+    "passwordHash": "Password123",
+    "name": "Test User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-08T14:21:39.395Z",
+    "emailVerified": true
+  },
+  {
+    "id": "usr_1791469299395_lc3g",
+    "username": "ahmadtest99",
+    "email": "ahmadalmeraabi@gmail.com",
+    "passwordHash": "FinalPassword888",
+    "name": "Ahmad",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-08T14:21:39.395Z",
+    "emailVerified": true
+  },
+  {
+    "id": "usr_1791469299395_mg2e",
+    "username": "testuser_sim",
+    "email": "test_sim@example.com",
+    "passwordHash": "Password123",
+    "name": "Sim",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-08T14:21:39.395Z",
+    "emailVerified": true
   }
 ]

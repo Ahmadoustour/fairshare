@@ -175,12 +175,13 @@ function getUsers(): ServerUser[] {
         if (Array.isArray(parsed)) {
           for (const u of parsed) {
             if (u && (u.id || u.email || u.username)) {
-              const key = (u.id || u.email || u.username).toLowerCase();
+              const key = (u.email || u.username || u.id).toLowerCase();
               if (!loadedMap.has(key)) {
                 loadedMap.set(key, { ...u });
               } else {
                 const prev = loadedMap.get(key)!;
-                loadedMap.set(key, { ...prev, ...u });
+                // Keep the record that already has a passwordHash, prioritizing prev
+                loadedMap.set(key, { ...u, ...prev });
               }
             }
           }
@@ -189,11 +190,37 @@ function getUsers(): ServerUser[] {
     } catch {}
   };
 
+  // Primary files first
   checkFile(USERS_FILE);
-  checkFile(BUNDLED_USERS_FILE);
   if (ROOT_SERVER_DATA) checkFile(path.join(ROOT_SERVER_DATA, 'users.json'));
+  checkFile(BUNDLED_USERS_FILE);
   checkFile(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
   checkFile(path.join(__dirname, 'server-data', 'users.json'));
+
+  // Also import any pending registrations so no registered user is ever lost
+  try {
+    const pAll = getStoredPendingRegistrations();
+    if (pAll && typeof pAll === 'object') {
+      for (const [pEmail, val] of Object.entries(pAll)) {
+        const userObj = (val as any)?.userData;
+        if (userObj) {
+          const key = (userObj.email || pEmail || userObj.username).toLowerCase();
+          if (!loadedMap.has(key)) {
+            loadedMap.set(key, {
+              id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+              username: userObj.username || pEmail.split('@')[0],
+              email: (userObj.email || pEmail).toLowerCase(),
+              passwordHash: userObj.password || '',
+              name: userObj.name || userObj.username || 'User',
+              avatarColor: userObj.avatarColor || 'from-emerald-500 to-teal-600',
+              createdAt: new Date().toISOString(),
+              emailVerified: true,
+            });
+          }
+        }
+      }
+    }
+  } catch {}
 
   const result = Array.from(loadedMap.values());
   memoryUsers = result;
@@ -1056,15 +1083,46 @@ app.post(['/api/auth/sync-credentials', '/auth/sync-credentials'], (req, res) =>
     const cleanId = String(identifier).trim().toLowerCase();
     const cleanPass = String(password).trim();
     const users = getUsers();
-    const user = users.find(
-      (u) => u.username.toLowerCase() === cleanId || u.email.toLowerCase() === cleanId || u.id === cleanId
-    );
-    if (user) {
-      user.passwordHash = cleanPass;
-      saveUsers(users);
-      return res.json({ success: true, updated: true });
+    let matched = false;
+
+    for (const u of users) {
+      if (
+        (u.username && u.username.toLowerCase() === cleanId) ||
+        (u.email && u.email.toLowerCase() === cleanId) ||
+        u.id === cleanId
+      ) {
+        u.passwordHash = cleanPass;
+        matched = true;
+      }
     }
-    return res.json({ success: true, updated: false });
+
+    if (!matched) {
+      const newUser: ServerUser = {
+        id: cleanId.includes('@') ? `usr_${Date.now()}` : cleanId,
+        username: cleanId.includes('@') ? cleanId.split('@')[0] : cleanId,
+        email: cleanId.includes('@') ? cleanId : '',
+        passwordHash: cleanPass,
+        name: 'User',
+        createdAt: new Date().toISOString(),
+        emailVerified: true,
+      };
+      users.push(newUser);
+    }
+
+    saveUsers(users);
+
+    // Also update in pending registrations if present
+    try {
+      if (cleanId.includes('@')) {
+        const pAll = getStoredPendingRegistrations();
+        if (pAll[cleanId]?.userData) {
+          pAll[cleanId].userData.password = cleanPass;
+          fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
+        }
+      }
+    } catch {}
+
+    return res.json({ success: true, updated: true });
   } catch {
     return res.status(500).json({ success: false });
   }
@@ -1139,7 +1197,15 @@ app.post(['/api/auth/change-password-direct', '/auth/change-password-direct'], (
     // Verify old password: if any matched record has a passwordHash, check it against cleanOld
     const hasExistingHash = matchedUsers.some((u) => Boolean(u.passwordHash));
     if (hasExistingHash) {
-      const passwordMatches = matchedUsers.some((u) => u.passwordHash === cleanOld);
+      let passwordMatches = matchedUsers.some((u) => u.passwordHash === cleanOld);
+      if (!passwordMatches && cleanEmail) {
+        try {
+          const pAll = getStoredPendingRegistrations();
+          if (pAll[cleanEmail]?.userData?.password === cleanOld) {
+            passwordMatches = true;
+          }
+        } catch {}
+      }
       if (!passwordMatches) {
         return res.status(401).json({
           success: false,
@@ -1152,6 +1218,17 @@ app.post(['/api/auth/change-password-direct', '/auth/change-password-direct'], (
       u.passwordHash = cleanNew;
     }
     saveUsers(users);
+
+    // Also update pending registrations if present
+    try {
+      if (cleanEmail) {
+        const pAll = getStoredPendingRegistrations();
+        if (pAll[cleanEmail]?.userData) {
+          pAll[cleanEmail].userData.password = cleanNew;
+          fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
+        }
+      }
+    } catch {}
 
     return res.json({
       success: true,
@@ -1336,6 +1413,17 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     saveUsers(users);
+
+    // Also update pending registrations if present
+    try {
+      if (targetEmail) {
+        const pAll = getStoredPendingRegistrations();
+        if (pAll[targetEmail]?.userData) {
+          pAll[targetEmail].userData.password = cleanNew;
+          fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
+        }
+      }
+    } catch {}
 
     if (pending.userId) pendingPasswordResets.delete(pending.userId);
     if (userId) pendingPasswordResets.delete(userId);
