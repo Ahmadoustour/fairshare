@@ -165,100 +165,50 @@ function getUsers(): ServerUser[] {
     return [...memoryUsers];
   }
 
-  const loadedMap = new Map<string, ServerUser>();
+  const targetFiles = [
+    USERS_FILE,
+    path.join(ROOT_SERVER_DATA, 'users.json'),
+    path.join(process.cwd(), 'api', 'server-data', 'users.json'),
+    path.join(__dirname, 'server-data', 'users.json'),
+  ];
 
-  const checkFile = (filePath: string) => {
+  for (const filePath of targetFiles) {
     try {
       if (fs.existsSync(filePath)) {
         const raw = fs.readFileSync(filePath, 'utf-8');
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          for (const u of parsed) {
-            if (u && (u.id || u.email || u.username)) {
-              const key = (u.email || u.username || u.id).toLowerCase();
-              if (!loadedMap.has(key)) {
-                loadedMap.set(key, { ...u });
-              } else {
-                const prev = loadedMap.get(key)!;
-                // Keep the record that already has a passwordHash, prioritizing prev
-                loadedMap.set(key, { ...u, ...prev });
-              }
-            }
-          }
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          memoryUsers = parsed;
+          return [...parsed];
         }
       }
     } catch {}
-  };
+  }
 
-  // Primary files first
-  checkFile(USERS_FILE);
-  if (ROOT_SERVER_DATA) checkFile(path.join(ROOT_SERVER_DATA, 'users.json'));
-  checkFile(BUNDLED_USERS_FILE);
-  checkFile(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
-  checkFile(path.join(__dirname, 'server-data', 'users.json'));
-
-  // Also import any pending registrations so no registered user is ever lost
-  try {
-    const pAll = getStoredPendingRegistrations();
-    if (pAll && typeof pAll === 'object') {
-      for (const [pEmail, val] of Object.entries(pAll)) {
-        const userObj = (val as any)?.userData;
-        if (userObj) {
-          const key = (userObj.email || pEmail || userObj.username).toLowerCase();
-          if (!loadedMap.has(key)) {
-            loadedMap.set(key, {
-              id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-              username: userObj.username || pEmail.split('@')[0],
-              email: (userObj.email || pEmail).toLowerCase(),
-              passwordHash: userObj.password || '',
-              name: userObj.name || userObj.username || 'User',
-              avatarColor: userObj.avatarColor || 'from-emerald-500 to-teal-600',
-              createdAt: new Date().toISOString(),
-              emailVerified: true,
-            });
-          }
-        }
-      }
-    }
-  } catch {}
-
-  const result = Array.from(loadedMap.values());
-  memoryUsers = result;
-  return [...result];
+  memoryUsers = [];
+  return [];
 }
 
 function saveUsers(users: ServerUser[]) {
   memoryUsers = [...users];
   const payload = JSON.stringify(users, null, 2);
 
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+  const writeTarget = (filePath: string) => {
+    try {
+      const dir = path.dirname(filePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(filePath, payload, 'utf-8');
+    } catch (err) {
+      console.warn(`[Storage Warning] Failed to save users to ${filePath}:`, err);
     }
-    fs.writeFileSync(USERS_FILE, payload, 'utf-8');
-  } catch (err) {
-    console.warn('[Storage Warning] Saved users to USERS_FILE fallback:', err);
-  }
+  };
 
-  try {
-    if (ROOT_SERVER_DATA && fs.existsSync(ROOT_SERVER_DATA) && USERS_FILE !== path.join(ROOT_SERVER_DATA, 'users.json')) {
-      fs.writeFileSync(path.join(ROOT_SERVER_DATA, 'users.json'), payload, 'utf-8');
-    }
-  } catch {}
-
-  try {
-    const apiServerData = path.join(__dirname, 'server-data');
-    if (fs.existsSync(apiServerData) && USERS_FILE !== path.join(apiServerData, 'users.json')) {
-      fs.writeFileSync(path.join(apiServerData, 'users.json'), payload, 'utf-8');
-    }
-  } catch {}
-
-  try {
-    const apiServerDataFromCwd = path.join(process.cwd(), 'api', 'server-data');
-    if (fs.existsSync(apiServerDataFromCwd) && USERS_FILE !== path.join(apiServerDataFromCwd, 'users.json')) {
-      fs.writeFileSync(path.join(apiServerDataFromCwd, 'users.json'), payload, 'utf-8');
-    }
-  } catch {}
+  writeTarget(USERS_FILE);
+  if (ROOT_SERVER_DATA) writeTarget(path.join(ROOT_SERVER_DATA, 'users.json'));
+  writeTarget(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
+  writeTarget(path.join(__dirname, 'server-data', 'users.json'));
 }
 
 function getLedgers(): Record<string, ServerLedgerEntry> {

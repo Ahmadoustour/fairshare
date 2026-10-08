@@ -33,13 +33,23 @@ interface AuthScreenProps {
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLanguageChange }) => {
   const isArabic = lang === 'ar';
   const containerRef = useRef<HTMLDivElement>(null);
-  const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_OTP'>('LOGIN');
+  const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_OTP' | 'FORGOT_PASSWORD'>('LOGIN');
 
   // Form Fields
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [showRegisterPassword, setShowRegisterPassword] = useState(false);
+
+  // Forgot Password Fields
+  const [forgotIdentifier, setForgotIdentifier] = useState('');
+  const [forgotOtp, setForgotOtp] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [forgotStep, setForgotStep] = useState<'ENTER_EMAIL' | 'ENTER_OTP'>('ENTER_EMAIL');
+  const [forgotCooldown, setForgotCooldown] = useState(0);
+  const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
+  const [showForgotConfirmPassword, setShowForgotConfirmPassword] = useState(false);
 
   // Register Fields
   const [username, setUsername] = useState('');
@@ -236,6 +246,98 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     }, 1000);
     return () => clearInterval(interval);
   }, [resendCooldown]);
+
+  // Timer for forgot password resend cooldown
+  useEffect(() => {
+    if (forgotCooldown <= 0) return;
+    const interval = setInterval(() => {
+      setForgotCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [forgotCooldown]);
+
+  const handleSendForgotOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleanId = forgotIdentifier.trim();
+    if (!cleanId) {
+      setErrorMessage(isArabic ? 'يرجى إدخال اسم المستخدم أو البريد الإلكتروني' : 'Enter username or email');
+      return;
+    }
+    setLoading(true);
+    setErrorMessage(null);
+    setSuccessNotice(null);
+    const res = await apiService.sendPasswordResetOtp({
+      email: cleanId.includes('@') ? cleanId : undefined,
+      username: !cleanId.includes('@') ? cleanId : undefined,
+    });
+    setLoading(false);
+    if (res.success) {
+      setForgotStep('ENTER_OTP');
+      setForgotCooldown(60);
+      setSuccessNotice(
+        isArabic
+          ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+          : 'Verification code sent to your registered email (check Inbox & Spam)'
+      );
+    } else {
+      setErrorMessage(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Failed to send OTP'));
+    }
+  };
+
+  const handleConfirmForgotReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setSuccessNotice(null);
+
+    const cleanOtp = forgotOtp.trim();
+    const cleanNew = forgotNewPassword.trim();
+    const cleanConfirm = forgotConfirmPassword.trim();
+    const cleanId = forgotIdentifier.trim();
+
+    if (!cleanOtp || !cleanNew || !cleanConfirm) {
+      setErrorMessage(isArabic ? 'يرجى إدخال رمز التحقق وكلمة المرور الجديدة وتأكيدها' : 'Fill all fields');
+      return;
+    }
+
+    if (cleanNew !== cleanConfirm) {
+      setErrorMessage(isArabic ? 'كلمتا المرور الجديدة والتأكيد غير متطابقتين' : 'Passwords do not match');
+      return;
+    }
+
+    if (cleanNew.length < 6) {
+      setErrorMessage(isArabic ? 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل' : 'Password must be 6+ characters');
+      return;
+    }
+
+    setLoading(true);
+    const res = await apiService.resetPasswordWithOtp({
+      email: cleanId.includes('@') ? cleanId : undefined,
+      username: !cleanId.includes('@') ? cleanId : undefined,
+      otp: cleanOtp,
+      newPassword: cleanNew,
+      confirmPassword: cleanConfirm,
+    });
+
+    if (res.success) {
+      // Direct login with new password
+      const loginRes = await apiService.login({
+        identifier: cleanId,
+        password: cleanNew,
+      });
+      setLoading(false);
+      if (loginRes.success && loginRes.user) {
+        onSuccess(loginRes.user);
+      } else {
+        setAuthMode('LOGIN');
+        setIdentifier(cleanId);
+        setPassword(cleanNew);
+        setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ يمكنك الآن تسجيل الدخول' : 'Password reset successfully! Please sign in.');
+      }
+    } else {
+      setLoading(false);
+      setErrorMessage(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP code'));
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();

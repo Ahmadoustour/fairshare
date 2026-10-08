@@ -520,14 +520,6 @@ export const apiService = {
           const normalized = normalizeAuthResponse(data);
           if (normalized.success && normalized.user && normalized.token) {
             this.saveSession(normalized.user, normalized.token);
-            try {
-              const usersKey = 'fairshare_local_users_v1';
-              const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
-              if (!localUsers.some((u: any) => u.id === normalized.user!.id)) {
-                localUsers.push(normalized.user);
-                localStorage.setItem(usersKey, JSON.stringify(localUsers));
-              }
-            } catch {}
           }
           return normalized;
         }
@@ -602,15 +594,6 @@ export const apiService = {
     password: string;
   }): Promise<AuthResponse> {
     const cleanId = params.identifier.trim().toLowerCase();
-    const storedUpdatedPassword = getLocalCredential(cleanId);
-
-    // If password was previously changed on this device and user inputs the old password:
-    if (storedUpdatedPassword && storedUpdatedPassword !== params.password) {
-      return {
-        success: false,
-        error: 'كلمة المرور غير صحيحة، لقد تم تغيير كلمة المرور سابقاً إلى كلمة جديدة',
-      };
-    }
 
     // 1. Try Firebase Login first if configured
     if (isFirebaseConfigured()) {
@@ -636,6 +619,7 @@ export const apiService = {
       }
     }
 
+    // 2. Call server auth endpoint (authoritative source of truth)
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
@@ -657,60 +641,6 @@ export const apiService = {
         return normalized;
       }
 
-      // If server returned error but client updated password matches:
-      if (storedUpdatedPassword && storedUpdatedPassword === params.password) {
-        // Sync new password to server lambda memory
-        fetch('/api/auth/sync-credentials', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identifier: cleanId, password: params.password }),
-        }).catch(() => {});
-
-        const current = this.getCurrentSession();
-        let fallbackUser: AuthUser | null = null;
-        if (
-          current &&
-          (current.user.username.toLowerCase() === cleanId ||
-            current.user.email.toLowerCase() === cleanId ||
-            current.user.id === cleanId)
-        ) {
-          fallbackUser = current.user;
-        } else {
-          try {
-            const localUsers = JSON.parse(localStorage.getItem('fairshare_local_users_v1') || '[]');
-            const match = localUsers.find(
-              (u: any) =>
-                u.username?.toLowerCase() === cleanId ||
-                u.email?.toLowerCase() === cleanId ||
-                u.id === cleanId
-            );
-            if (match) {
-              fallbackUser = {
-                id: match.id,
-                username: match.username,
-                email: match.email,
-                name: match.name || match.username,
-                phone: match.phone,
-                age: match.age,
-                avatarColor: match.avatarColor,
-                createdAt: match.createdAt,
-                emailVerified: match.emailVerified,
-              };
-            }
-          } catch {}
-        }
-
-        if (fallbackUser) {
-          const token = `tok_${fallbackUser.id}_${Date.now()}`;
-          this.saveSession(fallbackUser, token);
-          return {
-            success: true,
-            user: fallbackUser,
-            token,
-          };
-        }
-      }
-
       if (data && typeof data === 'object') {
         return normalizeAuthResponse(data);
       }
@@ -718,88 +648,17 @@ export const apiService = {
       console.warn('[Auth] Server login unreachable:', err);
     }
 
-    const current = this.getCurrentSession();
-    if (
-      current &&
-      (current.user.username.toLowerCase() === cleanId ||
-        current.user.email.toLowerCase() === cleanId)
-    ) {
-      return {
-        success: true,
-        user: current.user,
-        token: current.token,
-      };
-    }
-
-    // Fallback: Check local user registry for offline/serverless logins
-    try {
-      const usersKey = 'fairshare_local_users_v1';
-      const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
-      const match = localUsers.find(
-        (u: any) =>
-          (u.username?.toLowerCase() === cleanId || u.email?.toLowerCase() === cleanId) &&
-          u.password === params.password
-      );
-      if (match) {
-        const safeUser: AuthUser = {
-          id: match.id,
-          username: match.username,
-          email: match.email,
-          name: match.name,
-          phone: match.phone,
-          age: match.age,
-          avatarColor: match.avatarColor,
-          createdAt: match.createdAt,
-        };
-        this.saveSession(safeUser, `tok_${safeUser.id}`);
-        saveUserToFirestore(safeUser).catch(() => {});
-        return {
-          success: true,
-          user: safeUser,
-          token: `tok_${safeUser.id}`,
-        };
-      }
-    } catch {}
-
     return {
       success: false,
-      error: 'اسم المستخدم أو كلمة المرور غير صحيحة (أو تعذر الوصول للسيرفر)',
+      error: 'اسم المستخدم أو كلمة المرور غير صحيحة، أو تعذر الاتصال بالسيرفر',
     };
   },
 
   /**
-   * Helper to ensure local users storage always has the updated password
+   * Helper to ensure local credential cache has updated password
    */
   updateLocalStoredPassword(userId: string, newPass: string, email?: string, username?: string) {
-    try {
-      const usersKey = 'fairshare_local_users_v1';
-      const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
-      const cleanEmail = email?.trim().toLowerCase();
-      const cleanUser = username?.trim().toLowerCase();
-      let found = false;
-
-      for (const u of localUsers) {
-        if (
-          (userId && u.id === userId) ||
-          (cleanEmail && u.email && u.email.toLowerCase() === cleanEmail) ||
-          (cleanUser && u.username && u.username.toLowerCase() === cleanUser)
-        ) {
-          u.password = newPass;
-          found = true;
-        }
-      }
-
-      if (!found && (cleanEmail || userId)) {
-        localUsers.push({
-          id: userId || `usr_${Date.now()}`,
-          email: cleanEmail || '',
-          username: cleanUser || (cleanEmail ? cleanEmail.split('@')[0] : 'user'),
-          password: newPass,
-        });
-      }
-
-      localStorage.setItem(usersKey, JSON.stringify(localUsers));
-    } catch {}
+    saveLocalCredential(userId, newPass, { id: userId, email, username });
   },
 
   /**
@@ -813,116 +672,38 @@ export const apiService = {
     email?: string;
     username?: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
-    // 1. Call server FIRST (the authoritative source of truth)
-    let serverRes: any = null;
-    let serverReachable = false;
     try {
       const res = await fetch('/api/auth/change-password-direct', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      serverRes = await res.json();
-      serverReachable = true;
-    } catch (err: any) {
-      console.warn('[Server change-password-direct network error]', err);
-    }
-
-    if (serverRes && serverRes.success) {
-      saveLocalCredential(params.userId, params.newPassword, {
-        id: params.userId,
-        email: params.email,
-        username: params.username,
-      });
-      this.updateLocalStoredPassword(params.userId, params.newPassword, params.email, params.username);
-
-      // Best effort background sync with Firebase Auth if configured
-      if (isFirebaseConfigured()) {
-        firebaseForceSetPassword(params.newPassword).catch(() => {});
-        firebaseUpdatePassword(params.oldPassword, params.newPassword).catch(() => {});
-      }
-
-      return {
-        ...serverRes,
-        success: true,
-        message: serverRes.message ? safeString(serverRes.message) : 'تم تغيير كلمة المرور بنجاح ✓',
-      };
-    }
-
-    // 2. If server responded with an error, check if client recently reset password
-    if (serverReachable && serverRes) {
-      const storedPass =
-        getLocalCredential(params.userId) ||
-        (params.email ? getLocalCredential(params.email) : null) ||
-        (params.username ? getLocalCredential(params.username) : null);
-
-      if (storedPass && storedPass === params.oldPassword) {
-        // Sync local password to server and retry once
-        try {
-          await fetch('/api/auth/sync-credentials', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              identifier: params.userId || params.email || params.username,
-              password: params.oldPassword,
-            }),
-          });
-          const retryRes = await (
-            await fetch('/api/auth/change-password-direct', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(params),
-            })
-          ).json();
-          if (retryRes && retryRes.success) {
-            saveLocalCredential(params.userId, params.newPassword, {
-              id: params.userId,
-              email: params.email,
-              username: params.username,
-            });
-            this.updateLocalStoredPassword(params.userId, params.newPassword, params.email, params.username);
-            if (isFirebaseConfigured()) {
-              firebaseForceSetPassword(params.newPassword).catch(() => {});
-            }
-            return { success: true, message: 'تم تغيير كلمة المرور بنجاح ✓' };
-          }
-        } catch {}
-      }
-
-      return {
-        success: false,
-        error: serverRes.error ? safeString(serverRes.error) : 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
-      };
-    }
-
-    // 3. Fallback: Offline mode only when server is completely unreachable
-    try {
-      const usersKey = 'fairshare_local_users_v1';
-      const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
-      const cleanEmail = params.email?.trim().toLowerCase();
-      const cleanUser = params.username?.trim().toLowerCase();
-      const matchIdx = localUsers.findIndex(
-        (u: any) =>
-          (params.userId && u.id === params.userId) ||
-          (cleanEmail && u.email?.toLowerCase() === cleanEmail) ||
-          (cleanUser && u.username?.toLowerCase() === cleanUser)
-      );
-      if (matchIdx !== -1) {
-        if (localUsers[matchIdx].password && localUsers[matchIdx].password !== params.oldPassword) {
-          return { success: false, error: 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية' };
-        }
-        localUsers[matchIdx].password = params.newPassword;
-        localStorage.setItem(usersKey, JSON.stringify(localUsers));
+      const serverRes = await res.json();
+      if (serverRes && serverRes.success) {
         saveLocalCredential(params.userId, params.newPassword, {
           id: params.userId,
           email: params.email,
           username: params.username,
         });
-        return { success: true, message: 'تم تغيير كلمة المرور محلياً بنجاح ✓' };
-      }
-    } catch {}
 
-    return { success: false, error: 'تعذر الاتصال بالسيرفر' };
+        if (isFirebaseConfigured()) {
+          firebaseForceSetPassword(params.newPassword).catch(() => {});
+        }
+
+        return {
+          ...serverRes,
+          success: true,
+          message: serverRes.message ? safeString(serverRes.message) : 'تم تغيير كلمة المرور بنجاح ✓',
+        };
+      }
+
+      return {
+        success: false,
+        error: serverRes?.error ? safeString(serverRes.error) : 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
+      };
+    } catch (err: any) {
+      return { success: false, error: 'تعذر الاتصال بالسيرفر لتغيير كلمة المرور' };
+    }
   },
 
   /**
@@ -947,7 +728,7 @@ export const apiService = {
         message: data?.message ? safeString(data.message) : undefined,
       };
     } catch (err: any) {
-      return { success: false, error: 'تعذر إرسال رمز الاستعادة' };
+      return { success: false, error: 'تعذر إرسال رمز الاستعادة، يرجى التحقق من اتصال الإنترنت' };
     }
   },
 
@@ -971,30 +752,14 @@ export const apiService = {
       const data = await res.json();
 
       if (data && data.success) {
-        // Save locally to all persistent caches immediately
         saveLocalCredential(params.userId || params.email || '', params.newPassword, {
           id: params.userId,
           email: params.email,
           username: params.username,
         });
 
-        this.updateLocalStoredPassword(params.userId || '', params.newPassword, params.email, params.username);
-
-        // Sync to Firebase Auth in background if present
         if (isFirebaseConfigured()) {
           firebaseForceSetPassword(params.newPassword).catch(() => {});
-        }
-
-        // Sync with sync-credentials endpoint for server memory consistency
-        if (params.email || params.userId) {
-          fetch('/api/auth/sync-credentials', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              identifier: params.email || params.userId,
-              password: params.newPassword,
-            }),
-          }).catch(() => {});
         }
 
         return {
@@ -1056,18 +821,6 @@ export const apiService = {
       if (res.ok && data.success && data.user) {
         this.updateSessionUser({ email: data.user.email, emailVerified: Boolean(data.user.emailVerified) });
 
-        // Update local user registry
-        try {
-          const usersKey = 'fairshare_local_users_v1';
-          const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
-          const matchIdx = localUsers.findIndex((u: any) => u.id === data.user.id || u.username === data.user.username);
-          if (matchIdx !== -1) {
-            localUsers[matchIdx].email = data.user.email;
-            localUsers[matchIdx].emailVerified = false;
-            localStorage.setItem(usersKey, JSON.stringify(localUsers));
-          }
-        } catch {}
-
         // Update credentials store with new email
         const existingPass = getLocalCredential(params.userId) || (data.user.username ? getLocalCredential(data.user.username) : null);
         if (existingPass) {
@@ -1112,26 +865,7 @@ export const apiService = {
     };
     this.updateSessionUser(updatedFields);
 
-    // 2. Update local user registry fallback
-    try {
-      const usersKey = 'fairshare_local_users_v1';
-      const localUsers = JSON.parse(localStorage.getItem(usersKey) || '[]');
-      const matchIdx = localUsers.findIndex(
-        (u: any) =>
-          (params.userId && u.id === params.userId) ||
-          (params.email && u.email?.toLowerCase() === params.email.toLowerCase()) ||
-          (params.username && u.username?.toLowerCase() === params.username.toLowerCase())
-      );
-      if (matchIdx !== -1) {
-        localUsers[matchIdx] = {
-          ...localUsers[matchIdx],
-          ...updatedFields,
-        };
-        localStorage.setItem(usersKey, JSON.stringify(localUsers));
-      }
-    } catch {}
-
-    // 3. Save to Firebase Firestore if configured
+    // 2. Save to Firebase Firestore if configured
     const current = this.getCurrentSession();
     if (current?.user) {
       saveUserToFirestore({

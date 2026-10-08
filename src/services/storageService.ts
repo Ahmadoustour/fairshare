@@ -15,17 +15,6 @@ const STORAGE_KEYS = {
   ACTIVE_ACCOUNT_ID: 'fairshare_active_account_id_v1',
 };
 
-const DEFAULT_ACCOUNT: UserAccount = {
-  id: 'acc_main',
-  name: 'حسابي الرئيسي',
-  age: undefined,
-  phone: '',
-  avatarColor: 'from-emerald-500 to-teal-600',
-  createdAt: new Date().toISOString(),
-  mode: 'OFFLINE',
-  isCurrent: true,
-};
-
 // Purge legacy demo keys once on load
 try {
   const legacyKeys = [
@@ -37,6 +26,8 @@ try {
     'fairshare_contacts',
     'fairshare_groups',
     'fairshare_settings',
+    'fairshare_local_users_v1',
+    'fairshare_user_credentials_v1',
   ];
   legacyKeys.forEach((key) => localStorage.removeItem(key));
 } catch {
@@ -293,14 +284,21 @@ export const storageService = {
   getAccounts(): UserAccount[] {
     const raw = localStorage.getItem(STORAGE_KEYS.ACCOUNTS);
     if (!raw) {
-      this.saveAccounts([DEFAULT_ACCOUNT]);
-      return [DEFAULT_ACCOUNT];
+      return [];
     }
     try {
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) && parsed.length > 0 ? parsed : [DEFAULT_ACCOUNT];
+      if (Array.isArray(parsed)) {
+        // Filter out any legacy dummy acc_main
+        const realOnly = parsed.filter((a) => a && a.id !== 'acc_main');
+        if (realOnly.length !== parsed.length) {
+          this.saveAccounts(realOnly);
+        }
+        return realOnly;
+      }
+      return [];
     } catch {
-      return [DEFAULT_ACCOUNT];
+      return [];
     }
   },
 
@@ -308,12 +306,13 @@ export const storageService = {
     localStorage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(accounts));
   },
 
-  getActiveAccount(): UserAccount {
+  getActiveAccount(): UserAccount | null {
     const accounts = this.getAccounts();
+    if (accounts.length === 0) return null;
     const activeId = localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const found = accounts.find((a) => a.id === activeId);
     if (found) return found;
-    const current = accounts.find((a) => a.isCurrent) || accounts[0] || DEFAULT_ACCOUNT;
+    const current = accounts.find((a) => a.isCurrent) || accounts[0];
     localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, current.id);
     return current;
   },

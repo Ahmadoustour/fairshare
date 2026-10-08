@@ -1247,21 +1247,21 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             </div>
 
                             {/* Resend OTP Section */}
-                            <div className="flex items-center justify-between text-[11px] px-1">
-                              <span className="text-slate-500 dark:text-slate-400">
-                                {isArabic ? 'لم يصلك الرمز؟' : "Didn't receive code?"}
+                            <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
+                              <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
+                                {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
                               </span>
                               <button
                                 type="button"
                                 onClick={handleSendPasswordResetOtp}
                                 disabled={passwordLoading || resetOtpCooldown > 0}
-                                className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                className="text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 dark:hover:text-emerald-200 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-xs transition-colors"
                               >
-                                <RefreshCw className={`w-3 h-3 ${passwordLoading ? 'animate-spin' : ''}`} />
+                                <RefreshCw className={`w-3.5 h-3.5 ${passwordLoading ? 'animate-spin' : ''}`} />
                                 <span>
                                   {resetOtpCooldown > 0
-                                    ? (isArabic ? `إعادة الإرسال بعد (${resetOtpCooldown} ثانية)` : `Resend in (${resetOtpCooldown}s)`)
-                                    : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                                    ? (isArabic ? `إعادة الإرسال بعد (${resetOtpCooldown} ث)` : `Resend in (${resetOtpCooldown}s)`)
+                                    : (isArabic ? 'إعادة إرسال الرمز الآن' : 'Resend Code Now')}
                                 </span>
                               </button>
                             </div>

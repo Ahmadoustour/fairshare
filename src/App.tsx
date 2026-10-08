@@ -41,14 +41,31 @@ export default function App() {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [accounts, setAccounts] = useState<UserAccount[]>([]);
-  const [activeAccount, setActiveAccount] = useState<UserAccount>({
-    id: 'acc_main',
-    name: 'حسابي الرئيسي',
-    phone: '',
-    avatarColor: 'from-emerald-500 to-teal-600',
-    createdAt: new Date().toISOString(),
-    mode: 'OFFLINE',
-    isCurrent: true,
+  const [activeAccount, setActiveAccount] = useState<UserAccount>(() => {
+    const saved = storageService.getActiveAccount();
+    if (saved && saved.id !== 'acc_main') return saved;
+    const session = apiService.getCurrentSession();
+    if (session?.user) {
+      return {
+        id: session.user.id,
+        name: session.user.name || session.user.username,
+        phone: session.user.phone || '',
+        age: session.user.age,
+        avatarColor: session.user.avatarColor || 'from-emerald-500 to-teal-600',
+        createdAt: session.user.createdAt || new Date().toISOString(),
+        mode: 'ONLINE',
+        isCurrent: true,
+      };
+    }
+    return {
+      id: 'acc_current',
+      name: 'حسابي',
+      phone: '',
+      avatarColor: 'from-emerald-500 to-teal-600',
+      createdAt: new Date().toISOString(),
+      mode: 'ONLINE',
+      isCurrent: true,
+    };
   });
   const [verificationModalState, setVerificationModalState] = useState<{
     isOpen: boolean;
@@ -131,15 +148,59 @@ export default function App() {
       }
     });
 
-    const loadedAccounts = storageService.getAccounts();
-    const loadedActiveAccount = storageService.getActiveAccount();
+    const loadedAccounts = storageService.getAccounts().filter((a) => a.id !== 'acc_main');
+    let loadedActiveAccount = storageService.getActiveAccount();
+    if (authUser) {
+      const userAccIndex = loadedAccounts.findIndex((a) => a.id === authUser.id);
+      if (userAccIndex === -1) {
+        const userAcc: UserAccount = {
+          id: authUser.id,
+          name: authUser.name || authUser.username,
+          phone: authUser.phone || '',
+          age: authUser.age,
+          avatarColor: authUser.avatarColor || 'from-emerald-500 to-teal-600',
+          createdAt: authUser.createdAt || new Date().toISOString(),
+          mode: 'ONLINE',
+          isCurrent: true,
+        };
+        loadedAccounts.unshift(userAcc);
+        loadedActiveAccount = userAcc;
+      } else {
+        loadedAccounts[userAccIndex] = {
+          ...loadedAccounts[userAccIndex],
+          name: authUser.name || authUser.username,
+          phone: authUser.phone || loadedAccounts[userAccIndex].phone,
+          age: authUser.age ?? loadedAccounts[userAccIndex].age,
+          avatarColor: authUser.avatarColor || loadedAccounts[userAccIndex].avatarColor,
+        };
+        if (!loadedActiveAccount || loadedActiveAccount.id === 'acc_main') {
+          loadedActiveAccount = loadedAccounts[userAccIndex];
+        }
+      }
+      storageService.saveAccounts(loadedAccounts);
+      if (loadedActiveAccount) {
+        storageService.setActiveAccount(loadedActiveAccount.id);
+      }
+    }
     setAccounts(loadedAccounts);
-    setActiveAccount(loadedActiveAccount);
+    if (loadedActiveAccount) {
+      setActiveAccount(loadedActiveAccount);
+    }
+
+    const currentAcc = loadedActiveAccount || {
+      id: authUser?.id || 'acc_current',
+      name: authUser?.name || 'حسابي',
+      phone: authUser?.phone || '',
+      avatarColor: authUser?.avatarColor || 'from-emerald-500 to-teal-600',
+      createdAt: new Date().toISOString(),
+      mode: 'ONLINE',
+      isCurrent: true,
+    };
 
     const loadedSettings = storageService.getSettings();
-    const loadedContacts = storageService.getContacts(loadedActiveAccount.id, loadedActiveAccount.mode);
-    const loadedTransactions = storageService.getTransactions(loadedActiveAccount.id, loadedActiveAccount.mode);
-    const loadedWalletCash = storageService.getWalletCash(loadedActiveAccount.id, loadedActiveAccount.mode);
+    const loadedContacts = storageService.getContacts(currentAcc.id, currentAcc.mode);
+    const loadedTransactions = storageService.getTransactions(currentAcc.id, currentAcc.mode);
+    const loadedWalletCash = storageService.getWalletCash(currentAcc.id, currentAcc.mode);
 
     setContacts(loadedContacts);
     setTransactions(loadedTransactions);
