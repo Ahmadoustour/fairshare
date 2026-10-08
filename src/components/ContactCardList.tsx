@@ -77,56 +77,60 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   }, [contacts, contactSearchQuery]);
 
   const contactsWithBalances = useMemo(() => {
-    return filteredContacts.map((contact) => {
-      const netAmount = contact.netBalanceUSD ?? 0;
-      const totalGiven = contact.totalGivenUSD ?? 0;
-      const totalPaid = contact.totalPaidUSD ?? 0;
-      const formattedAbs = formatCurrencyValue(Math.abs(netAmount), currencyCode, isArabic);
+    return filteredContacts
+      .filter((contact): contact is Contact => Boolean(contact && contact.id && contact.name))
+      .map((contact) => {
+        const netAmount = contact.netBalanceUSD ?? 0;
+        const totalGiven = contact.totalGivenUSD ?? 0;
+        const totalPaid = contact.totalPaidUSD ?? 0;
+        const formattedAbs = formatCurrencyValue(Math.abs(netAmount), currencyCode, isArabic);
 
-      let status: 'YOU_OWE' | 'OWES_YOU' | 'SETTLED' = 'SETTLED';
-      let humanReadableText = isArabic
-        ? `الحساب متسوي بالكامل مع ${contact.name}`
-        : `All settled up with ${contact.name}`;
-      let shortSummary = isArabic ? 'خالص' : 'Settled';
+        let status: 'YOU_OWE' | 'OWES_YOU' | 'SETTLED' = 'SETTLED';
+        let humanReadableText = isArabic
+          ? `الحساب متسوي بالكامل مع ${contact.name}`
+          : `All settled up with ${contact.name}`;
+        let shortSummary = isArabic ? 'خالص' : 'Settled';
 
-      if (netAmount > 0.01) {
-        status = 'YOU_OWE';
-        humanReadableText = isArabic
-          ? `النتيجة الصافية: أنت مدين لـ ${contact.name} بـ ${formattedAbs}`
-          : `Net Result: You owe ${contact.name} ${formattedAbs}`;
-        shortSummary = isArabic ? `${t.youOwe} ${formattedAbs}` : `${t.youOwe} ${formattedAbs}`;
-      } else if (netAmount < -0.01) {
-        status = 'OWES_YOU';
-        humanReadableText = isArabic
-          ? `النتيجة الصافية: ${contact.name} مدين لك بـ ${formattedAbs}`
-          : `Net Result: ${contact.name} owes you ${formattedAbs}`;
-        shortSummary = isArabic ? `${t.owesYou} ${formattedAbs}` : `${t.owesYou} ${formattedAbs}`;
-      }
+        if (netAmount > 0.01) {
+          status = 'YOU_OWE';
+          humanReadableText = isArabic
+            ? `النتيجة الصافية: أنت مدين لـ ${contact.name} بـ ${formattedAbs}`
+            : `Net Result: You owe ${contact.name} ${formattedAbs}`;
+          shortSummary = `${t.youOwe} ${formattedAbs}`;
+        } else if (netAmount < -0.01) {
+          status = 'OWES_YOU';
+          humanReadableText = isArabic
+            ? `النتيجة الصافية: ${contact.name} مدين لك بـ ${formattedAbs}`
+            : `Net Result: ${contact.name} owes you ${formattedAbs}`;
+          shortSummary = `${t.owesYou} ${formattedAbs}`;
+        }
 
-      const contactTxs = transactions
-        .filter(
-          (t) =>
-            !t.isDirectCashflow &&
-            (t.contactId === contact.id ||
-            t.contactName.toLowerCase() === contact.name.toLowerCase())
-        )
-        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        const contactTxs = (transactions || [])
+          .filter(
+            (tx) =>
+              tx &&
+              tx.id &&
+              !tx.isDirectCashflow &&
+              ((tx.contactId && tx.contactId === contact.id) ||
+                (tx.contactName && tx.contactName.toLowerCase() === contact.name.toLowerCase()))
+          )
+          .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
-      const net: NetBalance = {
-        contactId: contact.id,
-        contactName: contact.name,
-        netAmount,
-        status,
-        formattedAmount: formattedAbs,
-        humanReadableText,
-        shortSummary,
-        totalGivenToYou: totalGiven,
-        totalPaidByYou: totalPaid,
-        transactionCount: contactTxs.length,
-      };
+        const net: NetBalance = {
+          contactId: contact.id,
+          contactName: contact.name,
+          netAmount,
+          status,
+          formattedAmount: formattedAbs,
+          humanReadableText,
+          shortSummary,
+          totalGivenToYou: totalGiven,
+          totalPaidByYou: totalPaid,
+          transactionCount: contactTxs.length,
+        };
 
-      return { contact, net, contactTxs };
-    });
+        return { contact, net, contactTxs };
+      });
   }, [filteredContacts, transactions, currencyCode, isArabic, t]);
 
   return (

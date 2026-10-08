@@ -1454,11 +1454,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
           {/* Accounts List */}
           <div className="space-y-2">
-            {accounts.map((acc) => {
-              const isCurrent = acc.id === activeAccount.id;
-              return (
-                <div
-                  key={acc.id}
+            {(accounts || [])
+              .filter((acc): acc is UserAccount => Boolean(acc && acc.id))
+              .map((acc) => {
+                const isCurrent = Boolean(activeAccount && acc.id === activeAccount.id);
+                return (
+                  <div
+                    key={acc.id}
                   className={`p-3.5 rounded-2xl border flex items-center justify-between transition-all ${
                     isCurrent
                       ? 'border-emerald-500 bg-emerald-500/10 dark:bg-emerald-500/15'

@@ -53,7 +53,7 @@ export default function App() {
         age: session.user.age,
         avatarColor: session.user.avatarColor || 'from-emerald-500 to-teal-600',
         createdAt: session.user.createdAt || new Date().toISOString(),
-        mode: 'ONLINE',
+        mode: session.user.emailVerified ? 'ONLINE' : 'OFFLINE',
         isCurrent: true,
       };
     }
@@ -63,7 +63,7 @@ export default function App() {
       phone: '',
       avatarColor: 'from-emerald-500 to-teal-600',
       createdAt: new Date().toISOString(),
-      mode: 'ONLINE',
+      mode: 'OFFLINE',
       isCurrent: true,
     };
   });
@@ -126,25 +126,27 @@ export default function App() {
         const loadedAccounts = storageService.getAccounts();
         const loadedActiveAccount = storageService.getActiveAccount();
         setAccounts(loadedAccounts);
-        setActiveAccount(loadedActiveAccount);
+        if (loadedActiveAccount) {
+          setActiveAccount(loadedActiveAccount);
 
-        const loadedSettings = storageService.getSettings();
-        const loadedContacts = storageService.getContacts(loadedActiveAccount.id, loadedActiveAccount.mode);
-        const loadedTransactions = storageService.getTransactions(loadedActiveAccount.id, loadedActiveAccount.mode);
-        const loadedWalletCash = storageService.getWalletCash(loadedActiveAccount.id, loadedActiveAccount.mode);
+          const loadedSettings = storageService.getSettings();
+          const loadedContacts = storageService.getContacts(loadedActiveAccount.id, loadedActiveAccount.mode);
+          const loadedTransactions = storageService.getTransactions(loadedActiveAccount.id, loadedActiveAccount.mode);
+          const loadedWalletCash = storageService.getWalletCash(loadedActiveAccount.id, loadedActiveAccount.mode);
 
-        setContacts(loadedContacts);
-        setTransactions(loadedTransactions);
-        setSettings({
-          ...loadedSettings,
-          currentWalletCashUSD: loadedWalletCash,
-        });
+          setContacts(loadedContacts);
+          setTransactions(loadedTransactions);
+          setSettings({
+            ...loadedSettings,
+            currentWalletCashUSD: loadedWalletCash,
+          });
 
-        showToast(
-          loadedSettings.language === 'ar'
-            ? `✓ تم استعادة بياناتك الأوفلاين تلقائياً من الملف السري المخفي (${vaultRes.details.transactionsRestored} معاملة، ${vaultRes.details.contactsRestored} صديق)`
-            : `✓ Restored offline data from secret vault (${vaultRes.details.transactionsRestored} transactions, ${vaultRes.details.contactsRestored} contacts)`
-        );
+          showToast(
+            loadedSettings.language === 'ar'
+              ? `✓ تم استعادة بياناتك الأوفلاين تلقائياً من الملف السري المخفي (${vaultRes.details.transactionsRestored} معاملة، ${vaultRes.details.contactsRestored} صديق)`
+              : `✓ Restored offline data from secret vault (${vaultRes.details.transactionsRestored} transactions, ${vaultRes.details.contactsRestored} contacts)`
+          );
+        }
       }
     });
 
@@ -241,16 +243,19 @@ export default function App() {
 
   // Enforce: Prevent using ONLINE mode if user email is not verified
   useEffect(() => {
-    if (activeAccount.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
+    if (activeAccount?.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
       const downgraded = storageService.updateAccount(activeAccount.id, { mode: 'OFFLINE' });
-      setActiveAccount(downgraded);
-      setAccounts(storageService.getAccounts());
-      loadAccountLedger(downgraded);
+      if (downgraded) {
+        setActiveAccount(downgraded);
+        setAccounts(storageService.getAccounts());
+        loadAccountLedger(downgraded);
+      }
     }
-  }, [authUser?.emailVerified, activeAccount.id]);
+  }, [authUser?.emailVerified, activeAccount?.id, activeAccount?.mode]);
 
   // Helper to dynamically switch and isolate ledgers per account and per mode
-  const loadAccountLedger = (acc: UserAccount) => {
+  const loadAccountLedger = (acc: UserAccount | null | undefined) => {
+    if (!acc || !acc.id) return;
     const accContacts = storageService.getContacts(acc.id, acc.mode);
     const accTxs = storageService.getTransactions(acc.id, acc.mode);
     const accCash = storageService.getWalletCash(acc.id, acc.mode);
@@ -1172,7 +1177,8 @@ export default function App() {
     } catch {}
 
     const currentAcc = storageService.getActiveAccount();
-    const updatedAcc = storageService.updateAccount(currentAcc.id, {
+    const currentId = currentAcc?.id || activeAccount.id;
+    const updatedAcc = storageService.updateAccount(currentId, {
       name: user.name,
       phone: user.phone,
       age: user.age,
@@ -1255,10 +1261,18 @@ export default function App() {
     return false;
   }).length;
 
-  return (
-    <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
-      {/* Authentication Gateway (Required before entering the app) */}
-      {!authUser && (
+  if (!authUser) {
+    return (
+      <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
+        {toastMessage && (
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2 duration-200 w-11/12 max-w-sm pointer-events-none">
+            <div className="px-4 py-2.5 rounded-xl bg-white/95 dark:bg-[#121721]/95 border border-slate-200/90 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-semibold text-xs shadow-xl dark:shadow-2xl flex items-center gap-2 backdrop-blur-md justify-center text-center">
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400 flex-shrink-0" />
+              <span>{toastMessage}</span>
+            </div>
+          </div>
+        )}
+
         <AuthScreen
           onSuccess={handleAuthSuccess}
           lang={lang}
@@ -1268,7 +1282,12 @@ export default function App() {
             storageService.saveSettings(updated);
           }}
         />
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
 
       {/* Toast Notification Banner */}
       {toastMessage && (

@@ -79,17 +79,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     [transactions]
   );
   const creditCount = useMemo(
-    () => transactions.filter((t) => t.signedAmount > 0).length,
+    () => (transactions || []).filter((t) => t && t.signedAmount > 0).length,
     [transactions]
   );
   const debitCount = useMemo(
-    () => transactions.filter((t) => t.signedAmount < 0).length,
+    () => (transactions || []).filter((t) => t && t.signedAmount < 0).length,
     [transactions]
   );
 
   // Filtered transactions
   const filteredTransactions = useMemo(() => {
-    return transactions
+    return (transactions || [])
+      .filter((tx): tx is Transaction => Boolean(tx && tx.id))
       .filter((tx) => {
         if (filterType === 'EXPENSE' && tx.flowType !== 'EXPENSE') return false;
         if (filterType === 'INCOME' && tx.flowType !== 'INCOME') return false;
@@ -98,10 +99,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase().trim();
-          const matchName = tx.contactName.toLowerCase().includes(q);
+          const matchName = (tx.contactName || '').toLowerCase().includes(q);
           const matchNote = tx.note?.toLowerCase().includes(q);
-          const matchCategory = tx.category.toLowerCase().includes(q);
-          const matchAmount = tx.signedAmount.toString().includes(q);
+          const matchCategory = (tx.category || '').toLowerCase().includes(q);
+          const matchAmount = (tx.signedAmount ?? '').toString().includes(q);
           if (!matchName && !matchNote && !matchCategory && !matchAmount) {
             return false;
           }

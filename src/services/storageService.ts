@@ -306,19 +306,48 @@ export const storageService = {
     localStorage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(accounts));
   },
 
-  getActiveAccount(): UserAccount | null {
+  createDefaultAccount(): UserAccount {
+    return {
+      id: 'acc_current',
+      name: 'حسابي',
+      phone: '',
+      avatarColor: 'from-emerald-500 to-teal-600',
+      createdAt: new Date().toISOString(),
+      mode: 'OFFLINE',
+      isCurrent: true,
+    };
+  },
+
+  getActiveAccount(): UserAccount {
     const accounts = this.getAccounts();
-    if (accounts.length === 0) return null;
+    if (accounts.length === 0) {
+      const defaultAcc = this.createDefaultAccount();
+      this.saveAccounts([defaultAcc]);
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, defaultAcc.id);
+      return defaultAcc;
+    }
     const activeId = localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
-    const found = accounts.find((a) => a.id === activeId);
+    const found = accounts.find((a) => a && a.id === activeId);
     if (found) return found;
-    const current = accounts.find((a) => a.isCurrent) || accounts[0];
-    localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, current.id);
-    return current;
+    const current = accounts.find((a) => a && a.isCurrent) || accounts[0];
+    if (current) {
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, current.id);
+      return current;
+    }
+    const defaultAcc = this.createDefaultAccount();
+    this.saveAccounts([defaultAcc]);
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, defaultAcc.id);
+    return defaultAcc;
   },
 
   setActiveAccount(id: string): UserAccount {
     const accounts = this.getAccounts();
+    if (accounts.length === 0) {
+      const defaultAcc = { ...this.createDefaultAccount(), id };
+      this.saveAccounts([defaultAcc]);
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, id);
+      return defaultAcc;
+    }
     const updated = accounts.map((a) => ({
       ...a,
       isCurrent: a.id === id,
@@ -345,15 +374,43 @@ export const storageService = {
 
   updateAccount(id: string, updates: Partial<UserAccount>): UserAccount {
     const accounts = this.getAccounts();
-    const updated: UserAccount[] = accounts.map((a) => (a.id === id ? { ...a, ...updates } : a));
-    this.saveAccounts(updated);
-    return updated.find((a) => a.id === id) || accounts[0];
+    const existingIndex = accounts.findIndex((a) => a && a.id === id);
+    if (existingIndex === -1) {
+      const newAcc: UserAccount = {
+        id,
+        name: updates.name || 'حسابي',
+        phone: updates.phone || '',
+        avatarColor: updates.avatarColor || 'from-emerald-500 to-teal-600',
+        createdAt: new Date().toISOString(),
+        mode: updates.mode || 'OFFLINE',
+        isCurrent: true,
+        ...updates,
+      };
+      const updatedList = accounts.length > 0 ? [...accounts, newAcc] : [newAcc];
+      this.saveAccounts(updatedList);
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, id);
+      return newAcc;
+    }
+    const updatedAcc: UserAccount = {
+      ...accounts[existingIndex],
+      ...updates,
+    };
+    const updatedList = accounts.map((a, idx) => (idx === existingIndex ? updatedAcc : a));
+    this.saveAccounts(updatedList);
+    return updatedAcc;
   },
 
   deleteAccount(id: string): UserAccount {
     const accounts = this.getAccounts();
-    if (accounts.length <= 1) return accounts[0];
-    const filtered: UserAccount[] = accounts.filter((a) => a.id !== id);
+    if (accounts.length <= 1) {
+      return accounts[0] || this.createDefaultAccount();
+    }
+    const filtered: UserAccount[] = accounts.filter((a) => a && a.id !== id);
+    if (filtered.length === 0) {
+      const def = this.createDefaultAccount();
+      this.saveAccounts([def]);
+      return def;
+    }
     filtered[0].isCurrent = true;
     this.saveAccounts(filtered);
     localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, filtered[0].id);
