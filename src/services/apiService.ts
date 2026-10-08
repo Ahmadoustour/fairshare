@@ -36,6 +36,7 @@ export interface AuthUser {
   avatarColor?: string;
   createdAt: string;
   emailVerified?: boolean;
+  walletCash?: number;
   preferredCurrency?: CurrencyCode;
   walletCurrency?: CurrencyCode;
   secondaryCurrency?: CurrencyCode;
@@ -970,6 +971,29 @@ export const apiService = {
       return await res.json();
     } catch (err: any) {
       return { success: false, error: 'تعذر مزامنة السجلات مع السيرفر' };
+    }
+  },
+
+  /**
+   * Directly syncs wallet cash balance and currencies to server in real time
+   */
+  async syncWalletCash(params: {
+    userId: string;
+    walletCash: number;
+    currency?: CurrencyCode;
+    walletCurrency?: CurrencyCode;
+    secondaryCurrency?: CurrencyCode;
+  }): Promise<boolean> {
+    try {
+      const res = await fetch('/api/sync/wallet-cash', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json();
+      return Boolean(data?.success);
+    } catch {
+      return false;
     }
   },
 

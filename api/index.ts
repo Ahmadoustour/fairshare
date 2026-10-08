@@ -142,6 +142,7 @@ interface ServerUser {
   avatarColor?: string;
   createdAt: string;
   emailVerified?: boolean;
+  walletCash?: number;
   preferredCurrency?: string;
   walletCurrency?: string;
   secondaryCurrency?: string;
@@ -215,34 +216,52 @@ function getLedgers(): Record<string, ServerLedgerEntry> {
   if (memoryLedgers && Object.keys(memoryLedgers).length > 0) {
     return { ...memoryLedgers };
   }
-  try {
-    if (fs.existsSync(LEDGERS_FILE)) {
-      const data = JSON.parse(fs.readFileSync(LEDGERS_FILE, 'utf-8'));
-      memoryLedgers = typeof data === 'object' && data !== null ? data : {};
-      return { ...memoryLedgers };
-    }
-    if (fs.existsSync(BUNDLED_LEDGERS_FILE)) {
-      const data = JSON.parse(fs.readFileSync(BUNDLED_LEDGERS_FILE, 'utf-8'));
-      memoryLedgers = typeof data === 'object' && data !== null ? data : {};
-      return { ...memoryLedgers };
-    }
-  } catch (err) {
-    console.warn('[Storage] Read ledgers warning:', err);
+
+  const targetFiles = [
+    LEDGERS_FILE,
+    BUNDLED_LEDGERS_FILE,
+    path.join(ROOT_SERVER_DATA, 'ledgers.json'),
+    path.join(process.cwd(), 'api', 'server-data', 'ledgers.json'),
+    path.join(__dirname, 'server-data', 'ledgers.json'),
+  ];
+
+  for (const filePath of targetFiles) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = fs.readFileSync(filePath, 'utf-8');
+        const data = JSON.parse(raw);
+        if (typeof data === 'object' && data !== null && Object.keys(data).length > 0) {
+          memoryLedgers = data;
+          return { ...memoryLedgers };
+        }
+      }
+    } catch {}
   }
+
   memoryLedgers = memoryLedgers || {};
   return { ...memoryLedgers };
 }
 
 function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
   memoryLedgers = { ...ledgers };
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+  const payload = JSON.stringify(ledgers, null, 2);
+
+  const writeTarget = (filePath: string) => {
+    try {
+      const dir = path.dirname(filePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(filePath, payload, 'utf-8');
+    } catch (err) {
+      console.warn(`[Storage Warning] Failed to save ledgers to ${filePath}:`, err);
     }
-    fs.writeFileSync(LEDGERS_FILE, JSON.stringify(ledgers, null, 2), 'utf-8');
-  } catch (err) {
-    console.warn('[Storage Warning] Saved ledgers to memory, file write fallback:', err);
-  }
+  };
+
+  writeTarget(LEDGERS_FILE);
+  if (ROOT_SERVER_DATA) writeTarget(path.join(ROOT_SERVER_DATA, 'ledgers.json'));
+  writeTarget(path.join(process.cwd(), 'api', 'server-data', 'ledgers.json'));
+  writeTarget(path.join(__dirname, 'server-data', 'ledgers.json'));
 }
 
 // Email Transporter Config & OTP System
@@ -1005,6 +1024,12 @@ app.post(['/api/auth/login', '/auth/login'], (req, res) => {
       }
     }
 
+    if (typeof user.walletCash === 'number') {
+      safeUser.walletCash = user.walletCash;
+    } else if (latestLedger && typeof latestLedger.walletCash === 'number') {
+      safeUser.walletCash = latestLedger.walletCash;
+    }
+
     if (latestLedger) {
       if (!safeUser.preferredCurrency && latestLedger.currency) {
         safeUser.preferredCurrency = latestLedger.currency;
@@ -1618,28 +1643,37 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
 });
 
 // 3. BACKUP / SYNC TO SERVER
-// Explicit requirement: Transactions & Contacts are synced to the server to prevent loss.
+// Explicit requirement: Transactions, Contacts, Net Debts, and Wallet Balance are synced to the server to prevent loss.
 // Security lock (PIN / Pattern) is NEVER transferred or stored here!
 app.post(['/api/sync/backup', '/sync/backup'], (req, res) => {
   try {
     const { userId, accountId, mode, contacts, transactions, walletCash, currency, walletCurrency, secondaryCurrency } = req.body;
 
-    if (!userId || !accountId) {
-      return res.status(400).json({ success: false, error: 'معرف المستخدم ومعرف الحساب مطلوبان' });
+    if (!userId) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
     }
 
     const currentMode = mode || 'OFFLINE';
     const altMode = currentMode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-    const ledgerKey = `${userId}_${accountId}_${currentMode}`;
-    const altKey = `${userId}_${accountId}_${altMode}`;
+    const safeAccountId = accountId || userId;
+    const ledgerKey = `${userId}_${safeAccountId}_${currentMode}`;
+    const altKey = `${userId}_${safeAccountId}_${altMode}`;
 
     const ledgers = getLedgers();
     const existing = ledgers[ledgerKey] || ledgers[altKey];
 
-    const finalCurrency = currency || existing?.currency || 'USD';
-    const finalWalletCurrency = walletCurrency || existing?.walletCurrency || finalCurrency;
-    const finalSecondaryCurrency = secondaryCurrency || existing?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
-    const finalWalletCash = typeof walletCash === 'number' ? walletCash : (existing?.walletCash ?? 0);
+    const users = getUsers();
+    const uIdx = users.findIndex((u) => u.id === userId);
+    const user = uIdx !== -1 ? users[uIdx] : undefined;
+
+    const finalCurrency = currency || existing?.currency || user?.preferredCurrency || 'USD';
+    const finalWalletCurrency = walletCurrency || existing?.walletCurrency || user?.walletCurrency || finalCurrency;
+    const finalSecondaryCurrency = secondaryCurrency || existing?.secondaryCurrency || user?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
+    const finalWalletCash = typeof walletCash === 'number'
+      ? walletCash
+      : (typeof existing?.walletCash === 'number' ? existing.walletCash : (typeof user?.walletCash === 'number' ? user.walletCash : 0));
+
+    const nowIso = new Date().toISOString();
 
     ledgers[ledgerKey] = {
       contacts: Array.isArray(contacts) ? contacts : [],
@@ -1648,7 +1682,7 @@ app.post(['/api/sync/backup', '/sync/backup'], (req, res) => {
       currency: finalCurrency,
       walletCurrency: finalWalletCurrency,
       secondaryCurrency: finalSecondaryCurrency,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
 
     // Keep balance and currency UNIFIED across both OFFLINE and ONLINE modes on the server!
@@ -1659,12 +1693,42 @@ app.post(['/api/sync/backup', '/sync/backup'], (req, res) => {
       ledgers[altKey].secondaryCurrency = finalSecondaryCurrency;
     }
 
+    // Mirror to canonical user keys if accountId is different, so new browser logins find it immediately
+    if (safeAccountId !== userId) {
+      const canonicalKey = `${userId}_${userId}_${currentMode}`;
+      const canonicalAltKey = `${userId}_${userId}_${altMode}`;
+      ledgers[canonicalKey] = {
+        contacts: Array.isArray(contacts) ? contacts : [],
+        transactions: Array.isArray(transactions) ? transactions : [],
+        walletCash: finalWalletCash,
+        currency: finalCurrency,
+        walletCurrency: finalWalletCurrency,
+        secondaryCurrency: finalSecondaryCurrency,
+        updatedAt: nowIso,
+      };
+      if (ledgers[canonicalAltKey]) {
+        ledgers[canonicalAltKey].walletCash = finalWalletCash;
+        ledgers[canonicalAltKey].currency = finalCurrency;
+        ledgers[canonicalAltKey].walletCurrency = finalWalletCurrency;
+        ledgers[canonicalAltKey].secondaryCurrency = finalSecondaryCurrency;
+      }
+    }
+
+    // Unify walletCash and currency across ALL ledgers belonging to this user
+    for (const key of Object.keys(ledgers)) {
+      if (key.startsWith(`${userId}_`) && !key.endsWith('_accounts_list')) {
+        ledgers[key].walletCash = finalWalletCash;
+        ledgers[key].currency = finalCurrency;
+        ledgers[key].walletCurrency = finalWalletCurrency;
+        ledgers[key].secondaryCurrency = finalSecondaryCurrency;
+      }
+    }
+
     saveLedgers(ledgers);
 
-    // Also persist preferred currency to user profile
-    const users = getUsers();
-    const uIdx = users.findIndex((u) => u.id === userId);
+    // Also persist wallet cash and preferred currency to user profile
     if (uIdx !== -1) {
+      users[uIdx].walletCash = finalWalletCash;
       users[uIdx].preferredCurrency = finalCurrency;
       users[uIdx].walletCurrency = finalWalletCurrency;
       users[uIdx].secondaryCurrency = finalSecondaryCurrency;
@@ -1674,10 +1738,63 @@ app.post(['/api/sync/backup', '/sync/backup'], (req, res) => {
     return res.json({
       success: true,
       message: 'تمت مزامنة المعاملات وجهات الاتصال والرصيد والعملة مع السيرفر بنجاح لحمايتها من الضياع',
+      walletCash: finalWalletCash,
       updatedAt: ledgers[ledgerKey].updatedAt,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في المزامنة' });
+  }
+});
+
+// 3.1 DIRECT WALLET CASH SYNC (Ultra-fast synchronization of pocket cash balance)
+app.post(['/api/sync/wallet-cash', '/sync/wallet-cash'], (req, res) => {
+  try {
+    const { userId, walletCash, currency, walletCurrency, secondaryCurrency } = req.body || {};
+    if (!userId || typeof walletCash !== 'number') {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم والرصيد مطلوبان' });
+    }
+
+    const users = getUsers();
+    const uIdx = users.findIndex((u) => u.id === userId);
+    const user = uIdx !== -1 ? users[uIdx] : undefined;
+    if (uIdx !== -1) {
+      users[uIdx].walletCash = walletCash;
+      if (currency) users[uIdx].preferredCurrency = currency;
+      if (walletCurrency) users[uIdx].walletCurrency = walletCurrency;
+      if (secondaryCurrency) users[uIdx].secondaryCurrency = secondaryCurrency;
+      saveUsers(users);
+    }
+
+    const ledgers = getLedgers();
+    let updatedAny = false;
+    for (const key of Object.keys(ledgers)) {
+      if (key.startsWith(`${userId}_`) && !key.endsWith('_accounts_list')) {
+        ledgers[key].walletCash = walletCash;
+        if (currency) ledgers[key].currency = currency;
+        if (walletCurrency) ledgers[key].walletCurrency = walletCurrency;
+        if (secondaryCurrency) ledgers[key].secondaryCurrency = secondaryCurrency;
+        updatedAny = true;
+      }
+    }
+    if (!updatedAny) {
+      const nowIso = new Date().toISOString();
+      const defaultEntry = {
+        contacts: [],
+        transactions: [],
+        walletCash,
+        currency: currency || user?.preferredCurrency || 'USD',
+        walletCurrency: walletCurrency || user?.walletCurrency || currency || 'USD',
+        secondaryCurrency: secondaryCurrency || user?.secondaryCurrency || 'LBP',
+        updatedAt: nowIso,
+      };
+      ledgers[`${userId}_${userId}_ONLINE`] = { ...defaultEntry };
+      ledgers[`${userId}_${userId}_OFFLINE`] = { ...defaultEntry };
+    }
+    saveLedgers(ledgers);
+
+    return res.json({ success: true, walletCash });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في تحديث الرصيد' });
   }
 });
 
@@ -1686,25 +1803,84 @@ app.post(['/api/sync/restore', '/sync/restore'], (req, res) => {
   try {
     const { userId, accountId, mode } = req.body;
 
-    if (!userId || !accountId) {
-      return res.status(400).json({ success: false, error: 'معرف المستخدم ومعرف الحساب مطلوبان' });
+    if (!userId) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
     }
 
     const currentMode = mode || 'OFFLINE';
     const altMode = currentMode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-    const ledgerKey = `${userId}_${accountId}_${currentMode}`;
-    const altKey = `${userId}_${accountId}_${altMode}`;
+    const safeAccountId = accountId || userId;
+    const ledgerKey = `${userId}_${safeAccountId}_${currentMode}`;
+    const altKey = `${userId}_${safeAccountId}_${altMode}`;
 
     const ledgers = getLedgers();
     let entry = ledgers[ledgerKey];
 
-    // Fallback: Check the alternate mode if this specific mode has no entry
+    // Fallback 1: Check the alternate mode if this specific mode has no entry
     if (!entry && ledgers[altKey]) {
       entry = ledgers[altKey];
     }
 
+    // Fallback 2: Check canonical userId keys
+    if (!entry) {
+      entry = ledgers[`${userId}_${userId}_${currentMode}`] || ledgers[`${userId}_${userId}_${altMode}`];
+    }
+
+    // Fallback 3: Check common default account IDs like acc_current or acc_main
+    if (!entry) {
+      entry =
+        ledgers[`${userId}_acc_current_${currentMode}`] ||
+        ledgers[`${userId}_acc_current_${altMode}`] ||
+        ledgers[`${userId}_acc_main_${currentMode}`] ||
+        ledgers[`${userId}_acc_main_${altMode}`];
+    }
+
+    // Fallback 4: If entry is still empty or missing, find any ledger key for this user that has data
+    if (!entry || (!entry.contacts?.length && !entry.transactions?.length)) {
+      const candidateKeys = Object.keys(ledgers).filter(
+        (k) => k.startsWith(`${userId}_`) && !k.endsWith('_accounts_list')
+      );
+      // Candidates with actual data
+      const withData = candidateKeys.filter(
+        (k) => (ledgers[k]?.transactions?.length > 0 || ledgers[k]?.contacts?.length > 0)
+      );
+      if (withData.length > 0) {
+        const modeCandidates = withData.filter((k) => k.endsWith(`_${currentMode}`));
+        const pickList = modeCandidates.length > 0 ? modeCandidates : withData;
+        pickList.sort((a, b) => {
+          const timeA = ledgers[a]?.updatedAt || '';
+          const timeB = ledgers[b]?.updatedAt || '';
+          return timeB.localeCompare(timeA);
+        });
+        if (pickList.length > 0) {
+          entry = ledgers[pickList[0]];
+        }
+      }
+    }
+
     const users = getUsers();
     const user = users.find((u) => u.id === userId);
+
+    // Determine final wallet cash: either from entry, user profile, or any user ledger
+    let finalWalletCash = typeof entry?.walletCash === 'number'
+      ? entry.walletCash
+      : (typeof user?.walletCash === 'number' ? user.walletCash : 0);
+
+    if (finalWalletCash === 0 && typeof user?.walletCash === 'number') {
+      finalWalletCash = user.walletCash;
+    }
+    if (finalWalletCash === 0) {
+      for (const k of Object.keys(ledgers)) {
+        if (k.startsWith(`${userId}_`) && typeof ledgers[k]?.walletCash === 'number' && ledgers[k].walletCash !== 0) {
+          finalWalletCash = ledgers[k].walletCash;
+          break;
+        }
+      }
+    }
+
+    const finalCurrency = entry?.currency || user?.preferredCurrency || 'USD';
+    const finalWalletCurrency = entry?.walletCurrency || user?.walletCurrency || finalCurrency;
+    const finalSecondaryCurrency = entry?.secondaryCurrency || user?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
 
     if (!entry) {
       return res.json({
@@ -1712,10 +1888,10 @@ app.post(['/api/sync/restore', '/sync/restore'], (req, res) => {
         hasData: false,
         contacts: [],
         transactions: [],
-        walletCash: 0,
-        currency: user?.preferredCurrency || 'USD',
-        walletCurrency: user?.walletCurrency || user?.preferredCurrency || 'USD',
-        secondaryCurrency: user?.secondaryCurrency || 'LBP',
+        walletCash: finalWalletCash,
+        currency: finalCurrency,
+        walletCurrency: finalWalletCurrency,
+        secondaryCurrency: finalSecondaryCurrency,
       });
     }
 
@@ -1724,10 +1900,10 @@ app.post(['/api/sync/restore', '/sync/restore'], (req, res) => {
       hasData: true,
       contacts: entry.contacts || [],
       transactions: entry.transactions || [],
-      walletCash: typeof entry.walletCash === 'number' ? entry.walletCash : 0,
-      currency: entry.currency || user?.preferredCurrency || 'USD',
-      walletCurrency: entry.walletCurrency || user?.walletCurrency || entry.currency || user?.preferredCurrency || 'USD',
-      secondaryCurrency: entry.secondaryCurrency || user?.secondaryCurrency || 'LBP',
+      walletCash: finalWalletCash,
+      currency: finalCurrency,
+      walletCurrency: finalWalletCurrency,
+      secondaryCurrency: finalSecondaryCurrency,
       updatedAt: entry.updatedAt,
     });
   } catch (err: any) {
@@ -1861,13 +2037,18 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     // Mirror to target user's online ledger in server
     if (targetUser) {
       const ledgers = getLedgers();
-      const targetLedgerKey = `${targetUser.id}_acc_main_ONLINE`;
-      const targetEntry = ledgers[targetLedgerKey] || {
-        contacts: [],
-        transactions: [],
-        walletCash: 0,
-        updatedAt: new Date().toISOString(),
-      };
+      const targetOnlineKeys = new Set<string>([
+        `${targetUser.id}_${targetUser.id}_ONLINE`,
+        `${targetUser.id}_acc_current_ONLINE`,
+        `${targetUser.id}_acc_main_ONLINE`,
+      ]);
+
+      // Also include any existing online ledger keys for this target user
+      for (const k of Object.keys(ledgers)) {
+        if (k.startsWith(`${targetUser.id}_`) && k.endsWith('_ONLINE') && !k.endsWith('_accounts_list')) {
+          targetOnlineKeys.add(k);
+        }
+      }
 
       // Invert signed amount for the counterparty
       const mirroredTx = {
@@ -1883,23 +2064,49 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         note: transaction.note ? `[من @${cleanSenderUser}] ${transaction.note}` : `[معاملة من @${cleanSenderUser}]`,
       };
 
-      // Ensure sender is in target user's contacts
-      if (!targetEntry.contacts.some((c: any) => c.name.toLowerCase() === (senderName || cleanSenderUser).toLowerCase())) {
-        targetEntry.contacts.push({
-          id: `cnt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-          name: senderName || `@${cleanSenderUser}`,
-          phone: sender?.phone || '',
-          netBalanceUSD: 0,
-          currency: transaction.originalCurrency || 'USD',
-          avatarColor: sender?.avatarColor || 'from-emerald-500 to-teal-600',
-          createdAt: new Date().toISOString(),
-          isOnlineVerified: true,
-        });
+      const nowIso = new Date().toISOString();
+
+      for (const targetKey of targetOnlineKeys) {
+        const targetEntry = ledgers[targetKey] || {
+          contacts: [],
+          transactions: [],
+          walletCash: typeof targetUser.walletCash === 'number' ? targetUser.walletCash : 0,
+          currency: targetUser.preferredCurrency || 'USD',
+          walletCurrency: targetUser.walletCurrency || targetUser.preferredCurrency || 'USD',
+          secondaryCurrency: targetUser.secondaryCurrency || 'LBP',
+          updatedAt: nowIso,
+        };
+
+        if (!Array.isArray(targetEntry.contacts)) targetEntry.contacts = [];
+        if (!Array.isArray(targetEntry.transactions)) targetEntry.transactions = [];
+
+        // Ensure sender is in target user's contacts
+        const existingContact = targetEntry.contacts.find((c: any) =>
+          c.name?.toLowerCase() === (senderName || cleanSenderUser).toLowerCase() ||
+          (cleanSenderUser && c.name?.toLowerCase().includes(cleanSenderUser.toLowerCase()))
+        );
+
+        if (!existingContact) {
+          targetEntry.contacts.push({
+            id: `cnt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            name: senderName || `@${cleanSenderUser}`,
+            phone: sender?.phone || '',
+            netBalanceUSD: 0,
+            currency: transaction.originalCurrency || 'USD',
+            avatarColor: sender?.avatarColor || 'from-emerald-500 to-teal-600',
+            createdAt: nowIso,
+            isOnlineVerified: true,
+          });
+        }
+
+        // Avoid duplicate mirrored txs
+        if (!targetEntry.transactions.some((t: any) => t.id === mirroredTx.id || t.originalTxId === transaction.id)) {
+          targetEntry.transactions.unshift(mirroredTx);
+        }
+        targetEntry.updatedAt = nowIso;
+        ledgers[targetKey] = targetEntry;
       }
 
-      targetEntry.transactions.unshift(mirroredTx);
-      targetEntry.updatedAt = new Date().toISOString();
-      ledgers[targetLedgerKey] = targetEntry;
       saveLedgers(ledgers);
     }
 

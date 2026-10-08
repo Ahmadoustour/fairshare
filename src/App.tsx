@@ -221,10 +221,14 @@ export default function App() {
     // Sync real market rates from free open web endpoint (no api key required)
     syncRealExchangeRates();
 
-    // Sync fresh user state from Firestore / Server (e.g. emailVerified, preferredCurrency)
+    // Sync fresh user state from Firestore / Server (e.g. emailVerified, preferredCurrency, walletCash)
     apiService.refreshSessionUser().then((fresh) => {
       if (fresh) {
         setAuthUser(fresh);
+        if (typeof fresh.walletCash === 'number') {
+          storageService.saveWalletCash(fresh.walletCash, currentAcc.id, currentAcc.mode);
+          setSettings((prev) => ({ ...prev, currentWalletCashUSD: fresh.walletCash ?? 0 }));
+        }
         if (fresh.preferredCurrency) {
           setSettings((prev) => {
             const next = {
@@ -239,6 +243,32 @@ export default function App() {
         }
       }
     });
+
+    // Also pull latest records and wallet cash from server if authenticated
+    if (authUser) {
+      apiService.restoreLedger({
+        userId: authUser.id,
+        accountId: currentAcc.id,
+        mode: currentAcc.mode,
+      }).then((res) => {
+        if (res.success) {
+          if (typeof res.walletCash === 'number') {
+            storageService.saveWalletCash(res.walletCash, currentAcc.id, currentAcc.mode);
+            setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash ?? 0 }));
+          }
+          if (res.hasData) {
+            if (res.contacts && res.contacts.length > 0) {
+              setContacts(res.contacts);
+              storageService.saveContacts(res.contacts, currentAcc.id, currentAcc.mode);
+            }
+            if (res.transactions && res.transactions.length > 0) {
+              setTransactions(res.transactions);
+              storageService.saveTransactions(res.transactions, currentAcc.id, currentAcc.mode);
+            }
+          }
+        }
+      });
+    }
   }, []);
 
   // Enforce: Prevent using ONLINE mode if user email is not verified
@@ -317,38 +347,46 @@ export default function App() {
         accountId: activeAccount.id,
         mode: 'ONLINE',
       });
-      if (res.success && res.hasData && Array.isArray(res.transactions)) {
-        const newTxs = res.transactions;
-        const lengthChanged = newTxs.length !== transactions.length;
-        const statusChanged = newTxs.some((ntx) => {
-          const match = transactions.find((otx) => otx.id === ntx.id);
-          return match && match.status !== ntx.status;
-        });
+      if (res.success) {
+        // Real-time synchronization of wallet cash balance across browsers
+        if (typeof res.walletCash === 'number' && res.walletCash !== settings.currentWalletCashUSD) {
+          storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
+          setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash! }));
+        }
 
-        if (lengthChanged || statusChanged) {
-          // If a pending transaction just got confirmed or rejected by the other party, notify the user!
-          newTxs.forEach((ntx) => {
+        if (res.hasData && Array.isArray(res.transactions)) {
+          const newTxs = res.transactions;
+          const lengthChanged = newTxs.length !== transactions.length;
+          const statusChanged = newTxs.some((ntx) => {
             const match = transactions.find((otx) => otx.id === ntx.id);
-            if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'CONFIRMED') {
-              showToast(
-                settings.language === 'ar'
-                  ? `✓ تم تأكيد واعتماد المعاملة المالية رسمياً من الطرف الآخر (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'})!`
-                  : `✓ Transaction confirmed by counterparty!`
-              );
-            } else if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'REJECTED') {
-              showToast(
-                settings.language === 'ar'
-                  ? `✕ قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
-                  : `✕ Transaction rejected by counterparty`
-              );
-            }
+            return match && match.status !== ntx.status;
           });
 
-          setTransactions(newTxs);
-          storageService.saveTransactions(newTxs, activeAccount.id, 'ONLINE');
-          if (Array.isArray(res.contacts) && res.contacts.length > 0) {
-            setContacts(res.contacts);
-            storageService.saveContacts(res.contacts, activeAccount.id, 'ONLINE');
+          if (lengthChanged || statusChanged) {
+            // If a pending transaction just got confirmed or rejected by the other party, notify the user!
+            newTxs.forEach((ntx) => {
+              const match = transactions.find((otx) => otx.id === ntx.id);
+              if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'CONFIRMED') {
+                showToast(
+                  settings.language === 'ar'
+                    ? `✓ تم تأكيد واعتماد المعاملة المالية رسمياً من الطرف الآخر (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'})!`
+                    : `✓ Transaction confirmed by counterparty!`
+                );
+              } else if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'REJECTED') {
+                showToast(
+                  settings.language === 'ar'
+                    ? `✕ قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
+                    : `✕ Transaction rejected by counterparty`
+                );
+              }
+            });
+
+            setTransactions(newTxs);
+            storageService.saveTransactions(newTxs, activeAccount.id, 'ONLINE');
+            if (Array.isArray(res.contacts) && res.contacts.length > 0) {
+              setContacts(res.contacts);
+              storageService.saveContacts(res.contacts, activeAccount.id, 'ONLINE');
+            }
           }
         }
       }
@@ -887,6 +925,15 @@ export default function App() {
     storageService.saveSettings(newSettings);
     storageService.saveWalletCash(newCash, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(contacts, transactions, newCash, newSettings);
+    if (authUser) {
+      apiService.syncWalletCash({
+        userId: authUser.id,
+        walletCash: newCash,
+        currency: newSettings.currency,
+        walletCurrency: newSettings.walletCurrency,
+        secondaryCurrency: newSettings.secondaryCurrency,
+      });
+    }
     showToast(t.walletUpdated);
   };
 
@@ -1167,43 +1214,57 @@ export default function App() {
   const handleAuthSuccess = async (user: AuthUser) => {
     setAuthUser(user);
 
+    // Apply wallet cash immediately if provided in user record
+    if (typeof user.walletCash === 'number') {
+      storageService.saveWalletCash(user.walletCash);
+      setSettings((prev) => ({ ...prev, currentWalletCashUSD: user.walletCash ?? 0 }));
+    }
+
     // 1. Try restoring all user accounts (profiles) list from Cloud / Server
+    let targetAcc: UserAccount | null = null;
     try {
       const cloudAccounts = await apiService.getUserAccounts(user.id);
       if (cloudAccounts && cloudAccounts.length > 0) {
         storageService.saveAccounts(cloudAccounts);
         setAccounts(cloudAccounts);
+        targetAcc = cloudAccounts.find((a) => a.id === user.id) || cloudAccounts.find((a) => a.isCurrent) || cloudAccounts[0];
       }
     } catch {}
 
-    const currentAcc = storageService.getActiveAccount();
-    const currentId = currentAcc?.id || activeAccount.id;
-    const updatedAcc = storageService.updateAccount(currentId, {
-      name: user.name,
-      phone: user.phone,
-      age: user.age,
-      avatarColor: user.avatarColor,
-    });
-    setActiveAccount(updatedAcc);
+    if (!targetAcc) {
+      const currentAcc = storageService.getActiveAccount();
+      const currentId = currentAcc && currentAcc.id !== 'acc_main' ? currentAcc.id : user.id;
+      targetAcc = storageService.updateAccount(currentId, {
+        id: user.id,
+        name: user.name,
+        phone: user.phone,
+        age: user.age,
+        avatarColor: user.avatarColor,
+        mode: user.emailVerified ? 'ONLINE' : 'OFFLINE',
+        isCurrent: true,
+      });
+    }
+
+    setActiveAccount(targetAcc);
     syncUserAccounts(storageService.getAccounts());
 
     // 2. Try restoring ledger from server / Firestore if exists
     const restored = await apiService.restoreLedger({
       userId: user.id,
-      accountId: updatedAcc.id,
-      mode: updatedAcc.mode,
+      accountId: targetAcc.id,
+      mode: targetAcc.mode,
     });
-    if (restored.success && restored.hasData) {
+    if (restored.success) {
       if (restored.contacts && restored.contacts.length > 0) {
         setContacts(restored.contacts);
-        storageService.saveContacts(restored.contacts, updatedAcc.id, updatedAcc.mode);
+        storageService.saveContacts(restored.contacts, targetAcc.id, targetAcc.mode);
       }
       if (restored.transactions && restored.transactions.length > 0) {
         setTransactions(restored.transactions);
-        storageService.saveTransactions(restored.transactions, updatedAcc.id, updatedAcc.mode);
+        storageService.saveTransactions(restored.transactions, targetAcc.id, targetAcc.mode);
       }
       if (typeof restored.walletCash === 'number') {
-        storageService.saveWalletCash(restored.walletCash, updatedAcc.id, updatedAcc.mode);
+        storageService.saveWalletCash(restored.walletCash, targetAcc.id, targetAcc.mode);
         setSettings((prev) => ({ ...prev, currentWalletCashUSD: restored.walletCash ?? 0 }));
       }
       // Restore user's selected currency and wallet currency (never resets automatically!)
@@ -1217,7 +1278,7 @@ export default function App() {
             currency: chosenCurrency,
             walletCurrency: chosenWalletCurrency,
             secondaryCurrency: chosenSec,
-            currentWalletCashUSD: typeof restored.walletCash === 'number' ? restored.walletCash : prev.currentWalletCashUSD,
+            currentWalletCashUSD: typeof restored.walletCash === 'number' ? restored.walletCash : (user.walletCash ?? prev.currentWalletCashUSD),
           };
           storageService.saveSettings(next);
           return next;

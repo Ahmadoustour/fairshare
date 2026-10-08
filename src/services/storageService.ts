@@ -183,7 +183,6 @@ export const storageService = {
    * always the exact same balance and never splits or resets!
    */
   getWalletCash(accountId?: string, mode?: AppSyncMode): number {
-    const accounts = this.getAccounts();
     const activeId = accountId || localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
     
     // 1. Try unified key for this account first
@@ -193,7 +192,15 @@ export const storageService = {
       return parseFloat(rawUnified) || 0;
     }
 
-    // 2. Check legacy mode-specific keys for fallback migration
+    // 2. Try global wallet cash (physical pocket money)
+    const rawGlobal = localStorage.getItem('fairshare_wallet_cash_global');
+    if (rawGlobal !== null) {
+      const val = parseFloat(rawGlobal) || 0;
+      localStorage.setItem(unifiedKey, val.toString());
+      return val;
+    }
+
+    // 3. Check legacy mode-specific keys for fallback migration
     const legacyOffline = localStorage.getItem(`fairshare_wallet_cash_${activeId}_OFFLINE`);
     const legacyOnline = localStorage.getItem(`fairshare_wallet_cash_${activeId}_ONLINE`);
     if (legacyOffline !== null) {
@@ -207,7 +214,7 @@ export const storageService = {
       return val;
     }
 
-    // 3. Fallback to settings
+    // 4. Fallback to settings
     const settings = this.getSettings();
     if (typeof settings.currentWalletCashUSD === 'number') {
       return settings.currentWalletCashUSD;
@@ -221,12 +228,27 @@ export const storageService = {
     const unifiedKey = `fairshare_wallet_cash_${activeId}`;
     const cashStr = cash.toString();
 
-    // Save unified key
+    // 1. Save global cash (represents real pocket cash shared across online & offline)
+    localStorage.setItem('fairshare_wallet_cash_global', cashStr);
+
+    // 2. Save unified key for this account
     localStorage.setItem(unifiedKey, cashStr);
 
-    // Also mirror to legacy keys for seamless backwards compatibility
+    // 3. Mirror to legacy keys for seamless backwards compatibility
     localStorage.setItem(`fairshare_wallet_cash_${activeId}_OFFLINE`, cashStr);
     localStorage.setItem(`fairshare_wallet_cash_${activeId}_ONLINE`, cashStr);
+
+    // 4. Mirror into app settings immediately
+    try {
+      const rawSettings = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+      if (rawSettings) {
+        const s = JSON.parse(rawSettings);
+        if (s.currentWalletCashUSD !== cash) {
+          s.currentWalletCashUSD = cash;
+          localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
+        }
+      }
+    } catch {}
 
     this.notifyOfflineChange();
   },
