@@ -623,7 +623,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (!authUser || verifyResendCooldown > 0 || verifyLoading) return;
     setVerifyError(null);
     setVerifyLoading(true);
-    const res = await apiService.sendVerifyEmailOtp(authUser.id, authUser.email);
+    const res = await apiService.sendVerifyEmailOtp(authUser.id, authUser.email, authUser.username);
     setVerifyLoading(false);
     if (res.success) {
       setVerifyOtpSent(true);
@@ -642,7 +642,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (!authUser || verifyResendCooldown > 0 || verifyLoading) return;
     setVerifyError(null);
     setVerifyLoading(true);
-    const res = await apiService.sendVerifyEmailOtp(authUser.id, authUser.email);
+    const res = await apiService.sendVerifyEmailOtp(authUser.id, authUser.email, authUser.username);
     setVerifyLoading(false);
     if (res.success) {
       setVerifyResendCooldown(60);
@@ -661,7 +661,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (!authUser || !verifyOtpInput.trim()) return;
     setVerifyError(null);
     setVerifyLoading(true);
-    const res = await apiService.confirmVerifyEmailOtp(authUser.id, verifyOtpInput.trim(), authUser.email);
+    const res = await apiService.confirmVerifyEmailOtp(authUser.id, verifyOtpInput.trim(), authUser.email, authUser.username);
     setVerifyLoading(false);
     if (res.success && res.user) {
       if (onUpdateAuthUser) {

@@ -595,9 +595,10 @@ export const apiService = {
   /**
    * Send Email Verification OTP (6-digit code via Gmail SMTP)
    */
-  async sendVerifyEmailOtp(userId: string, email?: string): Promise<{ success: boolean; message?: string; error?: string }> {
+  async sendVerifyEmailOtp(userId: string, email?: string, username?: string): Promise<{ success: boolean; message?: string; error?: string }> {
     const cleanUserId = String(userId || '').trim();
     const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanUsername = String(username || '').trim().toLowerCase().replace(/^@+/, '');
 
     const endpoints = ['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'];
     for (const endpoint of endpoints) {
@@ -610,7 +611,7 @@ export const apiService = {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
             },
-            body: JSON.stringify({ userId: cleanUserId, email: cleanEmail }),
+            body: JSON.stringify({ userId: cleanUserId, email: cleanEmail, username: cleanUsername }),
           },
           1,
           800
@@ -643,8 +644,9 @@ export const apiService = {
   /**
    * Confirm Email Verification OTP (6-digit code) and mark verified in session & Firestore
    */
-  async confirmVerifyEmailOtp(userId: string, otp: string, email?: string): Promise<AuthResponse> {
+  async confirmVerifyEmailOtp(userId: string, otp: string, email?: string, username?: string): Promise<AuthResponse> {
     const endpoints = ['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'];
+    const cleanUsername = String(username || '').trim().toLowerCase().replace(/^@+/, '');
     for (const endpoint of endpoints) {
       try {
         const result = await this._fetchWithRetry(
@@ -655,7 +657,7 @@ export const apiService = {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
             },
-            body: JSON.stringify({ userId, otp, email }),
+            body: JSON.stringify({ userId, otp, email, username: cleanUsername }),
           },
           1,
           800
