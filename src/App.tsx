@@ -176,8 +176,9 @@ export default function App() {
           mode: authUser.emailVerified ? 'ONLINE' : 'OFFLINE',
           isCurrent: true,
         };
-        // Replace cleanly with only this user's account if no prior accounts existed
-        loadedAccounts = loadedAccounts.length === 0 ? [userAcc] : [userAcc, ...loadedAccounts];
+        // Ensure only valid user profiles are kept on mount, eliminating any second dummy accounts
+        const validProfiles = loadedAccounts.filter((a) => a && (a.username || a.email));
+        loadedAccounts = validProfiles.length === 0 ? [userAcc] : [userAcc, ...validProfiles];
         loadedActiveAccount = userAcc;
       } else {
         loadedAccounts[userAccIndex] = {

@@ -21,6 +21,7 @@ import {
   Eye,
   EyeOff,
   RefreshCw,
+  RotateCcw,
   Loader2,
   Sparkles,
 } from 'lucide-react';
@@ -101,6 +102,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [emailOtpInput, setEmailOtpInput] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailResendCooldown, setEmailResendCooldown] = useState(0);
+  const [emailSentToRecipient, setEmailSentToRecipient] = useState('');
 
   // Post-Login Email Verification State
   const [isVerifyingEmail, setIsVerifyingEmail] = useState(false);
@@ -108,6 +111,25 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [verifyOtpInput, setVerifyOtpInput] = useState('');
   const [verifyLoading, setVerifyLoading] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [verifyResendCooldown, setVerifyResendCooldown] = useState(0);
+
+  // Countdown timer for email change OTP
+  useEffect(() => {
+    if (emailResendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setEmailResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [emailResendCooldown]);
+
+  // Countdown timer for email verify OTP
+  useEffect(() => {
+    if (verifyResendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setVerifyResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [verifyResendCooldown]);
 
   // Password Change State
   const [isEditingPassword, setIsEditingPassword] = useState(false);
@@ -400,18 +422,55 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       setEmailOtpSent(true);
+      setEmailResendCooldown(60);
+      const recipient = (res as any).recipientEmail || (isUnverified ? cleanNew : authUser.email);
+      setEmailSentToRecipient(recipient);
       onShowToast(
         isUnverified
           ? (isArabic
-              ? `تم إرسال رمز التحقق إلى بريدك الجديد (${cleanNew}) بنجاح (تفقد الوارد وSpam)`
-              : `Verification code sent to your new email (${cleanNew}) successfully (check Inbox & Spam)`)
+              ? `تم إرسال رمز التحقق إلى بريدك الجديد (${recipient}) بنجاح (تفقد الوارد وSpam)`
+              : `Verification code sent to your new email (${recipient}) successfully (check Inbox & Spam)`)
           : (isArabic
-              ? 'تم إرسال رمز التحقق إلى بريدك الحالي بنجاح (تفقد الوارد وSpam)'
-              : 'Verification code sent to your current email (check Inbox & Spam)')
+              ? `تم إرسال رمز التحقق إلى بريدك الحالي (${recipient}) للموافقة على التغيير (تفقد الوارد وSpam)`
+              : `Verification code sent to current email (${recipient}) to authorize change (check Inbox & Spam)`)
       );
     } else {
       const err = translateServerMessage(res.error, lang);
       setEmailError(err || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Error sending verification code'));
+    }
+  };
+
+  // Handle Resend Email Change OTP
+  const handleResendEmailChangeOtp = async () => {
+    if (!authUser || emailResendCooldown > 0 || emailLoading) return;
+    setEmailError(null);
+    const cleanNew = newEmailInput.trim().toLowerCase();
+    const isUnverified = !authUser.emailVerified;
+
+    setEmailLoading(true);
+    const res = await apiService.sendEmailChangeOtp({
+      userId: authUser.id,
+      currentEmail: authUser.email,
+      username: authUser.username,
+      name: authUser.name,
+      newEmail: cleanNew,
+      isUnverified,
+      lang,
+    });
+    setEmailLoading(false);
+
+    if (res.success) {
+      setEmailResendCooldown(60);
+      const recipient = (res as any).recipientEmail || (isUnverified ? cleanNew : authUser.email);
+      setEmailSentToRecipient(recipient);
+      onShowToast(
+        isArabic
+          ? `تمت إعادة إرسال رمز التحقق إلى (${recipient}) بنجاح`
+          : `Verification code resent to (${recipient}) successfully`
+      );
+    } else {
+      const err = translateServerMessage(res.error, lang);
+      setEmailError(err || (isArabic ? 'تعذر إعادة إرسال رمز التحقق' : 'Error resending code'));
     }
   };
 
@@ -469,6 +528,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setVerifyLoading(false);
     if (res.success) {
       setVerifyOtpSent(true);
+      setVerifyResendCooldown(60);
       onShowToast(
         isArabic
           ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك بنجاح (يرجى مراجعة صندوق الوارد وSpam)'
@@ -1257,10 +1317,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           <button
                             type="button"
                             onClick={handleSendVerifyEmailOtp}
-                            disabled={verifyLoading}
-                            className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                            disabled={verifyLoading || verifyResendCooldown > 0}
+                            className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                              verifyResendCooldown > 0
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                                : 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 cursor-pointer'
+                            }`}
                           >
-                            {isArabic ? 'إعادة الإرسال' : 'Resend'}
+                            <RotateCcw className={`w-3.5 h-3.5 ${verifyLoading ? 'animate-spin' : ''}`} />
+                            <span>
+                              {verifyResendCooldown > 0
+                                ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${verifyResendCooldown < 10 ? '0' : ''}${verifyResendCooldown})`
+                                : (isArabic ? 'إعادة الإرسال' : 'Resend')}
+                            </span>
                           </button>
                         </div>
                       </form>
@@ -1332,17 +1401,32 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         </div>
                       </form>
                     ) : (
-                      <form onSubmit={handleVerifyEmailChange} className="space-y-2.5 animate-in fade-in">
-                        <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-600 dark:text-emerald-400 text-center font-medium">
-                          {isArabic
-                            ? `تم إرسال كود التحقق إلى: ${!authUser.emailVerified ? newEmailInput : authUser.email}`
-                            : `OTP sent to: ${!authUser.emailVerified ? newEmailInput : authUser.email}`}
+                      <form onSubmit={handleVerifyEmailChange} className="space-y-3 animate-in fade-in">
+                        <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-300 text-center font-medium leading-relaxed">
+                          <div>
+                            {isArabic
+                              ? 'تم إرسال رمز التحقق المكون من 6 أرقام إلى:'
+                              : '6-digit verification code sent to:'}
+                          </div>
+                          <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                            {emailSentToRecipient || (!authUser.emailVerified ? newEmailInput : authUser.email)}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-1">
+                            {isArabic ? '(يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها Spam)' : '(Please check your Inbox and Spam folder)'}
+                          </div>
                         </div>
 
                         <div className="space-y-1">
-                          <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                            {isArabic ? 'أدخل الرمز المكون من 6 أرقام' : 'Enter 6-digit OTP'}
-                          </label>
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                              {isArabic ? 'أدخل الرمز المكون من 6 أرقام' : 'Enter 6-digit OTP'}
+                            </label>
+                            {emailResendCooldown > 0 && (
+                              <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
+                                ⏱ 00:{emailResendCooldown < 10 ? '0' : ''}{emailResendCooldown}
+                              </span>
+                            )}
+                          </div>
                           <input
                             type="text"
                             required
@@ -1359,7 +1443,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           <button
                             type="submit"
                             disabled={emailLoading || emailOtpInput.trim().length < 4}
-                            className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs"
+                            className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs disabled:opacity-50 transition-all"
                           >
                             {emailLoading
                               ? (isArabic ? 'جارٍ التأكيد...' : 'Verifying...')
@@ -1369,10 +1453,34 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setEmailOtpSent(false)}
-                            className="px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                            onClick={handleResendEmailChangeOtp}
+                            disabled={emailLoading || emailResendCooldown > 0}
+                            className={`px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                              emailResendCooldown > 0
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed border border-transparent'
+                                : 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 cursor-pointer'
+                            }`}
                           >
-                            {isArabic ? 'رجوع' : 'Back'}
+                            <RotateCcw className={`w-3.5 h-3.5 ${emailLoading ? 'animate-spin' : ''}`} />
+                            <span>
+                              {emailResendCooldown > 0
+                                ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})`
+                                : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                            </span>
+                          </button>
+                        </div>
+
+                        <div className="text-center pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEmailOtpSent(false);
+                              setEmailOtpInput('');
+                              setEmailError(null);
+                            }}
+                            className="text-[11px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 underline cursor-pointer"
+                          >
+                            {isArabic ? '← العودة لتعديل البريد المدخل' : '← Go back to change entered email'}
                           </button>
                         </div>
                       </form>
