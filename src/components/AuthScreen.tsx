@@ -71,18 +71,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     window.scrollTo(0, 0);
   }, [authMode]);
 
+  const usernameSeqRef = useRef<number>(0);
+  const emailSeqRef = useRef<number>(0);
+
   // Live real-time check state for unique username and email
   const [usernameStatus, setUsernameStatus] = useState<{
     checking: boolean;
     isTaken: boolean | null;
+    serverVerified: boolean;
     message: string | null;
-  }>({ checking: false, isTaken: null, message: null });
+  }>({ checking: false, isTaken: null, serverVerified: false, message: null });
 
   const [emailStatus, setEmailStatus] = useState<{
     checking: boolean;
     isTaken: boolean | null;
+    serverVerified: boolean;
     message: string | null;
-  }>({ checking: false, isTaken: null, message: null });
+  }>({ checking: false, isTaken: null, serverVerified: false, message: null });
 
   // UI state
   const [loading, setLoading] = useState(false);
@@ -155,12 +160,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   const passHasNumber = /[0-9]/.test(password);
   const isPasswordValid = passHasMinLength && passHasLetter && passHasNumber;
 
-  // Real-time debounced check for Username as user types (Ultra-fast 150ms)
+  // Real-time debounced check for Username as user types (Ultra-fast 100ms)
   useEffect(() => {
     if (authMode !== 'REGISTER') return;
     const cleanUser = username.trim().toLowerCase().replace(/^@+/, '');
+    const currentSeq = ++usernameSeqRef.current;
+
     if (!cleanUser) {
-      setUsernameStatus({ checking: false, isTaken: null, message: null });
+      setUsernameStatus({ checking: false, isTaken: null, serverVerified: false, message: null });
       return;
     }
 
@@ -168,72 +175,156 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     if (!fmtCheck.valid) {
       setUsernameStatus({
         checking: false,
-        isTaken: true, // Invalid format: treated as unavailable so button remains strictly disabled
+        isTaken: true,
+        serverVerified: false,
         message: fmtCheck.message,
       });
       return;
     }
 
-    setUsernameStatus({ checking: true, isTaken: null, message: null });
-    const timer = setTimeout(async () => {
-      const res = await apiService.checkAvailability({ username: cleanUser });
-      if (res.usernameTaken) {
+    // Immediate local check (0ms)
+    try {
+      const localUsers = JSON.parse(localStorage.getItem('fairshare_registered_users_registry_v2') || '{}');
+      const isLocalTaken = Object.values(localUsers).some((r: any) =>
+        r?.user?.username?.toLowerCase()?.replace(/^@+/, '') === cleanUser
+      );
+      if (isLocalTaken) {
         setUsernameStatus({
           checking: false,
           isTaken: true,
+          serverVerified: true,
           message: isArabic
-            ? 'اسم المستخدم هذا مسجل مسبقاً بالسيرفر، يرجى اختيار اسم آخر'
+            ? 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر'
             : 'This username is already taken',
         });
-      } else {
+        return;
+      }
+    } catch {}
+
+    setUsernameStatus({ checking: true, isTaken: null, serverVerified: false, message: null });
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiService.checkAvailability({ username: cleanUser });
+        if (usernameSeqRef.current !== currentSeq) return;
+
+        if (res.usernameTaken) {
+          setUsernameStatus({
+            checking: false,
+            isTaken: true,
+            serverVerified: true,
+            message: isArabic
+              ? 'اسم المستخدم هذا مسجل مسبقاً بالسيرفر، يرجى اختيار اسم آخر'
+              : 'This username is already taken on server',
+          });
+        } else if (res.serverVerified) {
+          setUsernameStatus({
+            checking: false,
+            isTaken: false,
+            serverVerified: true,
+            message: isArabic ? 'اسم المستخدم متاح للاستخدام ✓' : 'Username is available ✓',
+          });
+        } else {
+          setUsernameStatus({
+            checking: false,
+            isTaken: true,
+            serverVerified: false,
+            message: isArabic ? 'تعذر التأكد من السيرفر، يرجى التحقق من الاتصال' : 'Could not verify availability',
+          });
+        }
+      } catch {
+        if (usernameSeqRef.current !== currentSeq) return;
         setUsernameStatus({
           checking: false,
-          isTaken: false,
-          message: isArabic ? 'اسم المستخدم متاح للاستخدام ✓' : 'Username is available ✓',
+          isTaken: true,
+          serverVerified: false,
+          message: isArabic ? 'خطأ في الاتصال بالسيرفر' : 'Network error verifying username',
         });
       }
-    }, 150);
+    }, 100);
 
     return () => clearTimeout(timer);
   }, [username, authMode, isArabic]);
 
-  // Real-time debounced check for Email as user types (Ultra-fast 150ms)
+  // Real-time debounced check for Email as user types (Ultra-fast 100ms)
   useEffect(() => {
     if (authMode !== 'REGISTER') return;
     const cleanMail = email.trim().toLowerCase();
+    const currentSeq = ++emailSeqRef.current;
+
     if (!cleanMail) {
-      setEmailStatus({ checking: false, isTaken: null, message: null });
+      setEmailStatus({ checking: false, isTaken: null, serverVerified: false, message: null });
       return;
     }
 
     if (!isValidEmailFormat(cleanMail)) {
       setEmailStatus({
         checking: false,
-        isTaken: true, // Invalid email format: treated as unavailable so button remains strictly disabled
+        isTaken: true,
+        serverVerified: false,
         message: isArabic ? 'صيغة البريد غير صحيحة، مثال: name@example.com' : 'Invalid email format (e.g. name@example.com)',
       });
       return;
     }
 
-    setEmailStatus({ checking: true, isTaken: null, message: null });
-    const timer = setTimeout(async () => {
-      const res = await apiService.checkAvailability({ email: cleanMail });
-      if (res.emailTaken) {
+    // Immediate local check (0ms)
+    try {
+      const localUsers = JSON.parse(localStorage.getItem('fairshare_registered_users_registry_v2') || '{}');
+      const isLocalTaken = Object.values(localUsers).some((r: any) =>
+        r?.user?.email?.toLowerCase() === cleanMail
+      );
+      if (isLocalTaken) {
         setEmailStatus({
           checking: false,
           isTaken: true,
+          serverVerified: true,
           message: isArabic
-            ? 'البريد الإلكتروني هذا مسجل مسبقاً بالسيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر'
+            ? 'البريد الإلكتروني هذا مسجل مسبقاً، يرجى تسجيل الدخول أو استخدام بريد آخر'
             : 'This email is already registered',
         });
-      } else {
+        return;
+      }
+    } catch {}
+
+    setEmailStatus({ checking: true, isTaken: null, serverVerified: false, message: null });
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiService.checkAvailability({ email: cleanMail });
+        if (emailSeqRef.current !== currentSeq) return;
+
+        if (res.emailTaken) {
+          setEmailStatus({
+            checking: false,
+            isTaken: true,
+            serverVerified: true,
+            message: isArabic
+              ? 'البريد الإلكتروني هذا مسجل مسبقاً بالسيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر'
+              : 'This email is already registered on server',
+          });
+        } else if (res.serverVerified) {
+          setEmailStatus({
+            checking: false,
+            isTaken: false,
+            serverVerified: true,
+            message: isArabic ? 'البريد الإلكتروني صالح ومتاح للتسجيل ✓' : 'Email is valid & available ✓',
+          });
+        } else {
+          setEmailStatus({
+            checking: false,
+            isTaken: true,
+            serverVerified: false,
+            message: isArabic ? 'تعذر التأكد من السيرفر، يرجى التحقق من الاتصال' : 'Could not verify email with server',
+          });
+        }
+      } catch {
+        if (emailSeqRef.current !== currentSeq) return;
         setEmailStatus({
           checking: false,
-          isTaken: false,
-          message: isArabic ? 'البريد الإلكتروني صالح ومتاح للتسجيل ✓' : 'Email is valid & available ✓',
+          isTaken: true,
+          serverVerified: false,
+          message: isArabic ? 'خطأ في الاتصال بالسيرفر' : 'Network error verifying email',
         });
       }
-    }, 150);
+    }, 100);
 
     return () => clearTimeout(timer);
   }, [email, authMode, isArabic]);
@@ -419,6 +510,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       return;
     }
 
+    if (
+      usernameStatus.isTaken !== false ||
+      !usernameStatus.serverVerified ||
+      emailStatus.isTaken !== false ||
+      !emailStatus.serverVerified
+    ) {
+      setErrorMessage(
+        isArabic
+          ? 'يرجى التأكد من توفر اسم المستخدم والبريد الإلكتروني في السيرفر قبل المتابعة'
+          : 'Please verify that username and email are available on the server before proceeding'
+      );
+      return;
+    }
+
     try {
       setLoading(true);
       const res = await apiService.registerInit({
@@ -455,20 +560,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           setEmailStatus({
             checking: false,
             isTaken: true,
+            serverVerified: true,
             message: isArabic
-              ? 'هذا البريد مسجل مسبقاً، يمكنك تسجيل الدخول به مباشرة'
+              ? 'البريد الإلكتروني هذا مسجل مسبقاً بالسيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر'
               : 'This email is already registered, please sign in',
           });
-          setErrorMessage(null);
+          setErrorMessage(rawErr);
         } else if (rawErr.includes('المستخدم') || rawErr.toLowerCase().includes('username')) {
           setUsernameStatus({
             checking: false,
             isTaken: true,
+            serverVerified: true,
             message: isArabic
               ? 'اسم المستخدم هذا مسجل مسبقاً بالسيرفر، يرجى اختيار اسم آخر'
               : 'This username is already taken',
           });
-          setErrorMessage(null);
+          setErrorMessage(rawErr);
         } else {
           setErrorMessage(
             rawErr ||
@@ -743,14 +850,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     onChange={(e) => {
                       const val = e.target.value.toLowerCase().replace(/[^a-z0-9._]/g, '');
                       setUsername(val);
-                      setUsernameStatus({ checking: true, isTaken: null, message: null });
                     }}
                     placeholder="user_2026"
                     className={`w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-colors text-left ${
                       usernameStatus.isTaken === true
                         ? 'border-rose-500 dark:border-rose-500 focus:border-rose-500'
-                        : usernameStatus.isTaken === false
+                        : usernameStatus.isTaken === false && usernameStatus.serverVerified
                         ? 'border-emerald-500 dark:border-emerald-500 focus:border-emerald-500'
+                        : usernameStatus.checking
+                        ? 'border-amber-500/60 dark:border-amber-500/60 focus:border-amber-500'
                         : 'border-slate-200 dark:border-slate-800 focus:border-emerald-500'
                     }`}
                   />
@@ -761,7 +869,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     {!usernameStatus.checking && usernameStatus.isTaken === true && (
                       <AlertCircle className="w-4 h-4 text-rose-500" />
                     )}
-                    {!usernameStatus.checking && usernameStatus.isTaken === false && (
+                    {!usernameStatus.checking && usernameStatus.isTaken === false && usernameStatus.serverVerified && (
                       <CheckCircle2 className="w-4 h-4 text-emerald-500" />
                     )}
                   </div>
@@ -770,7 +878,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 {/* Live Username Feedback */}
                 {usernameStatus.checking && (
                   <p className="text-[11px] text-amber-500 flex items-center gap-1 mt-1 font-medium">
-                    <span>{isArabic ? 'جاري التحقق التلقائي من توفر الاسم بالسيرفر...' : 'Checking username availability...'}</span>
+                    <span>{isArabic ? 'جاري التحقق الفوري من توفر الاسم بالسيرفر...' : 'Checking username availability...'}</span>
                   </p>
                 )}
                 {!usernameStatus.checking && usernameStatus.isTaken === true && (
@@ -778,13 +886,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     <span>{safeString(usernameStatus.message)}</span>
                   </p>
                 )}
-                {!usernameStatus.checking && usernameStatus.isTaken === false && (
+                {!usernameStatus.checking && usernameStatus.isTaken === false && usernameStatus.serverVerified && (
                   <p className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1 mt-1 font-semibold">
                     <span>{safeString(usernameStatus.message)}</span>
                   </p>
                 )}
-                {!usernameStatus.checking && usernameStatus.isTaken === null && usernameStatus.message && (
-                  <p className="text-[11px] text-slate-400 mt-1 font-medium">
+                {!usernameStatus.checking && (!usernameStatus.serverVerified || usernameStatus.isTaken === null) && usernameStatus.message && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 font-medium">
                     {safeString(usernameStatus.message)}
                   </p>
                 )}
@@ -806,14 +914,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     onChange={(e) => {
                       const val = e.target.value;
                       setEmail(val);
-                      setEmailStatus({ checking: true, isTaken: null, message: null });
                     }}
                     placeholder="user@example.com"
                     className={`w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-colors text-left ${
                       emailStatus.isTaken === true
                         ? 'border-rose-500 dark:border-rose-500 focus:border-rose-500'
-                        : emailStatus.isTaken === false
+                        : emailStatus.isTaken === false && emailStatus.serverVerified
                         ? 'border-emerald-500 dark:border-emerald-500 focus:border-emerald-500'
+                        : emailStatus.checking
+                        ? 'border-amber-500/60 dark:border-amber-500/60 focus:border-amber-500'
                         : 'border-slate-200 dark:border-slate-800 focus:border-emerald-500'
                     }`}
                   />
@@ -824,7 +933,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     {!emailStatus.checking && emailStatus.isTaken === true && (
                       <AlertCircle className="w-4 h-4 text-rose-500" />
                     )}
-                    {!emailStatus.checking && emailStatus.isTaken === false && (
+                    {!emailStatus.checking && emailStatus.isTaken === false && emailStatus.serverVerified && (
                       <CheckCircle2 className="w-4 h-4 text-emerald-500" />
                     )}
                   </div>
@@ -833,7 +942,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 {/* Live Email Feedback */}
                 {emailStatus.checking && (
                   <p className="text-[11px] text-amber-500 flex items-center gap-1 mt-1 font-medium">
-                    <span>{isArabic ? 'جاري التحقق التلقائي من البريد بالسيرفر...' : 'Checking email availability...'}</span>
+                    <span>{isArabic ? 'جاري التحقق الفوري من البريد بالسيرفر...' : 'Checking email availability...'}</span>
                   </p>
                 )}
                 {!emailStatus.checking && emailStatus.isTaken === true && (
@@ -841,13 +950,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     <span>{safeString(emailStatus.message)}</span>
                   </p>
                 )}
-                {!emailStatus.checking && emailStatus.isTaken === false && (
+                {!emailStatus.checking && emailStatus.isTaken === false && emailStatus.serverVerified && (
                   <p className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1 mt-1 font-semibold">
                     <span>{safeString(emailStatus.message)}</span>
                   </p>
                 )}
-                {!emailStatus.checking && emailStatus.isTaken === null && emailStatus.message && (
-                  <p className="text-[11px] text-slate-400 mt-1 font-medium">
+                {!emailStatus.checking && (!emailStatus.serverVerified || emailStatus.isTaken === null) && emailStatus.message && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 font-medium">
                     {safeString(emailStatus.message)}
                   </p>
                 )}
@@ -969,6 +1078,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   !isPasswordValid ||
                   usernameStatus.checking ||
                   emailStatus.checking ||
+                  !usernameStatus.serverVerified ||
+                  !emailStatus.serverVerified ||
                   usernameStatus.isTaken !== false ||
                   emailStatus.isTaken !== false
                 }
@@ -980,6 +1091,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   !isPasswordValid ||
                   usernameStatus.checking ||
                   emailStatus.checking ||
+                  !usernameStatus.serverVerified ||
+                  !emailStatus.serverVerified ||
                   usernameStatus.isTaken !== false ||
                   emailStatus.isTaken !== false
                     ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed shadow-none'

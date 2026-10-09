@@ -238,9 +238,10 @@ export const apiService = {
   async checkAvailability(params: {
     username?: string;
     email?: string;
-  }): Promise<{ usernameTaken: boolean; emailTaken: boolean }> {
+  }): Promise<{ usernameTaken: boolean; emailTaken: boolean; serverVerified: boolean }> {
     let usernameTaken = false;
     let emailTaken = false;
+    let serverVerified = false;
 
     const cleanUser = params.username ? params.username.trim().toLowerCase().replace(/^@+/, '') : '';
     const cleanEmail = params.email ? params.email.trim().toLowerCase() : '';
@@ -249,11 +250,13 @@ export const apiService = {
     if (cleanUser) {
       if (findLocalRegisteredUser(cleanUser)) {
         usernameTaken = true;
+        serverVerified = true;
       }
       try {
         const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
         if (Array.isArray(localAccounts) && localAccounts.some((a: any) => a?.username?.toLowerCase()?.replace(/^@+/, '') === cleanUser)) {
           usernameTaken = true;
+          serverVerified = true;
         }
       } catch {}
     }
@@ -261,11 +264,13 @@ export const apiService = {
     if (cleanEmail) {
       if (findLocalRegisteredUser(cleanEmail)) {
         emailTaken = true;
+        serverVerified = true;
       }
       try {
         const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
         if (Array.isArray(localAccounts) && localAccounts.some((a: any) => a?.email?.toLowerCase() === cleanEmail)) {
           emailTaken = true;
+          serverVerified = true;
         }
       } catch {}
     }
@@ -280,21 +285,27 @@ export const apiService = {
       const timeoutId = setTimeout(() => controller.abort(), 2500);
 
       const res = await fetch(`/api/auth/check-availability?${q.toString()}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: JSON.stringify({ username: cleanUser, email: cleanEmail }),
         signal: controller.signal,
-        headers: { 'Accept': 'application/json' },
       });
       clearTimeout(timeoutId);
 
       if (res.ok) {
         const data = await res.json();
-        if (data.success) {
+        if (data && data.success) {
+          serverVerified = true;
           if (data.usernameTaken) usernameTaken = true;
           if (data.emailTaken) emailTaken = true;
         }
       }
     } catch {}
 
-    // 3. Fast parallel check against Firebase if configured (with 1.2s timeout so UI is never slow)
+    // 3. Fast parallel check against Firebase if configured
     if (isFirebaseConfigured() && (!usernameTaken || !emailTaken)) {
       try {
         const fbPromise = checkFirebaseAvailability({
@@ -305,8 +316,14 @@ export const apiService = {
           setTimeout(() => r({ usernameTaken: false, emailTaken: false }), 1200)
         );
         const fbRes = await Promise.race([fbPromise, timeoutPromise]);
-        if (fbRes.usernameTaken) usernameTaken = true;
-        if (fbRes.emailTaken) emailTaken = true;
+        if (fbRes.usernameTaken) {
+          usernameTaken = true;
+          serverVerified = true;
+        }
+        if (fbRes.emailTaken) {
+          emailTaken = true;
+          serverVerified = true;
+        }
       } catch {}
     }
 
@@ -314,12 +331,14 @@ export const apiService = {
     const current = this.getCurrentSession();
     if (cleanUser && current?.user?.username?.toLowerCase().replace(/^@+/, '') === cleanUser) {
       usernameTaken = true;
+      serverVerified = true;
     }
     if (cleanEmail && current?.user?.email?.toLowerCase() === cleanEmail) {
       emailTaken = true;
+      serverVerified = true;
     }
 
-    return { usernameTaken, emailTaken };
+    return { usernameTaken, emailTaken, serverVerified };
   },
 
   /**

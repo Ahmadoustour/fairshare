@@ -101,6 +101,21 @@ app.use((req, res, next) => {
   } else if (req.query && req.query.__url) {
     req.url = String(req.query.__url);
   }
+
+  // Populate req.query from rewritten or direct URL search parameters
+  try {
+    const rawTarget = req.url || forwardedUri || '';
+    if (rawTarget.includes('?')) {
+      const parsed = new URL(rawTarget, 'http://localhost');
+      req.query = req.query || {};
+      for (const [k, v] of parsed.searchParams.entries()) {
+        if (!req.query[k]) {
+          req.query[k] = v;
+        }
+      }
+    }
+  } catch {}
+
   next();
 });
 
@@ -610,12 +625,25 @@ app.get(['/api/config/firebase', '/config/firebase'], (_req, res) => {
 // 0. CHECK USERNAME & EMAIL AVAILABILITY (Real-time live verification)
 app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res) => {
   try {
-    const rawUsername = (req.query.username || req.body?.username)
-      ? String(req.query.username || req.body?.username).trim().toLowerCase().replace(/^@+/, '')
-      : '';
-    const rawEmail = (req.query.email || req.body?.email)
-      ? String(req.query.email || req.body?.email).trim().toLowerCase()
-      : '';
+    let rawUsername = '';
+    let rawEmail = '';
+
+    if (req.body && typeof req.body === 'object') {
+      if (req.body.username) rawUsername = String(req.body.username);
+      if (req.body.email) rawEmail = String(req.body.email);
+    }
+    if (!rawUsername && req.query?.username) rawUsername = String(req.query.username);
+    if (!rawEmail && req.query?.email) rawEmail = String(req.query.email);
+
+    // Fallback: search parameters in URL or originalUrl
+    try {
+      const u = new URL(req.url, 'http://localhost');
+      if (!rawUsername && u.searchParams.get('username')) rawUsername = u.searchParams.get('username')!;
+      if (!rawEmail && u.searchParams.get('email')) rawEmail = u.searchParams.get('email')!;
+    } catch {}
+
+    const cleanUsername = rawUsername.trim().toLowerCase().replace(/^@+/, '');
+    const cleanEmail = rawEmail.trim().toLowerCase();
 
     const users = getUsers();
     const storedPending = getStoredPendingRegistrations();
@@ -624,35 +652,47 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
     let usernameTaken = false;
     let emailTaken = false;
 
-    if (rawUsername) {
+    if (cleanUsername) {
       usernameTaken = users.some((u) => {
         const uName = (u.username || '').toLowerCase().trim().replace(/^@+/, '');
-        return uName === rawUsername;
+        const uMail = (u.email || '').toLowerCase().trim();
+        return uName === cleanUsername || uMail === cleanUsername;
       }) || pendingList.some((p) => {
         const pName = (p.userData?.username || '').toLowerCase().trim().replace(/^@+/, '');
-        return pName === rawUsername;
+        const pMail = (p.userData?.email || '').toLowerCase().trim();
+        return pName === cleanUsername || pMail === cleanUsername;
       });
     }
 
-    if (rawEmail) {
+    if (cleanEmail) {
       emailTaken = users.some((u) => {
         const uMail = (u.email || '').toLowerCase().trim();
-        return uMail === rawEmail;
+        const uName = (u.username || '').toLowerCase().trim().replace(/^@+/, '');
+        return uMail === cleanEmail || uName === cleanEmail;
       }) || pendingList.some((p) => {
         const pMail = (p.userData?.email || '').toLowerCase().trim();
-        return pMail === rawEmail;
+        const pName = (p.userData?.username || '').toLowerCase().trim().replace(/^@+/, '');
+        return pMail === cleanEmail || pName === cleanEmail;
       });
     }
 
     return res.json({
       success: true,
-      username: rawUsername,
+      username: cleanUsername,
       usernameTaken,
-      email: rawEmail,
+      email: cleanEmail,
       emailTaken,
+      serverVerified: true,
     });
   } catch (err: any) {
-    return res.json({ success: true, usernameTaken: false, emailTaken: false });
+    return res.json({
+      success: true,
+      username: '',
+      usernameTaken: false,
+      email: '',
+      emailTaken: false,
+      serverVerified: false,
+    });
   }
 });
 
