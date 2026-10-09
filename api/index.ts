@@ -629,21 +629,39 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
     let rawEmail = '';
 
     if (req.body && typeof req.body === 'object') {
-      if (req.body.username) rawUsername = String(req.body.username);
-      if (req.body.email) rawEmail = String(req.body.email);
+      if (req.body.username !== undefined) rawUsername = String(req.body.username);
+      if (req.body.email !== undefined) rawEmail = String(req.body.email);
     }
-    if (!rawUsername && req.query?.username) rawUsername = String(req.query.username);
-    if (!rawEmail && req.query?.email) rawEmail = String(req.query.email);
+    if (!rawUsername && req.query?.username !== undefined) rawUsername = String(req.query.username);
+    if (!rawEmail && req.query?.email !== undefined) rawEmail = String(req.query.email);
 
-    // Fallback: search parameters in URL or originalUrl
-    try {
-      const u = new URL(req.url, 'http://localhost');
-      if (!rawUsername && u.searchParams.get('username')) rawUsername = u.searchParams.get('username')!;
-      if (!rawEmail && u.searchParams.get('email')) rawEmail = u.searchParams.get('email')!;
-    } catch {}
+    // Deep search in originalUrl / url for rewritten query strings (Vercel / Cloud Run proxy support)
+    for (const urlTarget of [req.originalUrl, req.url].filter(Boolean)) {
+      try {
+        const u = new URL(urlTarget, 'http://localhost');
+        if (!rawUsername && u.searchParams.get('username')) rawUsername = u.searchParams.get('username')!;
+        if (!rawEmail && u.searchParams.get('email')) rawEmail = u.searchParams.get('email')!;
+        const internalUrl = u.searchParams.get('__url');
+        if (internalUrl) {
+          const u2 = new URL(internalUrl, 'http://localhost');
+          if (!rawUsername && u2.searchParams.get('username')) rawUsername = u2.searchParams.get('username')!;
+          if (!rawEmail && u2.searchParams.get('email')) rawEmail = u2.searchParams.get('email')!;
+        }
+      } catch {}
+    }
 
     const cleanUsername = rawUsername.trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = rawEmail.trim().toLowerCase();
+
+    if (!cleanUsername && !cleanEmail) {
+      return res.status(400).json({
+        success: false,
+        error: 'يرجى إدخال اسم المستخدم أو البريد الإلكتروني للتحقق من توفره بالسيرفر',
+        serverVerified: false,
+        usernameTaken: false,
+        emailTaken: false,
+      });
+    }
 
     const users = getUsers();
     const storedPending = getStoredPendingRegistrations();
@@ -655,12 +673,14 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
     if (cleanUsername) {
       usernameTaken = users.some((u) => {
         const uName = (u.username || '').toLowerCase().trim().replace(/^@+/, '');
+        const uDispName = (u.name || '').toLowerCase().trim();
         const uMail = (u.email || '').toLowerCase().trim();
-        return uName === cleanUsername || uMail === cleanUsername;
+        return uName === cleanUsername || uDispName === cleanUsername || uMail === cleanUsername;
       }) || pendingList.some((p) => {
         const pName = (p.userData?.username || '').toLowerCase().trim().replace(/^@+/, '');
+        const pDispName = (p.userData?.name || '').toLowerCase().trim();
         const pMail = (p.userData?.email || '').toLowerCase().trim();
-        return pName === cleanUsername || pMail === cleanUsername;
+        return pName === cleanUsername || pDispName === cleanUsername || pMail === cleanUsername;
       });
     }
 
@@ -679,17 +699,22 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
     return res.json({
       success: true,
       username: cleanUsername,
-      usernameTaken,
+      usernameChecked: Boolean(cleanUsername),
+      usernameTaken: Boolean(usernameTaken),
       email: cleanEmail,
-      emailTaken,
+      emailChecked: Boolean(cleanEmail),
+      emailTaken: Boolean(emailTaken),
       serverVerified: true,
     });
   } catch (err: any) {
-    return res.json({
-      success: true,
+    return res.status(500).json({
+      success: false,
+      error: 'خطأ أثناء التحقق من السيرفر',
       username: '',
+      usernameChecked: false,
       usernameTaken: false,
       email: '',
+      emailChecked: false,
       emailTaken: false,
       serverVerified: false,
     });
@@ -723,26 +748,29 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
       return res.status(400).json({ success: false, error: passVal.error });
     }
 
-    const cleanUsername = String(username).trim().toLowerCase();
+    const cleanUsername = String(username).trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = String(email).trim().toLowerCase();
+    const cleanName = String(name || '').trim().toLowerCase();
 
     const users = getUsers();
     const existingUser = users.find(
       (u) =>
-        u.username.toLowerCase() === cleanUsername ||
-        u.email.toLowerCase() === cleanEmail
+        (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanUsername ||
+        (u.email || '').toLowerCase().trim() === cleanEmail ||
+        (cleanName && (u.name || '').toLowerCase().trim() === cleanName) ||
+        (cleanUsername && (u.name || '').toLowerCase().trim() === cleanUsername)
     );
 
     if (existingUser) {
-      if (existingUser.username.toLowerCase() === cleanUsername) {
+      if ((existingUser.email || '').toLowerCase().trim() === cleanEmail) {
         return res.status(409).json({
           success: false,
-          error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر',
+          error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
         });
       }
       return res.status(409).json({
         success: false,
-        error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
+        error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر',
       });
     }
 

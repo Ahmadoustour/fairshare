@@ -18,5 +18,15 @@
     "avatarColor": "from-emerald-500 to-teal-600",
     "createdAt": "2026-10-08T17:48:28.870Z",
     "emailVerified": false
+  },
+  {
+    "id": "usr_1791546642863_f5h7",
+    "username": "santorinosantori",
+    "email": "santorinosantori@gmail.com",
+    "passwordHash": "Password123",
+    "name": "Santorino",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-09T11:50:42.863Z",
+    "emailVerified": false
   }
 ]

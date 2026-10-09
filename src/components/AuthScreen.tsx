@@ -160,15 +160,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   const passHasNumber = /[0-9]/.test(password);
   const isPasswordValid = passHasMinLength && passHasLetter && passHasNumber;
 
-  // Real-time debounced check for Username as user types (Ultra-fast 100ms)
+  // Real-time debounced check for Username as user types (Ultra-fast 50ms with AbortController)
   useEffect(() => {
     if (authMode !== 'REGISTER') return;
     const cleanUser = username.trim().toLowerCase().replace(/^@+/, '');
     const currentSeq = ++usernameSeqRef.current;
+    const abortController = new AbortController();
 
     if (!cleanUser) {
       setUsernameStatus({ checking: false, isTaken: null, serverVerified: false, message: null });
-      return;
+      return () => abortController.abort();
     }
 
     const fmtCheck = validateUsernameFormat(cleanUser);
@@ -179,15 +180,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         serverVerified: false,
         message: fmtCheck.message,
       });
-      return;
+      return () => abortController.abort();
     }
 
-    // Immediate local check (0ms)
+    // Immediate local cache check (0ms)
     try {
       const localUsers = JSON.parse(localStorage.getItem('fairshare_registered_users_registry_v2') || '{}');
-      const isLocalTaken = Object.values(localUsers).some((r: any) =>
-        r?.user?.username?.toLowerCase()?.replace(/^@+/, '') === cleanUser
-      );
+      const isLocalTaken = Object.values(localUsers).some((r: any) => {
+        const u = r?.user;
+        const uName = (u?.username || '').toLowerCase().replace(/^@+/, '');
+        const uDisp = (u?.name || '').toLowerCase();
+        const uMail = (u?.email || '').toLowerCase();
+        return uName === cleanUser || uDisp === cleanUser || uMail === cleanUser;
+      });
       if (isLocalTaken) {
         setUsernameStatus({
           checking: false,
@@ -197,14 +202,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
             ? 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر'
             : 'This username is already taken',
         });
-        return;
+        return () => abortController.abort();
       }
     } catch {}
 
     setUsernameStatus({ checking: true, isTaken: null, serverVerified: false, message: null });
     const timer = setTimeout(async () => {
       try {
-        const res = await apiService.checkAvailability({ username: cleanUser });
+        const res = await apiService.checkAvailability({ username: cleanUser }, abortController.signal);
         if (usernameSeqRef.current !== currentSeq) return;
 
         if (res.usernameTaken) {
@@ -231,8 +236,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
             message: isArabic ? 'تعذر التأكد من السيرفر، يرجى التحقق من الاتصال' : 'Could not verify availability',
           });
         }
-      } catch {
-        if (usernameSeqRef.current !== currentSeq) return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || usernameSeqRef.current !== currentSeq) return;
         setUsernameStatus({
           checking: false,
           isTaken: true,
@@ -240,20 +245,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           message: isArabic ? 'خطأ في الاتصال بالسيرفر' : 'Network error verifying username',
         });
       }
-    }, 100);
+    }, 50);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      abortController.abort();
+    };
   }, [username, authMode, isArabic]);
 
-  // Real-time debounced check for Email as user types (Ultra-fast 100ms)
+  // Real-time debounced check for Email as user types (Ultra-fast 50ms with AbortController)
   useEffect(() => {
     if (authMode !== 'REGISTER') return;
     const cleanMail = email.trim().toLowerCase();
     const currentSeq = ++emailSeqRef.current;
+    const abortController = new AbortController();
 
     if (!cleanMail) {
       setEmailStatus({ checking: false, isTaken: null, serverVerified: false, message: null });
-      return;
+      return () => abortController.abort();
     }
 
     if (!isValidEmailFormat(cleanMail)) {
@@ -263,15 +272,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         serverVerified: false,
         message: isArabic ? 'صيغة البريد غير صحيحة، مثال: name@example.com' : 'Invalid email format (e.g. name@example.com)',
       });
-      return;
+      return () => abortController.abort();
     }
 
-    // Immediate local check (0ms)
+    // Immediate local cache check (0ms)
     try {
       const localUsers = JSON.parse(localStorage.getItem('fairshare_registered_users_registry_v2') || '{}');
-      const isLocalTaken = Object.values(localUsers).some((r: any) =>
-        r?.user?.email?.toLowerCase() === cleanMail
-      );
+      const isLocalTaken = Object.values(localUsers).some((r: any) => {
+        const u = r?.user;
+        const uMail = (u?.email || '').toLowerCase();
+        const uName = (u?.username || '').toLowerCase().replace(/^@+/, '');
+        return uMail === cleanMail || uName === cleanMail;
+      });
       if (isLocalTaken) {
         setEmailStatus({
           checking: false,
@@ -281,14 +293,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
             ? 'البريد الإلكتروني هذا مسجل مسبقاً، يرجى تسجيل الدخول أو استخدام بريد آخر'
             : 'This email is already registered',
         });
-        return;
+        return () => abortController.abort();
       }
     } catch {}
 
     setEmailStatus({ checking: true, isTaken: null, serverVerified: false, message: null });
     const timer = setTimeout(async () => {
       try {
-        const res = await apiService.checkAvailability({ email: cleanMail });
+        const res = await apiService.checkAvailability({ email: cleanMail }, abortController.signal);
         if (emailSeqRef.current !== currentSeq) return;
 
         if (res.emailTaken) {
@@ -315,8 +327,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
             message: isArabic ? 'تعذر التأكد من السيرفر، يرجى التحقق من الاتصال' : 'Could not verify email with server',
           });
         }
-      } catch {
-        if (emailSeqRef.current !== currentSeq) return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || emailSeqRef.current !== currentSeq) return;
         setEmailStatus({
           checking: false,
           isTaken: true,
@@ -324,9 +336,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           message: isArabic ? 'خطأ في الاتصال بالسيرفر' : 'Network error verifying email',
         });
       }
-    }, 100);
+    }, 50);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      abortController.abort();
+    };
   }, [email, authMode, isArabic]);
 
   // Timer for resend cooldown
@@ -556,7 +571,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         }
       } else {
         const rawErr = safeString(res.error) || '';
-        if (rawErr.includes('البريد') || rawErr.toLowerCase().includes('email')) {
+        if (rawErr.includes('البريد') || rawErr.toLowerCase().includes('email') || rawErr.toLowerCase().includes('gmail')) {
           setEmailStatus({
             checking: false,
             isTaken: true,
@@ -566,7 +581,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
               : 'This email is already registered, please sign in',
           });
           setErrorMessage(rawErr);
-        } else if (rawErr.includes('المستخدم') || rawErr.toLowerCase().includes('username')) {
+        } else if (rawErr.includes('المستخدم') || rawErr.includes('الاسم') || rawErr.toLowerCase().includes('username')) {
           setUsernameStatus({
             checking: false,
             isTaken: true,
@@ -1073,6 +1088,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 disabled={
                   loading ||
                   !name.trim() ||
+                  name.trim().length < 2 ||
                   !validateUsernameFormat(username).valid ||
                   !isValidEmailFormat(email) ||
                   !isPasswordValid ||
@@ -1086,6 +1102,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 className={`w-full py-3 rounded-2xl font-bold text-xs shadow-md transition-all active:scale-[0.98] flex items-center justify-center gap-2 mt-2 ${
                   loading ||
                   !name.trim() ||
+                  name.trim().length < 2 ||
                   !validateUsernameFormat(username).valid ||
                   !isValidEmailFormat(email) ||
                   !isPasswordValid ||
@@ -1095,7 +1112,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   !emailStatus.serverVerified ||
                   usernameStatus.isTaken !== false ||
                   emailStatus.isTaken !== false
-                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed shadow-none'
+                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed shadow-none pointer-events-none'
                     : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25 cursor-pointer'
                 }`}
               >
