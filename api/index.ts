@@ -400,6 +400,7 @@ interface PendingEmailChange {
   newEmail: string;
   otp: string;
   expiresAt: number;
+  isUnverifiedAccount?: boolean;
 }
 
 interface PendingEmailVerification {
@@ -755,6 +756,43 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
     const storedPending = getStoredPendingRegistrations();
     const pendingList = Object.values(storedPending || {});
 
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+
+    // If an unverified user is re-submitting with the same username to fix a typo in their email:
+    const unverifiedSameUser = users.find(
+      (u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanUsername && !u.emailVerified
+    );
+
+    if (unverifiedSameUser) {
+      const otherUserWithEmail = users.find((u) => u.id !== unverifiedSameUser.id && (u.email || '').toLowerCase().trim() === cleanEmail);
+      if (otherUserWithEmail) {
+        return res.status(409).json({
+          success: false,
+          error: isAr
+            ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر'
+            : 'This email is already registered, please sign in or use another email',
+        });
+      }
+      unverifiedSameUser.email = cleanEmail;
+      unverifiedSameUser.passwordHash = String(password).trim();
+      unverifiedSameUser.name = String(name).trim();
+      if (phone) unverifiedSameUser.phone = String(phone).trim();
+      if (age) unverifiedSameUser.age = parseInt(String(age), 10);
+      if (avatarColor) unverifiedSameUser.avatarColor = avatarColor;
+      saveUsers(users);
+
+      const safeUser = { ...unverifiedSameUser };
+      delete (safeUser as any).passwordHash;
+      const token = `tok_${unverifiedSameUser.id}_${Date.now()}`;
+
+      return res.status(200).json({
+        success: true,
+        user: safeUser,
+        token,
+        message: isAr ? 'تم تحديث بيانات الحساب والدخول بنجاح!' : 'Account updated and signed in successfully!',
+      });
+    }
+
     // Check if username is taken in users or pending registrations
     const existingUsername = users.some(
       (u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanUsername
@@ -765,7 +803,9 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
     if (existingUsername) {
       return res.status(409).json({
         success: false,
-        error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر',
+        error: isAr
+          ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر'
+          : 'This username is already taken on the server, please choose another username',
       });
     }
 
@@ -779,7 +819,9 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
     if (existingEmail) {
       return res.status(409).json({
         success: false,
-        error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
+        error: isAr
+          ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر'
+          : 'This email is already registered, please sign in or use another email',
       });
     }
 
@@ -808,7 +850,7 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
       success: true,
       user: safeUser,
       token,
-      message: 'تم إنشاء الحساب بنجاح والدخول مباشرة!',
+      message: isAr ? 'تم إنشاء الحساب بنجاح والدخول مباشرة!' : 'Account created successfully and signed in directly!',
     });
   } catch (err: any) {
     console.error('[Register Catch Error]', err);
@@ -1569,15 +1611,16 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
   }
 });
 
-// 8. CHANGE EMAIL - SEND OTP TO CURRENT (OLD) EMAIL
+// 8. CHANGE EMAIL - SEND OTP TO CURRENT (OLD) EMAIL OR TO NEW EMAIL IF UNVERIFIED
 app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], async (req, res) => {
   try {
-    const { userId, newEmail } = req.body;
+    const { userId, newEmail, isUnverified } = req.body;
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
     if (!userId || !newEmail) {
       return res.status(400).json({
         success: false,
-        error: 'معرف المستخدم والبريد الجديد مطلوبان',
+        error: isAr ? 'معرف المستخدم والبريد الجديد مطلوبان' : 'User ID and new email are required',
       });
     }
 
@@ -1585,7 +1628,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
     if (!cleanNewEmail.includes('@') || !cleanNewEmail.includes('.')) {
       return res.status(400).json({
         success: false,
-        error: 'صيغة البريد الإلكتروني الجديد غير صحيحة',
+        error: isAr ? 'صيغة البريد الإلكتروني الجديد غير صحيحة' : 'Invalid new email format',
       });
     }
 
@@ -1597,13 +1640,13 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
         (req.body.username && u.username.toLowerCase() === String(req.body.username).trim().toLowerCase())
     );
     if (!user) {
-      return res.status(404).json({ success: false, error: 'المستخدم غير موجود' });
+      return res.status(404).json({ success: false, error: isAr ? 'المستخدم غير موجود' : 'User not found' });
     }
 
     if (user.email.toLowerCase() === cleanNewEmail) {
       return res.status(400).json({
         success: false,
-        error: 'البريد الجديد هو نفس البريد الحالي بالفعل!',
+        error: isAr ? 'البريد الجديد هو نفس البريد الحالي بالفعل!' : 'New email is identical to current email!',
       });
     }
 
@@ -1611,40 +1654,69 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
     if (emailTaken) {
       return res.status(409).json({
         success: false,
-        error: 'هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر في السيرفر',
+        error: isAr ? 'هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر في السيرفر' : 'This email is already registered for another account',
       });
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
     const changeKey = user.id || userId;
+    const accountIsUnverified = Boolean(isUnverified || !user.emailVerified);
+
     pendingEmailChanges.set(changeKey, {
       userId: changeKey,
       oldEmail: user.email,
       newEmail: cleanNewEmail,
       otp,
       expiresAt: Date.now() + 15 * 60 * 1000,
+      isUnverifiedAccount: accountIsUnverified,
     });
 
+    // If account was NOT verified, send OTP to cleanNewEmail (the NEW email)!
+    // If account WAS verified, send OTP to user.email (current verified email) to protect account.
+    const recipientEmail = accountIsUnverified ? cleanNewEmail : user.email;
+
+    const emailSubject = accountIsUnverified
+      ? `${otp} هو رمز توثيق بريدك الجديد في FairShare`
+      : 'طلب تغيير البريد الإلكتروني لحساب FairShare';
+
+    const emailHtmlNotice = accountIsUnverified
+      ? `لقد تم طلب تصحيح أو توثيق البريد الإلكتروني لحسابك إلى (${cleanNewEmail}). لتأكيد هذا البريد وتفعيل حسابك بشكل دائم، أدخل رمز التحقق التالي:`
+      : `لقد تم طلب تغيير البريد الإلكتروني لحسابك إلى (${cleanNewEmail}). لتأكيد هذا الإجراء، أدخل رمز التحقق التالي:`;
+
+    const emailTextNotice = accountIsUnverified
+      ? `Email verification code for your new email (${cleanNewEmail}): ${otp}. Enter this code to verify and activate your account permanently.`
+      : `Email change request to (${cleanNewEmail}). Use the code above to authorize this change.`;
+
     const mailResult = await sendEmailOtp(
-      user.email,
-      'طلب تغيير البريد الإلكتروني لحساب FairShare',
+      recipientEmail,
+      emailSubject,
       otp,
-      `لقد تم طلب تغيير البريد الإلكتروني لحسابك إلى (${cleanNewEmail}). لتأكيد هذا الإجراء، أدخل رمز التحقق التالي:`,
-      `Email change request to ${cleanNewEmail}. Use the code above to authorize this change.`
+      emailHtmlNotice,
+      emailTextNotice
     );
 
     if (!mailResult.sent) {
       return res.status(200).json({
         success: false,
-        error: `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني. ${mailResult.error ? `السبب: ${mailResult.error}` : 'يرجى المحاولة لاحقاً'}`,
+        error: isAr
+          ? `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني. ${mailResult.error ? `السبب: ${mailResult.error}` : 'يرجى المحاولة لاحقاً'}`
+          : `Failed to send verification code. ${mailResult.error ? `Reason: ${mailResult.error}` : 'Please try again later'}`,
       });
     }
 
     return res.json({
       success: true,
       emailSent: true,
-      message: 'تم إرسال رمز التحقق إلى بريدك الحالي للموافقة على التغيير (تفقد الوارد ومجلد Spam)',
+      message: accountIsUnverified
+        ? (isAr
+            ? `تم إرسال رمز التحقق إلى بريدك الجديد (${cleanNewEmail}) بنجاح (تفقد الوارد ومجلد Spam)`
+            : `Verification code sent to your new email (${cleanNewEmail}) successfully (check Inbox & Spam)`)
+        : (isAr
+            ? 'تم إرسال رمز التحقق إلى بريدك الحالي للموافقة على التغيير (تفقد الوارد ومجلد Spam)'
+            : 'Verification code sent to current email to authorize change (check Inbox & Spam)'),
       currentEmail: user.email,
+      recipientEmail,
+      isUnverified: accountIsUnverified,
     });
   } catch (err: any) {
     return res.status(200).json({ success: false, error: err?.message || 'خطأ في معالجة طلب تغيير البريد' });
@@ -1655,9 +1727,13 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
 app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, res) => {
   try {
     const { userId, otp } = req.body;
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
     if (!userId || !otp) {
-      return res.status(400).json({ success: false, error: 'معرف المستخدم ورمز التحقق مطلوبان' });
+      return res.status(400).json({
+        success: false,
+        error: isAr ? 'معرف المستخدم ورمز التحقق مطلوبان' : 'User ID and verification OTP are required',
+      });
     }
 
     const cleanOtp = String(otp).trim();
@@ -1674,7 +1750,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     if (!pending) {
       return res.status(400).json({
         success: false,
-        error: 'طلب تغيير البريد غير موجود أو انتهت صلاحيته',
+        error: isAr ? 'طلب تغيير البريد غير موجود أو انتهت صلاحيته' : 'Email change request not found or expired',
       });
     }
 
@@ -1682,14 +1758,14 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
       pendingEmailChanges.delete(pending.userId);
       return res.status(400).json({
         success: false,
-        error: 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد',
+        error: isAr ? 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد' : 'Verification code expired (15 mins), please request a new code',
       });
     }
 
     if (pending.otp !== cleanOtp) {
       return res.status(400).json({
         success: false,
-        error: 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة',
+        error: isAr ? 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة' : 'Invalid verification code, please check and try again',
       });
     }
 
@@ -1709,13 +1785,14 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
         passwordHash: '',
         name: 'User',
         createdAt: new Date().toISOString(),
-        emailVerified: false,
+        emailVerified: true,
       };
       users.push(newUser);
       userIdx = users.length - 1;
     } else {
       users[userIdx].email = pending.newEmail;
-      users[userIdx].emailVerified = false;
+      // If was unverified or verified via new email OTP, mark emailVerified: true!
+      users[userIdx].emailVerified = true;
     }
 
     saveUsers(users);
@@ -1727,7 +1804,9 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     return res.json({
       success: true,
       user: safeUser,
-      message: 'تم تحديث البريد الإلكتروني بنجاح ✓ يرجى تأكيد البريد الجديد للتمكن من استخدام الوضع الأونلاين',
+      message: isAr
+        ? 'تم تأكيد وتحديث البريد الإلكتروني بنجاح وأصبح حسابك موثقاً بشكل دائم ✓'
+        : 'Email verified and updated successfully! Your account is permanently verified ✓',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });

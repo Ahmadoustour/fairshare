@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatTransactionInCurrency } from '../utils/currencyRates';
-import { Language } from '../utils/translations';
+import { Language, translateCategory } from '../utils/translations';
 import { AuthUser } from '../services/apiService';
 
 interface PendingOnlineBannerProps {
@@ -67,7 +67,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
     <div className="space-y-2.5 animate-in fade-in slide-in-from-top-1 duration-200">
       {/* 1. INCOMING REQUESTS (High Priority Alert directly on the website) */}
       {incomingPending.map((tx) => {
-        const sender = tx.senderUsername || tx.contactName || 'صديقك';
+        const sender = tx.senderUsername || tx.contactName || (isArabic ? 'صديقك' : 'Friend');
         const isCredit = tx.signedAmount >= 0;
 
         return (
@@ -101,7 +101,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   {isArabic ? `من المستخدم: @${sender}` : `From: @${sender}`}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                  {tx.note || (isArabic ? 'معاملة مالية جديدة' : 'New financial transaction')} • {tx.category}
+                  {tx.note || (isArabic ? 'معاملة مالية جديدة' : 'New transaction')} • {translateCategory(tx.category, lang)}
                 </p>
               </div>
 

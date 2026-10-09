@@ -21,7 +21,7 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { apiService, AuthUser } from '../services/apiService';
-import { Language } from '../utils/translations';
+import { Language, translateServerMessage } from '../utils/translations';
 import { safeString } from '../utils/safeString';
 
 interface AuthScreenProps {
@@ -288,14 +288,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         onSuccess(res.user);
       } else {
         setErrorMessage(
-          safeString(res.error) || (isArabic ? 'بيانات الدخول غير صحيحة' : 'Invalid login credentials')
+          translateServerMessage(res.error, lang) || (isArabic ? 'بيانات الدخول غير صحيحة' : 'Invalid login credentials')
         );
       }
     } catch (err: any) {
       clearTimeout(safetyTimer);
       setLoading(false);
       setErrorMessage(
-        safeString(err?.message) || (isArabic ? 'حدث خطأ أثناء محاولة تسجيل الدخول' : 'An error occurred during login')
+        translateServerMessage(err?.message, lang) || (isArabic ? 'حدث خطأ أثناء محاولة تسجيل الدخول' : 'An error occurred during login')
       );
     }
   };
@@ -398,10 +398,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           containerRef.current.scrollTop = 0;
         }
       } else {
-        const rawErr = safeString(res.error) || '';
-        if (rawErr.includes('البريد') || rawErr.toLowerCase().includes('email') || rawErr.toLowerCase().includes('gmail')) {
+        const rawErr = translateServerMessage(res.error, lang) || '';
+        const originalErr = (res.error || '').toLowerCase();
+        if (originalErr.includes('البريد') || originalErr.includes('email') || originalErr.includes('gmail')) {
           setRegisterFieldErrors({ email: rawErr });
-        } else if (rawErr.includes('المستخدم') || rawErr.includes('الاسم') || rawErr.toLowerCase().includes('username')) {
+        } else if (originalErr.includes('المستخدم') || originalErr.includes('الاسم') || originalErr.includes('username')) {
           setRegisterFieldErrors({ username: rawErr });
         }
         setErrorMessage(
@@ -416,7 +417,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(safeString(err?.message || err) || (isArabic ? 'حدث خطأ غير متوقع أثناء معالجة الطلب' : 'Unexpected error during registration'));
+      setErrorMessage(translateServerMessage(err?.message || err, lang) || (isArabic ? 'حدث خطأ غير متوقع أثناء معالجة الطلب' : 'Unexpected error during registration'));
       if (containerRef.current) {
         containerRef.current.scrollTop = 0;
       }
@@ -448,12 +449,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         onSuccess(res.user);
       } else {
         setErrorMessage(
-          safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid or expired OTP')
+          translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid or expired OTP')
         );
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(safeString(err?.message || err) || (isArabic ? 'حدث خطأ أثناء التحقق' : 'Verification error'));
+      setErrorMessage(translateServerMessage(err?.message || err, lang) || (isArabic ? 'حدث خطأ أثناء التحقق' : 'Verification error'));
     }
   };
 
@@ -891,9 +892,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 <p className="text-xs text-slate-600 dark:text-slate-300">
                   {isArabic ? 'أدخل رمز التحقق (OTP) لتفعيل حسابك:' : 'Enter the verification OTP to activate:'}
                 </p>
-                <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10 py-1 px-2.5 rounded-lg inline-block">
-                  {email}
-                </p>
+                <div className="flex items-center justify-center gap-2">
+                  <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10 py-1 px-2.5 rounded-lg inline-block">
+                    {email}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('REGISTER');
+                      setErrorMessage(null);
+                      setSuccessNotice(null);
+                    }}
+                    className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    {isArabic ? '(تصحيح الإيميل؟)' : '(Wrong email?)'}
+                  </button>
+                </div>
               </div>
 
               {/* Email Delivery Hints */}

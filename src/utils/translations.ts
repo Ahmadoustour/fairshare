@@ -316,3 +316,134 @@ export function translateCategory(cat: string | undefined, lang: Language): stri
     return mapToEn[cat] || cat;
   }
 }
+
+/**
+ * Universal dynamic account name translator between Arabic and English
+ */
+export function formatAccountName(name: string | undefined | null, lang: Language): string {
+  if (!name || name === 'حسابي' || name === 'My Account') {
+    return lang === 'ar' ? 'حسابي' : 'My Account';
+  }
+  return name;
+}
+
+/**
+ * Universal server/API error and notification translator
+ */
+export function translateServerMessage(msg: string | undefined | null, lang: Language): string {
+  if (!msg) return '';
+  const trimmed = msg.trim();
+  if (!trimmed) return '';
+
+  const isAr = lang === 'ar';
+
+  const toEnMap: Record<string, string> = {
+    'البريد الإلكتروني مسجل مسبقاً، يرجى تسجيل الدخول مباشرة': 'This email is already registered, please sign in directly.',
+    'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر': 'This email is already registered, please sign in or use another email.',
+    'البريد الإلكتروني هذا مسجل مسبقاً، يرجى تسجيل الدخول أو استخدام بريد آخر': 'This email is already registered, please sign in or use another email.',
+    'هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر في السيرفر': 'This email is already registered for another account.',
+    'البريد الإلكتروني مسجل مسبقاً': 'This email is already registered.',
+    'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر': 'This username is already taken, please choose another username.',
+    'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر أو تسجيل الدخول': 'This username is already taken, please choose another or sign in.',
+    'اسم المستخدم مسجل مسبقاً': 'Username is already taken.',
+    'بيانات الدخول غير صحيحة': 'Invalid login credentials.',
+    'اسم المستخدم أو كلمة المرور غير صحيحة، أو تعذر الاتصال بالسيرفر': 'Incorrect username or password, or could not reach server.',
+    'كلمة المرور غير صحيحة': 'Incorrect password.',
+    'المستخدم غير موجود': 'User not found.',
+    'صيغة البريد الإلكتروني غير صالحة': 'Invalid email format.',
+    'صيغة البريد الإلكتروني الجديد غير صحيحة': 'Invalid new email format.',
+    'يرجى إدخال بريد إلكتروني صالح': 'Please enter a valid email address.',
+    'البريد الجديد هو نفس البريد الحالي بالفعل!': 'New email is identical to current email!',
+    'البريد الجديد هو نفس البريد الحالي بالفعل': 'New email is identical to current email.',
+    'كلمتا المرور الجديدة والتأكيد غير متطابقتين': 'New passwords do not match.',
+    'يجب أن تتكون كلمة المرور من 8 خانات على الأقل وتتضمن أحرفاً وأرقاماً': 'Password must be at least 8 characters with both letters and numbers.',
+    'كلمة المرور ضعيفة جداً، يرجى اختيار كلمة مرور أقوى (6 خانات على الأقل)': 'Password is too weak, please choose a stronger password (at least 6 characters).',
+    'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة': 'Invalid verification code, please check and try again.',
+    'رمز التحقق غير صحيح أو انتهت صلاحيته': 'Invalid or expired verification code.',
+    'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة': 'Invalid verification code, please check and try again.',
+    'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد': 'Verification code expired (15 mins), please request a new code.',
+    'طلب تغيير البريد غير موجود أو انتهت صلاحيته': 'Email change request not found or expired.',
+    'طلب التحقق غير موجود أو انتهت صلاحيته، يرجى طلب رمز جديد': 'Verification request not found or expired, please request a new code.',
+    'تعذر إرسال رمز التحقق': 'Could not send verification code.',
+    'تعذر إرسال رمز التحقق، يرجى المحاولة بعد قليل': 'Could not send verification code, please try again shortly.',
+    'تعذر إرسال رمز الاستعادة، يرجى التحقق من اتصال الإنترنت': 'Could not send reset code, please check network connection.',
+    'تعذر التحقق من رمز التأكيد، يرجى التأكد من اتصال الإنترنت والمحاولة ثانية.': 'Could not verify code, please check network and try again.',
+    'تعذر إعادة إرسال رمز التحقق حالياً. يرجى التأكد من اتصال الإنترنت والمحاولة بعد قليل.': 'Could not resend verification code right now. Please check your network.',
+    'تعذر التحقق من الرمز': 'Could not verify code.',
+    'تعذر الاتصال بالسيرفر، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً': 'Network error, please check your internet connection and try again.',
+    'تعذر الاتصال بالسيرفر لتأكيد الرمز': 'Could not connect to server to verify code.',
+    'تعذر الاتصال بالسيرفر لتغيير كلمة المرور': 'Could not connect to server to change password.',
+    'تعذر إعادة تعيين كلمة المرور': 'Could not reset password.',
+    'تعذر مزامنة السجلات مع السيرفر': 'Could not sync records with server.',
+    'تعذر استرجاع السجلات من السيرفر': 'Could not restore records from server.',
+    'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً': 'Could not start registration, please check details and try again.',
+    'تم تسجيل الدخول بنجاح!': 'Signed in successfully!',
+    'تم إنشاء الحساب بنجاح والدخول مباشرة!': 'Account created successfully! Signed in directly.',
+    'تم تغيير كلمة المرور بنجاح ✓': 'Password changed successfully ✓',
+    'تم إعادة تعيين كلمة المرور بنجاح ✓': 'Password reset successfully ✓',
+    'تم توثيق وتأكيد البريد الإلكتروني بنجاح ✓': 'Email verified successfully ✓',
+    'تم تأكيد وتوثيق البريد الإلكتروني بنجاح ✓': 'Email verified successfully ✓',
+    'تم تحديث البريد الإلكتروني بنجاح ✓': 'Email updated successfully ✓',
+    'تم تأكيد وتحديث البريد الإلكتروني بنجاح وأصبح حسابك موثقاً بشكل دائم ✓': 'Email verified and updated successfully! Your account is permanently verified ✓',
+    'تم حفظ البيانات بنجاح ✓': 'Data saved successfully ✓',
+    'تم حفظ وتحديث بياناتك الشخصية بنجاح ✓': 'Profile saved successfully ✓',
+    'تم تحديث البيانات بنجاح ✓': 'Profile updated successfully ✓',
+  };
+
+  const toArMap: Record<string, string> = {};
+  for (const [k, v] of Object.entries(toEnMap)) {
+    toArMap[v] = k;
+  }
+
+  if (!isAr) {
+    if (toEnMap[trimmed]) return toEnMap[trimmed];
+    // Dynamic matching
+    if (trimmed.includes('البريد') && (trimmed.includes('مسجل') || trimmed.includes('مسبقاً') || trimmed.includes('مسبقا'))) {
+      return 'This email is already registered, please sign in directly.';
+    }
+    if ((trimmed.includes('اسم المستخدم') || trimmed.includes('المستخدم')) && (trimmed.includes('مسجل') || trimmed.includes('مسبقاً') || trimmed.includes('مسبقا'))) {
+      return 'This username is already taken, please choose another username.';
+    }
+    if (trimmed.includes('رمز التحقق') && (trimmed.includes('غير صحيح') || trimmed.includes('خطأ'))) {
+      return 'Invalid verification code, please check the code and try again.';
+    }
+    if (trimmed.includes('انتهت صلاحية') || trimmed.includes('صلاحيته')) {
+      return 'Verification code has expired, please request a new code.';
+    }
+    if (trimmed.includes('بيانات الدخول') || (trimmed.includes('كلمة المرور') && trimmed.includes('غير صحيحة'))) {
+      return 'Invalid login credentials.';
+    }
+    if (trimmed.includes('كلمتا المرور') && trimmed.includes('غير متطابقتين')) {
+      return 'Passwords do not match.';
+    }
+    if (trimmed.includes('اتصال') && trimmed.includes('الإنترنت')) {
+      return 'Connection error, please check your network connection.';
+    }
+    if (trimmed.includes('تم إرسال رمز التحقق') && trimmed.includes('الجديد')) {
+      return 'Verification code sent to your new email (check Inbox & Spam).';
+    }
+    if (trimmed.includes('تم إرسال رمز التحقق')) {
+      return 'Verification code sent (check Inbox & Spam).';
+    }
+    return trimmed;
+  } else {
+    if (toArMap[trimmed]) return toArMap[trimmed];
+    const lower = trimmed.toLowerCase();
+    if (lower.includes('email') && (lower.includes('registered') || lower.includes('taken') || lower.includes('in use'))) {
+      return 'البريد الإلكتروني مسجل مسبقاً، يرجى تسجيل الدخول مباشرة';
+    }
+    if (lower.includes('username') && (lower.includes('taken') || lower.includes('exists') || lower.includes('registered'))) {
+      return 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر';
+    }
+    if (lower.includes('invalid') && (lower.includes('otp') || lower.includes('code') || lower.includes('verification'))) {
+      return 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة';
+    }
+    if (lower.includes('expired')) {
+      return 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد';
+    }
+    if (lower.includes('invalid credential') || lower.includes('wrong password') || lower.includes('incorrect password')) {
+      return 'بيانات الدخول غير صحيحة';
+    }
+    return trimmed;
+  }
+}

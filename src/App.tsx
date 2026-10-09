@@ -14,7 +14,7 @@ import {
   convertFromBase,
   convertBetweenCurrencies,
 } from './utils/currencyRates';
-import { TRANSLATIONS } from './utils/translations';
+import { TRANSLATIONS, formatAccountName, translateServerMessage } from './utils/translations';
 
 import { Header } from './components/Header';
 import { BottomTabBar, MainTab } from './components/BottomTabBar';
@@ -111,7 +111,8 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
-    setToastMessage(msg);
+    const translated = translateServerMessage(msg, settings.language);
+    setToastMessage(translated || msg);
     setTimeout(() => setToastMessage(null), 3500);
   };
 

@@ -60,7 +60,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 onClick={this.handleReset}
                 className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-all cursor-pointer"
               >
-                محاولة المتابعة
+                محاولة المتابعة / Continue
               </button>
               <button
                 type="button"
@@ -68,7 +68,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-md shadow-emerald-600/30"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>إعادة تحميل</span>
+                <span>إعادة تحميل / Reload</span>
               </button>
             </div>
           </div>

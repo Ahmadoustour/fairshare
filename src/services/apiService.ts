@@ -1057,16 +1057,18 @@ export const apiService = {
   },
 
   /**
-   * Change Email Step 1: Send OTP to current (old) email for ownership verification
+   * Change Email Step 1: Send OTP to current (old) email or new email (if unverified)
    */
   async sendEmailChangeOtp(params: {
     userId: string;
     newEmail: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; code?: string }> {
+    isUnverified?: boolean;
+    lang?: string;
+  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; code?: string; isUnverified?: boolean }> {
     try {
       const res = await fetch('/api/auth/send-email-change-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-lang': params.lang || 'ar' },
         body: JSON.stringify(params),
       });
       const data = await res.json();
