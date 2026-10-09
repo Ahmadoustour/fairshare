@@ -360,11 +360,38 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    const isUnverified = !authUser.emailVerified;
+    // Check against local accounts first
+    if ((accounts || []).some((a) => a.id !== activeAccount?.id && (a.email || '').toLowerCase() === cleanNew)) {
+      setEmailError(
+        isArabic
+          ? 'عذراً، هذا البريد الإلكتروني مستخدم بالفعل في أحد حساباتك الأخرى'
+          : 'This email is already used in another of your accounts'
+      );
+      return;
+    }
 
     setEmailLoading(true);
+
+    // Live Server availability check before sending
+    try {
+      const avail = await apiService.checkAvailability({ email: cleanNew });
+      if (avail.emailTaken) {
+        setEmailLoading(false);
+        const msg = isArabic
+          ? 'عذراً، هذا البريد الإلكتروني (الجيميل) مسجل مسبقاً لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.'
+          : 'This email is already registered to another account on the server, please use a different email.';
+        setEmailError(msg);
+        return;
+      }
+    } catch {}
+
+    const isUnverified = !authUser.emailVerified;
+
     const res = await apiService.sendEmailChangeOtp({
       userId: authUser.id,
+      currentEmail: authUser.email,
+      username: authUser.username,
+      name: authUser.name,
       newEmail: cleanNew,
       isUnverified,
       lang,
@@ -400,10 +427,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     const isUnverified = !authUser.emailVerified;
+    const cleanNew = newEmailInput.trim().toLowerCase();
 
     setEmailLoading(true);
     const res = await apiService.verifyEmailChange({
       userId: authUser.id,
+      currentEmail: authUser.email,
+      username: authUser.username,
+      newEmail: cleanNew,
       otp: emailOtpInput.trim(),
     });
     setEmailLoading(false);

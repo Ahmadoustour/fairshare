@@ -1572,13 +1572,13 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
 // 8. CHANGE EMAIL - SEND OTP TO CURRENT (OLD) EMAIL OR TO NEW EMAIL IF UNVERIFIED
 app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], async (req, res) => {
   try {
-    const { userId, newEmail, isUnverified } = req.body;
+    const { userId, newEmail, isUnverified } = req.body || {};
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
-    if (!userId || !newEmail) {
+    if (!newEmail) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'معرف المستخدم والبريد الجديد مطلوبان' : 'User ID and new email are required',
+        error: isAr ? 'البريد الإلكتروني الجديد مطلوب' : 'New email is required',
       });
     }
 
@@ -1586,33 +1586,72 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
     if (!cleanNewEmail.includes('@') || !cleanNewEmail.includes('.')) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'صيغة البريد الإلكتروني الجديد غير صحيحة' : 'Invalid new email format',
+        error: isAr ? 'صيغة البريد الإلكتروني الجديد غير صحيحة (مثال: user@example.com)' : 'Invalid new email format',
       });
     }
 
     const users = getUsers();
-    const user = users.find(
+    const cleanUserId = String(userId || '').trim().toLowerCase();
+    const currentEmail = String(req.body.currentEmail || req.body.email || '').trim().toLowerCase();
+    const currentUsername = String(req.body.username || '').trim().toLowerCase().replace(/^@+/, '');
+
+    // 1. Strict Duplicate Email Check: Is new email already registered to ANY other account on the server?
+    const emailTaken = users.find((u) => {
+      const uEmail = (u.email || '').toLowerCase().trim();
+      if (uEmail !== cleanNewEmail) return false;
+      // Exclude the current requesting user
+      if (cleanUserId && u.id && u.id.toLowerCase() === cleanUserId) return false;
+      if (currentEmail && uEmail === currentEmail) return false;
+      if (currentUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername) return false;
+      return true;
+    });
+
+    if (emailTaken) {
+      return res.status(409).json({
+        success: false,
+        error: isAr
+          ? 'عذراً، هذا البريد الإلكتروني (الجيميل) مسجل بالفعل لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.'
+          : 'This email is already registered to another account on the server, please use a different email.',
+      });
+    }
+
+    // 2. Check if new email is identical to current email
+    if (currentEmail && currentEmail === cleanNewEmail) {
+      return res.status(400).json({
+        success: false,
+        error: isAr ? 'البريد الإلكتروني الجديد مطابق تماماً لبريدك الحالي!' : 'New email is identical to current email!',
+      });
+    }
+
+    // 3. Locate current user on server flexibly (by ID, current email, or username)
+    let user = users.find(
       (u) =>
-        (userId && u.id === userId) ||
-        (req.body.email && u.email.toLowerCase() === String(req.body.email).trim().toLowerCase()) ||
-        (req.body.username && u.username.toLowerCase() === String(req.body.username).trim().toLowerCase())
+        (cleanUserId && (u.id.toLowerCase() === cleanUserId || (u.username && u.username.toLowerCase() === cleanUserId) || (u.email && u.email.toLowerCase() === cleanUserId))) ||
+        (currentEmail && u.email && u.email.toLowerCase() === currentEmail) ||
+        (currentUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername)
     );
+
+    // If user is not yet saved in server-data (e.g. offline session, local registration, or server restart),
+    // automatically sync/register them into server users list so the request NEVER fails with 'المستخدم غير موجود'!
     if (!user) {
-      return res.status(404).json({ success: false, error: isAr ? 'المستخدم غير موجود' : 'User not found' });
+      const effectiveId = userId || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      user = {
+        id: effectiveId,
+        username: currentUsername || (currentEmail ? currentEmail.split('@')[0] : `user_${Date.now()}`),
+        email: currentEmail || `${cleanUserId || 'user'}@example.com`,
+        passwordHash: '',
+        name: req.body.name || currentUsername || 'User',
+        createdAt: new Date().toISOString(),
+        emailVerified: !Boolean(isUnverified),
+      };
+      users.push(user);
+      saveUsers(users);
     }
 
     if (user.email.toLowerCase() === cleanNewEmail) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'البريد الجديد هو نفس البريد الحالي بالفعل!' : 'New email is identical to current email!',
-      });
-    }
-
-    const emailTaken = users.find((u) => u.id !== user.id && u.email.toLowerCase() === cleanNewEmail);
-    if (emailTaken) {
-      return res.status(409).json({
-        success: false,
-        error: isAr ? 'هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر في السيرفر' : 'This email is already registered for another account',
+        error: isAr ? 'البريد الإلكتروني الجديد مطابق تماماً لبريدك الحالي!' : 'New email is identical to current email!',
       });
     }
 
@@ -1628,6 +1667,28 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
       expiresAt: Date.now() + 15 * 60 * 1000,
       isUnverifiedAccount: accountIsUnverified,
     });
+
+    // Also store under cleanUserId and currentEmail as aliases for bulletproof OTP lookup
+    if (cleanUserId && cleanUserId !== changeKey) {
+      pendingEmailChanges.set(cleanUserId, {
+        userId: changeKey,
+        oldEmail: user.email,
+        newEmail: cleanNewEmail,
+        otp,
+        expiresAt: Date.now() + 15 * 60 * 1000,
+        isUnverifiedAccount: accountIsUnverified,
+      });
+    }
+    if (currentEmail) {
+      pendingEmailChanges.set(currentEmail, {
+        userId: changeKey,
+        oldEmail: user.email,
+        newEmail: cleanNewEmail,
+        otp,
+        expiresAt: Date.now() + 15 * 60 * 1000,
+        isUnverifiedAccount: accountIsUnverified,
+      });
+    }
 
     // If account was NOT verified, send OTP to cleanNewEmail (the NEW email)!
     // If account WAS verified, send OTP to user.email (current verified email) to protect account.
@@ -1687,18 +1748,31 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     const { userId, otp } = req.body;
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
-    if (!userId || !otp) {
+    if (!otp) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'معرف المستخدم ورمز التحقق مطلوبان' : 'User ID and verification OTP are required',
+        error: isAr ? 'رمز التحقق مطلوب' : 'Verification OTP is required',
       });
     }
 
     const cleanOtp = String(otp).trim();
-    let pending = pendingEmailChanges.get(userId);
+    const cleanUserId = String(userId || '').trim().toLowerCase();
+    const currentEmail = String(req.body.currentEmail || req.body.email || '').trim().toLowerCase();
+    const currentUsername = String(req.body.username || '').trim().toLowerCase().replace(/^@+/, '');
+
+    let pending = cleanUserId ? pendingEmailChanges.get(cleanUserId) : undefined;
+    if (!pending && currentEmail) {
+      pending = pendingEmailChanges.get(currentEmail);
+    }
     if (!pending) {
       for (const [key, val] of pendingEmailChanges.entries()) {
-        if (key === userId || val.userId === userId || val.oldEmail === userId || (req.body.email && val.oldEmail === req.body.email)) {
+        if (
+          key === userId ||
+          val.userId === userId ||
+          (cleanUserId && (key.toLowerCase() === cleanUserId || val.userId.toLowerCase() === cleanUserId)) ||
+          (currentEmail && (val.oldEmail.toLowerCase() === currentEmail || val.newEmail.toLowerCase() === currentEmail)) ||
+          (req.body.newEmail && val.newEmail.toLowerCase() === String(req.body.newEmail).trim().toLowerCase())
+        ) {
           pending = val;
           break;
         }
@@ -1731,17 +1805,18 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     let userIdx = users.findIndex(
       (u) =>
         (pending && (u.id === pending.userId || u.email.toLowerCase() === pending.oldEmail.toLowerCase())) ||
-        (userId && u.id === userId)
+        (cleanUserId && (u.id.toLowerCase() === cleanUserId || (u.username && u.username.toLowerCase() === cleanUserId) || (u.email && u.email.toLowerCase() === cleanUserId))) ||
+        (currentEmail && u.email && u.email.toLowerCase() === currentEmail) ||
+        (currentUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername)
     );
 
     if (userIdx === -1) {
-      // Upsert if user record missing on Vercel
       const newUser: ServerUser = {
         id: userId || `u_${Date.now()}`,
-        username: pending.newEmail.split('@')[0],
+        username: currentUsername || pending.newEmail.split('@')[0],
         email: pending.newEmail,
         passwordHash: '',
-        name: 'User',
+        name: req.body.name || currentUsername || 'User',
         createdAt: new Date().toISOString(),
         emailVerified: true,
       };
@@ -1749,12 +1824,13 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
       userIdx = users.length - 1;
     } else {
       users[userIdx].email = pending.newEmail;
-      // If was unverified or verified via new email OTP, mark emailVerified: true!
       users[userIdx].emailVerified = true;
     }
 
     saveUsers(users);
     pendingEmailChanges.delete(pending.userId);
+    if (cleanUserId) pendingEmailChanges.delete(cleanUserId);
+    if (currentEmail) pendingEmailChanges.delete(currentEmail);
 
     const safeUser = { ...users[userIdx] };
     delete (safeUser as any).passwordHash;

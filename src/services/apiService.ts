@@ -1061,13 +1061,25 @@ export const apiService = {
   async sendEmailChangeOtp(params: {
     userId: string;
     newEmail: string;
+    currentEmail?: string;
+    username?: string;
+    name?: string;
     isUnverified?: boolean;
     lang?: string;
   }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; code?: string; isUnverified?: boolean }> {
     try {
+      const session = this.getCurrentSession();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-lang': params.lang || 'ar',
+      };
+      if (session?.token) {
+        headers['Authorization'] = `Bearer ${session.token}`;
+      }
+
       const res = await fetch('/api/auth/send-email-change-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-lang': params.lang || 'ar' },
+        headers,
         body: JSON.stringify(params),
       });
       const data = await res.json();
@@ -1088,11 +1100,24 @@ export const apiService = {
   async verifyEmailChange(params: {
     userId: string;
     otp: string;
+    currentEmail?: string;
+    username?: string;
+    newEmail?: string;
+    lang?: string;
   }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string }> {
     try {
+      const session = this.getCurrentSession();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-lang': params.lang || 'ar',
+      };
+      if (session?.token) {
+        headers['Authorization'] = `Bearer ${session.token}`;
+      }
+
       const res = await fetch('/api/auth/verify-email-change', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(params),
       });
       const data = await res.json();

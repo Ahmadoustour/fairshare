@@ -293,17 +293,18 @@ export const storageService = {
     try {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        // Filter out any legacy dummy acc_main
-        let realOnly = parsed.filter((a) => a && a.id && a.id !== 'acc_main');
-        // If there are real registered accounts, filter out placeholder 'acc_current'
-        const hasRealAccount = realOnly.some((a) => a.id !== 'acc_current');
-        if (hasRealAccount) {
-          realOnly = realOnly.filter((a) => a.id !== 'acc_current');
+        // Filter out any legacy dummy acc_main or acc_current or unauthenticated 'حسابي' placeholder
+        const realAccounts = parsed.filter(
+          (a) => a && a.id && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
+        );
+        // If real accounts exist, ALWAYS discard dummy placeholder accounts completely
+        if (realAccounts.length > 0) {
+          if (realAccounts.length !== parsed.length) {
+            this.saveAccounts(realAccounts);
+          }
+          return realAccounts;
         }
-        if (realOnly.length !== parsed.length) {
-          this.saveAccounts(realOnly);
-        }
-        return realOnly;
+        return parsed.filter((a) => a && a.id !== 'acc_main');
       }
       return [];
     } catch {
@@ -329,6 +330,17 @@ export const storageService = {
 
   getActiveAccount(): UserAccount {
     const accounts = this.getAccounts();
+    const realAccounts = accounts.filter(
+      (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
+    );
+    if (realAccounts.length > 0) {
+      const activeId = localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
+      const found = realAccounts.find((a) => a && a.id === activeId);
+      if (found) return found;
+      const current = realAccounts.find((a) => a && a.isCurrent) || realAccounts[0];
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, current.id);
+      return current;
+    }
     if (accounts.length === 0) {
       const defaultAcc = this.createDefaultAccount();
       this.saveAccounts([defaultAcc]);
@@ -367,7 +379,9 @@ export const storageService = {
   },
 
   createAccount(accountData: Partial<UserAccount> & { name: string; avatarColor: string; mode: AppSyncMode }): UserAccount {
-    const accounts = this.getAccounts().filter((a) => a.id !== 'acc_main' && a.id !== 'acc_current');
+    const accounts = this.getAccounts().filter(
+      (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
+    );
     const newAccount: UserAccount = {
       id: accountData.id || `acc_${Date.now()}`,
       name: accountData.name,

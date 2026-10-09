@@ -153,13 +153,15 @@ export default function App() {
       }
     });
 
-    let loadedAccounts = storageService.getAccounts().filter((a) => a && a.id !== 'acc_main');
-    // If user is authenticated, remove any placeholder dummy account 'acc_current'
-    if (authUser) {
-      loadedAccounts = loadedAccounts.filter((a) => a && a.id !== 'acc_current');
-    }
+    let loadedAccounts = storageService.getAccounts().filter(
+      (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
+    );
     let loadedActiveAccount = storageService.getActiveAccount();
     if (authUser) {
+      // If user is authenticated, ensure any placeholder dummy accounts are completely eliminated
+      loadedAccounts = loadedAccounts.filter(
+        (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
+      );
       const userAccIndex = loadedAccounts.findIndex((a) => a.id === authUser.id);
       if (userAccIndex === -1) {
         const userAcc: UserAccount = {
@@ -174,7 +176,8 @@ export default function App() {
           mode: authUser.emailVerified ? 'ONLINE' : 'OFFLINE',
           isCurrent: true,
         };
-        loadedAccounts.unshift(userAcc);
+        // Replace cleanly with only this user's account if no prior accounts existed
+        loadedAccounts = loadedAccounts.length === 0 ? [userAcc] : [userAcc, ...loadedAccounts];
         loadedActiveAccount = userAcc;
       } else {
         loadedAccounts[userAccIndex] = {
@@ -1258,50 +1261,51 @@ export default function App() {
     const initialCash = typeof user.walletCash === 'number' ? user.walletCash : 0;
     setSettings((prev) => ({ ...prev, currentWalletCashUSD: initialCash }));
 
-    // Clean out any dummy placeholder accounts ('acc_current', 'acc_main')
+    // Target account for this user
+    const targetAcc: UserAccount = {
+      id: user.id,
+      name: user.name || user.username,
+      username: user.username,
+      email: user.email,
+      phone: user.phone || '',
+      age: user.age,
+      avatarColor: user.avatarColor || 'from-emerald-500 to-teal-600',
+      createdAt: user.createdAt || new Date().toISOString(),
+      mode: user.emailVerified ? 'ONLINE' : 'OFFLINE',
+      isCurrent: true,
+    };
+
+    // Clean out any dummy placeholder accounts ('acc_current', 'acc_main', or 'حسابي' placeholders)
     const existingAccounts = storageService.getAccounts().filter(
-      (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current'
+      (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
     );
 
     // 1. Try restoring all user accounts (profiles) list from Cloud / Server
-    let targetAcc: UserAccount | null = null;
+    let restoredAccounts: UserAccount[] = [];
     try {
       const cloudAccounts = await apiService.getUserAccounts(user.id);
       if (cloudAccounts && cloudAccounts.length > 0) {
-        const cleanedCloud = cloudAccounts.filter((a) => a && a.id !== 'acc_main' && a.id !== 'acc_current');
-        if (cleanedCloud.length > 0) {
-          storageService.saveAccounts(cleanedCloud);
-          setAccounts(cleanedCloud);
-          targetAcc = cleanedCloud.find((a) => a.id === user.id) || cleanedCloud.find((a) => a.isCurrent) || cleanedCloud[0];
-        }
+        restoredAccounts = cloudAccounts.filter(
+          (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
+        );
       }
     } catch {}
 
-    if (!targetAcc) {
-      const found = existingAccounts.find((a) => a.id === user.id);
-      if (found) {
-        targetAcc = found;
-      } else {
-        targetAcc = {
-          id: user.id,
-          name: user.name || user.username,
-          username: user.username,
-          email: user.email,
-          phone: user.phone || '',
-          age: user.age,
-          avatarColor: user.avatarColor || 'from-emerald-500 to-teal-600',
-          createdAt: user.createdAt || new Date().toISOString(),
-          mode: user.emailVerified ? 'ONLINE' : 'OFFLINE',
-          isCurrent: true,
-        };
-        const updatedAccounts = existingAccounts.length === 0
-          ? [targetAcc]
-          : [...existingAccounts.map((a) => ({ ...a, isCurrent: false })), targetAcc];
-        storageService.saveAccounts(updatedAccounts);
-        setAccounts(updatedAccounts);
-      }
+    // When a user signs up or logs in fresh:
+    // If they already have saved profiles in cloud, restore them; otherwise create ONLY this one account!
+    // NEVER leave a second dummy account or duplicate account!
+    let finalAccounts: UserAccount[];
+    if (restoredAccounts.length > 0) {
+      const exists = restoredAccounts.find((a) => a.id === targetAcc.id);
+      finalAccounts = exists
+        ? restoredAccounts.map((a) => ({ ...a, isCurrent: a.id === targetAcc.id }))
+        : [targetAcc, ...restoredAccounts.map((a) => ({ ...a, isCurrent: false }))];
+    } else {
+      finalAccounts = [targetAcc];
     }
 
+    storageService.saveAccounts(finalAccounts);
+    setAccounts(finalAccounts);
     storageService.setActiveAccount(targetAcc.id);
     setActiveAccount(targetAcc);
 
@@ -1385,6 +1389,8 @@ export default function App() {
     setTransactions([]);
     setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
     localStorage.removeItem('fairshare_active_account_id_v1');
+    localStorage.removeItem('fairshare_user_accounts_v1');
+    setAccounts([]);
     showToast(isArabic ? 'تم تسجيل الخروج بنجاح' : 'Logged out successfully');
   };
 
