@@ -263,8 +263,7 @@ export const apiService = {
         const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
         if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
           const aUser = (a?.username || '').toLowerCase().replace(/^@+/, '');
-          const aName = (a?.name || '').toLowerCase();
-          return aUser === cleanUser || aName === cleanUser;
+          return aUser === cleanUser;
         })) {
           usernameTaken = true;
           serverVerified = true;

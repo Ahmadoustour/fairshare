@@ -354,12 +354,19 @@ export async function firebaseRegisterUser(
   const auth = getAuthInstance();
   if (!auth) return { success: false, error: 'تعذر الاتصال بخدمة المصادقة' };
   try {
+    const cleanUsername = (username || email.split('@')[0]).trim().toLowerCase().replace(/^@+/, '');
+    if (cleanUsername) {
+      const avail = await checkFirebaseAvailability({ username: cleanUsername });
+      if (avail.usernameTaken) {
+        return { success: false, error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر' };
+      }
+    }
+
     const { createUserWithEmailAndPassword, updateProfile } = await import('firebase/auth');
     const cred = await createUserWithEmailAndPassword(auth, email, pass);
     if (cred.user) {
       await updateProfile(cred.user, { displayName: name }).catch(() => {});
 
-      const cleanUsername = (username || email.split('@')[0]).trim().toLowerCase();
       const userDoc = {
         id: cred.user.uid,
         username: cleanUsername,

@@ -77,6 +77,35 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     email?: string;
   }>({});
 
+  // Live debounced server availability check for username during typing
+  useEffect(() => {
+    if (authMode !== 'REGISTER') return;
+    const cleanUser = username.trim().toLowerCase().replace(/^@+/, '');
+    if (!cleanUser || cleanUser.length < 3) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        const avail = await apiService.checkAvailability({ username: cleanUser });
+        if (avail.usernameTaken) {
+          const userMsg = isArabic
+            ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر'
+            : 'This username is already taken on the server, please choose another username';
+          setRegisterFieldErrors((prev) => ({ ...prev, username: userMsg }));
+        } else {
+          setRegisterFieldErrors((prev) => {
+            if (prev.username && (prev.username.includes('مسجل') || prev.username.includes('taken'))) {
+              const { username: _, ...rest } = prev;
+              return rest;
+            }
+            return prev;
+          });
+        }
+      } catch {}
+    }, 400);
+
+    return () => clearTimeout(timer);
+  }, [username, authMode, isArabic]);
+
   // UI state
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -351,8 +380,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         setLoading(false);
         const userMsg = isArabic
           ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر'
-          : 'This username is already taken on server';
-        setRegisterFieldErrors({ username: userMsg });
+          : 'This username is already taken on the server, please choose another username';
+        setRegisterFieldErrors((prev) => ({ ...prev, username: userMsg }));
         setErrorMessage(userMsg);
         if (containerRef.current) containerRef.current.scrollTop = 0;
         return;
@@ -362,8 +391,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         setLoading(false);
         const emailMsg = isArabic
           ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر'
-          : 'This email is already registered, please sign in';
-        setRegisterFieldErrors({ email: emailMsg });
+          : 'This email is already registered, please sign in or use another email';
+        setRegisterFieldErrors((prev) => ({ ...prev, email: emailMsg }));
         setErrorMessage(emailMsg);
         if (containerRef.current) containerRef.current.scrollTop = 0;
         return;

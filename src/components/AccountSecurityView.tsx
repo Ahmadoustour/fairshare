@@ -28,6 +28,7 @@ import { AuthUser, apiService } from '../services/apiService';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
+import { LogoutConfirmModal } from './LogoutConfirmModal';
 import { safeString } from '../utils/safeString';
 
 interface AccountSecurityViewProps {
@@ -84,6 +85,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [activeSection, setActiveSection] = useState<'PROFILE' | 'ACCOUNTS' | 'SECURITY'>('PROFILE');
 
   // Profile Edit State
+  const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [name, setName] = useState(activeAccount.name || '');
   const [phone, setPhone] = useState(activeAccount.phone || '');
@@ -1391,7 +1393,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           {/* Logout Button */}
           <button
             type="button"
-            onClick={onLogout}
+            onClick={() => setShowLogoutModal(true)}
             className="w-full py-2.5 rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
@@ -1780,6 +1782,18 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           )}
         </div>
       )}
+
+      {/* Logout Confirmation Modal */}
+      <LogoutConfirmModal
+        isOpen={showLogoutModal}
+        onClose={() => setShowLogoutModal(false)}
+        onConfirm={() => {
+          setShowLogoutModal(false);
+          onLogout();
+        }}
+        lang={lang}
+        userName={authUser?.name || activeAccount.name}
+      />
     </div>
   );
 };

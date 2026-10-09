@@ -131,6 +131,11 @@ export const TRANSLATIONS = {
     settleConfirmTitle: 'تأكيد تسوية الحساب',
     confirmSettleBtn: 'تأكيد التسوية',
 
+    // Logout Modal
+    logoutConfirmTitle: 'تأكيد تسجيل الخروج',
+    logoutConfirmMessage: 'هل أنت متأكد من رغبتك في تسجيل الخروج من حسابك؟ ستحتاج إلى تسجيل الدخول مجدداً للوصول إلى سجلاتك وبياناتك.',
+    confirmLogoutBtn: 'تأكيد تسجيل الخروج',
+
     // Actions & Feedback
     resetDataConfirm: 'هل تريد مسح وتصفير كافة البيانات والمعاملات ورصيد الكاش؟',
     resetSuccess: 'تم مسح وتصفير كافة البيانات بنجاح (0.00).',
@@ -264,6 +269,11 @@ export const TRANSLATIONS = {
     // Settle Modal
     settleConfirmTitle: 'Confirm Settlement',
     confirmSettleBtn: 'Confirm Settlement',
+
+    // Logout Modal
+    logoutConfirmTitle: 'Confirm Logout',
+    logoutConfirmMessage: 'Are you sure you want to log out of your account? You will need to sign in again to access your records and data.',
+    confirmLogoutBtn: 'Log Out',
 
     // Actions & Feedback
     resetDataConfirm: 'Clear all transactions, contacts, and cash balance to zero?',

@@ -674,26 +674,20 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
     if (cleanUsername) {
       usernameTaken = users.some((u) => {
         const uName = (u.username || '').toLowerCase().trim().replace(/^@+/, '');
-        const uDispName = (u.name || '').toLowerCase().trim();
-        const uMail = (u.email || '').toLowerCase().trim();
-        return uName === cleanUsername || uDispName === cleanUsername || uMail === cleanUsername;
+        return uName === cleanUsername;
       }) || pendingList.some((p) => {
         const pName = (p.userData?.username || '').toLowerCase().trim().replace(/^@+/, '');
-        const pDispName = (p.userData?.name || '').toLowerCase().trim();
-        const pMail = (p.userData?.email || '').toLowerCase().trim();
-        return pName === cleanUsername || pDispName === cleanUsername || pMail === cleanUsername;
+        return pName === cleanUsername;
       });
     }
 
     if (cleanEmail) {
       emailTaken = users.some((u) => {
         const uMail = (u.email || '').toLowerCase().trim();
-        const uName = (u.username || '').toLowerCase().trim().replace(/^@+/, '');
-        return uMail === cleanEmail || uName === cleanEmail;
+        return uMail === cleanEmail;
       }) || pendingList.some((p) => {
         const pMail = (p.userData?.email || '').toLowerCase().trim();
-        const pName = (p.userData?.username || '').toLowerCase().trim().replace(/^@+/, '');
-        return pMail === cleanEmail || pName === cleanEmail;
+        return pMail === cleanEmail;
       });
     }
 
@@ -758,42 +752,7 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
 
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
-    // If an unverified user is re-submitting with the same username to fix a typo in their email:
-    const unverifiedSameUser = users.find(
-      (u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanUsername && !u.emailVerified
-    );
-
-    if (unverifiedSameUser) {
-      const otherUserWithEmail = users.find((u) => u.id !== unverifiedSameUser.id && (u.email || '').toLowerCase().trim() === cleanEmail);
-      if (otherUserWithEmail) {
-        return res.status(409).json({
-          success: false,
-          error: isAr
-            ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر'
-            : 'This email is already registered, please sign in or use another email',
-        });
-      }
-      unverifiedSameUser.email = cleanEmail;
-      unverifiedSameUser.passwordHash = String(password).trim();
-      unverifiedSameUser.name = String(name).trim();
-      if (phone) unverifiedSameUser.phone = String(phone).trim();
-      if (age) unverifiedSameUser.age = parseInt(String(age), 10);
-      if (avatarColor) unverifiedSameUser.avatarColor = avatarColor;
-      saveUsers(users);
-
-      const safeUser = { ...unverifiedSameUser };
-      delete (safeUser as any).passwordHash;
-      const token = `tok_${unverifiedSameUser.id}_${Date.now()}`;
-
-      return res.status(200).json({
-        success: true,
-        user: safeUser,
-        token,
-        message: isAr ? 'تم تحديث بيانات الحساب والدخول بنجاح!' : 'Account updated and signed in successfully!',
-      });
-    }
-
-    // Check if username is taken in users or pending registrations
+    // Strict Username Uniqueness Check: impossible for two users to ever share or re-register the same username!
     const existingUsername = users.some(
       (u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanUsername
     ) || pendingList.some(
@@ -809,7 +768,7 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
       });
     }
 
-    // Check if email is taken in users or pending registrations
+    // Strict Email Uniqueness Check: impossible for two accounts to share the same email
     const existingEmail = users.some(
       (u) => (u.email || '').toLowerCase().trim() === cleanEmail
     ) || pendingList.some(
@@ -1238,10 +1197,9 @@ app.post(['/api/auth/sync-credentials', '/auth/sync-credentials'], (req, res) =>
 
     for (const u of users) {
       if (
-        (u.username && u.username.toLowerCase() === cleanId) ||
-        (u.email && u.email.toLowerCase() === cleanId) ||
-        u.id === cleanId ||
-        (reqUser && reqUser.id && u.id === reqUser.id)
+        (reqUser && reqUser.id && u.id === reqUser.id) ||
+        (cleanId && u.id === cleanId) ||
+        (cleanId.includes('@') && u.email && u.email.toLowerCase() === cleanId)
       ) {
         u.passwordHash = cleanPass;
         if (reqUser) {
@@ -1824,22 +1782,50 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase() : '';
 
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+
     const users = getUsers();
     let userIdx = users.findIndex(
       (u) =>
         (userId && u.id === userId) ||
-        (cleanEmail && u.email?.toLowerCase() === cleanEmail) ||
-        (cleanUsername && u.username?.toLowerCase() === cleanUsername)
+        (cleanEmail && u.email?.toLowerCase() === cleanEmail)
     );
 
+    if (userIdx === -1 && cleanUsername) {
+      userIdx = users.findIndex((u) => u.username?.toLowerCase() === cleanUsername);
+    }
+
+    if (userIdx !== -1 && cleanUsername) {
+      const cleanU = cleanUsername.replace(/^@+/, '');
+      const conflict = users.find((u, idx) => idx !== userIdx && (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanU);
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          error: isAr
+            ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم مستخدم آخر'
+            : 'This username is already taken on the server, please choose another username',
+        });
+      }
+    }
+
     if (userIdx === -1) {
+      const cleanU = cleanUsername ? cleanUsername.replace(/^@+/, '') : '';
+      if (cleanU && users.some((u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanU)) {
+        return res.status(409).json({
+          success: false,
+          error: isAr
+            ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم مستخدم آخر'
+            : 'This username is already taken on the server, please choose another username',
+        });
+      }
+
       // Upsert user if missing
       const newUser: ServerUser = {
         id: userId || `u_${Date.now()}`,
-        username: cleanUsername || (cleanEmail ? cleanEmail.split('@')[0] : 'user'),
+        username: cleanU || (cleanEmail ? cleanEmail.split('@')[0] : 'user'),
         email: cleanEmail || '',
         passwordHash: '',
-        name: name ? String(name).trim() : cleanUsername || 'User',
+        name: name ? String(name).trim() : cleanU || 'User',
         phone: phone ? String(phone).trim() : undefined,
         age: age ? Number(age) : undefined,
         avatarColor: avatarColor ? String(avatarColor) : undefined,
@@ -1849,9 +1835,12 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
       saveUsers(users);
       const safeUser = { ...newUser };
       delete (safeUser as any).passwordHash;
-      return res.json({ success: true, user: safeUser, message: 'تم تحديث البيانات بنجاح ✓' });
+      return res.json({ success: true, user: safeUser, message: isAr ? 'تم تحديث البيانات بنجاح ✓' : 'Profile updated successfully ✓' });
     }
 
+    if (cleanUsername) {
+      users[userIdx].username = cleanUsername.replace(/^@+/, '');
+    }
     if (name) users[userIdx].name = String(name).trim();
     if (phone !== undefined) users[userIdx].phone = phone ? String(phone).trim() : undefined;
     if (age !== undefined) users[userIdx].age = age ? Number(age) : undefined;
