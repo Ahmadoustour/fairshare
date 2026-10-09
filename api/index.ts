@@ -750,27 +750,36 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
 
     const cleanUsername = String(username).trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = String(email).trim().toLowerCase();
-    const cleanName = String(name || '').trim().toLowerCase();
 
     const users = getUsers();
-    const existingUser = users.find(
-      (u) =>
-        (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanUsername ||
-        (u.email || '').toLowerCase().trim() === cleanEmail ||
-        (cleanName && (u.name || '').toLowerCase().trim() === cleanName) ||
-        (cleanUsername && (u.name || '').toLowerCase().trim() === cleanUsername)
+    const storedPending = getStoredPendingRegistrations();
+    const pendingList = Object.values(storedPending || {});
+
+    // Check if username is taken in users or pending registrations
+    const existingUsername = users.some(
+      (u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanUsername
+    ) || pendingList.some(
+      (p) => (p.userData?.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanUsername
     );
 
-    if (existingUser) {
-      if ((existingUser.email || '').toLowerCase().trim() === cleanEmail) {
-        return res.status(409).json({
-          success: false,
-          error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
-        });
-      }
+    if (existingUsername) {
       return res.status(409).json({
         success: false,
         error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر',
+      });
+    }
+
+    // Check if email is taken in users or pending registrations
+    const existingEmail = users.some(
+      (u) => (u.email || '').toLowerCase().trim() === cleanEmail
+    ) || pendingList.some(
+      (p) => (p.userData?.email || '').toLowerCase().trim() === cleanEmail
+    );
+
+    if (existingEmail) {
+      return res.status(409).json({
+        success: false,
+        error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
       });
     }
 
@@ -983,10 +992,27 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
 
     // Success: Create the actual user
     const users = getUsers();
+    const cleanPendingUser = (pending.userData.username || '').toLowerCase().trim().replace(/^@+/, '');
+    const cleanPendingEmail = (pending.userData.email || '').toLowerCase().trim();
+
+    if (users.some((u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanPendingUser)) {
+      return res.status(409).json({
+        success: false,
+        error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر',
+      });
+    }
+
+    if (users.some((u) => (u.email || '').toLowerCase().trim() === cleanPendingEmail)) {
+      return res.status(409).json({
+        success: false,
+        error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
+      });
+    }
+
     const newUser: ServerUser = {
       id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      username: pending.userData.username,
-      email: pending.userData.email,
+      username: cleanPendingUser,
+      email: cleanPendingEmail,
       passwordHash: pending.userData.password,
       name: pending.userData.name,
       phone: pending.userData.phone,
@@ -1188,10 +1214,20 @@ app.post(['/api/auth/sync-credentials', '/auth/sync-credentials'], (req, res) =>
     }
 
     if (!matched) {
+      const candidateUsername = reqUser?.username ? String(reqUser.username).trim().toLowerCase().replace(/^@+/, '') : (cleanId.includes('@') ? cleanId.split('@')[0] : cleanId);
+      const candidateEmail = reqUser?.email ? String(reqUser.email).trim().toLowerCase() : (cleanId.includes('@') ? cleanId : '');
+
+      if (candidateUsername && users.some((u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === candidateUsername)) {
+        return res.status(409).json({ success: false, error: 'اسم المستخدم مسجل مسبقاً' });
+      }
+      if (candidateEmail && users.some((u) => (u.email || '').toLowerCase().trim() === candidateEmail)) {
+        return res.status(409).json({ success: false, error: 'البريد الإلكتروني مسجل مسبقاً' });
+      }
+
       const newUser: ServerUser = {
         id: reqUser?.id || (cleanId.includes('@') ? `usr_${Date.now()}` : cleanId),
-        username: reqUser?.username ? String(reqUser.username).trim().toLowerCase().replace(/^@+/, '') : (cleanId.includes('@') ? cleanId.split('@')[0] : cleanId),
-        email: reqUser?.email ? String(reqUser.email).trim().toLowerCase() : (cleanId.includes('@') ? cleanId : ''),
+        username: candidateUsername,
+        email: candidateEmail,
         passwordHash: cleanPass,
         name: reqUser?.name || 'User',
         phone: reqUser?.phone,

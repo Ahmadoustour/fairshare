@@ -452,7 +452,7 @@ export const apiService = {
       name: params.name.trim(),
     };
 
-    // Check local registry first to block duplicates immediately
+    // 1. Check local registry first to block duplicates immediately
     const localExisting = findLocalRegisteredUser(cleanUser) || findLocalRegisteredUser(cleanEmail);
     if (localExisting) {
       if (localExisting.user.username.toLowerCase().replace(/^@+/, '') === cleanUser) {
@@ -467,11 +467,27 @@ export const apiService = {
       };
     }
 
-    saveLocalCredential(cleanParams.username, cleanParams.password);
-    saveLocalCredential(cleanParams.email, cleanParams.password);
-    if (cleanParams.phone) saveLocalCredential(cleanParams.phone, cleanParams.password);
+    // 2. Strict Server Availability Check before any registration attempt
+    try {
+      const availCheck = await this.checkAvailability({
+        username: cleanUser,
+        email: cleanEmail,
+      });
+      if (availCheck.usernameTaken) {
+        return {
+          success: false,
+          error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر',
+        };
+      }
+      if (availCheck.emailTaken) {
+        return {
+          success: false,
+          error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
+        };
+      }
+    } catch {}
 
-    // 1. If Firebase is configured (default), register directly with Firebase Auth & Firestore
+    // 3. If Firebase is configured, ensure username is checked before Firebase account creation
     if (isFirebaseConfigured()) {
       try {
         const fbRes = await firebaseRegisterUser(
@@ -487,6 +503,9 @@ export const apiService = {
           const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
           this.saveSession(fbRes.user, token);
           saveRegisteredUser(fbRes.user, cleanParams.password);
+          saveLocalCredential(cleanParams.username, cleanParams.password);
+          saveLocalCredential(cleanParams.email, cleanParams.password);
+          if (cleanParams.phone) saveLocalCredential(cleanParams.phone, cleanParams.password);
 
           // Synchronize with server in background if available
           fetch('/api/auth/register-init', {
@@ -546,6 +565,9 @@ export const apiService = {
           if (normalized.success && normalized.user && normalized.token) {
             this.saveSession(normalized.user, normalized.token);
             saveRegisteredUser(normalized.user, cleanParams.password);
+            saveLocalCredential(cleanParams.username, cleanParams.password);
+            saveLocalCredential(cleanParams.email, cleanParams.password);
+            if (cleanParams.phone) saveLocalCredential(cleanParams.phone, cleanParams.password);
           }
           return normalized;
         }
