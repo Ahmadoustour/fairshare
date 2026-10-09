@@ -294,7 +294,12 @@ export const storageService = {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         // Filter out any legacy dummy acc_main
-        const realOnly = parsed.filter((a) => a && a.id !== 'acc_main');
+        let realOnly = parsed.filter((a) => a && a.id && a.id !== 'acc_main');
+        // If there are real registered accounts, filter out placeholder 'acc_current'
+        const hasRealAccount = realOnly.some((a) => a.id !== 'acc_current');
+        if (hasRealAccount) {
+          realOnly = realOnly.filter((a) => a.id !== 'acc_current');
+        }
         if (realOnly.length !== parsed.length) {
           this.saveAccounts(realOnly);
         }
@@ -361,12 +366,18 @@ export const storageService = {
     return updated.find((a) => a.id === id) || accounts[0];
   },
 
-  createAccount(accountData: Omit<UserAccount, 'id' | 'createdAt'>): UserAccount {
-    const accounts = this.getAccounts();
+  createAccount(accountData: Partial<UserAccount> & { name: string; avatarColor: string; mode: AppSyncMode }): UserAccount {
+    const accounts = this.getAccounts().filter((a) => a.id !== 'acc_main' && a.id !== 'acc_current');
     const newAccount: UserAccount = {
-      ...accountData,
-      id: `acc_${Date.now()}`,
-      createdAt: new Date().toISOString(),
+      id: accountData.id || `acc_${Date.now()}`,
+      name: accountData.name,
+      username: accountData.username,
+      email: accountData.email,
+      phone: accountData.phone,
+      age: accountData.age,
+      avatarColor: accountData.avatarColor,
+      createdAt: accountData.createdAt || new Date().toISOString(),
+      mode: accountData.mode,
       isCurrent: true,
     };
     const updated: UserAccount[] = accounts.map((a) => ({ ...a, isCurrent: false }));

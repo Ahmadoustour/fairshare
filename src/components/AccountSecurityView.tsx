@@ -21,10 +21,12 @@ import {
   Eye,
   EyeOff,
   RefreshCw,
+  Loader2,
+  Sparkles,
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
-import { AuthUser, apiService } from '../services/apiService';
+import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential } from '../services/apiService';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
@@ -38,7 +40,7 @@ interface AccountSecurityViewProps {
   activeAccount: UserAccount;
   onUpdateAccount: (id: string, updates: Partial<UserAccount>) => void;
   onSwitchAccount: (id: string) => void;
-  onCreateAccount: (data: Omit<UserAccount, 'id' | 'createdAt'>) => void;
+  onCreateAccount: (data: Partial<UserAccount> & { name: string; avatarColor: string; mode: AppSyncMode }) => void;
   onDeleteAccount: (id: string) => void;
   security: SecurityConfig;
   onSaveSecurity: (updatedSecurity: SecurityConfig) => void;
@@ -133,11 +135,165 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     return () => clearInterval(timer);
   }, [resetOtpCooldown]);
 
-  // New Account State
+  // New Account Full Registration State
   const [isAddingAccount, setIsAddingAccount] = useState(false);
   const [newAccName, setNewAccName] = useState('');
+  const [newAccUsername, setNewAccUsername] = useState('');
+  const [newAccEmail, setNewAccEmail] = useState('');
+  const [newAccPassword, setNewAccPassword] = useState('');
+  const [showNewAccPassword, setShowNewAccPassword] = useState(false);
   const [newAccMode, setNewAccMode] = useState<AppSyncMode>('OFFLINE');
   const [newAccColor, setNewAccColor] = useState(AVATAR_COLORS[1]);
+  const [newAccLoading, setNewAccLoading] = useState(false);
+  const [newAccError, setNewAccError] = useState<string | null>(null);
+  const [newAccFieldErrors, setNewAccFieldErrors] = useState<{ username?: string; email?: string; password?: string }>({});
+  const [usernameAvailability, setUsernameAvailability] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
+  const [emailAvailability, setEmailAvailability] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
+
+  // Format validation helpers
+  const isValidEmailFormat = (val: string): boolean => {
+    const clean = val.trim().toLowerCase();
+    if (!clean || clean.length < 6 || clean.length > 128) return false;
+    if (clean.includes('..')) return false;
+    const regex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+    if (!regex.test(clean)) return false;
+    const parts = clean.split('@');
+    if (parts.length !== 2) return false;
+    const [local, domain] = parts;
+    if (!local || local.length > 64) return false;
+    if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.')) return false;
+    const tld = domain.split('.').pop();
+    return Boolean(tld && tld.length >= 2 && /^[a-zA-Z]{2,}$/.test(tld));
+  };
+
+  const validateUsernameFormat = (val: string): { valid: boolean; message: string | null } => {
+    const clean = val.trim();
+    if (!clean) return { valid: false, message: null };
+    if (clean.length < 3) {
+      return {
+        valid: false,
+        message: isArabic ? 'يجب أن يتكون اسم المستخدم من 3 أحرف على الأقل' : 'Must be at least 3 characters',
+      };
+    }
+    if (clean.length > 25) {
+      return {
+        valid: false,
+        message: isArabic ? 'الحد الأقصى لاسم المستخدم 25 حرفاً' : 'Maximum 25 characters',
+      };
+    }
+    if (!/^[a-zA-Z0-9._]+$/.test(clean)) {
+      return {
+        valid: false,
+        message: isArabic
+          ? 'أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات'
+          : 'English letters, numbers, dot, underscore only',
+      };
+    }
+    if (!/^[a-zA-Z0-9]/.test(clean)) {
+      return {
+        valid: false,
+        message: isArabic ? 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' : 'Must start with a letter or number',
+      };
+    }
+    if (/[._]$/.test(clean)) {
+      return {
+        valid: false,
+        message: isArabic ? 'لا يمكن أن ينتهي اسم المستخدم بنقطة أو شرطة سفلية' : 'Cannot end with dot or underscore',
+      };
+    }
+    if (/\.\./.test(clean) || /__/.test(clean)) {
+      return {
+        valid: false,
+        message: isArabic ? 'لا يمكن تكرار الرموز المتتالية' : 'No consecutive symbols',
+      };
+    }
+    return { valid: true, message: null };
+  };
+
+  // Live debounced server availability check for username during typing
+  useEffect(() => {
+    if (!isAddingAccount) {
+      setUsernameAvailability('idle');
+      return;
+    }
+    const cleanUser = newAccUsername.trim().toLowerCase().replace(/^@+/, '');
+    if (!cleanUser || cleanUser.length < 3) {
+      setUsernameAvailability('idle');
+      return;
+    }
+    const val = validateUsernameFormat(cleanUser);
+    if (!val.valid) {
+      setUsernameAvailability('idle');
+      return;
+    }
+
+    setUsernameAvailability('checking');
+    const timer = setTimeout(async () => {
+      try {
+        const avail = await apiService.checkAvailability({ username: cleanUser });
+        if (avail.usernameTaken) {
+          setUsernameAvailability('taken');
+          setNewAccFieldErrors((prev) => ({
+            ...prev,
+            username: isArabic
+              ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر'
+              : 'This username is already taken on the server',
+          }));
+        } else {
+          setUsernameAvailability('available');
+          setNewAccFieldErrors((prev) => {
+            const copy = { ...prev };
+            delete copy.username;
+            return copy;
+          });
+        }
+      } catch {
+        setUsernameAvailability('idle');
+      }
+    }, 450);
+
+    return () => clearTimeout(timer);
+  }, [newAccUsername, isAddingAccount, isArabic]);
+
+  // Live debounced server availability check for email
+  useEffect(() => {
+    if (!isAddingAccount) {
+      setEmailAvailability('idle');
+      return;
+    }
+    const cleanEmail = newAccEmail.trim().toLowerCase();
+    if (!isValidEmailFormat(cleanEmail)) {
+      setEmailAvailability('idle');
+      return;
+    }
+
+    setEmailAvailability('checking');
+    const timer = setTimeout(async () => {
+      try {
+        const avail = await apiService.checkAvailability({ email: cleanEmail });
+        if (avail.emailTaken) {
+          setEmailAvailability('taken');
+          setNewAccFieldErrors((prev) => ({
+            ...prev,
+            email: isArabic
+              ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى استخدام بريد آخر'
+              : 'This email is already registered on the server',
+          }));
+        } else {
+          setEmailAvailability('available');
+          setNewAccFieldErrors((prev) => {
+            const copy = { ...prev };
+            delete copy.email;
+            return copy;
+          });
+        }
+      } catch {
+        setEmailAvailability('idle');
+      }
+    }, 450);
+
+    return () => clearTimeout(timer);
+  }, [newAccEmail, isAddingAccount, isArabic]);
 
   // Security Setup Modal State
   const [securityStep, setSecurityStep] = useState<'main' | 'setup-pin' | 'setup-pattern'>('main');
@@ -427,30 +583,141 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
   };
 
-  // Create New Account
-  const handleCreateNewAccount = (e: React.FormEvent) => {
+  // Create New Account - Full Registration Flow with Server Availability Check
+  const handleCreateNewAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newAccName.trim()) return;
+    if (newAccLoading) return;
+    setNewAccError(null);
+    setNewAccFieldErrors({});
 
-    if (newAccMode === 'ONLINE' && !authUser?.emailVerified) {
-      setVerifyError(
-        isArabic
-          ? '⚠️ غير مسموح بإنشاء حساب في وضع الأونلاين قبل توثيق حسابك في الجيميل أولاً.'
-          : '⚠️ Cannot create an Online account before verifying your Gmail account.'
-      );
-      setIsVerifyingEmail(true);
+    const cleanName = newAccName.trim();
+    const cleanUser = newAccUsername.trim().toLowerCase().replace(/^@+/, '');
+    const cleanEmail = newAccEmail.trim().toLowerCase();
+    const password = newAccPassword.trim();
+
+    if (!cleanName) {
+      setNewAccError(isArabic ? 'يرجى كتابة الاسم الكامل للحساب' : 'Please enter full account name');
       return;
     }
 
-    onCreateAccount({
-      name: newAccName.trim(),
-      avatarColor: newAccColor,
-      mode: newAccMode,
-      phone: '',
-    });
+    // Username format check
+    const userVal = validateUsernameFormat(cleanUser);
+    if (!userVal.valid) {
+      const msg = userVal.message || (isArabic ? 'اسم المستخدم غير صالح' : 'Invalid username');
+      setNewAccFieldErrors({ username: msg });
+      setNewAccError(msg);
+      return;
+    }
 
-    setNewAccName('');
-    setIsAddingAccount(false);
+    // Email format check
+    if (!isValidEmailFormat(cleanEmail)) {
+      const msg = isArabic ? 'صيغة البريد الإلكتروني غير صحيحة (مثال: user@example.com)' : 'Invalid email format';
+      setNewAccFieldErrors({ email: msg });
+      setNewAccError(msg);
+      return;
+    }
+
+    // Password check
+    const isPassValid = password.length >= 8 && /[a-zA-Z]/.test(password) && /[0-9]/.test(password);
+    if (!isPassValid) {
+      const msg = isArabic
+        ? 'يجب أن تتكون كلمة المرور من 8 خانات على الأقل وتتضمن أحرفاً وأرقاماً'
+        : 'Password must be 8+ characters and contain both letters and numbers';
+      setNewAccFieldErrors({ password: msg });
+      setNewAccError(msg);
+      return;
+    }
+
+    // Check against local accounts list first
+    const existingAccounts = accounts || [];
+    if (existingAccounts.some((a) => (a.username || '').toLowerCase().replace(/^@+/, '') === cleanUser)) {
+      const msg = isArabic ? 'اسم المستخدم هذا مسجل بالفعل في أحد حساباتك' : 'This username already exists in your accounts';
+      setNewAccFieldErrors({ username: msg });
+      setNewAccError(msg);
+      return;
+    }
+    if (existingAccounts.some((a) => (a.email || '').toLowerCase() === cleanEmail)) {
+      const msg = isArabic ? 'البريد الإلكتروني هذا مستخدم بالفعل في أحد حساباتك' : 'This email is already used in your accounts';
+      setNewAccFieldErrors({ email: msg });
+      setNewAccError(msg);
+      return;
+    }
+
+    setNewAccLoading(true);
+
+    try {
+      // 1. Strict Server Availability Check
+      const avail = await apiService.checkAvailability({
+        username: cleanUser,
+        email: cleanEmail,
+      });
+
+      if (avail.usernameTaken) {
+        setNewAccLoading(false);
+        const msg = isArabic
+          ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر'
+          : 'This username is already taken on the server, please choose another username';
+        setNewAccFieldErrors({ username: msg });
+        setNewAccError(msg);
+        return;
+      }
+
+      if (avail.emailTaken) {
+        setNewAccLoading(false);
+        const msg = isArabic
+          ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى استخدام بريد آخر'
+          : 'This email is already registered on the server, please use another email';
+        setNewAccFieldErrors({ email: msg });
+        setNewAccError(msg);
+        return;
+      }
+
+      // 2. Register on server
+      const regRes = await apiService.registerInit({
+        username: cleanUser,
+        email: cleanEmail,
+        password: password,
+        name: cleanName,
+        avatarColor: newAccColor,
+      });
+
+      if (!regRes.success) {
+        setNewAccLoading(false);
+        const msg = translateServerMessage(regRes.error, lang) || (isArabic ? 'تعذر إنشاء الحساب بالسيرفر' : 'Failed to register account');
+        setNewAccError(msg);
+        return;
+      }
+
+      const registeredUser = regRes.user;
+      const newUserId = registeredUser?.id || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+
+      // Save credentials locally so user can authenticate or switch seamlessly
+      if (registeredUser) {
+        saveRegisteredUser(registeredUser, password);
+        saveLocalCredential(cleanUser, password, registeredUser);
+        saveLocalCredential(cleanEmail, password, registeredUser);
+      }
+
+      // 3. Add to accounts list and activate
+      onCreateAccount({
+        id: newUserId,
+        name: cleanName,
+        username: cleanUser,
+        email: cleanEmail,
+        avatarColor: newAccColor,
+        mode: newAccMode,
+      });
+
+      setNewAccLoading(false);
+      setNewAccName('');
+      setNewAccUsername('');
+      setNewAccEmail('');
+      setNewAccPassword('');
+      setIsAddingAccount(false);
+    } catch (err: any) {
+      setNewAccLoading(false);
+      setNewAccError(translateServerMessage(err?.message, lang) || (isArabic ? 'حدث خطأ أثناء إنشاء الحساب بالسيرفر' : 'Error creating account on server'));
+    }
   };
 
   // Toggle Security Lock
@@ -1426,29 +1693,209 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
             )}
           </div>
 
-          {/* Add Account Form */}
+          {/* Add Account Form - Full Registration */}
           {isAddingAccount && (
-            <form onSubmit={handleCreateNewAccount} className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 space-y-3 animate-in fade-in">
-              <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                {isArabic ? 'إضافة حساب جديد (متجر / سفر / شخصي)' : 'Create New Account'}
-              </h4>
-              <input
-                type="text"
-                required
-                value={newAccName}
-                onChange={(e) => setNewAccName(e.target.value)}
-                placeholder={isArabic ? 'اسم الحساب (مثال: متجري، حساب السفر...)' : 'Account name (e.g. Travel, Store...)'}
-                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-semibold"
-              />
+            <form onSubmit={handleCreateNewAccount} className="p-4 rounded-3xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/30 dark:border-emerald-500/30 space-y-3.5 animate-in fade-in shadow-md">
+              <div className="flex items-center justify-between pb-1 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                    <User className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+                      {isArabic ? 'تسجيل حساب جديد بالكامل' : 'Register Full New Account'}
+                    </h4>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {isArabic ? 'سجل باسم ويوزر نيم وبريد وباسوورد مستقل تماماً' : 'Independent name, username, email & password'}
+                    </p>
+                  </div>
+                </div>
+              </div>
 
-              <div className="grid grid-cols-2 gap-2 text-xs">
+              {newAccError && (
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  <span>{newAccError}</span>
+                </div>
+              )}
+
+              {/* 1. Full Name */}
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                  <span>{isArabic ? 'الاسم الكامل للحساب' : 'Full Account Name'}</span>
+                  <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    required
+                    value={newAccName}
+                    onChange={(e) => setNewAccName(e.target.value)}
+                    placeholder={isArabic ? 'مثال: أحمد للتجارة، حساب السفر...' : 'e.g. Ahmad Trading, Travel Account...'}
+                    className="w-full pl-3 pr-8 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-emerald-500"
+                  />
+                  <User className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+              </div>
+
+              {/* 2. Username */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                    <span>{isArabic ? 'اسم المستخدم (User)' : 'Username'}</span>
+                    <span className="text-rose-500">*</span>
+                  </label>
+                  {usernameAvailability === 'checking' && (
+                    <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                      <span>{isArabic ? 'جارٍ التحقق...' : 'Checking...'}</span>
+                    </span>
+                  )}
+                  {usernameAvailability === 'available' && (
+                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-0.5">
+                      <Check className="w-2.5 h-2.5" />
+                      <span>{isArabic ? 'متاح بالسيرفر ✓' : 'Available ✓'}</span>
+                    </span>
+                  )}
+                  {usernameAvailability === 'taken' && (
+                    <span className="text-[10px] text-rose-500 font-bold">
+                      {isArabic ? 'محجوز بالسيرفر ✕' : 'Taken ✕'}
+                    </span>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    type="text"
+                    required
+                    dir="ltr"
+                    value={newAccUsername}
+                    onChange={(e) => setNewAccUsername(e.target.value.replace(/[^a-zA-Z0-9._]/g, ''))}
+                    placeholder="e.g. ahmad_store2"
+                    className={`w-full pl-3 pr-8 py-2 rounded-xl bg-white dark:bg-[#121622] border text-xs font-mono font-semibold text-left focus:outline-none ${
+                      newAccFieldErrors.username || usernameAvailability === 'taken'
+                        ? 'border-rose-500 text-rose-600'
+                        : usernameAvailability === 'available'
+                        ? 'border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                        : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white'
+                    }`}
+                  />
+                  <AtSign className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+                {newAccFieldErrors.username && (
+                  <p className="text-[10px] text-rose-500 font-medium">{newAccFieldErrors.username}</p>
+                )}
+              </div>
+
+              {/* 3. Email */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                    <span>{isArabic ? 'البريد الإلكتروني' : 'Email'}</span>
+                    <span className="text-rose-500">*</span>
+                  </label>
+                  {emailAvailability === 'checking' && (
+                    <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                      <span>{isArabic ? 'جارٍ التحقق...' : 'Checking...'}</span>
+                    </span>
+                  )}
+                  {emailAvailability === 'available' && (
+                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-0.5">
+                      <Check className="w-2.5 h-2.5" />
+                      <span>{isArabic ? 'متاح بالسيرفر ✓' : 'Available ✓'}</span>
+                    </span>
+                  )}
+                  {emailAvailability === 'taken' && (
+                    <span className="text-[10px] text-rose-500 font-bold">
+                      {isArabic ? 'مسجل مسبقاً ✕' : 'Registered ✕'}
+                    </span>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    type="email"
+                    required
+                    dir="ltr"
+                    value={newAccEmail}
+                    onChange={(e) => setNewAccEmail(e.target.value)}
+                    placeholder="user@example.com"
+                    className={`w-full pl-3 pr-8 py-2 rounded-xl bg-white dark:bg-[#121622] border text-xs font-mono font-semibold text-left focus:outline-none ${
+                      newAccFieldErrors.email || emailAvailability === 'taken'
+                        ? 'border-rose-500 text-rose-600'
+                        : emailAvailability === 'available'
+                        ? 'border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                        : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white'
+                    }`}
+                  />
+                  <Mail className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+                {newAccFieldErrors.email && (
+                  <p className="text-[10px] text-rose-500 font-medium">{newAccFieldErrors.email}</p>
+                )}
+              </div>
+
+              {/* 4. Password */}
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                  <span>{isArabic ? 'كلمة المرور (8 خانات على الأقل أحرف وأرقام)' : 'Password (8+ chars letters & numbers)'}</span>
+                  <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <input
+                    type={showNewAccPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    dir="ltr"
+                    value={newAccPassword}
+                    onChange={(e) => setNewAccPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono text-left focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewAccPassword(!showNewAccPassword)}
+                    tabIndex={-1}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-1"
+                    title={showNewAccPassword ? (isArabic ? 'إخفاء كلمة المرور' : 'Hide password') : (isArabic ? 'إظهار كلمة المرور' : 'Show password')}
+                  >
+                    {showNewAccPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+                {newAccFieldErrors.password && (
+                  <p className="text-[10px] text-rose-500 font-medium">{newAccFieldErrors.password}</p>
+                )}
+              </div>
+
+              {/* 5. Avatar Color Selection */}
+              <div className="space-y-1.5 pt-0.5">
+                <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  {isArabic ? 'اللون الرمزي للحساب' : 'Account Avatar Color'}
+                </label>
+                <div className="flex items-center gap-2">
+                  {AVATAR_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setNewAccColor(c)}
+                      className={`w-7 h-7 rounded-xl bg-gradient-to-br ${c} transition-all cursor-pointer flex items-center justify-center ${
+                        newAccColor === c ? 'ring-2 ring-emerald-500 ring-offset-2 dark:ring-offset-[#121622] scale-110 shadow-sm' : 'opacity-80 hover:opacity-100'
+                      }`}
+                    >
+                      {newAccColor === c && <Check className="w-3.5 h-3.5 text-white" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 6. Mode: Offline / Online */}
+              <div className="grid grid-cols-2 gap-2 text-xs pt-1">
                 <button
                   type="button"
                   onClick={() => setNewAccMode('OFFLINE')}
-                  className={`p-2 rounded-xl border text-center font-semibold transition-all cursor-pointer ${
+                  className={`p-2.5 rounded-xl border text-center font-bold transition-all cursor-pointer ${
                     newAccMode === 'OFFLINE'
-                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 bg-white dark:bg-[#121622]'
                   }`}
                 >
                   {isArabic ? 'أوفلاين (محلي منفصل)' : 'Offline'}
@@ -1467,10 +1914,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     }
                     setNewAccMode('ONLINE');
                   }}
-                  className={`p-2 rounded-xl border text-center font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  className={`p-2.5 rounded-xl border text-center font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                     newAccMode === 'ONLINE'
-                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 bg-white dark:bg-[#121622]'
                   }`}
                 >
                   <span>{isArabic ? 'أونلاين (سحابي متزامن)' : 'Online'}</span>
@@ -1478,17 +1925,34 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 pt-1">
+              {/* 7. Action Buttons */}
+              <div className="flex items-center gap-2 pt-2">
                 <button
                   type="submit"
-                  className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs"
+                  disabled={newAccLoading}
+                  className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {isArabic ? 'إنشاء وتفعيل الحساب' : 'Create & Activate'}
+                  {newAccLoading ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{isArabic ? 'جارٍ التحقق والتسجيل بالسيرفر...' : 'Registering on server...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{isArabic ? 'تسجيل وإنشاء الحساب بالسيرفر' : 'Register & Create Account'}</span>
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsAddingAccount(false)}
-                  className="px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs"
+                  disabled={newAccLoading}
+                  onClick={() => {
+                    setIsAddingAccount(false);
+                    setNewAccError(null);
+                    setNewAccFieldErrors({});
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition-colors cursor-pointer"
                 >
                   {isArabic ? 'إلغاء' : 'Cancel'}
                 </button>
@@ -1544,11 +2008,18 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </span>
                         )}
                       </div>
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {acc.mode === 'ONLINE'
-                          ? isArabic ? 'أونلاين (سحابي متزامن)' : 'Online'
-                          : isArabic ? 'أوفلاين (محلي منفصل)' : 'Offline'}
-                      </span>
+                      <div className="flex items-center gap-2 mt-0.5">
+                        {acc.username && (
+                          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold font-mono">
+                            @{acc.username.replace(/^@+/, '')}
+                          </span>
+                        )}
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {acc.mode === 'ONLINE'
+                            ? isArabic ? 'أونلاين (سحابي متزامن)' : 'Online'
+                            : isArabic ? 'أوفلاين (محلي منفصل)' : 'Offline'}
+                        </span>
+                      </div>
                     </div>
                   </div>
 

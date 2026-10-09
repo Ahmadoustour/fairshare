@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Contact, Transaction, Group, CurrencyCode, NetBalance, Language, UserAccount } from './types';
+import { Contact, Transaction, Group, CurrencyCode, NetBalance, Language, UserAccount, AppSyncMode } from './types';
 import { storageService, AppSettings, SecurityConfig } from './services/storageService';
 import { offlineVaultService } from './services/offlineVaultService';
 import { generateWhatsAppSummary } from './utils/smartParser';
@@ -29,7 +29,7 @@ import { SettleConfirmModal } from './components/SettleConfirmModal';
 import { AccountSecurityView } from './components/AccountSecurityView';
 import { AuthScreen } from './components/AuthScreen';
 import { PendingOnlineBanner } from './components/PendingOnlineBanner';
-import { apiService, AuthUser } from './services/apiService';
+import { apiService, AuthUser, findLocalRegisteredUser } from './services/apiService';
 import { CheckCircle2 } from 'lucide-react';
 
 export default function App() {
@@ -42,13 +42,13 @@ export default function App() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [accounts, setAccounts] = useState<UserAccount[]>([]);
   const [activeAccount, setActiveAccount] = useState<UserAccount>(() => {
-    const saved = storageService.getActiveAccount();
-    if (saved && saved.id !== 'acc_main') return saved;
     const session = apiService.getCurrentSession();
     if (session?.user) {
       return {
         id: session.user.id,
         name: session.user.name || session.user.username,
+        username: session.user.username,
+        email: session.user.email,
         phone: session.user.phone || '',
         age: session.user.age,
         avatarColor: session.user.avatarColor || 'from-emerald-500 to-teal-600',
@@ -57,6 +57,8 @@ export default function App() {
         isCurrent: true,
       };
     }
+    const saved = storageService.getActiveAccount();
+    if (saved && saved.id !== 'acc_main') return saved;
     return {
       id: 'acc_current',
       name: 'حسابي',
@@ -151,7 +153,11 @@ export default function App() {
       }
     });
 
-    const loadedAccounts = storageService.getAccounts().filter((a) => a.id !== 'acc_main');
+    let loadedAccounts = storageService.getAccounts().filter((a) => a && a.id !== 'acc_main');
+    // If user is authenticated, remove any placeholder dummy account 'acc_current'
+    if (authUser) {
+      loadedAccounts = loadedAccounts.filter((a) => a && a.id !== 'acc_current');
+    }
     let loadedActiveAccount = storageService.getActiveAccount();
     if (authUser) {
       const userAccIndex = loadedAccounts.findIndex((a) => a.id === authUser.id);
@@ -159,11 +165,13 @@ export default function App() {
         const userAcc: UserAccount = {
           id: authUser.id,
           name: authUser.name || authUser.username,
+          username: authUser.username,
+          email: authUser.email,
           phone: authUser.phone || '',
           age: authUser.age,
           avatarColor: authUser.avatarColor || 'from-emerald-500 to-teal-600',
           createdAt: authUser.createdAt || new Date().toISOString(),
-          mode: 'ONLINE',
+          mode: authUser.emailVerified ? 'ONLINE' : 'OFFLINE',
           isCurrent: true,
         };
         loadedAccounts.unshift(userAcc);
@@ -172,18 +180,19 @@ export default function App() {
         loadedAccounts[userAccIndex] = {
           ...loadedAccounts[userAccIndex],
           name: authUser.name || authUser.username,
+          username: authUser.username || loadedAccounts[userAccIndex].username,
+          email: authUser.email || loadedAccounts[userAccIndex].email,
           phone: authUser.phone || loadedAccounts[userAccIndex].phone,
           age: authUser.age ?? loadedAccounts[userAccIndex].age,
           avatarColor: authUser.avatarColor || loadedAccounts[userAccIndex].avatarColor,
         };
-        if (!loadedActiveAccount || loadedActiveAccount.id === 'acc_main') {
-          loadedActiveAccount = loadedAccounts[userAccIndex];
-        }
+        loadedActiveAccount = loadedAccounts[userAccIndex];
       }
-      storageService.saveAccounts(loadedAccounts);
-      if (loadedActiveAccount) {
-        storageService.setActiveAccount(loadedActiveAccount.id);
-      }
+      const activeId = loadedActiveAccount.id;
+      const finalAccounts = loadedAccounts.map((a) => ({ ...a, isCurrent: a.id === activeId }));
+      storageService.saveAccounts(finalAccounts);
+      storageService.setActiveAccount(activeId);
+      loadedAccounts = finalAccounts;
     }
     setAccounts(loadedAccounts);
     if (loadedActiveAccount) {
@@ -1172,6 +1181,24 @@ export default function App() {
     setActiveAccount(switched);
     setAccounts(storageService.getAccounts());
     loadAccountLedger(switched);
+
+    // Update active authUser session so header and profile match the active account!
+    const matchedUser = findLocalRegisteredUser(switched.id) || findLocalRegisteredUser(switched.username || '') || findLocalRegisteredUser(switched.email || '');
+    if (matchedUser && matchedUser.user) {
+      setAuthUser(matchedUser.user);
+      apiService.saveSession(matchedUser.user, `tok_${matchedUser.user.id}_${Date.now()}`);
+    } else if (switched.username || switched.email) {
+      setAuthUser({
+        id: switched.id,
+        username: switched.username || switched.name,
+        email: switched.email || '',
+        name: switched.name,
+        avatarColor: switched.avatarColor,
+        createdAt: switched.createdAt,
+        emailVerified: switched.mode === 'ONLINE',
+      });
+    }
+
     showToast(
       isArabic
         ? `تم التبديل إلى: ${switched.name} (${switched.mode === 'ONLINE' ? 'أونلاين' : 'أوفلاين'})`
@@ -1179,7 +1206,7 @@ export default function App() {
     );
   };
 
-  const handleCreateAccount = (data: Omit<UserAccount, 'id' | 'createdAt'>) => {
+  const handleCreateAccount = (data: Partial<UserAccount> & { name: string; avatarColor: string; mode: AppSyncMode }) => {
     if (data.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
       showToast(
         isArabic
@@ -1195,9 +1222,19 @@ export default function App() {
     setAccounts(newAccountsList);
     syncUserAccounts(newAccountsList);
     loadAccountLedger(created);
+
+    // If account has registered user credentials, activate light session
+    if (data.username || data.email) {
+      const matchedUser = findLocalRegisteredUser(created.id) || findLocalRegisteredUser(data.username || '') || findLocalRegisteredUser(data.email || '');
+      if (matchedUser && matchedUser.user) {
+        setAuthUser(matchedUser.user);
+        apiService.saveSession(matchedUser.user, `tok_${matchedUser.user.id}_${Date.now()}`);
+      }
+    }
+
     showToast(
       isArabic
-        ? `تم إنشاء وتفعيل حساب "${created.name}" بنجاح!`
+        ? `✓ تم إنشاء وتفعيل حساب "${created.name}" بنجاح!`
         : `Created account "${created.name}"`
     );
   };
@@ -1221,19 +1258,26 @@ export default function App() {
     const initialCash = typeof user.walletCash === 'number' ? user.walletCash : 0;
     setSettings((prev) => ({ ...prev, currentWalletCashUSD: initialCash }));
 
+    // Clean out any dummy placeholder accounts ('acc_current', 'acc_main')
+    const existingAccounts = storageService.getAccounts().filter(
+      (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current'
+    );
+
     // 1. Try restoring all user accounts (profiles) list from Cloud / Server
     let targetAcc: UserAccount | null = null;
     try {
       const cloudAccounts = await apiService.getUserAccounts(user.id);
       if (cloudAccounts && cloudAccounts.length > 0) {
-        storageService.saveAccounts(cloudAccounts);
-        setAccounts(cloudAccounts);
-        targetAcc = cloudAccounts.find((a) => a.id === user.id) || cloudAccounts.find((a) => a.isCurrent) || cloudAccounts[0];
+        const cleanedCloud = cloudAccounts.filter((a) => a && a.id !== 'acc_main' && a.id !== 'acc_current');
+        if (cleanedCloud.length > 0) {
+          storageService.saveAccounts(cleanedCloud);
+          setAccounts(cleanedCloud);
+          targetAcc = cleanedCloud.find((a) => a.id === user.id) || cleanedCloud.find((a) => a.isCurrent) || cleanedCloud[0];
+        }
       }
     } catch {}
 
     if (!targetAcc) {
-      const existingAccounts = storageService.getAccounts().filter((a) => a && a.id !== 'acc_main');
       const found = existingAccounts.find((a) => a.id === user.id);
       if (found) {
         targetAcc = found;
@@ -1241,6 +1285,8 @@ export default function App() {
         targetAcc = {
           id: user.id,
           name: user.name || user.username,
+          username: user.username,
+          email: user.email,
           phone: user.phone || '',
           age: user.age,
           avatarColor: user.avatarColor || 'from-emerald-500 to-teal-600',
@@ -1248,7 +1294,9 @@ export default function App() {
           mode: user.emailVerified ? 'ONLINE' : 'OFFLINE',
           isCurrent: true,
         };
-        const updatedAccounts = [...existingAccounts.map((a) => ({ ...a, isCurrent: false })), targetAcc];
+        const updatedAccounts = existingAccounts.length === 0
+          ? [targetAcc]
+          : [...existingAccounts.map((a) => ({ ...a, isCurrent: false })), targetAcc];
         storageService.saveAccounts(updatedAccounts);
         setAccounts(updatedAccounts);
       }

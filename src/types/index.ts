@@ -14,6 +14,8 @@ export type TxApprovalStatus = 'CONFIRMED' | 'PENDING_APPROVAL' | 'REJECTED';
 export interface UserAccount {
   id: string;
   name: string;
+  username?: string;
+  email?: string;
   age?: number;
   phone?: string;
   avatarColor: string;
