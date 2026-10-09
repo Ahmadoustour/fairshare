@@ -1,1 +1,12 @@
-[]
+[
+  {
+    "id": "usr_1791567739637_0qtw",
+    "username": "testuser1",
+    "email": "user1@test.com",
+    "passwordHash": "Password123",
+    "name": "Test User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-09T17:42:19.637Z",
+    "emailVerified": true
+  }
+]

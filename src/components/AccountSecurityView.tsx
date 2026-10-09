@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
-import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential } from '../services/apiService';
+import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, findLocalRegisteredUser } from '../services/apiService';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
@@ -52,6 +52,7 @@ interface AccountSecurityViewProps {
   walletCash: number;
   onShowToast: (msg: string) => void;
   lang: Language;
+  autoOpenVerifyEmail?: boolean;
 }
 
 const AVATAR_COLORS = [
@@ -81,6 +82,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   walletCash,
   onShowToast,
   lang,
+  autoOpenVerifyEmail,
 }) => {
   const isArabic = lang === 'ar';
 
@@ -98,6 +100,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Email Change State
   const [isEditingEmail, setIsEditingEmail] = useState(false);
   const [newEmailInput, setNewEmailInput] = useState('');
+  const [newEmailAvailability, setNewEmailAvailability] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
   const [emailOtpSent, setEmailOtpSent] = useState(false);
   const [emailOtpInput, setEmailOtpInput] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
@@ -105,8 +108,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [emailResendCooldown, setEmailResendCooldown] = useState(0);
   const [emailSentToRecipient, setEmailSentToRecipient] = useState('');
 
-  // Post-Login Email Verification State
-  const [isVerifyingEmail, setIsVerifyingEmail] = useState(false);
+  // Post-Login Email Verification State (with auto-open support)
+  const [isVerifyingEmail, setIsVerifyingEmail] = useState(() => Boolean(autoOpenVerifyEmail && !authUser?.emailVerified));
+
+  useEffect(() => {
+    if (autoOpenVerifyEmail && !authUser?.emailVerified) {
+      setIsVerifyingEmail(true);
+    }
+  }, [autoOpenVerifyEmail, authUser?.emailVerified]);
   const [verifyOtpSent, setVerifyOtpSent] = useState(false);
   const [verifyOtpInput, setVerifyOtpInput] = useState('');
   const [verifyLoading, setVerifyLoading] = useState(false);
@@ -317,6 +326,69 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     return () => clearTimeout(timer);
   }, [newAccEmail, isAddingAccount, isArabic]);
 
+  // Live debounced server availability check for newEmailInput during typing (change email)
+  useEffect(() => {
+    if (!isEditingEmail) {
+      setNewEmailAvailability('idle');
+      return;
+    }
+    const cleanNew = newEmailInput.trim().toLowerCase();
+    if (!cleanNew || !cleanNew.includes('@') || !cleanNew.includes('.')) {
+      setNewEmailAvailability('idle');
+      return;
+    }
+    if (authUser && cleanNew === authUser.email.toLowerCase()) {
+      setNewEmailAvailability('idle');
+      setEmailError(isArabic ? 'البريد الجديد هو نفس البريد الحالي بالفعل' : 'New email is identical to current email');
+      return;
+    }
+
+    // Strict local duplicate checks across accounts
+    if ((accounts || []).some((a) => a.id !== activeAccount?.id && (a.email || '').toLowerCase() === cleanNew)) {
+      setNewEmailAvailability('taken');
+      setEmailError(
+        isArabic
+          ? 'عذراً، هذا البريد الإلكتروني مستخدم بالفعل في أحد حساباتك الأخرى'
+          : 'This email is already used in another of your accounts'
+      );
+      return;
+    }
+
+    // Strict check against local user registry
+    const localUserMatch = findLocalRegisteredUser(cleanNew);
+    if (localUserMatch && authUser && localUserMatch.user.id !== authUser.id) {
+      setNewEmailAvailability('taken');
+      setEmailError(
+        isArabic
+          ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر، يرجى استخدام بريد إلكتروني مختلف'
+          : 'This email is already registered to another account, please use a different email'
+      );
+      return;
+    }
+
+    setNewEmailAvailability('checking');
+    const timer = setTimeout(async () => {
+      try {
+        const avail = await apiService.checkAvailability({ email: cleanNew, userId: authUser?.id });
+        if (avail.emailTaken) {
+          setNewEmailAvailability('taken');
+          setEmailError(
+            isArabic
+              ? 'عذراً، هذا البريد الإلكتروني (الجيميل) مسجل مسبقاً لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.'
+              : 'This email is already registered to another account on the server, please use a different email.'
+          );
+        } else {
+          setNewEmailAvailability('available');
+          setEmailError(null);
+        }
+      } catch {
+        setNewEmailAvailability('idle');
+      }
+    }, 450);
+
+    return () => clearTimeout(timer);
+  }, [newEmailInput, isEditingEmail, authUser?.email, authUser?.id, activeAccount?.id, accounts, isArabic]);
+
   // Security Setup Modal State
   const [securityStep, setSecurityStep] = useState<'main' | 'setup-pin' | 'setup-pattern'>('main');
   const [pinInput, setPinInput] = useState('');
@@ -365,7 +437,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     onShowToast(isArabic ? 'تم حفظ وتحديث بياناتك الشخصية بنجاح ✓' : 'Profile updated successfully ✓');
   };
 
-  // Handle Email Change - Step 1: Send OTP (to new email if unverified, or old email if verified)
+  // Handle Email Change - Step 1: Send OTP (to old email if verified for security, or new email if unverified)
   const handleSendEmailChangeOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!authUser) return;
@@ -392,11 +464,22 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
+    // Check against local registry
+    const localUserMatch = findLocalRegisteredUser(cleanNew);
+    if (localUserMatch && localUserMatch.user.id !== authUser.id) {
+      setEmailError(
+        isArabic
+          ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر، يرجى استخدام بريد إلكتروني مختلف'
+          : 'This email is already registered to another account'
+      );
+      return;
+    }
+
     setEmailLoading(true);
 
     // Live Server availability check before sending
     try {
-      const avail = await apiService.checkAvailability({ email: cleanNew });
+      const avail = await apiService.checkAvailability({ email: cleanNew, userId: authUser.id });
       if (avail.emailTaken) {
         setEmailLoading(false);
         const msg = isArabic
@@ -423,16 +506,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (res.success) {
       setEmailOtpSent(true);
       setEmailResendCooldown(60);
-      const recipient = (res as any).recipientEmail || (isUnverified ? cleanNew : authUser.email);
+      const recipient = (res as any).recipientEmail || (authUser.emailVerified ? authUser.email : cleanNew);
       setEmailSentToRecipient(recipient);
       onShowToast(
-        isUnverified
+        authUser.emailVerified
           ? (isArabic
-              ? `تم إرسال رمز التحقق إلى بريدك الجديد (${recipient}) بنجاح (تفقد الوارد وSpam)`
-              : `Verification code sent to your new email (${recipient}) successfully (check Inbox & Spam)`)
+              ? `تم إرسال رمز الأمان إلى بريدك الحالي (${recipient}) للموافقة على التغيير (تفقد الوارد وSpam)`
+              : `Security code sent to your current verified email (${recipient})`)
           : (isArabic
-              ? `تم إرسال رمز التحقق إلى بريدك الحالي (${recipient}) للموافقة على التغيير (تفقد الوارد وSpam)`
-              : `Verification code sent to current email (${recipient}) to authorize change (check Inbox & Spam)`)
+              ? `تم إرسال رمز التحقق إلى بريدك الجديد (${recipient}) بنجاح (تفقد الوارد وSpam)`
+              : `Verification code sent to your new email (${recipient}) successfully`)
       );
     } else {
       const err = translateServerMessage(res.error, lang);
@@ -461,12 +544,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       setEmailResendCooldown(60);
-      const recipient = (res as any).recipientEmail || (isUnverified ? cleanNew : authUser.email);
+      const recipient = (res as any).recipientEmail || (authUser.emailVerified ? authUser.email : cleanNew);
       setEmailSentToRecipient(recipient);
       onShowToast(
-        isArabic
-          ? `تمت إعادة إرسال رمز التحقق إلى (${recipient}) بنجاح`
-          : `Verification code resent to (${recipient}) successfully`
+        authUser.emailVerified
+          ? (isArabic
+              ? `تمت إعادة إرسال رمز الأمان إلى بريدك الحالي (${recipient}) بنجاح`
+              : `Security code resent to your current email (${recipient})`)
+          : (isArabic
+              ? `تمت إعادة إرسال رمز التحقق إلى بريدك الجديد (${recipient}) بنجاح`
+              : `Verification code resent to your new email (${recipient}) successfully`)
       );
     } else {
       const err = translateServerMessage(res.error, lang);
@@ -485,7 +572,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    const isUnverified = !authUser.emailVerified;
     const cleanNew = newEmailInput.trim().toLowerCase();
 
     setEmailLoading(true);
@@ -502,16 +588,29 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       if (onUpdateAuthUser) {
         onUpdateAuthUser(res.user);
       }
+      // If the account changed email and is now unverified (Point 2):
+      if (!res.user.emailVerified) {
+        onUpdateAccount(activeAccount.id, {
+          email: res.user.email,
+          mode: 'OFFLINE', // must switch to OFFLINE because online requires verified email!
+        });
+      } else {
+        onUpdateAccount(activeAccount.id, {
+          email: res.user.email,
+        });
+      }
       setIsEditingEmail(false);
       setEmailOtpSent(false);
       setNewEmailInput('');
       setEmailOtpInput('');
       onShowToast(
-        isUnverified
+        !res.user.emailVerified
           ? (isArabic
-              ? 'تم تأكيد وتحديث بريدك الإلكتروني بنجاح وأصبح حسابك موثقاً بشكل دائم ✓'
-              : 'Email verified and updated successfully! Your account is permanently verified ✓')
-          : (isArabic ? 'تم تحديث البريد الإلكتروني بنجاح ✓' : 'Email updated successfully ✓')
+              ? `تم تغيير البريد إلى (${res.user.email}) بنجاح. الحساب الآن غير موثق بالبريد الجديد، يمكنك توثيقه الآن ✓`
+              : `Email changed to (${res.user.email}). Account is now unverified with the new email; you can verify it anytime.`)
+          : (isArabic
+              ? 'تم تأكيد وتحديث البريد الإلكتروني بنجاح وأصبح حسابك موثقاً بالبريد الجديد ✓'
+              : 'Email verified and updated successfully! ✓')
       );
     } else {
       const err = translateServerMessage(res.error, lang);
@@ -521,7 +620,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   // Post-Login Email Verification Handlers
   const handleSendVerifyEmailOtp = async () => {
-    if (!authUser) return;
+    if (!authUser || verifyResendCooldown > 0 || verifyLoading) return;
     setVerifyError(null);
     setVerifyLoading(true);
     const res = await apiService.sendVerifyEmailOtp(authUser.id, authUser.email);
@@ -536,6 +635,24 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       );
     } else {
       setVerifyError(safeString(res.error) || (isArabic ? 'تعذر إرسال الرمز' : 'Error sending code'));
+    }
+  };
+
+  const handleResendVerifyEmailOtp = async () => {
+    if (!authUser || verifyResendCooldown > 0 || verifyLoading) return;
+    setVerifyError(null);
+    setVerifyLoading(true);
+    const res = await apiService.sendVerifyEmailOtp(authUser.id, authUser.email);
+    setVerifyLoading(false);
+    if (res.success) {
+      setVerifyResendCooldown(60);
+      onShowToast(
+        isArabic
+          ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك بنجاح (تفقد الوارد وSpam) ✓'
+          : 'Verification code resent to your email successfully ✓'
+      );
+    } else {
+      setVerifyError(safeString(res.error) || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Error resending code'));
     }
   };
 
@@ -1218,7 +1335,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         type="button"
                         onClick={() => {
                           setIsVerifyingEmail(true);
-                          setVerifyOtpSent(false);
                           setVerifyError(null);
                         }}
                         className="px-2.5 py-1 rounded-xl text-xs font-bold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1 cursor-pointer transition-all"
@@ -1274,33 +1390,59 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     )}
 
                     {!verifyOtpSent ? (
-                      <button
-                        type="button"
-                        onClick={handleSendVerifyEmailOtp}
-                        disabled={verifyLoading}
-                        className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center justify-center gap-1.5"
-                      >
-                        <Mail className="w-3.5 h-3.5" />
-                        <span>
-                          {verifyLoading
-                            ? (isArabic ? 'جارٍ إرسال الرمز...' : 'Sending code...')
-                            : (isArabic ? 'إرسال رمز التحقق إلى البريد' : 'Send Verification Code')}
-                        </span>
-                      </button>
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={handleSendVerifyEmailOtp}
+                          disabled={verifyLoading || verifyResendCooldown > 0}
+                          className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center justify-center gap-2"
+                        >
+                          <Mail className="w-4 h-4" />
+                          <span>
+                            {verifyLoading
+                              ? (isArabic ? 'جارٍ إرسال الرمز...' : 'Sending code...')
+                              : verifyResendCooldown > 0
+                              ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${verifyResendCooldown < 10 ? '0' : ''}${verifyResendCooldown})`
+                              : (isArabic ? 'إرسال رمز التحقق إلى البريد' : 'Send Verification Code')}
+                          </span>
+                        </button>
+                      </div>
                     ) : (
                       <form onSubmit={handleConfirmVerifyEmailOtp} className="space-y-2.5">
+                        <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-300 text-center font-medium leading-relaxed">
+                          <div>
+                            {isArabic
+                              ? 'تم إرسال رمز التحقق المكون من 6 أرقام إلى:'
+                              : '6-digit verification code sent to:'}
+                          </div>
+                          <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                            {authUser.email}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-1">
+                            {isArabic ? '(يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها Spam)' : '(Please check your Inbox and Spam folder)'}
+                          </div>
+                        </div>
+
                         <div className="space-y-1">
-                          <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                            {isArabic ? 'رمز التحقق (6 أرقام)' : 'Verification Code (6 digits)'}
-                          </label>
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                              {isArabic ? 'رمز التحقق (6 أرقام)' : 'Verification Code (6 digits)'}
+                            </label>
+                            {verifyResendCooldown > 0 && (
+                              <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
+                                ⏱ 00:{verifyResendCooldown < 10 ? '0' : ''}{verifyResendCooldown}
+                              </span>
+                            )}
+                          </div>
                           <input
                             type="text"
                             required
                             maxLength={6}
                             value={verifyOtpInput}
+                            dir="ltr"
                             onChange={(e) => setVerifyOtpInput(e.target.value.replace(/\D/g, ''))}
                             placeholder="••••••"
-                            className="w-full px-3 py-2 text-center tracking-[6px] font-mono font-bold rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white"
+                            className="w-full px-3 py-2 text-center tracking-[6px] rounded-xl bg-white dark:bg-[#121622] border-2 border-emerald-500/40 text-sm font-extrabold font-mono text-slate-900 dark:text-white"
                           />
                         </div>
 
@@ -1308,7 +1450,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           <button
                             type="submit"
                             disabled={verifyLoading || verifyOtpInput.length < 6}
-                            className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs transition-all"
+                            className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs disabled:opacity-50 transition-all"
                           >
                             {verifyLoading
                               ? (isArabic ? 'جارٍ التأكيد...' : 'Verifying...')
@@ -1316,11 +1458,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={handleSendVerifyEmailOtp}
+                            onClick={handleResendVerifyEmailOtp}
                             disabled={verifyLoading || verifyResendCooldown > 0}
-                            className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                            className={`px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
                               verifyResendCooldown > 0
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed border border-transparent'
                                 : 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 cursor-pointer'
                             }`}
                           >
@@ -1328,7 +1470,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             <span>
                               {verifyResendCooldown > 0
                                 ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${verifyResendCooldown < 10 ? '0' : ''}${verifyResendCooldown})`
-                                : (isArabic ? 'إعادة الإرسال' : 'Resend')}
+                                : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
                             </span>
                           </button>
                         </div>
@@ -1340,13 +1482,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 {isEditingEmail && (
                   <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 space-y-3 animate-in fade-in">
                     <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
-                      {isArabic
-                        ? !authUser.emailVerified
-                          ? '💡 حسابك غير موثق بعد. يمكنك تصحيح بريدك الإلكتروني أدناه، وسيتم إرسال كود التحقق إلى بريدك الجديد (وليس القديم) لتأكيد ملكيته وتوثيق حسابك بشكل دائم.'
-                          : '🔒 لحماية أمان حسابك الموثق، سيتم إرسال رمز تحقق مؤلف من 6 أرقام إلى بريدك الحالي للموافقة على التغيير.'
-                        : !authUser.emailVerified
-                        ? '💡 Your account is not verified yet. You can correct your email below, and an OTP will be sent to your new email (not the old one) to verify and activate your account permanently.'
-                        : '🔒 For your account security, a 6-digit OTP will be sent to your current email to authorize this change.'}
+                      {authUser.emailVerified
+                        ? (isArabic
+                            ? `🔒 لدواعي الأمان، سيتم إرسال رمز التحقق إلى بريدك الحالي الموثق (${authUser.email}) للموافقة على تغيير البريد. بعد تأكيد التغيير، سيتحول الحساب إلى غير موثق بالبريد الجديد حتى تقوم بتوثيقه.`
+                            : `🔒 For security, a verification OTP will be sent to your current verified email (${authUser.email}) to approve the change. Once confirmed, your account will become unverified until you verify the new email.`)
+                        : (isArabic
+                            ? '🔒 سيتم إرسال رمز تحقق مؤلف من 6 أرقام إلى بريدك الإلكتروني الجديد لتأكيد ملكيته وتحديث الحساب به.'
+                            : '🔒 A 6-digit verification OTP will be sent to your new email address to confirm ownership.')}
                     </div>
 
                     {emailError && (
@@ -1359,11 +1501,28 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     {!emailOtpSent ? (
                       <form onSubmit={handleSendEmailChangeOtp} className="space-y-2.5">
                         <div className="space-y-1">
-                          <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                            {isArabic
-                              ? !authUser.emailVerified ? 'البريد الإلكتروني الجديد / المصحح' : 'البريد الإلكتروني الجديد'
-                              : !authUser.emailVerified ? 'New / Corrected Email Address' : 'New Email Address'}
-                          </label>
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                              {isArabic ? 'البريد الإلكتروني الجديد' : 'New Email Address'}
+                            </label>
+                            {newEmailAvailability === 'checking' && (
+                              <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                <span>{isArabic ? 'جارٍ التحقق...' : 'Checking...'}</span>
+                              </span>
+                            )}
+                            {newEmailAvailability === 'available' && (
+                              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-0.5">
+                                <Check className="w-2.5 h-2.5" />
+                                <span>{isArabic ? 'متاح بالسيرفر ✓' : 'Available ✓'}</span>
+                              </span>
+                            )}
+                            {newEmailAvailability === 'taken' && (
+                              <span className="text-[10px] text-rose-500 font-bold">
+                                {isArabic ? 'مسجل لحساب آخر ✕' : 'Registered to another account ✕'}
+                              </span>
+                            )}
+                          </div>
                           <input
                             type="email"
                             required
@@ -1371,21 +1530,27 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             dir="ltr"
                             onChange={(e) => setNewEmailInput(e.target.value)}
                             placeholder="new_email@example.com"
-                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white"
+                            className={`w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border text-xs font-mono font-semibold text-left focus:outline-none ${
+                              emailError || newEmailAvailability === 'taken'
+                                ? 'border-rose-500 text-rose-600 dark:text-rose-400'
+                                : newEmailAvailability === 'available'
+                                ? 'border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                                : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white'
+                            }`}
                           />
                         </div>
 
                         <div className="flex items-center gap-2">
                           <button
                             type="submit"
-                            disabled={emailLoading}
-                            className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs"
+                            disabled={emailLoading || newEmailAvailability === 'taken' || Boolean(emailError)}
+                            className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs cursor-pointer shadow-xs"
                           >
                             {emailLoading
                               ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
-                              : !authUser.emailVerified
-                              ? (isArabic ? 'إرسال كود التحقق للبريد الجديد' : 'Send OTP to New Email')
-                              : (isArabic ? 'إرسال رمز التحقق للبريد الحالي' : 'Send OTP to Current Email')}
+                              : authUser.emailVerified
+                              ? (isArabic ? 'إرسال رمز الأمان للبريد الحالي الموثق' : 'Send Security OTP to Current Email')
+                              : (isArabic ? 'إرسال كود التحقق للبريد الجديد' : 'Send OTP to New Email')}
                           </button>
                           <button
                             type="button"
@@ -1404,12 +1569,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       <form onSubmit={handleVerifyEmailChange} className="space-y-3 animate-in fade-in">
                         <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-300 text-center font-medium leading-relaxed">
                           <div>
-                            {isArabic
-                              ? 'تم إرسال رمز التحقق المكون من 6 أرقام إلى:'
-                              : '6-digit verification code sent to:'}
+                            {authUser.emailVerified
+                              ? (isArabic
+                                  ? 'تم إرسال رمز الأمان للموافقة على التغيير إلى بريدك الحالي الموثق:'
+                                  : 'Security code sent to your current verified email:')
+                              : (isArabic
+                                  ? 'تم إرسال رمز التحقق إلى بريدك الجديد:'
+                                  : '6-digit verification code sent to your new email:')}
                           </div>
                           <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                            {emailSentToRecipient || (!authUser.emailVerified ? newEmailInput : authUser.email)}
+                            {emailSentToRecipient || (authUser.emailVerified ? authUser.email : newEmailInput)}
                           </div>
                           <div className="text-[11px] text-slate-500 mt-1">
                             {isArabic ? '(يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها Spam)' : '(Please check your Inbox and Spam folder)'}
@@ -1442,14 +1611,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         <div className="flex items-center gap-2">
                           <button
                             type="submit"
-                            disabled={emailLoading || emailOtpInput.trim().length < 4}
+                            disabled={emailLoading || emailOtpInput.trim().length < 6}
                             className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs disabled:opacity-50 transition-all"
                           >
                             {emailLoading
                               ? (isArabic ? 'جارٍ التأكيد...' : 'Verifying...')
-                              : !authUser.emailVerified
-                              ? (isArabic ? 'تأكيد الرمز وتوثيق الحساب نهائياً' : 'Verify & Permanently Activate')
-                              : (isArabic ? 'تأكيد وتحديث البريد' : 'Confirm & Update Email')}
+                              : authUser.emailVerified
+                              ? (isArabic ? 'تأكيد التغيير (سيتحول الحساب لغير موثق بالجديد)' : 'Confirm Change (Account will become unverified)')
+                              : (isArabic ? 'تأكيد وتحديث البريد الجديد' : 'Confirm & Update New Email')}
                           </button>
                           <button
                             type="button"

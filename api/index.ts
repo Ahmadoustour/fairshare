@@ -628,14 +628,13 @@ function isEmailTakenOnServer(
   targetEmail: string,
   excludeUserId?: string,
   excludeEmail?: string,
-  excludeUsername?: string
+  _excludeUsername?: string
 ): { taken: boolean; reason?: string } {
   const cleanTarget = String(targetEmail || '').trim().toLowerCase();
   if (!cleanTarget || !cleanTarget.includes('@')) return { taken: false };
 
   const cleanExId = String(excludeUserId || '').trim().toLowerCase();
   const cleanExEmail = String(excludeEmail || '').trim().toLowerCase();
-  const cleanExUser = String(excludeUsername || '').trim().toLowerCase().replace(/^@+/, '');
 
   // 1. Check users.json (registered accounts)
   const users = getUsers();
@@ -643,12 +642,9 @@ function isEmailTakenOnServer(
     const uEmail = String(u.email || '').trim().toLowerCase();
     if (!uEmail || uEmail !== cleanTarget) continue;
 
-    // Check if this user is the exact same account making the request
-    const isSameId = cleanExId && u.id && u.id.toLowerCase() === cleanExId;
-    const isSameEmail = cleanExEmail && uEmail === cleanExEmail;
-    const isSameUser = cleanExUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanExUser;
-
-    if (!isSameId && !isSameEmail && !isSameUser) {
+    // Strict account isolation: only the exact same user ID can match
+    const isSameId = Boolean(cleanExId && u.id && u.id.toLowerCase() === cleanExId);
+    if (!isSameId) {
       return { taken: true, reason: 'مسجل لحساب آخر على السيرفر' };
     }
   }
@@ -658,16 +654,13 @@ function isEmailTakenOnServer(
     const ledgers = getLedgers();
     for (const [key, entry] of Object.entries(ledgers)) {
       if (key.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
-        const ownerUserId = key.replace('_accounts_list', '').toLowerCase();
         for (const acc of entry.transactions) {
           const accEmail = String(acc?.email || '').trim().toLowerCase();
           if (!accEmail || accEmail !== cleanTarget) continue;
 
-          const isSameId = cleanExId && (ownerUserId === cleanExId || (acc.id && acc.id.toLowerCase() === cleanExId));
-          const isSameEmail = cleanExEmail && accEmail === cleanExEmail;
-          const isSameUser = cleanExUser && acc.username && acc.username.toLowerCase().replace(/^@+/, '') === cleanExUser;
-
-          if (!isSameId && !isSameEmail && !isSameUser) {
+          // Strict sub-account isolation: account can only match its own exact ID
+          const isSameId = Boolean(cleanExId && acc.id && acc.id.toLowerCase() === cleanExId);
+          if (!isSameId) {
             return { taken: true, reason: 'مسجل في قائمة حسابات بالسيرفر' };
           }
         }
@@ -769,13 +762,18 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
   try {
     let rawUsername = '';
     let rawEmail = '';
+    let rawUserId = '';
 
     if (req.body && typeof req.body === 'object') {
       if (req.body.username !== undefined) rawUsername = String(req.body.username);
       if (req.body.email !== undefined) rawEmail = String(req.body.email);
+      if (req.body.userId !== undefined) rawUserId = String(req.body.userId);
+      if (req.body.excludeUserId !== undefined) rawUserId = String(req.body.excludeUserId);
     }
     if (!rawUsername && req.query?.username !== undefined) rawUsername = String(req.query.username);
     if (!rawEmail && req.query?.email !== undefined) rawEmail = String(req.query.email);
+    if (!rawUserId && req.query?.userId !== undefined) rawUserId = String(req.query.userId);
+    if (!rawUserId && req.query?.excludeUserId !== undefined) rawUserId = String(req.query.excludeUserId);
 
     // Deep search in originalUrl / url for rewritten query strings (Vercel / Cloud Run proxy support)
     for (const urlTarget of [req.originalUrl, req.url].filter(Boolean)) {
@@ -783,17 +781,22 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
         const u = new URL(urlTarget, 'http://localhost');
         if (!rawUsername && u.searchParams.get('username')) rawUsername = u.searchParams.get('username')!;
         if (!rawEmail && u.searchParams.get('email')) rawEmail = u.searchParams.get('email')!;
+        if (!rawUserId && u.searchParams.get('userId')) rawUserId = u.searchParams.get('userId')!;
+        if (!rawUserId && u.searchParams.get('excludeUserId')) rawUserId = u.searchParams.get('excludeUserId')!;
         const internalUrl = u.searchParams.get('__url');
         if (internalUrl) {
           const u2 = new URL(internalUrl, 'http://localhost');
           if (!rawUsername && u2.searchParams.get('username')) rawUsername = u2.searchParams.get('username')!;
           if (!rawEmail && u2.searchParams.get('email')) rawEmail = u2.searchParams.get('email')!;
+          if (!rawUserId && u2.searchParams.get('userId')) rawUserId = u2.searchParams.get('userId')!;
+          if (!rawUserId && u2.searchParams.get('excludeUserId')) rawUserId = u2.searchParams.get('excludeUserId')!;
         }
       } catch {}
     }
 
     const cleanUsername = rawUsername.trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = rawEmail.trim().toLowerCase();
+    const cleanUserId = rawUserId.trim().toLowerCase();
 
     if (!cleanUsername && !cleanEmail) {
       return res.status(400).json({
@@ -805,8 +808,8 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
       });
     }
 
-    const usernameCheck = cleanUsername ? isUsernameTakenOnServer(cleanUsername) : { taken: false };
-    const emailCheck = cleanEmail ? isEmailTakenOnServer(cleanEmail) : { taken: false };
+    const usernameCheck = cleanUsername ? isUsernameTakenOnServer(cleanUsername, cleanUserId) : { taken: false };
+    const emailCheck = cleanEmail ? isEmailTakenOnServer(cleanEmail, cleanUserId) : { taken: false };
 
     return res.json({
       success: true,
@@ -943,7 +946,17 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'], asy
       return res.status(400).json({ success: false, error: 'عنوان البريد الإلكتروني غير صالح' });
     }
 
-    if (user?.emailVerified) {
+    // Strict duplicate check: Ensure targetEmail does NOT belong to another account on the server!
+    const effectiveUserId = userId || user?.id || '';
+    const emailCheck = isEmailTakenOnServer(targetEmail, effectiveUserId, user?.email);
+    if (emailCheck.taken) {
+      return res.status(409).json({
+        success: false,
+        error: 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر، لا يمكن توثيقه لهذا الحساب.',
+      });
+    }
+
+    if (user?.emailVerified && user.email?.toLowerCase() === targetEmail) {
       return res.json({ success: true, message: 'البريد الإلكتروني موثق ومؤكد بالفعل ✓' });
     }
 
@@ -1027,11 +1040,22 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     if (cleanEmail) pendingEmailVerifications.delete(cleanEmail);
     if (pending.email) pendingEmailVerifications.delete(pending.email);
 
+    const verifiedEmail = cleanEmail || pending.email;
+    const effectiveUserId = userId || pending.userId || '';
+    const emailCheck = isEmailTakenOnServer(verifiedEmail, effectiveUserId);
+    if (emailCheck.taken) {
+      return res.status(409).json({
+        success: false,
+        error: 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر، لا يمكن توثيقه لهذا الحساب.',
+      });
+    }
+
     const users = getUsers();
     const userIdx = users.findIndex((u) => (userId && u.id === userId) || (cleanEmail && u.email?.toLowerCase() === cleanEmail) || (pending && u.email?.toLowerCase() === pending.email.toLowerCase()));
 
     let safeUser: any = null;
     if (userIdx !== -1) {
+      users[userIdx].email = verifiedEmail;
       users[userIdx].emailVerified = true;
       saveUsers(users);
       safeUser = { ...users[userIdx] };
@@ -1815,21 +1839,22 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
       });
     }
 
-    // If account was NOT verified, send OTP to cleanNewEmail (the NEW email)!
-    // If account WAS verified, send OTP to currentEmail (the current email) to protect account.
-    const recipientEmail = accountIsUnverified ? cleanNewEmail : effectiveOldEmail;
+    // For verified accounts: OTP MUST BE SENT TO OLD/CURRENT EMAIL for security!
+    // For unverified accounts: OTP is sent to the new email.
+    const isVerifiedAccount = !accountIsUnverified;
+    const recipientEmail = isVerifiedAccount ? effectiveOldEmail : cleanNewEmail;
 
-    const emailSubject = accountIsUnverified
-      ? `${otp} هو رمز توثيق بريدك الجديد في FairShare`
-      : 'طلب تغيير البريد الإلكتروني لحساب FairShare';
+    const emailSubject = isVerifiedAccount
+      ? `${otp} هو رمز أمان الموافقة على تغيير بريدك الإلكتروني في FairShare`
+      : `${otp} هو رمز تأكيد بريدك الإلكتروني الجديد في FairShare`;
 
-    const emailHtmlNotice = accountIsUnverified
-      ? `لقد تم طلب تصحيح أو توثيق البريد الإلكتروني لحسابك إلى (${cleanNewEmail}). لتأكيد هذا البريد وتفعيل حسابك بشكل دائم، أدخل رمز التحقق التالي:`
-      : `لقد تم طلب تغيير البريد الإلكتروني لحسابك إلى (${cleanNewEmail}). لتأكيد هذا الإجراء، أدخل رمز التحقق التالي:`;
+    const emailHtmlNotice = isVerifiedAccount
+      ? `لقد تم طلب تغيير البريد الإلكتروني لحسابك إلى (${cleanNewEmail}). لدواعي الأمان وتأكيد الموافقة على هذا التغيير من بريدك الحالي الموثق، أدخل رمز التحقق التالي:`
+      : `لقد تم طلب تغيير أو توثيق البريد الإلكتروني لحسابك إلى (${cleanNewEmail}). لتأكيد ملكية هذا البريد وتوثيق حسابك به، أدخل رمز التحقق التالي:`;
 
-    const emailTextNotice = accountIsUnverified
-      ? `Email verification code for your new email (${cleanNewEmail}): ${otp}. Enter this code to verify and activate your account permanently.`
-      : `Email change request to (${cleanNewEmail}). Use the code above to authorize this change.`;
+    const emailTextNotice = isVerifiedAccount
+      ? `Security code to change your email to (${cleanNewEmail}): ${otp}. Enter this code from your current verified email to authorize changing your email address.`
+      : `Email verification code for your new email (${cleanNewEmail}): ${otp}. Enter this code to verify and activate your account with this email.`;
 
     const mailResult = await sendEmailOtp(
       recipientEmail,
@@ -1843,7 +1868,9 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
       return res.status(200).json({
         success: false,
         error: isAr
-          ? `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني (${recipientEmail}). ${mailResult.error ? `السبب: ${mailResult.error}` : 'يرجى المحاولة لاحقاً'}`
+          ? (isVerifiedAccount
+              ? `تعذر إرسال رمز الأمان إلى بريدك الحالي (${recipientEmail}). ${mailResult.error ? `السبب: ${mailResult.error}` : 'يرجى المحاولة لاحقاً'}`
+              : `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني الجديد (${recipientEmail}). ${mailResult.error ? `السبب: ${mailResult.error}` : 'يرجى المحاولة لاحقاً'}`)
           : `Failed to send verification code to (${recipientEmail}). ${mailResult.error ? `Reason: ${mailResult.error}` : 'Please try again later'}`,
       });
     }
@@ -1851,15 +1878,16 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
     return res.json({
       success: true,
       emailSent: true,
-      message: accountIsUnverified
-        ? (isAr
-            ? `تم إرسال رمز التحقق إلى بريدك الجديد (${cleanNewEmail}) بنجاح (تفقد الوارد ومجلد Spam)`
-            : `Verification code sent to your new email (${cleanNewEmail}) successfully (check Inbox & Spam)`)
-        : (isAr
-            ? `تم إرسال رمز التحقق إلى بريدك الحالي (${recipientEmail}) للموافقة على التغيير (تفقد الوارد ومجلد Spam)`
-            : `Verification code sent to current email (${recipientEmail}) to authorize change (check Inbox & Spam)`),
+      message: isAr
+        ? (isVerifiedAccount
+            ? `تم إرسال رمز الأمان إلى بريدك الحالي الموثق (${effectiveOldEmail}) للموافقة على التغيير (تفقد الوارد ومجلد Spam)`
+            : `تم إرسال رمز التحقق إلى بريدك الجديد (${cleanNewEmail}) بنجاح (تفقد الوارد ومجلد Spam)`)
+        : (isVerifiedAccount
+            ? `Security code sent to your current verified email (${effectiveOldEmail}) to authorize change (check Inbox & Spam)`
+            : `Verification code sent to your new email (${cleanNewEmail}) successfully (check Inbox & Spam)`),
       currentEmail: effectiveOldEmail,
       recipientEmail,
+      isOldEmail: isVerifiedAccount,
       isUnverified: accountIsUnverified,
     });
   } catch (err: any) {
@@ -1935,6 +1963,18 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
         (currentUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername)
     );
 
+    // CRITICAL: Double check that pending.newEmail is not taken by any other user!
+    const targetUserId = userIdx !== -1 ? users[userIdx].id : (pending?.userId || userId || '');
+    const checkTaken = isEmailTakenOnServer(pending.newEmail, targetUserId);
+    if (checkTaken.taken) {
+      return res.status(409).json({
+        success: false,
+        error: isAr
+          ? 'عذراً، هذا البريد الإلكتروني مسجل بالفعل لحساب آخر على السيرفر'
+          : 'This email is already registered to another account on the server',
+      });
+    }
+
     if (userIdx === -1) {
       const newUser: ServerUser = {
         id: userId || `u_${Date.now()}`,
@@ -1943,13 +1983,21 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
         passwordHash: '',
         name: req.body.name || currentUsername || 'User',
         createdAt: new Date().toISOString(),
-        emailVerified: true,
+        emailVerified: pending.isUnverifiedAccount ? true : false,
       };
       users.push(newUser);
       userIdx = users.length - 1;
     } else {
       users[userIdx].email = pending.newEmail;
-      users[userIdx].emailVerified = true;
+      // CRITICAL REQUIREMENT 2:
+      // When a verified account changes their email via OTP sent to old email,
+      // the account MUST BECOME UNVERIFIED (emailVerified = false)!
+      // The user can then verify the new email via a separate OTP sent to the new email.
+      if (!pending.isUnverifiedAccount) {
+        users[userIdx].emailVerified = false;
+      } else {
+        users[userIdx].emailVerified = true;
+      }
     }
 
     saveUsers(users);
@@ -1988,8 +2036,12 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
       success: true,
       user: safeUser,
       message: isAr
-        ? 'تم تأكيد وتحديث البريد الإلكتروني بنجاح وأصبح حسابك موثقاً بشكل دائم ✓'
-        : 'Email verified and updated successfully! Your account is permanently verified ✓',
+        ? (!pending.isUnverifiedAccount
+            ? `تم تغيير البريد الإلكتروني بنجاح إلى (${pending.newEmail}). الحساب الآن غير موثق بالبريد الجديد، يمكنك توثيق بريدك الجديد من خلال طلب رمز التحقق.`
+            : `تم تأكيد وتحديث البريد الإلكتروني بنجاح وأصبح حسابك موثقاً بالبريد الجديد ✓`)
+        : (!pending.isUnverifiedAccount
+            ? `Email updated to (${pending.newEmail}). The account is now unverified with the new email; you can verify it anytime.`
+            : `Email verified and updated successfully! Your account is permanently verified ✓`),
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -2044,6 +2096,18 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
         });
       }
 
+      if (cleanEmail) {
+        const emailCheck = isEmailTakenOnServer(cleanEmail, userId);
+        if (emailCheck.taken) {
+          return res.status(409).json({
+            success: false,
+            error: isAr
+              ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر'
+              : 'This email is already registered to another account on the server',
+          });
+        }
+      }
+
       // Upsert user if missing
       const newUser: ServerUser = {
         id: userId || `u_${Date.now()}`,
@@ -2065,6 +2129,19 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
 
     if (cleanUsername) {
       users[userIdx].username = cleanUsername.replace(/^@+/, '');
+    }
+    if (cleanEmail && users[userIdx].email?.toLowerCase() !== cleanEmail) {
+      const emailCheck = isEmailTakenOnServer(cleanEmail, userId || users[userIdx].id);
+      if (emailCheck.taken) {
+        return res.status(409).json({
+          success: false,
+          error: isAr
+            ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر'
+            : 'This email is already registered to another account on the server',
+        });
+      }
+      users[userIdx].email = cleanEmail;
+      users[userIdx].emailVerified = false;
     }
     if (name) users[userIdx].name = String(name).trim();
     if (phone !== undefined) users[userIdx].phone = phone ? String(phone).trim() : undefined;

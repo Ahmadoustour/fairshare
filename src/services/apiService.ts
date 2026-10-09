@@ -239,6 +239,8 @@ export const apiService = {
     params: {
       username?: string;
       email?: string;
+      userId?: string;
+      excludeUserId?: string;
     },
     signal?: AbortSignal
   ): Promise<{ usernameTaken: boolean; emailTaken: boolean; serverVerified: boolean }> {
@@ -248,6 +250,7 @@ export const apiService = {
 
     const cleanUser = params.username ? params.username.trim().toLowerCase().replace(/^@+/, '') : '';
     const cleanEmail = params.email ? params.email.trim().toLowerCase() : '';
+    const cleanUserId = (params.userId || params.excludeUserId || '').trim().toLowerCase();
 
     if (!cleanUser && !cleanEmail) {
       return { usernameTaken: false, emailTaken: false, serverVerified: false };
@@ -255,7 +258,8 @@ export const apiService = {
 
     // 1. Instant zero-latency check against local registered users and storage accounts (0ms)
     if (cleanUser) {
-      if (findLocalRegisteredUser(cleanUser)) {
+      const localRec = findLocalRegisteredUser(cleanUser);
+      if (localRec && (!cleanUserId || localRec.user.id.toLowerCase() !== cleanUserId)) {
         usernameTaken = true;
         serverVerified = true;
       }
@@ -263,7 +267,8 @@ export const apiService = {
         const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
         if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
           const aUser = (a?.username || '').toLowerCase().replace(/^@+/, '');
-          return aUser === cleanUser;
+          const aId = String(a?.id || '').toLowerCase();
+          return aUser === cleanUser && (!cleanUserId || aId !== cleanUserId);
         })) {
           usernameTaken = true;
           serverVerified = true;
@@ -272,13 +277,18 @@ export const apiService = {
     }
 
     if (cleanEmail) {
-      if (findLocalRegisteredUser(cleanEmail)) {
+      const localRec = findLocalRegisteredUser(cleanEmail);
+      if (localRec && (!cleanUserId || localRec.user.id.toLowerCase() !== cleanUserId)) {
         emailTaken = true;
         serverVerified = true;
       }
       try {
         const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
-        if (Array.isArray(localAccounts) && localAccounts.some((a: any) => (a?.email || '').toLowerCase() === cleanEmail)) {
+        if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
+          const aEmail = (a?.email || '').toLowerCase();
+          const aId = String(a?.id || '').toLowerCase();
+          return aEmail === cleanEmail && (!cleanUserId || aId !== cleanUserId);
+        })) {
           emailTaken = true;
           serverVerified = true;
         }
@@ -290,6 +300,7 @@ export const apiService = {
       const q = new URLSearchParams();
       if (cleanUser) q.set('username', cleanUser);
       if (cleanEmail) q.set('email', cleanEmail);
+      if (cleanUserId) q.set('userId', cleanUserId);
 
       const controller = new AbortController();
       const internalTimeout = setTimeout(() => controller.abort(), 2000);
@@ -306,7 +317,7 @@ export const apiService = {
           'Accept': 'application/json',
           'Cache-Control': 'no-cache',
         },
-        body: JSON.stringify({ username: cleanUser, email: cleanEmail }),
+        body: JSON.stringify({ username: cleanUser, email: cleanEmail, userId: cleanUserId }),
         signal: controller.signal,
       });
       clearTimeout(internalTimeout);
@@ -1129,6 +1140,7 @@ export const apiService = {
         if (existingPass) {
           saveLocalCredential(data.user.email, existingPass, data.user);
         }
+        saveRegisteredUser(data.user, existingPass || undefined);
 
         // Sync to Firestore & Firebase Auth
         saveUserToFirestore(data.user).catch(() => {});

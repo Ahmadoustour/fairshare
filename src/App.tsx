@@ -30,7 +30,7 @@ import { AccountSecurityView } from './components/AccountSecurityView';
 import { AuthScreen } from './components/AuthScreen';
 import { PendingOnlineBanner } from './components/PendingOnlineBanner';
 import { apiService, AuthUser, findLocalRegisteredUser } from './services/apiService';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, AlertCircle } from 'lucide-react';
 
 export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => {
@@ -98,6 +98,7 @@ export default function App() {
 
   // Default initial screen is strictly 'CONTACTS' (الأشخاص والأرصدة) as requested!
   const [activeTab, setActiveTab] = useState<MainTab>('CONTACTS');
+  const [autoOpenVerifyEmail, setAutoOpenVerifyEmail] = useState(false);
   const [isQuickInputOpen, setIsQuickInputOpen] = useState(false);
   const [isNewContactOpen, setIsNewContactOpen] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
@@ -1199,7 +1200,7 @@ export default function App() {
         name: switched.name,
         avatarColor: switched.avatarColor,
         createdAt: switched.createdAt,
-        emailVerified: switched.mode === 'ONLINE',
+        emailVerified: Boolean(switched.mode === 'ONLINE' && authUser?.emailVerified),
       });
     }
 
@@ -1466,6 +1467,35 @@ export default function App() {
           showBalanceCards={activeTab === 'CONTACTS'}
         />
 
+        {/* Unverified Account Warning Banner with Direct Action */}
+        {authUser && !authUser.emailVerified && (
+          <div className="p-3 sm:p-3.5 rounded-2xl bg-amber-500/10 border-2 border-amber-500/30 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 flex items-center justify-between gap-3 shadow-xs animate-in fade-in">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="p-2 rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-400 flex-shrink-0">
+                <AlertCircle className="w-4 h-4" />
+              </span>
+              <div className="min-w-0 text-xs">
+                <p className="font-bold truncate">
+                  {isArabic ? 'الحساب غير موثق بعد في الجيميل' : 'Account Email Not Verified'}
+                </p>
+                <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 truncate">
+                  {isArabic ? 'وثق بريدك لتفعيل وضع الأونلاين ومشاركة المعاملات' : 'Verify email to unlock Online mode & sync'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoOpenVerifyEmail(true);
+                setActiveTab('ACCOUNT_SECURITY');
+              }}
+              className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-all shadow-xs flex-shrink-0"
+            >
+              {isArabic ? 'توثيق الآن' : 'Verify Now'}
+            </button>
+          </div>
+        )}
+
         {/* Smart In-App Direct Notification Banner for Online Approvals */}
         {activeAccount.mode === 'ONLINE' && (
           <PendingOnlineBanner
@@ -1538,6 +1568,7 @@ export default function App() {
               walletCash={settings.currentWalletCashUSD ?? 0}
               onShowToast={showToast}
               lang={lang}
+              autoOpenVerifyEmail={autoOpenVerifyEmail}
             />
           )}
         </main>
