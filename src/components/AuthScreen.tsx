@@ -23,6 +23,7 @@ import {
 import { apiService, AuthUser } from '../services/apiService';
 import { Language, translateServerMessage } from '../utils/translations';
 import { safeString } from '../utils/safeString';
+import { CooldownStorage } from '../utils/cooldown';
 
 interface AuthScreenProps {
   onSuccess: (user: AuthUser) => void;
@@ -41,13 +42,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [showRegisterPassword, setShowRegisterPassword] = useState(false);
 
+  // Persistent Cooldown Helpers
+  const getRegVerifyCd = (targetEmail?: string) => {
+    const e = (targetEmail || email).trim().toLowerCase();
+    if (!e) return 0;
+    return CooldownStorage.get('email_verify_' + e);
+  };
+
+  const getForgotCd = (targetId?: string) => {
+    const id = (targetId || forgotIdentifier).trim().toLowerCase().replace(/^@+/, '');
+    if (!id) return 0;
+    return CooldownStorage.get('password_reset_' + id);
+  };
+
   // Forgot Password Fields
   const [forgotIdentifier, setForgotIdentifier] = useState('');
   const [forgotOtp, setForgotOtp] = useState('');
   const [forgotNewPassword, setForgotNewPassword] = useState('');
   const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
   const [forgotStep, setForgotStep] = useState<'ENTER_EMAIL' | 'ENTER_OTP'>('ENTER_EMAIL');
-  const [forgotCooldown, setForgotCooldown] = useState(0);
+  const [forgotCooldown, setForgotCooldown] = useState(() => getForgotCd());
   const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
   const [showForgotConfirmPassword, setShowForgotConfirmPassword] = useState(false);
 
@@ -61,7 +75,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   // Verification OTP Fields
   const [otpInput, setOtpInput] = useState('');
   const [emailSent, setEmailSent] = useState<boolean | null>(null);
-  const [resendCooldown, setResendCooldown] = useState(0);
+  const [resendCooldown, setResendCooldown] = useState(() => getRegVerifyCd());
 
   // Automatically scroll modal to top when switching auth modes
   useEffect(() => {
@@ -182,27 +196,50 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   useEffect(() => {
     if (resendCooldown <= 0) return;
     const interval = setInterval(() => {
-      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+      setResendCooldown((prev) => {
+        const next = prev > 0 ? prev - 1 : 0;
+        if (next === 0 && email) {
+          CooldownStorage.clear('email_verify_' + email.trim().toLowerCase());
+        }
+        return next;
+      });
     }, 1000);
     return () => clearInterval(interval);
-  }, [resendCooldown]);
+  }, [resendCooldown, email]);
 
   // Timer for forgot password resend cooldown
   useEffect(() => {
     if (forgotCooldown <= 0) return;
     const interval = setInterval(() => {
-      setForgotCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+      setForgotCooldown((prev) => {
+        const next = prev > 0 ? prev - 1 : 0;
+        if (next === 0 && forgotIdentifier) {
+          CooldownStorage.clear('password_reset_' + forgotIdentifier.trim().toLowerCase().replace(/^@+/, ''));
+        }
+        return next;
+      });
     }, 1000);
     return () => clearInterval(interval);
-  }, [forgotCooldown]);
+  }, [forgotCooldown, forgotIdentifier]);
 
   const handleSendForgotOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const cleanId = forgotIdentifier.trim();
+    const cleanId = forgotIdentifier.trim().toLowerCase().replace(/^@+/, '');
     if (!cleanId) {
       setErrorMessage(isArabic ? 'يرجى إدخال اسم المستخدم أو البريد الإلكتروني' : 'Enter username or email');
       return;
     }
+
+    if (forgotCooldown > 0 || getForgotCd(cleanId) > 0) {
+      const wait = Math.max(forgotCooldown, getForgotCd(cleanId));
+      setErrorMessage(
+        isArabic
+          ? `يرجى الانتظار ${wait} ثانية قبل إعادة طلب رمز جديد`
+          : `Please wait ${wait}s before requesting a new code`
+      );
+      return;
+    }
+
     setLoading(true);
     setErrorMessage(null);
     setSuccessNotice(null);
@@ -215,6 +252,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       setLoading(false);
       if (res.success) {
         setForgotStep('ENTER_OTP');
+        CooldownStorage.set('password_reset_' + cleanId, 60);
         setForgotCooldown(60);
         setSuccessNotice(
           isArabic
@@ -222,6 +260,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
             : 'Verification code sent to your registered email (check Inbox & Spam)'
         );
       } else {
+        if ((res as any).remainingSeconds) {
+          const rem = Number((res as any).remainingSeconds);
+          CooldownStorage.set('password_reset_' + cleanId, rem);
+          setForgotCooldown(rem);
+        }
         setErrorMessage(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Failed to send OTP'));
       }
     } catch (err: any) {
@@ -398,6 +441,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         return;
       }
 
+      const activeRegCd = getRegVerifyCd(cleanEmail);
+      if (activeRegCd > 0) {
+        setLoading(false);
+        setAuthMode('VERIFY_OTP');
+        setResendCooldown(activeRegCd);
+        setSuccessNotice(
+          isArabic
+            ? `رمز التحقق مرسل بالفعل لبريدك (${cleanEmail}). يرجى إدخال الرمز أو الانتظار ${activeRegCd} ثانية لإعادة الإرسال.`
+            : `Verification code already active for (${cleanEmail}). Please enter code or wait ${activeRegCd}s.`
+        );
+        if (containerRef.current) containerRef.current.scrollTop = 0;
+        return;
+      }
+
       const res = await apiService.registerInit({
         username: cleanUser,
         email: cleanEmail,
@@ -415,6 +472,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         }
         setEmailSent(res.emailSent !== false);
         setAuthMode('VERIFY_OTP');
+        CooldownStorage.set('email_verify_' + cleanEmail, 60);
         setResendCooldown(60);
         setOtpInput('');
         setSuccessNotice(
@@ -427,6 +485,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           containerRef.current.scrollTop = 0;
         }
       } else {
+        if ((res as any).remainingSeconds) {
+          const rem = Number((res as any).remainingSeconds);
+          CooldownStorage.set('email_verify_' + cleanEmail, rem);
+          setResendCooldown(rem);
+        }
         const rawErr = translateServerMessage(res.error, lang) || '';
         const originalErr = (res.error || '').toLowerCase();
         if (originalErr.includes('البريد') || originalErr.includes('email') || originalErr.includes('gmail')) {
@@ -488,16 +551,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   };
 
   const handleResendOtp = async () => {
-    if (resendCooldown > 0 || loading) return;
+    const cleanE = email.trim().toLowerCase();
+    const curCd = Math.max(resendCooldown, getRegVerifyCd(cleanE));
+    if (curCd > 0 || loading) {
+      if (curCd > 0) setResendCooldown(curCd);
+      return;
+    }
     setErrorMessage(null);
     setLoading(true);
 
     try {
-      const res = await apiService.registerResendOtp(email.trim().toLowerCase());
+      const res = await apiService.registerResendOtp(cleanE);
       setLoading(false);
 
       if (res.success) {
         setEmailSent(res.emailSent !== false);
+        CooldownStorage.set('email_verify_' + cleanE, 60);
         setResendCooldown(60);
         setOtpInput('');
         setSuccessNotice(
@@ -506,6 +575,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
             : 'New code sent to your email (check Inbox and Spam)'
         );
       } else {
+        if ((res as any).remainingSeconds) {
+          const rem = Number((res as any).remainingSeconds);
+          CooldownStorage.set('email_verify_' + cleanE, rem);
+          setResendCooldown(rem);
+        }
         setErrorMessage(safeString(res.error) || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
       }
     } catch (err: any) {
@@ -653,6 +727,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('FORGOT_PASSWORD');
+                      setForgotStep('ENTER_EMAIL');
+                      if (identifier) setForgotIdentifier(identifier);
+                      setErrorMessage(null);
+                      setSuccessNotice(null);
+                    }}
+                    className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    {isArabic ? 'نسيت كلمة المرور؟' : 'Forgot password?'}
+                  </button>
+                </div>
               </div>
 
               <button
@@ -670,6 +759,197 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 )}
               </button>
             </form>
+          )}
+
+          {authMode === 'FORGOT_PASSWORD' && (
+            <div className="space-y-4 animate-in fade-in">
+              <div className="text-center space-y-1">
+                <div className="w-10 h-10 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center mb-1">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {isArabic ? 'استعادة كلمة المرور' : 'Reset Password'}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {forgotStep === 'ENTER_EMAIL'
+                    ? (isArabic ? 'أدخل اسم المستخدم أو البريد الإلكتروني لاستلام رمز التحقق (OTP):' : 'Enter username or email to receive reset code:')
+                    : (isArabic ? 'أدخل رمز التحقق المرسل لبريدك مع كلمة المرور الجديدة:' : 'Enter code sent to your email and your new password:')}
+                </p>
+              </div>
+
+              {forgotStep === 'ENTER_EMAIL' ? (
+                <form onSubmit={handleSendForgotOtp} className="space-y-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {isArabic ? 'اسم المستخدم أو البريد الإلكتروني' : 'Username or Email'}
+                    </label>
+                    <div className="relative">
+                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        required
+                        value={forgotIdentifier}
+                        dir="ltr"
+                        onChange={(e) => setForgotIdentifier(e.target.value)}
+                        placeholder={isArabic ? 'user_2026 أو user@example.com' : 'username or email'}
+                        className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-mono text-left"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading || forgotCooldown > 0 || !forgotIdentifier.trim()}
+                    className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs shadow-md shadow-emerald-600/25 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2 mt-2"
+                  >
+                    <Mail className="w-4 h-4" />
+                    <span>
+                      {loading
+                        ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
+                        : forgotCooldown > 0
+                        ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${forgotCooldown < 10 ? '0' : ''}${forgotCooldown})`
+                        : (isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Reset Code to Email')}
+                    </span>
+                  </button>
+
+                  <div className="text-center pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('LOGIN');
+                        setErrorMessage(null);
+                        setSuccessNotice(null);
+                      }}
+                      className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      {isArabic ? '← العودة لتسجيل الدخول' : '← Back to Sign In'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleConfirmForgotReset} className="space-y-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {isArabic ? 'رمز التحقق (6 أرقام)' : '6-digit OTP Code'}
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        required
+                        maxLength={6}
+                        value={forgotOtp}
+                        onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, ''))}
+                        placeholder="••••••"
+                        className="w-full text-center tracking-[8px] font-mono text-lg font-extrabold py-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/50 dark:border-emerald-500/40 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {isArabic ? 'كلمة المرور الجديدة (6 أحرف على الأقل)' : 'New Password (6+ chars)'}
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type={showForgotNewPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={forgotNewPassword}
+                        dir="ltr"
+                        onChange={(e) => setForgotNewPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-mono text-left"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowForgotNewPassword(!showForgotNewPassword)}
+                        tabIndex={-1}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-1"
+                      >
+                        {showForgotNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {isArabic ? 'تأكيد كلمة المرور الجديدة' : 'Confirm New Password'}
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type={showForgotConfirmPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={forgotConfirmPassword}
+                        dir="ltr"
+                        onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-mono text-left"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowForgotConfirmPassword(!showForgotConfirmPassword)}
+                        tabIndex={-1}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-1"
+                      >
+                        {showForgotConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading || forgotOtp.trim().length < 6 || !forgotNewPassword || !forgotConfirmPassword}
+                    className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-emerald-600/25 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2 mt-2"
+                  >
+                    {loading ? (
+                      <span>{isArabic ? 'جارٍ تغيير كلمة المرور...' : 'Resetting...'}</span>
+                    ) : (
+                      <>
+                        <KeyRound className="w-4 h-4" />
+                        <span>{isArabic ? 'تعيين كلمة المرور والدخول' : 'Set New Password & Sign In'}</span>
+                      </>
+                    )}
+                  </button>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForgotStep('ENTER_EMAIL');
+                        setErrorMessage(null);
+                        setSuccessNotice(null);
+                      }}
+                      className="text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 cursor-pointer font-semibold"
+                    >
+                      <ArrowRight className={`w-3.5 h-3.5 ${isArabic ? '' : 'rotate-180'}`} />
+                      <span>{isArabic ? 'تعديل المعرف' : 'Change identifier'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={forgotCooldown > 0 || loading}
+                      onClick={() => handleSendForgotOtp()}
+                      className={`flex items-center gap-1 cursor-pointer font-bold ${
+                        forgotCooldown > 0
+                          ? 'text-slate-400 cursor-not-allowed'
+                          : 'text-emerald-600 dark:text-emerald-400 hover:underline'
+                      }`}
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+                      <span>
+                        {forgotCooldown > 0
+                          ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${forgotCooldown < 10 ? '0' : ''}${forgotCooldown})`
+                          : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                      </span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           )}
 
           {authMode === 'REGISTER' && (

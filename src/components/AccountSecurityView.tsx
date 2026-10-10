@@ -111,21 +111,24 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (!authUser) return 0;
     return Math.max(
       CooldownStorage.get('email_change_' + authUser.id),
-      CooldownStorage.get('email_change_' + authUser.email)
+      CooldownStorage.get('email_change_' + authUser.email),
+      authUser.username ? CooldownStorage.get('email_change_' + authUser.username) : 0
     );
   };
   const getVerifyCd = () => {
     if (!authUser) return 0;
     return Math.max(
       CooldownStorage.get('email_verify_' + authUser.id),
-      CooldownStorage.get('email_verify_' + authUser.email)
+      CooldownStorage.get('email_verify_' + authUser.email),
+      authUser.username ? CooldownStorage.get('email_verify_' + authUser.username) : 0
     );
   };
   const getResetCd = () => {
     if (!authUser) return 0;
     return Math.max(
       CooldownStorage.get('password_reset_' + authUser.id),
-      CooldownStorage.get('password_reset_' + authUser.email)
+      CooldownStorage.get('password_reset_' + authUser.email),
+      authUser.username ? CooldownStorage.get('password_reset_' + authUser.username) : 0
     );
   };
 
@@ -495,11 +498,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (!authUser) return;
     setEmailError(null);
 
-    if (emailResendCooldown > 0) {
+    if (emailResendCooldown > 0 || getEmailCd() > 0) {
+      const wait = Math.max(emailResendCooldown, getEmailCd());
       setEmailError(
         isArabic
-          ? `يرجى الانتظار ${emailResendCooldown} ثانية قبل إعادة طلب رمز جديد`
-          : `Please wait ${emailResendCooldown}s before requesting a new code`
+          ? `يرجى الانتظار ${wait} ثانية قبل إعادة طلب رمز جديد`
+          : `Please wait ${wait}s before requesting a new code`
       );
       return;
     }
@@ -577,6 +581,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setEmailOtpSent(true);
       CooldownStorage.set('email_change_' + authUser.id, 60);
       CooldownStorage.set('email_change_' + authUser.email, 60);
+      if (cleanNew) CooldownStorage.set('email_change_' + cleanNew, 60);
+      if (authUser.username) CooldownStorage.set('email_change_' + authUser.username, 60);
       setEmailResendCooldown(60);
       const recipient = (res as any).recipientEmail || (authUser.emailVerified ? authUser.email : cleanNew);
       setEmailSentToRecipient(recipient);
@@ -594,6 +600,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         const rem = Number((res as any).remainingSeconds);
         CooldownStorage.set('email_change_' + authUser.id, rem);
         CooldownStorage.set('email_change_' + authUser.email, rem);
+        if (cleanNew) CooldownStorage.set('email_change_' + cleanNew, rem);
+        if (authUser.username) CooldownStorage.set('email_change_' + authUser.username, rem);
         setEmailResendCooldown(rem);
       }
       const err = translateServerMessage(res.error, lang);
@@ -603,7 +611,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   // Handle Resend Email Change OTP
   const handleResendEmailChangeOtp = async () => {
-    if (!authUser || emailResendCooldown > 0 || emailLoading) return;
+    if (!authUser || emailResendCooldown > 0 || getEmailCd() > 0 || emailLoading) return;
     setEmailError(null);
     const cleanNew = newEmailInput.trim().toLowerCase();
     const isUnverified = !authUser.emailVerified;
@@ -623,6 +631,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (res.success) {
       CooldownStorage.set('email_change_' + authUser.id, 60);
       CooldownStorage.set('email_change_' + authUser.email, 60);
+      if (cleanNew) CooldownStorage.set('email_change_' + cleanNew, 60);
+      if (authUser.username) CooldownStorage.set('email_change_' + authUser.username, 60);
       setEmailResendCooldown(60);
       const recipient = (res as any).recipientEmail || (authUser.emailVerified ? authUser.email : cleanNew);
       setEmailSentToRecipient(recipient);
@@ -640,6 +650,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         const rem = Number((res as any).remainingSeconds);
         CooldownStorage.set('email_change_' + authUser.id, rem);
         CooldownStorage.set('email_change_' + authUser.email, rem);
+        if (cleanNew) CooldownStorage.set('email_change_' + cleanNew, rem);
+        if (authUser.username) CooldownStorage.set('email_change_' + authUser.username, rem);
         setEmailResendCooldown(rem);
       }
       const err = translateServerMessage(res.error, lang);
@@ -706,13 +718,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   // Post-Login Email Verification Handlers
   const handleSendVerifyEmailOtp = async () => {
-    if (!authUser || verifyResendCooldown > 0 || verifyLoading) return;
+    if (!authUser || verifyResendCooldown > 0 || getVerifyCd() > 0 || verifyLoading) return;
     setVerifyError(null);
     setVerifyLoading(true);
     const res = await apiService.sendVerifyEmailOtp(authUser.id, authUser.email, authUser.username);
     setVerifyLoading(false);
     if (res.success) {
       setVerifyOtpSent(true);
+      CooldownStorage.set('email_verify_' + authUser.id, 60);
+      CooldownStorage.set('email_verify_' + authUser.email, 60);
+      if (authUser.username) CooldownStorage.set('email_verify_' + authUser.username, 60);
       setVerifyResendCooldown(60);
       onShowToast(
         isArabic
@@ -720,17 +735,27 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           : '6-digit verification code sent to your email'
       );
     } else {
+      if ((res as any).remainingSeconds) {
+        const rem = Number((res as any).remainingSeconds);
+        CooldownStorage.set('email_verify_' + authUser.id, rem);
+        CooldownStorage.set('email_verify_' + authUser.email, rem);
+        if (authUser.username) CooldownStorage.set('email_verify_' + authUser.username, rem);
+        setVerifyResendCooldown(rem);
+      }
       setVerifyError(safeString(res.error) || (isArabic ? 'تعذر إرسال الرمز' : 'Error sending code'));
     }
   };
 
   const handleResendVerifyEmailOtp = async () => {
-    if (!authUser || verifyResendCooldown > 0 || verifyLoading) return;
+    if (!authUser || verifyResendCooldown > 0 || getVerifyCd() > 0 || verifyLoading) return;
     setVerifyError(null);
     setVerifyLoading(true);
     const res = await apiService.sendVerifyEmailOtp(authUser.id, authUser.email, authUser.username);
     setVerifyLoading(false);
     if (res.success) {
+      CooldownStorage.set('email_verify_' + authUser.id, 60);
+      CooldownStorage.set('email_verify_' + authUser.email, 60);
+      if (authUser.username) CooldownStorage.set('email_verify_' + authUser.username, 60);
       setVerifyResendCooldown(60);
       onShowToast(
         isArabic
@@ -738,6 +763,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           : 'Verification code resent to your email successfully ✓'
       );
     } else {
+      if ((res as any).remainingSeconds) {
+        const rem = Number((res as any).remainingSeconds);
+        CooldownStorage.set('email_verify_' + authUser.id, rem);
+        CooldownStorage.set('email_verify_' + authUser.email, rem);
+        if (authUser.username) CooldownStorage.set('email_verify_' + authUser.username, rem);
+        setVerifyResendCooldown(rem);
+      }
       setVerifyError(safeString(res.error) || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Error resending code'));
     }
   };
@@ -812,7 +844,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   // Handle Password Change - Method 2 Step 1: Send Reset OTP to registered email
   const handleSendPasswordResetOtp = async () => {
-    if (!authUser) return;
+    if (!authUser || resetOtpCooldown > 0 || getResetCd() > 0 || passwordLoading) return;
     setPasswordError(null);
     setPasswordLoading(true);
 
@@ -825,9 +857,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       setForgotOtpSent(true);
+      CooldownStorage.set('password_reset_' + authUser.id, 60);
+      CooldownStorage.set('password_reset_' + authUser.email, 60);
+      if (authUser.username) CooldownStorage.set('password_reset_' + authUser.username, 60);
       setResetOtpCooldown(60);
       onShowToast(isArabic ? 'تم إرسال رمز الاستعادة إلى بريدك المسجل بنجاح (تفقد الوارد وSpam)' : 'Reset code sent to email');
     } else {
+      if ((res as any).remainingSeconds) {
+        const rem = Number((res as any).remainingSeconds);
+        CooldownStorage.set('password_reset_' + authUser.id, rem);
+        CooldownStorage.set('password_reset_' + authUser.email, rem);
+        if (authUser.username) CooldownStorage.set('password_reset_' + authUser.username, rem);
+        setResetOtpCooldown(rem);
+      }
       setPasswordError(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز الاستعادة' : 'Error sending reset OTP'));
     }
   };
@@ -1629,14 +1671,34 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         <div className="flex items-center gap-2">
                           <button
                             type="submit"
-                            disabled={emailLoading || newEmailAvailability === 'taken' || Boolean(emailError)}
-                            className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs cursor-pointer shadow-xs"
+                            disabled={
+                              emailLoading ||
+                              emailResendCooldown > 0 ||
+                              newEmailAvailability !== 'available' ||
+                              !newEmailInput.trim() ||
+                              Boolean(emailError)
+                            }
+                            className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center justify-center gap-1.5"
                           >
-                            {emailLoading
-                              ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
-                              : authUser.emailVerified
-                              ? (isArabic ? 'إرسال رمز الأمان للبريد الحالي الموثق' : 'Send Security OTP to Current Email')
-                              : (isArabic ? 'إرسال كود التحقق للبريد الجديد' : 'Send OTP to New Email')}
+                            {emailLoading ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>{isArabic ? 'جارٍ الإرسال...' : 'Sending...'}</span>
+                              </>
+                            ) : emailResendCooldown > 0 ? (
+                              <span>{isArabic ? `إعادة الإرسال بعد (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})` : `Resend in (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})`}</span>
+                            ) : newEmailAvailability === 'checking' ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>{isArabic ? 'جارٍ التحقق من السيرفر...' : 'Checking server...'}</span>
+                              </>
+                            ) : newEmailAvailability === 'taken' ? (
+                              <span>{isArabic ? 'البريد مسجل مسبقاً بالسيرفر' : 'Email already registered'}</span>
+                            ) : authUser.emailVerified ? (
+                              <span>{isArabic ? 'إرسال رمز الأمان للبريد الحالي الموثق' : 'Send Security OTP to Current Email'}</span>
+                            ) : (
+                              <span>{isArabic ? 'إرسال كود التحقق للبريد الجديد' : 'Send OTP to New Email'}</span>
+                            )}
                           </button>
                           <button
                             type="button"
@@ -1702,9 +1764,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           >
                             {emailLoading
                               ? (isArabic ? 'جارٍ التأكيد...' : 'Verifying...')
-                              : authUser.emailVerified
-                              ? (isArabic ? 'تأكيد التغيير (سيتحول الحساب لغير موثق بالجديد)' : 'Confirm Change (Account will become unverified)')
-                              : (isArabic ? 'تأكيد وتحديث البريد الجديد' : 'Confirm & Update New Email')}
+                              : (isArabic ? 'تأكيد التغيير' : 'Confirm Change')}
                           </button>
                           <button
                             type="button"
@@ -1927,11 +1987,17 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             <button
                               type="button"
                               onClick={handleSendPasswordResetOtp}
-                              disabled={passwordLoading}
-                              className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs flex items-center justify-center gap-1.5"
+                              disabled={passwordLoading || resetOtpCooldown > 0}
+                              className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs cursor-pointer shadow-xs flex items-center justify-center gap-1.5 transition-all"
                             >
                               <Mail className="w-3.5 h-3.5" />
-                              <span>{passwordLoading ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...') : (isArabic ? 'إرسال كود التحقق للايميل' : 'Send Code to Email')}</span>
+                              <span>
+                                {passwordLoading
+                                  ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
+                                  : resetOtpCooldown > 0
+                                  ? (isArabic ? `إعادة الإرسال بعد (00:${resetOtpCooldown < 10 ? '0' : ''}${resetOtpCooldown})` : `Resend in (00:${resetOtpCooldown < 10 ? '0' : ''}${resetOtpCooldown})`)
+                                  : (isArabic ? 'إرسال كود التحقق للايميل' : 'Send Code to Email')}
+                              </span>
                             </button>
                           </div>
                         ) : (

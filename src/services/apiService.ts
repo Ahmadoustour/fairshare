@@ -1138,8 +1138,15 @@ export const apiService = {
       if (res.ok && data.success && data.user) {
         this.updateSessionUser({ email: data.user.email, emailVerified: Boolean(data.user.emailVerified) });
 
-        // Update credentials store with new email
-        const existingPass = getLocalCredential(params.userId) || (data.user.username ? getLocalCredential(data.user.username) : null);
+        // Update credentials store with new email and remove old email
+        const existingPass = getLocalCredential(params.userId) || (data.user.username ? getLocalCredential(data.user.username) : null) || (params.currentEmail ? getLocalCredential(params.currentEmail) : null);
+        if (params.currentEmail) {
+          try {
+            const creds = JSON.parse(localStorage.getItem('fs_user_credentials') || '{}');
+            delete creds[params.currentEmail.trim().toLowerCase()];
+            localStorage.setItem('fs_user_credentials', JSON.stringify(creds));
+          } catch {}
+        }
         if (existingPass) {
           saveLocalCredential(data.user.email, existingPass, data.user);
         }
