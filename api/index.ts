@@ -46,7 +46,7 @@ const app = express();
 const server = http.createServer(app);
 const portArgIdx = process.argv.indexOf('--port');
 const portFromArgs = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? Number(process.argv[portArgIdx + 1]) : null;
-const PORT = portFromArgs || 3000;
+const PORT = process.env.PORT ? Number(process.env.PORT) : (portFromArgs || 3000);
 
 app.use((req, res, next) => {
   if (req.body !== undefined && req.body !== null) {
