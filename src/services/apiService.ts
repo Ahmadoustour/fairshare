@@ -1202,6 +1202,7 @@ export const apiService = {
             delete creds[params.currentEmail.trim().toLowerCase()];
             localStorage.setItem('fs_user_credentials', JSON.stringify(creds));
           } catch {}
+          removeRegisteredUser(params.currentEmail);
         }
         if (existingPass) {
           saveLocalCredential(data.user.email, existingPass, data.user);

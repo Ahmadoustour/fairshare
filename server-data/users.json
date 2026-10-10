@@ -2,7 +2,7 @@
   {
     "id": "usr_1791642574480_87jd",
     "username": "testuser1",
-    "email": "test1@gmail.com",
+    "email": "brand_unique_changed_email_2026@gmail.com",
     "passwordHash": "Password123!",
     "name": "Test User 1",
     "avatarColor": "from-emerald-500 to-teal-600",
@@ -22,7 +22,7 @@
   {
     "id": "usr_1791643709014_9q8y",
     "username": "user_alpha_1",
-    "email": "alpha1@example.com",
+    "email": "brand_new_test@gmail.com",
     "passwordHash": "Password123!",
     "name": "Alpha User",
     "avatarColor": "from-emerald-500 to-teal-600",
@@ -52,11 +52,31 @@
   {
     "id": "usr_1791645005867_yb3x",
     "username": "user_bug_test_1",
-    "email": "bug_email_1@gmail.com",
+    "email": "new_profile_email@gmail.com",
     "passwordHash": "Password123!",
-    "name": "Bug Test 1",
+    "name": "Bug Test Updated",
     "avatarColor": "from-emerald-500 to-teal-600",
     "createdAt": "2026-10-10T15:10:05.867Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1791651160056_6cww",
+    "username": "brand_new_user_99",
+    "email": "ahmed.new@gmail.com",
+    "passwordHash": "Password123!",
+    "name": "Brand New",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-10T16:52:40.057Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1791652556586_gptl",
+    "username": "brandnewperson",
+    "email": "brand.unique.changed.email.2026@gmail.com",
+    "passwordHash": "Password123!",
+    "name": "Brand New",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-10T17:15:56.586Z",
     "emailVerified": false
   }
 ]
