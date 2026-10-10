@@ -403,7 +403,7 @@ export const apiService = {
           email: !emailTaken ? cleanEmail : undefined,
         });
         const timeoutPromise = new Promise<{ usernameTaken: boolean; emailTaken: boolean }>((r) =>
-          setTimeout(() => r({ usernameTaken: false, emailTaken: false }), 600)
+          setTimeout(() => r({ usernameTaken: false, emailTaken: false }), 3500)
         );
         const fbRes = await Promise.race([fbPromise, timeoutPromise]);
         if (fbRes.usernameTaken) {
@@ -558,19 +558,28 @@ export const apiService = {
           cleanParams.avatarColor
         );
         if (fbRes.success && fbRes.user) {
+          // Synchronize with server and ensure server does not have a duplicate
+          try {
+            const sRes = await fetch('/api/auth/register-init', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(cleanParams),
+            });
+            const sData = await sRes.json().catch(() => null);
+            if (sRes.status === 409 || (sData && !sData.success && (sData.error?.includes('البريد') || sData.error?.includes('email')))) {
+              return {
+                success: false,
+                error: sData?.error || 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
+              };
+            }
+          } catch {}
+
           const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
           this.saveSession(fbRes.user, token);
           saveRegisteredUser(fbRes.user, cleanParams.password);
           saveLocalCredential(cleanParams.username, cleanParams.password);
           saveLocalCredential(cleanParams.email, cleanParams.password);
           if (cleanParams.phone) saveLocalCredential(cleanParams.phone, cleanParams.password);
-
-          // Synchronize with server in background if available
-          fetch('/api/auth/register-init', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(cleanParams),
-          }).catch(() => {});
 
           return {
             success: true,

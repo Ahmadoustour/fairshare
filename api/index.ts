@@ -714,9 +714,8 @@ function isEmailTakenOnServer(
     // Strict account isolation: is this the same user?
     const isSameId = Boolean(cleanExId && u.id && u.id.toLowerCase() === cleanExId);
     const isSameUser = Boolean(cleanExUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanExUser);
-    const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(cleanExEmail, cleanTarget));
 
-    if (!isSameId && !isSameUser && !isSameEmail) {
+    if (!isSameId && !isSameUser) {
       return { taken: true, reason: 'مسجل لحساب آخر على السيرفر' };
     }
   }
@@ -758,8 +757,8 @@ function isEmailTakenOnServer(
       const cleanPEmail = pEmail.toLowerCase().trim();
       const cleanDataEmail = String(pData?.userData?.email || '').toLowerCase().trim();
       if (areEmailsEqual(cleanPEmail, cleanTarget) || areEmailsEqual(cleanDataEmail, cleanTarget)) {
-        if (cleanExEmail && areEmailsEqual(cleanExEmail, cleanTarget)) continue;
         if (cleanExId && pData?.userData?.id && pData.userData.id.toLowerCase() === cleanExId) continue;
+        if (cleanExUser && pData?.userData?.username && pData.userData.username.toLowerCase().replace(/^@+/, '') === cleanExUser) continue;
         return { taken: true, reason: 'قيد التسجيل في السيرفر' };
       }
     }
@@ -1044,7 +1043,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'], asy
 
     // Check if another different user has this email
     const effectiveUserId = user?.id || userId || '';
-    const emailCheck = isEmailTakenOnServer(targetEmail, effectiveUserId, targetEmail, cleanUsername || user?.username);
+    const emailCheck = isEmailTakenOnServer(targetEmail, effectiveUserId, undefined, cleanUsername || user?.username);
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
@@ -1169,7 +1168,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
 
     const verifiedEmail = cleanEmail || pending.email;
     const effectiveUserId = userId || pending.userId || '';
-    const emailCheck = isEmailTakenOnServer(verifiedEmail, effectiveUserId, verifiedEmail);
+    const emailCheck = isEmailTakenOnServer(verifiedEmail, effectiveUserId);
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
@@ -1263,14 +1262,16 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     const cleanPendingUser = (pending.userData.username || '').toLowerCase().trim().replace(/^@+/, '');
     const cleanPendingEmail = (pending.userData.email || '').toLowerCase().trim();
 
-    if (users.some((u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanPendingUser)) {
+    const userCheck = isUsernameTakenOnServer(cleanPendingUser);
+    if (userCheck.taken) {
       return res.status(409).json({
         success: false,
         error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر',
       });
     }
 
-    if (users.some((u) => (u.email || '').toLowerCase().trim() === cleanPendingEmail)) {
+    const emailCheck = isEmailTakenOnServer(cleanPendingEmail);
+    if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
         error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
@@ -1496,11 +1497,17 @@ app.post(['/api/auth/sync-credentials', '/auth/sync-credentials'], (req, res) =>
       const candidateUsername = reqUser?.username ? String(reqUser.username).trim().toLowerCase().replace(/^@+/, '') : (cleanId.includes('@') ? cleanId.split('@')[0] : cleanId);
       const candidateEmail = reqUser?.email ? String(reqUser.email).trim().toLowerCase() : (cleanId.includes('@') ? cleanId : '');
 
-      if (candidateUsername && users.some((u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === candidateUsername)) {
-        return res.status(409).json({ success: false, error: 'اسم المستخدم مسجل مسبقاً' });
+      if (candidateUsername) {
+        const uCheck = isUsernameTakenOnServer(candidateUsername, reqUser?.id);
+        if (uCheck.taken) {
+          return res.status(409).json({ success: false, error: 'اسم المستخدم مسجل مسبقاً' });
+        }
       }
-      if (candidateEmail && users.some((u) => (u.email || '').toLowerCase().trim() === candidateEmail)) {
-        return res.status(409).json({ success: false, error: 'البريد الإلكتروني مسجل مسبقاً' });
+      if (candidateEmail) {
+        const eCheck = isEmailTakenOnServer(candidateEmail, reqUser?.id, undefined, candidateUsername);
+        if (eCheck.taken) {
+          return res.status(409).json({ success: false, error: 'البريد الإلكتروني مسجل مسبقاً' });
+        }
       }
 
       const newUser: ServerUser = {

@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth, Auth } from 'firebase/auth';
 import { getFirestore, Firestore } from 'firebase/firestore';
+import { areEmailsEqual } from '../utils/canonicalEmail';
 
 export interface FirebaseWebConfig {
   apiKey: string;
@@ -325,7 +326,18 @@ export async function checkFirebaseAvailability(params: {
       if (cleanEmail && !emailTaken) {
         const qEmail = query(collection(db, 'fairshare_users'), where('email', '==', cleanEmail), limit(1));
         const snap = await getDocs(qEmail);
-        if (!snap.empty) emailTaken = true;
+        if (!snap.empty) {
+          emailTaken = true;
+        } else {
+          // Deep check across fairshare_users documents to handle canonical Gmail equivalency
+          const snapAll = await getDocs(query(collection(db, 'fairshare_users'), limit(150)));
+          snapAll.forEach((docSnap) => {
+            const data = docSnap.data();
+            if (data?.email && areEmailsEqual(data.email, cleanEmail)) {
+              emailTaken = true;
+            }
+          });
+        }
       }
 
       if (cleanUser && !usernameTaken) {
@@ -354,23 +366,48 @@ export async function firebaseRegisterUser(
   const auth = getAuthInstance();
   if (!auth) return { success: false, error: 'تعذر الاتصال بخدمة المصادقة' };
   try {
+    const cleanEmail = email.trim().toLowerCase();
     const cleanUsername = (username || email.split('@')[0]).trim().toLowerCase().replace(/^@+/, '');
-    if (cleanUsername) {
-      const avail = await checkFirebaseAvailability({ username: cleanUsername });
-      if (avail.usernameTaken) {
-        return { success: false, error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر' };
-      }
+
+    // 1. Strict pre-check on Firebase Auth & Firestore
+    const avail = await checkFirebaseAvailability({ username: cleanUsername, email: cleanEmail });
+    if (avail.usernameTaken) {
+      return { success: false, error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر' };
+    }
+    if (avail.emailTaken) {
+      return { success: false, error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر' };
     }
 
+    // 2. Strict pre-check with Server Database to prevent cross-platform / cross-browser duplicate registration
+    try {
+      const q = new URLSearchParams();
+      if (cleanUsername) q.set('username', cleanUsername);
+      if (cleanEmail) q.set('email', cleanEmail);
+      const sRes = await fetch(`/api/auth/check-availability?${q.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cleanUsername, email: cleanEmail }),
+      });
+      if (sRes.ok) {
+        const sData = await sRes.json();
+        if (sData?.emailTaken) {
+          return { success: false, error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر' };
+        }
+        if (sData?.usernameTaken) {
+          return { success: false, error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر' };
+        }
+      }
+    } catch {}
+
     const { createUserWithEmailAndPassword, updateProfile } = await import('firebase/auth');
-    const cred = await createUserWithEmailAndPassword(auth, email, pass);
+    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
     if (cred.user) {
       await updateProfile(cred.user, { displayName: name }).catch(() => {});
 
       const userDoc = {
         id: cred.user.uid,
         username: cleanUsername,
-        email: cred.user.email || email,
+        email: cred.user.email || cleanEmail,
         name: name.trim(),
         phone: phone ? phone.trim() : undefined,
         age: age || undefined,
@@ -650,8 +687,20 @@ export async function firebaseUpdateEmail(
     return { success: false, error: 'لم يتم العثور على جلسة Firebase نشطة' };
   }
   try {
+    const cleanE = newEmail.trim().toLowerCase();
+    // 1. Always update Firestore record to guarantee email availability checks know this email is registered
+    const db = getDbInstance();
+    if (db && auth.currentUser.uid) {
+      const { doc, setDoc } = await import('firebase/firestore');
+      await setDoc(
+        doc(db, 'fairshare_users', auth.currentUser.uid),
+        { email: cleanE, updatedAt: new Date().toISOString() },
+        { merge: true }
+      ).catch(() => {});
+    }
+
     const { updateEmail } = await import('firebase/auth');
-    await updateEmail(auth.currentUser, newEmail);
+    await updateEmail(auth.currentUser, cleanE);
     return { success: true, message: 'تم تحديث البريد الإلكتروني في Firebase بنجاح' };
   } catch (err: any) {
     console.warn('[Firebase Update Email Warning]', err);
