@@ -58,25 +58,5 @@
     "avatarColor": "from-emerald-500 to-teal-600",
     "createdAt": "2026-10-10T15:10:05.867Z",
     "emailVerified": false
-  },
-  {
-    "id": "usr_1791651160056_6cww",
-    "username": "brand_new_user_99",
-    "email": "ahmed.new@gmail.com",
-    "passwordHash": "Password123!",
-    "name": "Brand New",
-    "avatarColor": "from-emerald-500 to-teal-600",
-    "createdAt": "2026-10-10T16:52:40.057Z",
-    "emailVerified": false
-  },
-  {
-    "id": "usr_1791652556586_gptl",
-    "username": "brandnewperson",
-    "email": "brand.unique.changed.email.2026@gmail.com",
-    "passwordHash": "Password123!",
-    "name": "Brand New",
-    "avatarColor": "from-emerald-500 to-teal-600",
-    "createdAt": "2026-10-10T17:15:56.586Z",
-    "emailVerified": false
   }
 ]

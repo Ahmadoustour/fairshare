@@ -177,15 +177,19 @@ let memoryUsers: ServerUser[] | null = null;
 let memoryLedgers: Record<string, ServerLedgerEntry> | null = null;
 
 function getUsers(): ServerUser[] {
+  if (Array.isArray(memoryUsers) && memoryUsers.length > 0) {
+    return [...memoryUsers];
+  }
+
   const usersMap = new Map<string, ServerUser>();
 
   // 1. Read directly from disk files first for authoritative source of truth
-  const targetFiles = [
+  const targetFiles = Array.from(new Set([
     USERS_FILE,
     path.join(ROOT_SERVER_DATA, 'users.json'),
     path.join(process.cwd(), 'api', 'server-data', 'users.json'),
     path.join(__dirname, 'server-data', 'users.json'),
-  ];
+  ]));
 
   for (const filePath of targetFiles) {
     try {
@@ -215,12 +219,12 @@ function getUsers(): ServerUser[] {
               if (matchedKey) {
                 const prev = usersMap.get(matchedKey)!;
                 usersMap.set(matchedKey, {
-                  ...prev,
                   ...u,
+                  ...prev,
                   id: prev.id || u.id,
-                  username: u.username || prev.username,
-                  email: u.email || prev.email,
-                  emailVerified: u.emailVerified !== undefined ? u.emailVerified : prev.emailVerified,
+                  username: prev.username || u.username,
+                  email: prev.email || u.email,
+                  emailVerified: prev.emailVerified !== undefined ? prev.emailVerified : u.emailVerified,
                 });
               } else {
                 const primaryKey = uId ? `id:${uId}` : (uEmail ? `email:${canonicalizeEmail(uEmail)}` : `user:${uUser}`);
@@ -231,35 +235,6 @@ function getUsers(): ServerUser[] {
         }
       }
     } catch {}
-  }
-
-  // 2. In-memory users take precedence for recently updated records in this process
-  if (Array.isArray(memoryUsers)) {
-    for (const u of memoryUsers) {
-      if (!u) continue;
-      const uId = String(u.id || '').trim().toLowerCase();
-      const uEmail = String(u.email || '').trim().toLowerCase();
-      const uUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
-
-      let matchedKey: string | null = null;
-      for (const [k, existing] of usersMap.entries()) {
-        if (
-          (uId && existing.id && existing.id.toLowerCase() === uId) ||
-          (uEmail && existing.email && areEmailsEqual(existing.email, uEmail)) ||
-          (uUser && existing.username && existing.username.toLowerCase().replace(/^@+/, '') === uUser)
-        ) {
-          matchedKey = k;
-          break;
-        }
-      }
-
-      if (matchedKey) {
-        usersMap.set(matchedKey, { ...usersMap.get(matchedKey)!, ...u });
-      } else {
-        const primaryKey = uId ? `id:${uId}` : (uEmail ? `email:${canonicalizeEmail(uEmail)}` : `user:${uUser}`);
-        usersMap.set(primaryKey, u);
-      }
-    }
   }
 
   const result = Array.from(usersMap.values());
@@ -497,7 +472,7 @@ function canonicalizeEmail(email: string | undefined | null): string {
   domain = domain.trim();
 
   if (domain === 'gmail.com' || domain === 'googlemail.com') {
-    local = local.replace(/\./g, '').split('+')[0];
+    local = local.replace(/[\._\-]/g, '').split('+')[0];
     domain = 'gmail.com';
   }
 
