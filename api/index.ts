@@ -750,6 +750,11 @@ function isEmailTakenOnServer(
   const cleanExEmail = String(excludeEmail || '').trim().toLowerCase();
   const cleanExUser = String(excludeUsername || '').trim().toLowerCase().replace(/^@+/, '');
 
+  // If the target email is explicitly the excluded email (the caller's own email), it is NOT taken
+  if (cleanExEmail && areEmailsEqual(cleanExEmail, cleanTarget)) {
+    return { taken: false };
+  }
+
   // 1. Check users.json (registered accounts - both verified and unverified)
   const users = getUsers();
   for (const u of users) {
@@ -757,8 +762,18 @@ function isEmailTakenOnServer(
     if (!uEmail || !areEmailsEqual(uEmail, cleanTarget)) continue;
 
     // Strict account isolation: is this the same user?
-    const isSameId = Boolean(cleanExId && u.id && u.id.toLowerCase() === cleanExId);
-    const isSameUser = Boolean(cleanExUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanExUser);
+    const isSameId = Boolean(
+      cleanExId &&
+      u.id &&
+      (u.id.toLowerCase() === cleanExId ||
+       u.id.toLowerCase().includes(cleanExId) ||
+       cleanExId.includes(u.id.toLowerCase()))
+    );
+    const isSameUser = Boolean(
+      cleanExUser &&
+      u.username &&
+      u.username.toLowerCase().replace(/^@+/, '') === cleanExUser
+    );
     const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(uEmail, cleanExEmail));
 
     if (!isSameId && !isSameUser && !isSameEmail) {
@@ -776,7 +791,7 @@ function isEmailTakenOnServer(
         // If this ledger belongs to the excluded user, these are this user's own accounts
         const isOwner = Boolean(
           (cleanExId && (ownerUserId === cleanExId || ownerUserId.includes(cleanExId) || cleanExId.includes(ownerUserId))) ||
-          (cleanExUser && (ownerUserId === cleanExUser || ownerUserId.includes(cleanExUser)))
+          (cleanExUser && (ownerUserId === cleanExUser || ownerUserId.includes(cleanExUser) || cleanExUser.includes(ownerUserId)))
         );
         if (isOwner) {
           continue;
@@ -786,9 +801,19 @@ function isEmailTakenOnServer(
           const accEmail = String(acc?.email || '').trim().toLowerCase();
           if (!accEmail || !areEmailsEqual(accEmail, cleanTarget)) continue;
 
-          // If the account ID matches cleanExId, it is the same account
-          const isSameId = Boolean(cleanExId && acc.id && acc.id.toLowerCase() === cleanExId);
-          if (!isSameId) {
+          // Check if this sub-account belongs to the excluded user
+          const accUser = String(acc?.username || '').toLowerCase().replace(/^@+/, '');
+          const isSameId = Boolean(
+            cleanExId &&
+            acc.id &&
+            (acc.id.toLowerCase() === cleanExId || ownerUserId === cleanExId || cleanExId.includes(ownerUserId) || ownerUserId.includes(cleanExId))
+          );
+          const isSameUser = Boolean(
+            cleanExUser &&
+            (accUser === cleanExUser || ownerUserId === cleanExUser)
+          );
+          const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(accEmail, cleanExEmail));
+          if (!isSameId && !isSameUser && !isSameEmail) {
             return { taken: true, reason: 'مسجل في قائمة حسابات لحساب آخر بالسيرفر' };
           }
         }
@@ -803,8 +828,9 @@ function isEmailTakenOnServer(
       const cleanPEmail = pEmail.toLowerCase().trim();
       const cleanDataEmail = String(pData?.userData?.email || '').toLowerCase().trim();
       if (areEmailsEqual(cleanPEmail, cleanTarget) || areEmailsEqual(cleanDataEmail, cleanTarget)) {
-        if (cleanExId && pData?.userData?.id && pData.userData.id.toLowerCase() === cleanExId) continue;
+        if (cleanExId && pData?.userData?.id && (pData.userData.id.toLowerCase() === cleanExId || cleanExId.includes(pData.userData.id.toLowerCase()))) continue;
         if (cleanExUser && pData?.userData?.username && pData.userData.username.toLowerCase().replace(/^@+/, '') === cleanExUser) continue;
+        if (cleanExEmail && areEmailsEqual(cleanExEmail, cleanTarget)) continue;
         return { taken: true, reason: 'قيد التسجيل في السيرفر' };
       }
     }
@@ -814,7 +840,10 @@ function isEmailTakenOnServer(
   try {
     for (const [, pChange] of pendingEmailChanges.entries()) {
       if (pChange && pChange.newEmail && areEmailsEqual(pChange.newEmail, cleanTarget)) {
-        if (cleanExId && pChange.userId && pChange.userId.toLowerCase() === cleanExId) continue;
+        if (cleanExId && pChange.userId && (pChange.userId.toLowerCase() === cleanExId || cleanExId.includes(pChange.userId.toLowerCase()))) continue;
+        if (cleanExUser && pChange.username && pChange.username.toLowerCase().replace(/^@+/, '') === cleanExUser) continue;
+        if (cleanExEmail && pChange.oldEmail && areEmailsEqual(pChange.oldEmail, cleanExEmail)) continue;
+        if (cleanExEmail && areEmailsEqual(pChange.newEmail, cleanExEmail)) continue;
         if (Date.now() < pChange.expiresAt) {
           return { taken: true, reason: 'طلب تغيير قيد الانتظار لحساب آخر' };
         }
@@ -826,7 +855,9 @@ function isEmailTakenOnServer(
   try {
     for (const [, pVer] of pendingEmailVerifications.entries()) {
       if (pVer && pVer.email && areEmailsEqual(pVer.email, cleanTarget)) {
-        if (cleanExId && pVer.userId && pVer.userId.toLowerCase() === cleanExId) continue;
+        if (cleanExId && pVer.userId && (pVer.userId.toLowerCase() === cleanExId || cleanExId.includes(pVer.userId.toLowerCase()))) continue;
+        if (cleanExUser && (pVer as any).username && (pVer as any).username.toLowerCase().replace(/^@+/, '') === cleanExUser) continue;
+        if (cleanExEmail && areEmailsEqual(pVer.email, cleanExEmail)) continue;
         if (Date.now() < pVer.expiresAt) {
           return { taken: true, reason: 'طلب توثيق قيد الانتظار لحساب آخر' };
         }
@@ -1087,6 +1118,12 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
       if (req.body.userId !== undefined) rawUserId = String(req.body.userId);
       if (req.body.excludeUserId !== undefined) rawUserId = String(req.body.excludeUserId);
     }
+    let rawExcludeEmail = '';
+    if (req.body?.excludeEmail) rawExcludeEmail = String(req.body.excludeEmail);
+    if (!rawExcludeEmail && req.body?.currentEmail) rawExcludeEmail = String(req.body.currentEmail);
+    if (!rawExcludeEmail && req.query?.excludeEmail !== undefined) rawExcludeEmail = String(req.query.excludeEmail);
+    if (!rawExcludeEmail && req.query?.currentEmail !== undefined) rawExcludeEmail = String(req.query.currentEmail);
+
     if (!rawUsername && req.query?.username !== undefined) rawUsername = String(req.query.username);
     if (!rawEmail && req.query?.email !== undefined) rawEmail = String(req.query.email);
     if (!rawUserId && req.query?.userId !== undefined) rawUserId = String(req.query.userId);
@@ -1100,6 +1137,8 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
         if (!rawEmail && u.searchParams.get('email')) rawEmail = u.searchParams.get('email')!;
         if (!rawUserId && u.searchParams.get('userId')) rawUserId = u.searchParams.get('userId')!;
         if (!rawUserId && u.searchParams.get('excludeUserId')) rawUserId = u.searchParams.get('excludeUserId')!;
+        if (!rawExcludeEmail && u.searchParams.get('excludeEmail')) rawExcludeEmail = u.searchParams.get('excludeEmail')!;
+        if (!rawExcludeEmail && u.searchParams.get('currentEmail')) rawExcludeEmail = u.searchParams.get('currentEmail')!;
         const internalUrl = u.searchParams.get('__url');
         if (internalUrl) {
           const u2 = new URL(internalUrl, 'http://localhost');
@@ -1107,6 +1146,8 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
           if (!rawEmail && u2.searchParams.get('email')) rawEmail = u2.searchParams.get('email')!;
           if (!rawUserId && u2.searchParams.get('userId')) rawUserId = u2.searchParams.get('userId')!;
           if (!rawUserId && u2.searchParams.get('excludeUserId')) rawUserId = u2.searchParams.get('excludeUserId')!;
+          if (!rawExcludeEmail && u2.searchParams.get('excludeEmail')) rawExcludeEmail = u2.searchParams.get('excludeEmail')!;
+          if (!rawExcludeEmail && u2.searchParams.get('currentEmail')) rawExcludeEmail = u2.searchParams.get('currentEmail')!;
         }
       } catch {}
     }
@@ -1114,6 +1155,7 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
     const cleanUsername = rawUsername.trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = rawEmail.trim().toLowerCase();
     const cleanUserId = rawUserId.trim().toLowerCase();
+    const cleanExcludeEmail = rawExcludeEmail.trim().toLowerCase();
 
     if (!cleanUsername && !cleanEmail) {
       return res.status(400).json({
@@ -1125,8 +1167,8 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
       });
     }
 
-    const usernameCheck = cleanUsername ? isUsernameTakenOnServer(cleanUsername, cleanUserId) : { taken: false };
-    const emailCheck = cleanEmail ? isEmailTakenOnServer(cleanEmail, cleanUserId) : { taken: false };
+    const usernameCheck = cleanUsername ? isUsernameTakenOnServer(cleanUsername, cleanUserId, cleanUsername) : { taken: false };
+    const emailCheck = cleanEmail ? isEmailTakenOnServer(cleanEmail, cleanUserId, cleanExcludeEmail, cleanUsername) : { taken: false };
 
     return res.json({
       success: true,
@@ -1189,8 +1231,37 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
 
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
+    const explicitId = String(req.body.id || req.body.userId || '').trim();
+
+    // Check if this exact user already exists (e.g. created via Firebase Auth sync)
+    let existingUser = explicitId ? users.find((u) => u.id.toLowerCase() === explicitId.toLowerCase()) : undefined;
+    if (!existingUser && cleanUsername) {
+      existingUser = users.find((u) => u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUsername && areEmailsEqual(u.email, cleanEmail));
+    }
+
+    if (existingUser) {
+      existingUser.username = cleanUsername;
+      existingUser.email = cleanEmail;
+      if (password) existingUser.passwordHash = String(password).trim();
+      if (name) existingUser.name = String(name).trim();
+      if (phone) existingUser.phone = String(phone).trim();
+      if (age) existingUser.age = parseInt(String(age), 10);
+      if (avatarColor) existingUser.avatarColor = avatarColor;
+      saveUsers(users);
+
+      const safeUser = { ...existingUser };
+      delete (safeUser as any).passwordHash;
+      const token = `tok_${existingUser.id}_${Date.now()}`;
+      return res.status(200).json({
+        success: true,
+        user: safeUser,
+        token,
+        message: isAr ? 'تم تحديث بيانات الحساب بنجاح والدخول مباشرة!' : 'Account synced successfully!',
+      });
+    }
+
     // Strict Username Uniqueness Check: impossible for two users to ever share or re-register the same username!
-    const userCheck = isUsernameTakenOnServer(cleanUsername);
+    const userCheck = isUsernameTakenOnServer(cleanUsername, explicitId);
     if (userCheck.taken) {
       return res.status(409).json({
         success: false,
@@ -1201,7 +1272,7 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
     }
 
     // Strict Email Uniqueness Check: impossible for two accounts to share the same email
-    const emailCheck = isEmailTakenOnServer(cleanEmail);
+    const emailCheck = isEmailTakenOnServer(cleanEmail, explicitId, undefined, cleanUsername);
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
@@ -1213,7 +1284,7 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
 
     // Direct User Creation & Instant Access
     const newUser: ServerUser = {
-      id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      id: explicitId || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       username: cleanUsername,
       email: cleanEmail,
       passwordHash: String(password).trim(),
@@ -1276,8 +1347,15 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'], asy
     }
 
     // Check if another different user has this email
-    const effectiveUserId = user?.id || userId || '';
-    const emailCheck = isEmailTakenOnServer(targetEmail, effectiveUserId, undefined, cleanUsername || user?.username);
+    const effectiveUserId = user?.id || userId || cleanUserId || '';
+    const effectiveUsername = user?.username || cleanUsername || '';
+
+    // Clear any previous pending verification for this user or targetEmail so it does not conflict
+    pendingEmailVerifications.delete(targetEmail);
+    if (effectiveUserId) pendingEmailVerifications.delete(effectiveUserId);
+    if (cleanUserId) pendingEmailVerifications.delete(cleanUserId);
+
+    const emailCheck = isEmailTakenOnServer(targetEmail, effectiveUserId, targetEmail, effectiveUsername);
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
@@ -1321,7 +1399,8 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'], asy
 
     // Store under userId, cleanUserId, and targetEmail to ensure rock-solid lookup
     const pendingData = {
-      userId: user.id || userId || targetEmail,
+      userId: user.id || userId || cleanUserId || targetEmail,
+      username: cleanUsername || user.username || '',
       email: targetEmail,
       otp,
       expiresAt: Date.now() + 15 * 60 * 1000,

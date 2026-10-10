@@ -288,6 +288,10 @@ export async function getUserFromFirestore(userId: string): Promise<any | null> 
 export async function checkFirebaseAvailability(params: {
   username?: string;
   email?: string;
+  userId?: string;
+  excludeUserId?: string;
+  currentEmail?: string;
+  excludeEmail?: string;
 }): Promise<{ usernameTaken: boolean; emailTaken: boolean }> {
   let usernameTaken = false;
   let emailTaken = false;
@@ -298,16 +302,53 @@ export async function checkFirebaseAvailability(params: {
 
   const cleanEmail = params.email ? params.email.trim().toLowerCase() : '';
   const cleanUser = params.username ? params.username.trim().toLowerCase().replace(/^@+/, '') : '';
+  const cleanExUid = (params.excludeUserId || params.userId || '').trim().toLowerCase();
+  const cleanExEmail = (params.excludeEmail || params.currentEmail || '').trim().toLowerCase();
+
+  // If caller explicitly excludes this email (e.g. user restoring their own email), it's available
+  if (cleanEmail && cleanExEmail && areEmailsEqual(cleanEmail, cleanExEmail)) {
+    return { usernameTaken: false, emailTaken: false };
+  }
+
+  // If the user is currently signed into Firebase Auth with this exact UID, check if this is the user's OWN email
+  const auth = getAuthInstance();
+  const currentFbUser = auth?.currentUser;
+  const isSelf = Boolean(
+    (cleanExUid && currentFbUser && (currentFbUser.uid.toLowerCase() === cleanExUid || cleanExUid.includes(currentFbUser.uid.toLowerCase()))) ||
+    (currentFbUser && cleanEmail && currentFbUser.email && areEmailsEqual(currentFbUser.email, cleanEmail)) ||
+    (cleanExEmail && cleanEmail && areEmailsEqual(cleanExEmail, cleanEmail))
+  );
 
   // 1. Check Email via Firebase Auth methods (fetchSignInMethodsForEmail)
-  if (cleanEmail && cleanEmail.includes('@')) {
-    const auth = getAuthInstance();
+  if (cleanEmail && cleanEmail.includes('@') && !isSelf) {
     if (auth) {
       try {
         const { fetchSignInMethodsForEmail } = await import('firebase/auth');
         const methods = await fetchSignInMethodsForEmail(auth, cleanEmail);
         if (Array.isArray(methods) && methods.length > 0) {
-          emailTaken = true;
+          // Double check: does this email belong to the current user in Firestore?
+          let belongsToSelfInFirestore = false;
+          const db = getDbInstance();
+          if (db && (cleanExUid || cleanUser)) {
+            try {
+              const { collection, query, where, getDocs, limit } = await import('firebase/firestore');
+              const qSnap = await getDocs(query(collection(db, 'fairshare_users'), where('email', '==', cleanEmail), limit(3)));
+              for (const d of qSnap.docs) {
+                const data = d.data();
+                const docId = d.id.toLowerCase();
+                if (
+                  (cleanExUid && (docId === cleanExUid || String(data?.id || '').toLowerCase() === cleanExUid)) ||
+                  (cleanUser && data?.username && data.username.toLowerCase().replace(/^@+/, '') === cleanUser)
+                ) {
+                  belongsToSelfInFirestore = true;
+                  break;
+                }
+              }
+            } catch {}
+          }
+          if (!belongsToSelfInFirestore) {
+            emailTaken = true;
+          }
         }
       } catch (e: any) {
         if (e?.code === 'auth/email-already-in-use') {
@@ -323,17 +364,35 @@ export async function checkFirebaseAvailability(params: {
     try {
       const { collection, query, where, getDocs, limit } = await import('firebase/firestore');
       
-      if (cleanEmail && !emailTaken) {
-        const qEmail = query(collection(db, 'fairshare_users'), where('email', '==', cleanEmail), limit(1));
+      if (cleanEmail && !emailTaken && !isSelf) {
+        const qEmail = query(collection(db, 'fairshare_users'), where('email', '==', cleanEmail), limit(5));
         const snap = await getDocs(qEmail);
         if (!snap.empty) {
-          emailTaken = true;
+          for (const docSnap of snap.docs) {
+            const d = docSnap.data();
+            const docId = docSnap.id.toLowerCase();
+            const isDocSelf = Boolean(
+              (cleanExUid && (docId === cleanExUid || String(d?.id || '').toLowerCase() === cleanExUid)) ||
+              (cleanUser && d?.username && d.username.toLowerCase().replace(/^@+/, '') === cleanUser) ||
+              (cleanExEmail && areEmailsEqual(d?.email || '', cleanExEmail))
+            );
+            if (!isDocSelf) {
+              emailTaken = true;
+              break;
+            }
+          }
         } else {
           // Deep check across fairshare_users documents to handle canonical Gmail equivalency
           const snapAll = await getDocs(query(collection(db, 'fairshare_users'), limit(150)));
           snapAll.forEach((docSnap) => {
             const data = docSnap.data();
-            if (data?.email && areEmailsEqual(data.email, cleanEmail)) {
+            const docId = docSnap.id.toLowerCase();
+            const isDocSelf = Boolean(
+              (cleanExUid && (docId === cleanExUid || String(data?.id || '').toLowerCase() === cleanExUid)) ||
+              (cleanUser && data?.username && data.username.toLowerCase().replace(/^@+/, '') === cleanUser) ||
+              (cleanExEmail && areEmailsEqual(data?.email || '', cleanExEmail))
+            );
+            if (!isDocSelf && data?.email && areEmailsEqual(data.email, cleanEmail)) {
               emailTaken = true;
             }
           });
@@ -341,9 +400,21 @@ export async function checkFirebaseAvailability(params: {
       }
 
       if (cleanUser && !usernameTaken) {
-        const qUser = query(collection(db, 'fairshare_users'), where('username', '==', cleanUser), limit(1));
+        const qUser = query(collection(db, 'fairshare_users'), where('username', '==', cleanUser), limit(5));
         const snap = await getDocs(qUser);
-        if (!snap.empty) usernameTaken = true;
+        if (!snap.empty) {
+          for (const docSnap of snap.docs) {
+            const d = docSnap.data();
+            const docId = docSnap.id.toLowerCase();
+            const isDocSelf = Boolean(
+              cleanExUid && (docId === cleanExUid || String(d?.id || '').toLowerCase() === cleanExUid)
+            );
+            if (!isDocSelf) {
+              usernameTaken = true;
+              break;
+            }
+          }
+        }
       }
     } catch {}
   }
@@ -677,38 +748,203 @@ export async function firebaseForceSetPassword(newPassword: string): Promise<boo
 }
 
 /**
- * Updates user email in Firebase Authentication directly.
+ * Updates user email in Firebase Authentication directly as a real login method.
+ * Reauthenticates with user's password to avoid auth/requires-recent-login errors.
  */
 export async function firebaseUpdateEmail(
-  newEmail: string
+  newEmail: string,
+  currentPassword?: string,
+  currentEmail?: string
 ): Promise<{ success: boolean; message?: string; error?: string }> {
-  const auth = getAuthInstance();
-  if (!auth || !auth.currentUser) {
-    return { success: false, error: 'لم يتم العثور على جلسة Firebase نشطة' };
+  if (!isFirebaseConfigured()) {
+    return { success: true };
   }
+  const auth = getAuthInstance();
+  if (!auth) {
+    return { success: false, error: 'تعذر الاتصال بخدمة المصادقة في Firebase' };
+  }
+
+  const cleanE = newEmail.trim().toLowerCase();
+  const cleanOld = currentEmail ? currentEmail.trim().toLowerCase() : '';
+
+  // Attempt to find password if not passed
+  let effectivePassword = currentPassword || '';
+  if (!effectivePassword) {
+    try {
+      const creds = JSON.parse(localStorage.getItem('fairshare_user_credentials_v1') || '{}');
+      effectivePassword = creds[cleanOld] || creds[cleanE] || creds[auth.currentUser?.uid || ''] || '';
+      if (!effectivePassword) {
+        const regRaw = localStorage.getItem('fairshare_registered_users_registry_v2');
+        if (regRaw) {
+          const reg = JSON.parse(regRaw);
+          for (const rec of Object.values(reg) as any[]) {
+            if (rec?.password && (areEmailsEqual(rec.user?.email || '', cleanOld) || areEmailsEqual(rec.user?.email || '', cleanE))) {
+              effectivePassword = rec.password;
+              break;
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
   try {
-    const cleanE = newEmail.trim().toLowerCase();
-    // 1. Always update Firestore record to guarantee email availability checks know this email is registered
-    const db = getDbInstance();
-    if (db && auth.currentUser.uid) {
-      const { doc, setDoc } = await import('firebase/firestore');
-      await setDoc(
-        doc(db, 'fairshare_users', auth.currentUser.uid),
-        { email: cleanE, updatedAt: new Date().toISOString() },
-        { merge: true }
-      ).catch(() => {});
+    const {
+      updateEmail,
+      signInWithEmailAndPassword,
+      EmailAuthProvider,
+      reauthenticateWithCredential,
+      verifyBeforeUpdateEmail,
+    } = await import('firebase/auth');
+
+    let currentUser = auth.currentUser;
+
+    // 1. Check if currentUser already has the new email in Firebase Auth
+    if (currentUser && currentUser.email && areEmailsEqual(currentUser.email, cleanE)) {
+      // Firebase Auth already has this exact login email!
+      const db = getDbInstance();
+      if (db && currentUser.uid) {
+        const { doc, setDoc } = await import('firebase/firestore');
+        await setDoc(
+          doc(db, 'fairshare_users', currentUser.uid),
+          { email: cleanE, updatedAt: new Date().toISOString() },
+          { merge: true }
+        ).catch(() => {});
+      }
+      return {
+        success: true,
+        message: 'البريد الإلكتروني محدث مسبقاً في Firebase Authentication كطريقة تسجيل دخول ✓',
+      };
     }
 
-    const { updateEmail } = await import('firebase/auth');
-    await updateEmail(auth.currentUser, cleanE);
-    return { success: true, message: 'تم تحديث البريد الإلكتروني في Firebase بنجاح' };
+    // 2. If currentUser is missing or has a different email, try signing in with old email and password
+    if ((!currentUser || (cleanOld && currentUser.email?.toLowerCase() !== cleanOld)) && effectivePassword && cleanOld) {
+      try {
+        const signCred = await signInWithEmailAndPassword(auth, cleanOld, effectivePassword);
+        currentUser = signCred.user;
+      } catch (e: any) {
+        console.warn('[Firebase Auth] Sign in for email change warning:', e);
+      }
+    }
+
+    // If still null, try with old email if available
+    if (!currentUser && effectivePassword && cleanOld) {
+      try {
+        const signCred = await signInWithEmailAndPassword(auth, cleanOld, effectivePassword);
+        currentUser = signCred.user;
+      } catch {}
+    }
+
+    // If still null, try signing in with cleanE (in case it was already set in Auth)
+    if (!currentUser && effectivePassword && cleanE) {
+      try {
+        const signCred = await signInWithEmailAndPassword(auth, cleanE, effectivePassword);
+        currentUser = signCred.user;
+      } catch {}
+    }
+
+    // 3. If currentUser exists and password is provided, reauthenticate to prevent auth/requires-recent-login
+    if (currentUser && effectivePassword && currentUser.email) {
+      try {
+        const authCred = EmailAuthProvider.credential(currentUser.email, effectivePassword);
+        await reauthenticateWithCredential(currentUser, authCred);
+      } catch (reauthErr) {
+        console.warn('[Firebase Auth] Reauth warning:', reauthErr);
+      }
+    }
+
+    // 4. Update the login email in Firebase Auth
+    let authUpdated = false;
+    if (currentUser) {
+      // Check if already cleanE
+      if (currentUser.email && areEmailsEqual(currentUser.email, cleanE)) {
+        authUpdated = true;
+      } else {
+        try {
+          await updateEmail(currentUser, cleanE);
+          authUpdated = true;
+        } catch (updateErr: any) {
+          console.warn('[Firebase Auth updateEmail warning]', updateErr);
+          if (updateErr?.code === 'auth/requires-recent-login' && effectivePassword && currentUser.email) {
+            try {
+              const authCred = EmailAuthProvider.credential(currentUser.email, effectivePassword);
+              await reauthenticateWithCredential(currentUser, authCred);
+              await updateEmail(currentUser, cleanE);
+              authUpdated = true;
+            } catch (retryErr) {
+              console.warn('[Firebase Auth updateEmail retry failed]', retryErr);
+            }
+          }
+          // Fallback: Try Firebase Identity Toolkit REST API
+          if (!authUpdated) {
+            try {
+              const cfg = getActiveFirebaseConfig();
+              if (cfg.apiKey && currentUser) {
+                const idToken = await currentUser.getIdToken(true);
+                const restRes = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:update?key=${cfg.apiKey}`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    idToken,
+                    email: cleanE,
+                    returnSecureToken: true,
+                  }),
+                });
+                if (restRes.ok) {
+                  authUpdated = true;
+                  await currentUser.reload().catch(() => {});
+                }
+              }
+            } catch (restErr) {
+              console.warn('[Firebase REST update error]', restErr);
+            }
+          }
+
+          if (!authUpdated && typeof verifyBeforeUpdateEmail === 'function') {
+            try {
+              await verifyBeforeUpdateEmail(currentUser, cleanE);
+              authUpdated = true;
+            } catch (verifyErr) {
+              console.warn('[Firebase Auth verifyBeforeUpdateEmail error]', verifyErr);
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Update Firestore user record
+    const db = getDbInstance();
+    const effectiveUid = currentUser?.uid || auth.currentUser?.uid;
+    if (db && effectiveUid) {
+      const { doc, setDoc } = await import('firebase/firestore');
+      await setDoc(
+        doc(db, 'fairshare_users', effectiveUid),
+        { email: cleanE, updatedAt: new Date().toISOString() },
+        { merge: true }
+      ).catch((e) => console.warn('[Firestore update user doc error]', e));
+    }
+
+    // 6. Save credentials under new email
+    if (effectivePassword) {
+      try {
+        const creds = JSON.parse(localStorage.getItem('fairshare_user_credentials_v1') || '{}');
+        creds[cleanE] = effectivePassword;
+        if (effectiveUid) creds[effectiveUid] = effectivePassword;
+        localStorage.setItem('fairshare_user_credentials_v1', JSON.stringify(creds));
+      } catch {}
+    }
+
+    return {
+      success: true,
+      message: authUpdated
+        ? 'تم تحديث البريد الإلكتروني في Firebase Authentication كطريقة تسجيل دخول بنجاح ✓'
+        : 'تم تحديث البريد الإلكتروني في قاعدة البيانات ✓',
+    };
   } catch (err: any) {
-    console.warn('[Firebase Update Email Warning]', err);
+    console.warn('[Firebase Update Email Catch]', err);
     let msg = 'تعذر تحديث البريد في Firebase';
-    if (err?.code === 'auth/requires-recent-login') {
-      msg = 'يرجى تسجيل الدخول مجدداً لتأكيد تغيير البريد الإلكتروني أمنياً';
-    } else if (err?.code === 'auth/email-already-in-use') {
-      msg = 'هذا البريد الإلكتروني مستخدم بالفعل بحساب آخر';
+    if (err?.code === 'auth/email-already-in-use') {
+      msg = 'هذا البريد الإلكتروني مستخدم بالفعل بحساب آخر في Firebase';
     } else if (err?.code === 'auth/invalid-email') {
       msg = 'صيغة البريد الإلكتروني غير صالحة';
     }

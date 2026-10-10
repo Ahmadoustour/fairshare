@@ -188,10 +188,32 @@ export function saveLocalCredential(identifier: string, password: string, user?:
 }
 
 export function getLocalCredential(identifier: string): string | null {
+  if (!identifier) return null;
   try {
     const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
     const cleanId = identifier.trim().toLowerCase().replace(/^@+/, '');
-    return creds[cleanId] || creds[identifier.trim().toLowerCase()] || null;
+    if (creds[cleanId]) return creds[cleanId];
+    if (creds[identifier.trim().toLowerCase()]) return creds[identifier.trim().toLowerCase()];
+
+    // Persistent fallback: check USERS_REGISTRY_KEY
+    const raw = localStorage.getItem(USERS_REGISTRY_KEY);
+    if (raw) {
+      const registry: Record<string, StoredUserRecord> = JSON.parse(raw);
+      if (registry[cleanId]?.password) return registry[cleanId].password!;
+      if (registry[identifier]?.password) return registry[identifier].password!;
+      for (const rec of Object.values(registry)) {
+        if (
+          rec.password &&
+          (rec.user?.id?.toLowerCase() === cleanId ||
+           rec.user?.email?.toLowerCase() === cleanId ||
+           areEmailsEqual(rec.user?.email || '', identifier) ||
+           rec.user?.username?.toLowerCase().replace(/^@+/, '') === cleanId)
+        ) {
+          return rec.password;
+        }
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -274,6 +296,8 @@ export const apiService = {
       email?: string;
       userId?: string;
       excludeUserId?: string;
+      currentEmail?: string;
+      excludeEmail?: string;
     },
     signal?: AbortSignal
   ): Promise<{ usernameTaken: boolean; emailTaken: boolean; serverVerified: boolean }> {
@@ -284,9 +308,15 @@ export const apiService = {
     const cleanUser = params.username ? params.username.trim().toLowerCase().replace(/^@+/, '') : '';
     const cleanEmail = params.email ? params.email.trim().toLowerCase() : '';
     const cleanUserId = (params.userId || params.excludeUserId || '').trim().toLowerCase();
+    const cleanExEmail = (params.excludeEmail || params.currentEmail || '').trim().toLowerCase();
 
     if (!cleanUser && !cleanEmail) {
       return { usernameTaken: false, emailTaken: false, serverVerified: false };
+    }
+
+    // If caller explicitly excludes this email (e.g. restoring own email), it's available
+    if (cleanEmail && cleanExEmail && areEmailsEqual(cleanEmail, cleanExEmail)) {
+      emailTaken = false;
     }
 
     // 1. Instant optimistic check against local storage accounts (only if no server check can be performed)
@@ -310,9 +340,9 @@ export const apiService = {
       } catch {}
     }
 
-    if (cleanEmail) {
+    if (cleanEmail && (!cleanExEmail || !areEmailsEqual(cleanEmail, cleanExEmail))) {
       const localRec = findLocalRegisteredUser(cleanEmail);
-      if (localRec && (!cleanUserId || localRec.user.id.toLowerCase() !== cleanUserId)) {
+      if (localRec && (!cleanUserId || (localRec.user.id.toLowerCase() !== cleanUserId && localRec.user.username.toLowerCase().replace(/^@+/, '') !== cleanUser))) {
         localEmailTaken = true;
       }
       try {
@@ -320,7 +350,13 @@ export const apiService = {
         if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
           const aEmail = (a?.email || '').toLowerCase();
           const aId = String(a?.id || '').toLowerCase();
-          return areEmailsEqual(aEmail, cleanEmail) && (!cleanUserId || aId !== cleanUserId);
+          const aUser = (a?.username || '').toLowerCase().replace(/^@+/, '');
+          const isSame = Boolean(
+            (cleanUserId && aId === cleanUserId) ||
+            (cleanUser && aUser === cleanUser) ||
+            (cleanExEmail && areEmailsEqual(aEmail, cleanExEmail))
+          );
+          return areEmailsEqual(aEmail, cleanEmail) && !isSame;
         })) {
           localEmailTaken = true;
         }
@@ -333,6 +369,7 @@ export const apiService = {
       if (cleanUser) q.set('username', cleanUser);
       if (cleanEmail) q.set('email', cleanEmail);
       if (cleanUserId) q.set('userId', cleanUserId);
+      if (cleanExEmail) q.set('excludeEmail', cleanExEmail);
 
       const controller = new AbortController();
       const internalTimeout = setTimeout(() => controller.abort(), 6000);
@@ -349,7 +386,13 @@ export const apiService = {
           'Accept': 'application/json',
           'Cache-Control': 'no-cache',
         },
-        body: JSON.stringify({ username: cleanUser, email: cleanEmail, userId: cleanUserId }),
+        body: JSON.stringify({
+          username: cleanUser,
+          email: cleanEmail,
+          userId: cleanUserId,
+          excludeEmail: cleanExEmail,
+          currentEmail: cleanExEmail,
+        }),
         signal: controller.signal,
       });
       clearTimeout(internalTimeout);
@@ -392,7 +435,7 @@ export const apiService = {
     // Fall back to local records ONLY if the server could not be reached (offline)
     if (!serverVerified) {
       if (cleanUser && localUserTaken) usernameTaken = true;
-      if (cleanEmail && localEmailTaken) emailTaken = true;
+      if (cleanEmail && localEmailTaken && (!cleanExEmail || !areEmailsEqual(cleanEmail, cleanExEmail))) emailTaken = true;
     }
 
     // 3. Fast check against Firebase if configured
@@ -401,6 +444,10 @@ export const apiService = {
         const fbPromise = checkFirebaseAvailability({
           username: !usernameTaken ? cleanUser : undefined,
           email: !emailTaken ? cleanEmail : undefined,
+          userId: cleanUserId || undefined,
+          excludeUserId: cleanUserId || undefined,
+          currentEmail: cleanExEmail || undefined,
+          excludeEmail: cleanExEmail || undefined,
         });
         const timeoutPromise = new Promise<{ usernameTaken: boolean; emailTaken: boolean }>((r) =>
           setTimeout(() => r({ usernameTaken: false, emailTaken: false }), 3500)
@@ -417,15 +464,22 @@ export const apiService = {
       } catch {}
     }
 
-    // 4. Cached active session check
+    // 4. Cached active session check: only check if querying against someone OTHER than the active user
     const current = this.getCurrentSession();
-    if (cleanUser && (current?.user?.username?.toLowerCase().replace(/^@+/, '') === cleanUser || current?.user?.name?.toLowerCase() === cleanUser)) {
-      usernameTaken = true;
-      serverVerified = true;
-    }
-    if (cleanEmail && current?.user?.email?.toLowerCase() === cleanEmail) {
-      emailTaken = true;
-      serverVerified = true;
+    const isCurrentSessionUser = Boolean(
+      (cleanUserId && current?.user?.id?.toLowerCase() === cleanUserId) ||
+      (cleanUser && current?.user?.username?.toLowerCase().replace(/^@+/, '') === cleanUser) ||
+      (cleanExEmail && current?.user?.email && areEmailsEqual(current.user.email, cleanExEmail))
+    );
+    if (!isCurrentSessionUser) {
+      if (cleanUser && (current?.user?.username?.toLowerCase().replace(/^@+/, '') === cleanUser || current?.user?.name?.toLowerCase() === cleanUser)) {
+        usernameTaken = true;
+        serverVerified = true;
+      }
+      if (cleanEmail && current?.user?.email && areEmailsEqual(current.user.email, cleanEmail) && (!cleanExEmail || !areEmailsEqual(cleanEmail, cleanExEmail))) {
+        emailTaken = true;
+        serverVerified = true;
+      }
     }
 
     return { usernameTaken, emailTaken, serverVerified };
@@ -563,7 +617,11 @@ export const apiService = {
             const sRes = await fetch('/api/auth/register-init', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(cleanParams),
+              body: JSON.stringify({
+                ...cleanParams,
+                id: fbRes.user.id,
+                userId: fbRes.user.id,
+              }),
             });
             const sData = await sRes.json().catch(() => null);
             if (sRes.status === 409 || (sData && !sData.success && (sData.error?.includes('البريد') || sData.error?.includes('email')))) {
@@ -734,7 +792,7 @@ export const apiService = {
             const currentTok = currentSession?.token || `tok_${data.user.id || userId}`;
             this.saveSession(updatedUser, currentTok);
 
-            // Also ensure Firestore user record has emailVerified = true
+            // Also ensure Firestore & Firebase Auth login credentials have emailVerified = true
             if (isFirebaseConfigured() && updatedUser.id) {
               saveUserToFirestore({
                 id: updatedUser.id,
@@ -746,6 +804,8 @@ export const apiService = {
                 avatarColor: updatedUser.avatarColor,
                 emailVerified: true,
               }).catch((e) => console.warn('[Firestore emailVerified sync warning]', e));
+              const pass = getLocalCredential(userId) || getLocalCredential(updatedUser.email) || (updatedUser.username ? getLocalCredential(updatedUser.username) : undefined);
+              firebaseUpdateEmail(updatedUser.email, pass || undefined, email).catch(() => {});
             }
 
             return {
@@ -1194,25 +1254,28 @@ export const apiService = {
       if (res.ok && data.success && data.user) {
         this.updateSessionUser({ email: data.user.email, emailVerified: Boolean(data.user.emailVerified) });
 
-        // Update credentials store with new email and remove old email
-        const existingPass = getLocalCredential(params.userId) || (data.user.username ? getLocalCredential(data.user.username) : null) || (params.currentEmail ? getLocalCredential(params.currentEmail) : null);
-        if (params.currentEmail) {
-          try {
-            const creds = JSON.parse(localStorage.getItem('fs_user_credentials') || '{}');
-            delete creds[params.currentEmail.trim().toLowerCase()];
-            localStorage.setItem('fs_user_credentials', JSON.stringify(creds));
-          } catch {}
-          removeRegisteredUser(params.currentEmail);
-        }
+        // Update credentials store with new email
+        const existingPass =
+          getLocalCredential(params.userId) ||
+          (data.user.username ? getLocalCredential(data.user.username) : null) ||
+          (params.currentEmail ? getLocalCredential(params.currentEmail) : null) ||
+          (params.newEmail ? getLocalCredential(params.newEmail) : null);
+
         if (existingPass) {
           saveLocalCredential(data.user.email, existingPass, data.user);
+          if (data.user.username) saveLocalCredential(data.user.username, existingPass, data.user);
+          if (data.user.id) saveLocalCredential(data.user.id, existingPass, data.user);
         }
         saveRegisteredUser(data.user, existingPass || undefined);
 
-        // Sync to Firestore & Firebase Auth
+        // Sync to Firestore & Firebase Auth (real login method)
         saveUserToFirestore(data.user).catch(() => {});
         if (isFirebaseConfigured()) {
-          firebaseUpdateEmail(data.user.email).catch((e) => console.warn('[Firebase email update]', e));
+          try {
+            await firebaseUpdateEmail(data.user.email, existingPass || undefined, params.currentEmail);
+          } catch (e) {
+            console.warn('[Firebase email update error]', e);
+          }
         }
       }
       return {

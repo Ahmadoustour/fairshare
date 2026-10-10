@@ -412,7 +412,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setNewEmailAvailability('checking');
     const timer = setTimeout(async () => {
       try {
-        const avail = await apiService.checkAvailability({ email: cleanNew, userId: authUser?.id });
+        const avail = await apiService.checkAvailability({
+          email: cleanNew,
+          userId: authUser?.id,
+          username: authUser?.username,
+          currentEmail: authUser?.email,
+          excludeEmail: authUser?.email,
+        });
         if (avail.emailTaken) {
           setNewEmailAvailability('taken');
           setEmailError(
@@ -530,7 +536,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     // Live Server availability check before sending
     try {
-      const avail = await apiService.checkAvailability({ email: cleanNew, userId: authUser.id });
+      const avail = await apiService.checkAvailability({
+        email: cleanNew,
+        userId: authUser.id,
+        username: authUser.username,
+        currentEmail: authUser.email,
+        excludeEmail: authUser.email,
+      });
       if (avail.emailTaken) {
         setEmailLoading(false);
         const msg = isArabic

@@ -152,7 +152,7 @@ export default function App() {
           );
         }
       }
-    });
+    }).catch(() => {});
 
     let loadedAccounts = storageService.getAccounts().filter(
       (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
@@ -231,10 +231,10 @@ export default function App() {
     }
 
     // Ensure hidden vault is synced with current data
-    offlineVaultService.syncToVault();
+    offlineVaultService.syncToVault().catch(() => {});
 
     // Sync real market rates from free open web endpoint (no api key required)
-    syncRealExchangeRates();
+    syncRealExchangeRates().catch(() => {});
 
     // Sync fresh user state from Firestore / Server (e.g. emailVerified, preferredCurrency, walletCash)
     apiService.refreshSessionUser().then((fresh) => {
@@ -257,7 +257,7 @@ export default function App() {
           });
         }
       }
-    });
+    }).catch(() => {});
 
     // Also pull latest records and wallet cash from server if authenticated
     if (authUser) {
@@ -282,7 +282,7 @@ export default function App() {
             }
           }
         }
-      });
+      }).catch(() => {});
     }
   }, []);
 
