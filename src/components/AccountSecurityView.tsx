@@ -409,18 +409,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    // Strict check against local user registry
-    const localUserMatch = findLocalRegisteredUser(cleanNew);
-    if (localUserMatch && authUser && localUserMatch.user.id !== authUser.id) {
-      setNewEmailAvailability('taken');
-      setEmailError(
-        isArabic
-          ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر، يرجى استخدام بريد إلكتروني مختلف'
-          : 'This email is already registered to another account, please use a different email'
-      );
-      return;
-    }
-
     setNewEmailAvailability('checking');
     const timer = setTimeout(async () => {
       try {
@@ -534,17 +522,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         isArabic
           ? 'عذراً، هذا البريد الإلكتروني مستخدم بالفعل في أحد حساباتك الأخرى'
           : 'This email is already used in another of your accounts'
-      );
-      return;
-    }
-
-    // Check against local registry
-    const localUserMatch = findLocalRegisteredUser(cleanNew);
-    if (localUserMatch && localUserMatch.user.id !== authUser.id) {
-      setEmailError(
-        isArabic
-          ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر، يرجى استخدام بريد إلكتروني مختلف'
-          : 'This email is already registered to another account'
       );
       return;
     }

@@ -2352,6 +2352,72 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
   }
 });
 
+// DELETE ACCOUNT FROM SERVER
+app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
+  try {
+    const { userId, email, username } = req.body || {};
+    const cleanId = String(userId || '').trim().toLowerCase();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+
+    if (!cleanId && !cleanEmail && !cleanUser) {
+      return res.status(400).json({ success: false, error: 'المعرف أو البريد مطلوب' });
+    }
+
+    const users = getUsers();
+    const remainingUsers = users.filter((u) => {
+      const uId = String(u.id || '').toLowerCase();
+      const uEmail = String(u.email || '').toLowerCase();
+      const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
+
+      const matchId = cleanId && uId === cleanId;
+      const matchEmail = cleanEmail && areEmailsEqual(uEmail, cleanEmail);
+      const matchUser = cleanUser && uUser === cleanUser;
+
+      return !(matchId || matchEmail || matchUser);
+    });
+
+    saveUsers(remainingUsers);
+
+    // Also remove from pending registrations
+    try {
+      const pAll = getStoredPendingRegistrations();
+      let pChanged = false;
+      for (const [key, val] of Object.entries(pAll)) {
+        if (
+          areEmailsEqual(key, cleanEmail) ||
+          (cleanEmail && val.userData?.email && areEmailsEqual(val.userData.email, cleanEmail)) ||
+          (cleanId && val.userData?.id && String(val.userData.id).toLowerCase() === cleanId) ||
+          (cleanUser && val.userData?.username && String(val.userData.username).toLowerCase().replace(/^@+/, '') === cleanUser)
+        ) {
+          delete pAll[key];
+          pChanged = true;
+        }
+      }
+      if (pChanged) {
+        fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
+      }
+    } catch {}
+
+    // Clean rate limits and pending caches
+    if (cleanEmail) {
+      pendingRegistrations.delete(cleanEmail);
+      pendingEmailVerifications.delete(cleanEmail);
+      pendingPasswordResets.delete(cleanEmail);
+      pendingEmailChanges.delete(cleanEmail);
+    }
+    if (cleanId) {
+      pendingEmailVerifications.delete(cleanId);
+      pendingPasswordResets.delete(cleanId);
+      pendingEmailChanges.delete(cleanId);
+    }
+
+    return res.json({ success: true, message: 'تم حذف الحساب بالكامل من السيرفر ✓' });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في السيرفر' });
+  }
+});
+
 // 3. BACKUP / SYNC TO SERVER
 // Explicit requirement: Transactions, Contacts, Net Debts, and Wallet Balance are synced to the server to prevent loss.
 // Security lock (PIN / Pattern) is NEVER transferred or stored here!

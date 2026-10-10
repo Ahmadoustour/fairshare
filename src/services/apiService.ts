@@ -142,6 +142,38 @@ export function findLocalRegisteredUser(identifier: string): StoredUserRecord | 
   return null;
 }
 
+export function removeRegisteredUser(identifier: string) {
+  if (!identifier) return;
+  try {
+    const raw = localStorage.getItem(USERS_REGISTRY_KEY);
+    if (!raw) return;
+    const registry: Record<string, StoredUserRecord> = JSON.parse(raw);
+    const cleanId = identifier.trim().toLowerCase().replace(/^@+/, '');
+    for (const [key, val] of Object.entries(registry)) {
+      if (
+        key.toLowerCase() === cleanId ||
+        val.user?.id?.toLowerCase() === cleanId ||
+        val.user?.email?.toLowerCase() === cleanId ||
+        val.user?.username?.toLowerCase().replace(/^@+/, '') === cleanId
+      ) {
+        delete registry[key];
+      }
+    }
+    localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(registry));
+  } catch {}
+}
+
+export function removeLocalCredential(identifier: string) {
+  if (!identifier) return;
+  try {
+    const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
+    const cleanId = identifier.trim().toLowerCase().replace(/^@+/, '');
+    delete creds[cleanId];
+    delete creds[identifier.trim().toLowerCase()];
+    localStorage.setItem(CREDENTIALS_KEY, JSON.stringify(creds));
+  } catch {}
+}
+
 export function saveLocalCredential(identifier: string, password: string, user?: Partial<AuthUser>) {
   try {
     const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
@@ -257,12 +289,14 @@ export const apiService = {
       return { usernameTaken: false, emailTaken: false, serverVerified: false };
     }
 
-    // 1. Instant zero-latency check against local registered users and storage accounts (0ms)
+    // 1. Instant optimistic check against local storage accounts (only if no server check can be performed)
+    let localUserTaken = false;
+    let localEmailTaken = false;
+
     if (cleanUser) {
       const localRec = findLocalRegisteredUser(cleanUser);
       if (localRec && (!cleanUserId || localRec.user.id.toLowerCase() !== cleanUserId)) {
-        usernameTaken = true;
-        serverVerified = true;
+        localUserTaken = true;
       }
       try {
         const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
@@ -271,8 +305,7 @@ export const apiService = {
           const aId = String(a?.id || '').toLowerCase();
           return aUser === cleanUser && (!cleanUserId || aId !== cleanUserId);
         })) {
-          usernameTaken = true;
-          serverVerified = true;
+          localUserTaken = true;
         }
       } catch {}
     }
@@ -280,8 +313,7 @@ export const apiService = {
     if (cleanEmail) {
       const localRec = findLocalRegisteredUser(cleanEmail);
       if (localRec && (!cleanUserId || localRec.user.id.toLowerCase() !== cleanUserId)) {
-        emailTaken = true;
-        serverVerified = true;
+        localEmailTaken = true;
       }
       try {
         const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
@@ -290,13 +322,12 @@ export const apiService = {
           const aId = String(a?.id || '').toLowerCase();
           return areEmailsEqual(aEmail, cleanEmail) && (!cleanUserId || aId !== cleanUserId);
         })) {
-          emailTaken = true;
-          serverVerified = true;
+          localEmailTaken = true;
         }
       } catch {}
     }
 
-    // 2. Direct fast fetch to server endpoint with 6s timeout and caller signal support
+    // 2. Direct fast fetch to server endpoint with 6s timeout and caller signal support (AUTHORITATIVE)
     try {
       const q = new URLSearchParams();
       if (cleanUser) q.set('username', cleanUser);
@@ -329,14 +360,24 @@ export const apiService = {
           let verifiedThisCall = true;
           if (cleanUser) {
             if (data.usernameChecked) {
-              if (data.usernameTaken) usernameTaken = true;
+              usernameTaken = Boolean(data.usernameTaken);
+              if (!data.usernameTaken) {
+                // Server confirms username is free: purge any stale local cache
+                removeRegisteredUser(cleanUser);
+                localUserTaken = false;
+              }
             } else {
               verifiedThisCall = false;
             }
           }
           if (cleanEmail) {
             if (data.emailChecked) {
-              if (data.emailTaken) emailTaken = true;
+              emailTaken = Boolean(data.emailTaken);
+              if (!data.emailTaken) {
+                // Server confirms email is free: purge any stale local cache
+                removeRegisteredUser(cleanEmail);
+                localEmailTaken = false;
+              }
             } else {
               verifiedThisCall = false;
             }
@@ -347,6 +388,12 @@ export const apiService = {
         }
       }
     } catch {}
+
+    // Fall back to local records ONLY if the server could not be reached (offline)
+    if (!serverVerified) {
+      if (cleanUser && localUserTaken) usernameTaken = true;
+      if (cleanEmail && localEmailTaken) emailTaken = true;
+    }
 
     // 3. Fast check against Firebase if configured
     if (isFirebaseConfigured() && (!usernameTaken || !emailTaken)) {
@@ -463,22 +510,7 @@ export const apiService = {
       name: params.name.trim(),
     };
 
-    // 1. Check local registry first to block duplicates immediately
-    const localExisting = findLocalRegisteredUser(cleanUser) || findLocalRegisteredUser(cleanEmail);
-    if (localExisting) {
-      if (localExisting.user.username.toLowerCase().replace(/^@+/, '') === cleanUser) {
-        return {
-          success: false,
-          error: 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر أو تسجيل الدخول',
-        };
-      }
-      return {
-        success: false,
-        error: 'البريد الإلكتروني هذا مسجل مسبقاً، يرجى تسجيل الدخول أو استخدام بريد آخر',
-      };
-    }
-
-    // 2. Strict Server Availability Check before any registration attempt
+    // 1. Strict Server Availability Check before any registration attempt
     try {
       const availCheck = await this.checkAvailability({
         username: cleanUser,
@@ -497,6 +529,21 @@ export const apiService = {
         };
       }
     } catch {}
+
+    // 2. Offline fallback check against local registry only if server was unreachable
+    const localExisting = findLocalRegisteredUser(cleanUser) || findLocalRegisteredUser(cleanEmail);
+    if (localExisting) {
+      if (localExisting.user.username.toLowerCase().replace(/^@+/, '') === cleanUser) {
+        return {
+          success: false,
+          error: 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر أو تسجيل الدخول',
+        };
+      }
+      return {
+        success: false,
+        error: 'البريد الإلكتروني هذا مسجل مسبقاً، يرجى تسجيل الدخول أو استخدام بريد آخر',
+      };
+    }
 
     // 3. If Firebase is configured, ensure username is checked before Firebase account creation
     if (isFirebaseConfigured()) {
