@@ -206,14 +206,12 @@ function getUsers(): ServerUser[] {
     } catch {}
   }
 
-  // 2. Merge in-memory users if any were added recently
+  // 2. In-memory users take precedence for recently updated records in this process
   if (Array.isArray(memoryUsers)) {
     for (const u of memoryUsers) {
       if (u && (u.id || u.username || u.email)) {
         const key = (u.id || u.username || u.email).toLowerCase();
-        if (!usersMap.has(key)) {
-          usersMap.set(key, u);
-        }
+        usersMap.set(key, u);
       }
     }
   }
@@ -374,6 +372,7 @@ function getMailTransporter() {
 
 interface PendingRegistration {
   userData: {
+    id?: string;
     username: string;
     email: string;
     password: string;
@@ -414,6 +413,75 @@ const pendingRegistrations = new Map<string, PendingRegistration>();
 const pendingPasswordResets = new Map<string, PendingPasswordReset>();
 const pendingEmailChanges = new Map<string, PendingEmailChange>();
 const pendingEmailVerifications = new Map<string, PendingEmailVerification>();
+
+function canonicalizeEmail(email: string | undefined | null): string {
+  if (!email) return '';
+  const clean = String(email).trim().toLowerCase();
+  if (!clean.includes('@')) return clean;
+
+  const parts = clean.split('@');
+  if (parts.length !== 2) return clean;
+
+  let [local, domain] = parts;
+  local = local.trim();
+  domain = domain.trim();
+
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    local = local.replace(/\./g, '').split('+')[0];
+    domain = 'gmail.com';
+  }
+
+  return `${local}@${domain}`;
+}
+
+function areEmailsEqual(email1: string | undefined | null, email2: string | undefined | null): boolean {
+  if (!email1 || !email2) return false;
+  const c1 = String(email1).trim().toLowerCase();
+  const c2 = String(email2).trim().toLowerCase();
+  if (c1 === c2) return true;
+
+  const canon1 = canonicalizeEmail(c1);
+  const canon2 = canonicalizeEmail(c2);
+  return Boolean(canon1 && canon2 && canon1 === canon2);
+}
+
+// Server-wide rate limiting to enforce strict 60s cooldown per user/email across all OTP sending actions
+const otpRateLimits = new Map<string, number>();
+
+function checkAndSetOtpRateLimit(identifiers: (string | undefined | null)[], cooldownSec = 60): { allowed: boolean; remainingSec: number } {
+  const now = Date.now();
+  let maxRemaining = 0;
+  const cleanKeys: string[] = [];
+
+  for (const id of identifiers) {
+    if (!id) continue;
+    const clean = String(id).trim().toLowerCase();
+    if (!clean) continue;
+    cleanKeys.push(clean);
+    if (clean.includes('@')) {
+      const canon = canonicalizeEmail(clean);
+      if (canon && canon !== clean) cleanKeys.push(canon);
+    }
+  }
+
+  for (const k of cleanKeys) {
+    const last = otpRateLimits.get(k) || 0;
+    const elapsed = (now - last) / 1000;
+    if (elapsed < cooldownSec) {
+      const rem = Math.ceil(cooldownSec - elapsed);
+      if (rem > maxRemaining) maxRemaining = rem;
+    }
+  }
+
+  if (maxRemaining > 0) {
+    return { allowed: false, remainingSec: maxRemaining };
+  }
+
+  for (const k of cleanKeys) {
+    otpRateLimits.set(k, now);
+  }
+  return { allowed: true, remainingSec: 0 };
+}
 
 const PENDING_REG_FILE = path.join(DATA_DIR, 'pending_registrations.json');
 
@@ -637,16 +705,16 @@ function isEmailTakenOnServer(
   const cleanExEmail = String(excludeEmail || '').trim().toLowerCase();
   const cleanExUser = String(excludeUsername || '').trim().toLowerCase().replace(/^@+/, '');
 
-  // 1. Check users.json (registered accounts)
+  // 1. Check users.json (registered accounts - both verified and unverified)
   const users = getUsers();
   for (const u of users) {
     const uEmail = String(u.email || '').trim().toLowerCase();
-    if (!uEmail || uEmail !== cleanTarget) continue;
+    if (!uEmail || !areEmailsEqual(uEmail, cleanTarget)) continue;
 
     // Strict account isolation: is this the same user?
     const isSameId = Boolean(cleanExId && u.id && u.id.toLowerCase() === cleanExId);
     const isSameUser = Boolean(cleanExUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanExUser);
-    const isSameEmail = Boolean(cleanExEmail && cleanExEmail === cleanTarget);
+    const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(cleanExEmail, cleanTarget));
 
     if (!isSameId && !isSameUser && !isSameEmail) {
       return { taken: true, reason: 'مسجل لحساب آخر على السيرفر' };
@@ -663,8 +731,7 @@ function isEmailTakenOnServer(
         // If this ledger belongs to the excluded user, these are this user's own accounts
         const isOwner = Boolean(
           (cleanExId && (ownerUserId === cleanExId || ownerUserId.includes(cleanExId) || cleanExId.includes(ownerUserId))) ||
-          (cleanExUser && (ownerUserId === cleanExUser || ownerUserId.includes(cleanExUser))) ||
-          (cleanExEmail && cleanExEmail === cleanTarget)
+          (cleanExUser && (ownerUserId === cleanExUser || ownerUserId.includes(cleanExUser)))
         );
         if (isOwner) {
           continue;
@@ -672,7 +739,7 @@ function isEmailTakenOnServer(
 
         for (const acc of entry.transactions) {
           const accEmail = String(acc?.email || '').trim().toLowerCase();
-          if (!accEmail || accEmail !== cleanTarget) continue;
+          if (!accEmail || !areEmailsEqual(accEmail, cleanTarget)) continue;
 
           // If the account ID matches cleanExId, it is the same account
           const isSameId = Boolean(cleanExId && acc.id && acc.id.toLowerCase() === cleanExId);
@@ -690,8 +757,8 @@ function isEmailTakenOnServer(
     for (const [pEmail, pData] of Object.entries(storedPending || {})) {
       const cleanPEmail = pEmail.toLowerCase().trim();
       const cleanDataEmail = String(pData?.userData?.email || '').toLowerCase().trim();
-      if (cleanPEmail === cleanTarget || cleanDataEmail === cleanTarget) {
-        if (cleanExEmail && cleanExEmail === cleanTarget) continue;
+      if (areEmailsEqual(cleanPEmail, cleanTarget) || areEmailsEqual(cleanDataEmail, cleanTarget)) {
+        if (cleanExEmail && areEmailsEqual(cleanExEmail, cleanTarget)) continue;
         if (cleanExId && pData?.userData?.id && pData.userData.id.toLowerCase() === cleanExId) continue;
         return { taken: true, reason: 'قيد التسجيل في السيرفر' };
       }
@@ -701,7 +768,7 @@ function isEmailTakenOnServer(
   // 4. Check active pending email changes
   try {
     for (const [, pChange] of pendingEmailChanges.entries()) {
-      if (pChange && pChange.newEmail && pChange.newEmail.toLowerCase().trim() === cleanTarget) {
+      if (pChange && pChange.newEmail && areEmailsEqual(pChange.newEmail, cleanTarget)) {
         if (cleanExId && pChange.userId && pChange.userId.toLowerCase() === cleanExId) continue;
         if (Date.now() < pChange.expiresAt) {
           return { taken: true, reason: 'طلب تغيير قيد الانتظار لحساب آخر' };
@@ -991,6 +1058,17 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'], asy
       return res.json({ success: true, message: isAr ? 'البريد الإلكتروني موثق ومؤكد بالفعل ✓' : 'Email is already verified ✓' });
     }
 
+    const rateLimit = checkAndSetOtpRateLimit([userId, cleanUserId, cleanEmail, targetEmail, cleanUsername, user?.id]);
+    if (!rateLimit.allowed) {
+      return res.status(200).json({
+        success: false,
+        error: isAr
+          ? `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`
+          : `Please wait ${rateLimit.remainingSec}s before requesting a new code`,
+        remainingSeconds: rateLimit.remainingSec,
+      });
+    }
+
     // If user is not yet in users.json (e.g. offline account now verifying email), register them
     if (!user) {
       user = {
@@ -1253,6 +1331,18 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
       return res.status(400).json({
         success: false,
         error: 'لا يوجد طلب تسجيل معلق لهذا البريد، يرجى ملء بيانات التسجيل أولاً',
+      });
+    }
+
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    const rateLimit = checkAndSetOtpRateLimit([cleanEmail]);
+    if (!rateLimit.allowed) {
+      return res.status(200).json({
+        success: false,
+        error: isAr
+          ? `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`
+          : `Please wait ${rateLimit.remainingSec}s before requesting a new code`,
+        remainingSeconds: rateLimit.remainingSec,
       });
     }
 
@@ -1559,12 +1649,13 @@ app.post(['/api/auth/change-password-direct', '/auth/change-password-direct'], (
 });
 
 // 6. CHANGE PASSWORD - METHOD 2 (Forgot Old Password -> Send OTP to Email)
-app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) => {
+app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request-password-reset-otp', '/auth/request-password-reset-otp'], async (req, res) => {
   try {
     const { userId, email, username } = req.body;
     const users = getUsers();
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase() : '';
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
     let user = users.find((u) =>
       (userId && u.id === userId) ||
@@ -1587,9 +1678,20 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp'], async (req, res) 
       } else {
         return res.status(404).json({
           success: false,
-          error: 'لم يتم العثور على حساب مرتبط بهذا البريد أو المعرف',
+          error: isAr ? 'لم يتم العثور على حساب مرتبط بهذا البريد أو المعرف' : 'Account not found for this email or identifier',
         });
       }
+    }
+
+    const rateLimit = checkAndSetOtpRateLimit([userId, cleanEmail, cleanUsername, user?.id]);
+    if (!rateLimit.allowed) {
+      return res.status(200).json({
+        success: false,
+        error: isAr
+          ? `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`
+          : `Please wait ${rateLimit.remainingSec}s before requesting a new code`,
+        remainingSeconds: rateLimit.remainingSec,
+      });
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
@@ -1759,7 +1861,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
 });
 
 // 8. CHANGE EMAIL - SEND OTP TO CURRENT (OLD) EMAIL OR TO NEW EMAIL IF UNVERIFIED
-app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], async (req, res) => {
+app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/api/auth/request-email-change-otp', '/auth/request-email-change-otp'], async (req, res) => {
   try {
     const { userId, newEmail, isUnverified } = req.body || {};
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
@@ -1783,6 +1885,18 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp'], asy
     const cleanUserId = String(userId || '').trim().toLowerCase();
     const currentEmail = String(req.body.currentEmail || req.body.email || '').trim().toLowerCase();
     const currentUsername = String(req.body.username || '').trim().toLowerCase().replace(/^@+/, '');
+
+    // Strict 60s cooldown rate limit check per user/email
+    const rateLimit = checkAndSetOtpRateLimit([userId, cleanUserId, currentEmail, cleanNewEmail]);
+    if (!rateLimit.allowed) {
+      return res.status(200).json({
+        success: false,
+        error: isAr
+          ? `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`
+          : `Please wait ${rateLimit.remainingSec}s before requesting a new code`,
+        remainingSeconds: rateLimit.remainingSec,
+      });
+    }
 
     // 1. Strict Duplicate Email Check: Is new email already registered to ANY other account on the server?
     const emailCheck = isEmailTakenOnServer(cleanNewEmail, cleanUserId, currentEmail, currentUsername);
@@ -2004,17 +2118,12 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
     }
 
     const users = getUsers();
-    let userIdx = users.findIndex(
-      (u) =>
-        (pending && (u.id === pending.userId || u.email.toLowerCase() === pending.oldEmail.toLowerCase())) ||
-        (cleanUserId && (u.id.toLowerCase() === cleanUserId || (u.username && u.username.toLowerCase() === cleanUserId) || (u.email && u.email.toLowerCase() === cleanUserId))) ||
-        (currentEmail && u.email && u.email.toLowerCase() === currentEmail) ||
-        (currentUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername)
-    );
+    const targetNewEmail = pending.newEmail.trim().toLowerCase();
+    const cleanOldEmail = pending.oldEmail.trim().toLowerCase();
+    const targetUserId = cleanUserId || pending.userId;
 
     // CRITICAL: Double check that pending.newEmail is not taken by any other user!
-    const targetUserId = userIdx !== -1 ? users[userIdx].id : (pending?.userId || userId || '');
-    const checkTaken = isEmailTakenOnServer(pending.newEmail, targetUserId);
+    const checkTaken = isEmailTakenOnServer(targetNewEmail, targetUserId);
     if (checkTaken.taken) {
       return res.status(409).json({
         success: false,
@@ -2024,29 +2133,36 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
       });
     }
 
-    if (userIdx === -1) {
+    let updatedCount = 0;
+    let primaryUserIdx = -1;
+    for (let i = 0; i < users.length; i++) {
+      const u = users[i];
+      const isMatch = Boolean(
+        (targetUserId && u.id && u.id.toLowerCase() === targetUserId.toLowerCase()) ||
+        (pending.userId && u.id && u.id.toLowerCase() === pending.userId.toLowerCase()) ||
+        (currentUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername) ||
+        (cleanOldEmail && u.email && areEmailsEqual(u.email, cleanOldEmail))
+      );
+      if (isMatch) {
+        u.email = targetNewEmail;
+        u.emailVerified = pending.isUnverifiedAccount ? true : false;
+        if (primaryUserIdx === -1) primaryUserIdx = i;
+        updatedCount++;
+      }
+    }
+
+    if (updatedCount === 0) {
       const newUser: ServerUser = {
-        id: userId || `u_${Date.now()}`,
-        username: currentUsername || pending.newEmail.split('@')[0],
-        email: pending.newEmail,
+        id: targetUserId || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        username: currentUsername || targetNewEmail.split('@')[0],
+        email: targetNewEmail,
         passwordHash: '',
         name: req.body.name || currentUsername || 'User',
         createdAt: new Date().toISOString(),
         emailVerified: pending.isUnverifiedAccount ? true : false,
       };
       users.push(newUser);
-      userIdx = users.length - 1;
-    } else {
-      users[userIdx].email = pending.newEmail;
-      // CRITICAL REQUIREMENT 2:
-      // When a verified account changes their email via OTP sent to old email,
-      // the account MUST BECOME UNVERIFIED (emailVerified = false)!
-      // The user can then verify the new email via a separate OTP sent to the new email.
-      if (!pending.isUnverifiedAccount) {
-        users[userIdx].emailVerified = false;
-      } else {
-        users[userIdx].emailVerified = true;
-      }
+      primaryUserIdx = users.length - 1;
     }
 
     saveUsers(users);
@@ -2061,9 +2177,9 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
             if (
               (cleanUserId && acc.id && acc.id.toLowerCase() === cleanUserId) ||
               (pending.userId && acc.id && acc.id.toLowerCase() === pending.userId.toLowerCase()) ||
-              (pending.oldEmail && acc.email && acc.email.toLowerCase() === pending.oldEmail.toLowerCase())
+              (cleanOldEmail && acc.email && areEmailsEqual(acc.email, cleanOldEmail))
             ) {
-              acc.email = pending.newEmail;
+              acc.email = targetNewEmail;
               updatedLedgers = true;
             }
           }
@@ -2074,11 +2190,35 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], (req, r
       }
     } catch {}
 
+    // Also synchronize this email change in stored pending registrations
+    try {
+      const pAll = getStoredPendingRegistrations();
+      let pChanged = false;
+      if (cleanOldEmail && pAll[cleanOldEmail]) {
+        const data = pAll[cleanOldEmail];
+        delete pAll[cleanOldEmail];
+        if (data.userData) data.userData.email = targetNewEmail;
+        pAll[targetNewEmail] = data;
+        pChanged = true;
+      }
+      for (const [, pv] of Object.entries(pAll)) {
+        if (pv?.userData && (areEmailsEqual(pv.userData.email, cleanOldEmail) || (targetUserId && pv.userData.id === targetUserId))) {
+          pv.userData.email = targetNewEmail;
+          pChanged = true;
+        }
+      }
+      if (pChanged) {
+        fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
+      }
+    } catch {}
+
     pendingEmailChanges.delete(pending.userId);
     if (cleanUserId) pendingEmailChanges.delete(cleanUserId);
     if (currentEmail) pendingEmailChanges.delete(currentEmail);
+    pendingEmailChanges.delete(targetNewEmail);
+    pendingEmailChanges.delete(cleanOldEmail);
 
-    const safeUser = { ...users[userIdx] };
+    const safeUser = { ...users[primaryUserIdx] };
     delete (safeUser as any).passwordHash;
 
     return res.json({

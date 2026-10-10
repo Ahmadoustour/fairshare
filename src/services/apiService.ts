@@ -26,6 +26,7 @@ import {
   checkFirebaseAvailability,
 } from './firebase';
 import { safeString } from '../utils/safeString';
+import { canonicalizeEmail, areEmailsEqual } from '../utils/canonicalEmail';
 
 export interface AuthUser {
   id: string;
@@ -134,7 +135,7 @@ export function findLocalRegisteredUser(identifier: string): StoredUserRecord | 
     if (!u) continue;
     if (u.id === cleanId) return record;
     if (u.username && (u.username.toLowerCase() === cleanId || u.username.toLowerCase().replace(/^@+/, '') === cleanIdNoAt)) return record;
-    if (u.email && u.email.toLowerCase() === cleanId) return record;
+    if (u.email && (u.email.toLowerCase() === cleanId || areEmailsEqual(u.email, rawId))) return record;
     if (u.phone && (u.phone.trim() === rawId || u.phone.trim().toLowerCase() === cleanId)) return record;
     if (u.name && u.name.trim().toLowerCase() === cleanId) return record;
   }
@@ -287,7 +288,7 @@ export const apiService = {
         if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
           const aEmail = (a?.email || '').toLowerCase();
           const aId = String(a?.id || '').toLowerCase();
-          return aEmail === cleanEmail && (!cleanUserId || aId !== cleanUserId);
+          return areEmailsEqual(aEmail, cleanEmail) && (!cleanUserId || aId !== cleanUserId);
         })) {
           emailTaken = true;
           serverVerified = true;
@@ -295,7 +296,7 @@ export const apiService = {
       } catch {}
     }
 
-    // 2. Direct fast fetch to server endpoint with 2s timeout and caller signal support
+    // 2. Direct fast fetch to server endpoint with 6s timeout and caller signal support
     try {
       const q = new URLSearchParams();
       if (cleanUser) q.set('username', cleanUser);
@@ -303,7 +304,7 @@ export const apiService = {
       if (cleanUserId) q.set('userId', cleanUserId);
 
       const controller = new AbortController();
-      const internalTimeout = setTimeout(() => controller.abort(), 2000);
+      const internalTimeout = setTimeout(() => controller.abort(), 6000);
 
       // Listen to external caller abort signal if provided
       if (signal) {

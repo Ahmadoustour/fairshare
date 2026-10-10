@@ -33,6 +33,7 @@ import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
 import { LogoutConfirmModal } from './LogoutConfirmModal';
 import { safeString } from '../utils/safeString';
+import { CooldownStorage } from '../utils/cooldown';
 
 interface AccountSecurityViewProps {
   authUser: AuthUser | null;
@@ -105,7 +106,30 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [emailOtpInput, setEmailOtpInput] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
-  const [emailResendCooldown, setEmailResendCooldown] = useState(0);
+  // Persistent Cooldown Helpers
+  const getEmailCd = () => {
+    if (!authUser) return 0;
+    return Math.max(
+      CooldownStorage.get('email_change_' + authUser.id),
+      CooldownStorage.get('email_change_' + authUser.email)
+    );
+  };
+  const getVerifyCd = () => {
+    if (!authUser) return 0;
+    return Math.max(
+      CooldownStorage.get('email_verify_' + authUser.id),
+      CooldownStorage.get('email_verify_' + authUser.email)
+    );
+  };
+  const getResetCd = () => {
+    if (!authUser) return 0;
+    return Math.max(
+      CooldownStorage.get('password_reset_' + authUser.id),
+      CooldownStorage.get('password_reset_' + authUser.email)
+    );
+  };
+
+  const [emailResendCooldown, setEmailResendCooldown] = useState(getEmailCd);
   const [emailSentToRecipient, setEmailSentToRecipient] = useState('');
 
   // Post-Login Email Verification State (with auto-open support)
@@ -120,25 +144,46 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [verifyOtpInput, setVerifyOtpInput] = useState('');
   const [verifyLoading, setVerifyLoading] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
-  const [verifyResendCooldown, setVerifyResendCooldown] = useState(0);
+  const [verifyResendCooldown, setVerifyResendCooldown] = useState(getVerifyCd);
+
+  // Sync timers whenever authUser changes
+  useEffect(() => {
+    setEmailResendCooldown(getEmailCd());
+    setVerifyResendCooldown(getVerifyCd());
+    setResetOtpCooldown(getResetCd());
+  }, [authUser?.id, authUser?.email]);
 
   // Countdown timer for email change OTP
   useEffect(() => {
     if (emailResendCooldown <= 0) return;
     const timer = setInterval(() => {
-      setEmailResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+      setEmailResendCooldown((prev) => {
+        const next = prev > 0 ? prev - 1 : 0;
+        if (next === 0 && authUser) {
+          CooldownStorage.clear('email_change_' + authUser.id);
+          CooldownStorage.clear('email_change_' + authUser.email);
+        }
+        return next;
+      });
     }, 1000);
     return () => clearInterval(timer);
-  }, [emailResendCooldown]);
+  }, [emailResendCooldown, authUser?.id, authUser?.email]);
 
   // Countdown timer for email verify OTP
   useEffect(() => {
     if (verifyResendCooldown <= 0) return;
     const timer = setInterval(() => {
-      setVerifyResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+      setVerifyResendCooldown((prev) => {
+        const next = prev > 0 ? prev - 1 : 0;
+        if (next === 0 && authUser) {
+          CooldownStorage.clear('email_verify_' + authUser.id);
+          CooldownStorage.clear('email_verify_' + authUser.email);
+        }
+        return next;
+      });
     }, 1000);
     return () => clearInterval(timer);
-  }, [verifyResendCooldown]);
+  }, [verifyResendCooldown, authUser?.id, authUser?.email]);
 
   // Password Change State
   const [isEditingPassword, setIsEditingPassword] = useState(false);
@@ -153,7 +198,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Forgot method
   const [forgotOtpSent, setForgotOtpSent] = useState(false);
   const [forgotOtpInput, setForgotOtpInput] = useState('');
-  const [resetOtpCooldown, setResetOtpCooldown] = useState(0);
+  const [resetOtpCooldown, setResetOtpCooldown] = useState(getResetCd);
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
@@ -161,10 +206,17 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   useEffect(() => {
     if (resetOtpCooldown <= 0) return;
     const timer = setInterval(() => {
-      setResetOtpCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+      setResetOtpCooldown((prev) => {
+        const next = prev > 0 ? prev - 1 : 0;
+        if (next === 0 && authUser) {
+          CooldownStorage.clear('password_reset_' + authUser.id);
+          CooldownStorage.clear('password_reset_' + authUser.email);
+        }
+        return next;
+      });
     }, 1000);
     return () => clearInterval(timer);
-  }, [resetOtpCooldown]);
+  }, [resetOtpCooldown, authUser?.id, authUser?.email]);
 
   // New Account Full Registration State
   const [isAddingAccount, setIsAddingAccount] = useState(false);
@@ -443,6 +495,24 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (!authUser) return;
     setEmailError(null);
 
+    if (emailResendCooldown > 0) {
+      setEmailError(
+        isArabic
+          ? `يرجى الانتظار ${emailResendCooldown} ثانية قبل إعادة طلب رمز جديد`
+          : `Please wait ${emailResendCooldown}s before requesting a new code`
+      );
+      return;
+    }
+
+    if (newEmailAvailability !== 'available') {
+      setEmailError(
+        isArabic
+          ? 'يرجى الانتظار حتى اكتمال التحقق من توفر البريد الإلكتروني في السيرفر'
+          : 'Please wait until email availability check is complete'
+      );
+      return;
+    }
+
     const cleanNew = newEmailInput.trim().toLowerCase();
     if (!cleanNew || !cleanNew.includes('@') || !cleanNew.includes('.')) {
       setEmailError(isArabic ? 'يرجى إدخال بريد إلكتروني صالح' : 'Please enter a valid email address');
@@ -505,6 +575,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       setEmailOtpSent(true);
+      CooldownStorage.set('email_change_' + authUser.id, 60);
+      CooldownStorage.set('email_change_' + authUser.email, 60);
       setEmailResendCooldown(60);
       const recipient = (res as any).recipientEmail || (authUser.emailVerified ? authUser.email : cleanNew);
       setEmailSentToRecipient(recipient);
@@ -518,6 +590,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               : `Verification code sent to your new email (${recipient}) successfully`)
       );
     } else {
+      if ((res as any).remainingSeconds) {
+        const rem = Number((res as any).remainingSeconds);
+        CooldownStorage.set('email_change_' + authUser.id, rem);
+        CooldownStorage.set('email_change_' + authUser.email, rem);
+        setEmailResendCooldown(rem);
+      }
       const err = translateServerMessage(res.error, lang);
       setEmailError(err || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Error sending verification code'));
     }
@@ -543,6 +621,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setEmailLoading(false);
 
     if (res.success) {
+      CooldownStorage.set('email_change_' + authUser.id, 60);
+      CooldownStorage.set('email_change_' + authUser.email, 60);
       setEmailResendCooldown(60);
       const recipient = (res as any).recipientEmail || (authUser.emailVerified ? authUser.email : cleanNew);
       setEmailSentToRecipient(recipient);
@@ -556,6 +636,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               : `Verification code resent to your new email (${recipient}) successfully`)
       );
     } else {
+      if ((res as any).remainingSeconds) {
+        const rem = Number((res as any).remainingSeconds);
+        CooldownStorage.set('email_change_' + authUser.id, rem);
+        CooldownStorage.set('email_change_' + authUser.email, rem);
+        setEmailResendCooldown(rem);
+      }
       const err = translateServerMessage(res.error, lang);
       setEmailError(err || (isArabic ? 'تعذر إعادة إرسال رمز التحقق' : 'Error resending code'));
     }
