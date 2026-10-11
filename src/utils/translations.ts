@@ -387,6 +387,8 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
     'تعذر مزامنة السجلات مع السيرفر': 'Could not sync records with server.',
     'تعذر استرجاع السجلات من السيرفر': 'Could not restore records from server.',
     'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً': 'Could not start registration, please check details and try again.',
+    'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.': 'Account already exists. Please login instead.',
+    'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك': 'Account already exists. Please login instead.',
     'الحساب مسجل مسبقاً، يرجى تسجيل الدخول بدلاً من ذلك': 'Account already exists. Please login instead.',
     'تم تسجيل الدخول بنجاح!': 'Signed in successfully!',
     'تم إنشاء الحساب بنجاح والدخول مباشرة!': 'Account created successfully! Signed in directly.',
@@ -409,13 +411,13 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
   if (!isAr) {
     if (toEnMap[trimmed]) return toEnMap[trimmed];
     // Dynamic matching
-    if (trimmed.includes('الحساب مسجل')) {
+    if (trimmed.includes('الحساب مسجل') || trimmed.includes('الحساب موجود')) {
       return 'Account already exists. Please login instead.';
     }
-    if (trimmed.includes('البريد') && (trimmed.includes('مسجل') || trimmed.includes('مسبقاً') || trimmed.includes('مسبقا'))) {
+    if (trimmed.includes('البريد') && (trimmed.includes('مسجل') || trimmed.includes('مسبقاً') || trimmed.includes('مسبقا') || trimmed.includes('موجود'))) {
       return 'This email is already registered, please sign in directly.';
     }
-    if ((trimmed.includes('اسم المستخدم') || trimmed.includes('المستخدم')) && (trimmed.includes('مسجل') || trimmed.includes('مسبقاً') || trimmed.includes('مسبقا'))) {
+    if ((trimmed.includes('اسم المستخدم') || trimmed.includes('المستخدم')) && (trimmed.includes('مسجل') || trimmed.includes('مسبقاً') || trimmed.includes('مسبقا') || trimmed.includes('موجود'))) {
       return 'This username is already taken, please choose another username.';
     }
     if (trimmed.includes('رمز التحقق') && (trimmed.includes('غير صحيح') || trimmed.includes('خطأ'))) {
@@ -443,10 +445,15 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
   } else {
     if (toArMap[trimmed]) return toArMap[trimmed];
     const lower = trimmed.toLowerCase();
-    if (lower.includes('account already exists')) {
-      return 'الحساب مسجل مسبقاً، يرجى تسجيل الدخول بدلاً من ذلك';
+    if (
+      lower.includes('account already exists') ||
+      lower.includes('already exists') ||
+      lower.includes('account exists') ||
+      lower.includes('user already exists')
+    ) {
+      return 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.';
     }
-    if (lower.includes('email') && (lower.includes('registered') || lower.includes('taken') || lower.includes('in use'))) {
+    if (lower.includes('email') && (lower.includes('registered') || lower.includes('taken') || lower.includes('in use') || lower.includes('exists'))) {
       return 'البريد الإلكتروني مسجل مسبقاً، يرجى تسجيل الدخول مباشرة';
     }
     if (lower.includes('username') && (lower.includes('taken') || lower.includes('exists') || lower.includes('registered'))) {
@@ -460,6 +467,9 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
     }
     if (lower.includes('invalid credential') || lower.includes('wrong password') || lower.includes('incorrect password')) {
       return 'بيانات الدخول غير صحيحة';
+    }
+    if (lower.includes('network') || lower.includes('failed to fetch') || lower.includes('connection')) {
+      return 'تعذر الاتصال بالسيرفر، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً';
     }
     return trimmed;
   }

@@ -20,7 +20,8 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { apiService, AuthUser, findLocalRegisteredUser } from '../services/apiService';
+import { apiService, AuthUser, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
+import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, translateServerMessage } from '../utils/translations';
 import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
@@ -414,13 +415,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       setLoading(true);
 
       // Check against local known users first
-      const localExisting = findLocalRegisteredUser(cleanUser) || findLocalRegisteredUser(cleanEmail);
-      if (localExisting) {
+      const allReg = getRegisteredUsersList();
+      const localUserMatch = allReg.find((r) => r?.user?.username && r.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
+      const localEmailMatch = allReg.find((r) => r?.user?.email && areEmailsEqual(r.user.email, cleanEmail));
+      if (localUserMatch || localEmailMatch) {
         setLoading(false);
-        const existsMsg = 'Account already exists. Please login instead.';
-        if (localExisting.user.username.toLowerCase().replace(/^@+/, '') === cleanUser) {
+        const existsMsg = isArabic
+          ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+          : 'Account already exists. Please login instead.';
+        if (localUserMatch) {
           setRegisterFieldErrors((prev) => ({ ...prev, username: existsMsg }));
-        } else {
+        }
+        if (localEmailMatch) {
           setRegisterFieldErrors((prev) => ({ ...prev, email: existsMsg }));
         }
         setErrorMessage(existsMsg);
@@ -436,7 +442,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
       if (availCheck.usernameTaken || availCheck.emailTaken) {
         setLoading(false);
-        const existsMsg = 'Account already exists. Please login instead.';
+        const existsMsg = isArabic
+          ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+          : 'Account already exists. Please login instead.';
         if (availCheck.usernameTaken) {
           setRegisterFieldErrors((prev) => ({ ...prev, username: existsMsg }));
         }
@@ -498,10 +506,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           setResendCooldown(rem);
         }
         const originalErr = (res.error || '').toLowerCase();
-        const existsConflict = originalErr.includes('already exists') || originalErr.includes('مسجل');
+        const existsConflict =
+          originalErr.includes('already exists') ||
+          originalErr.includes('مسجل') ||
+          originalErr.includes('موجود');
         const rawErr = existsConflict
-          ? 'Account already exists. Please login instead.'
-          : (translateServerMessage(res.error, lang) || '');
+          ? (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.')
+          : (translateServerMessage(res.error, lang) || (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.'));
         if (originalErr.includes('البريد') || originalErr.includes('email') || originalErr.includes('gmail')) {
           setRegisterFieldErrors({ email: rawErr });
         } else if (originalErr.includes('المستخدم') || originalErr.includes('الاسم') || originalErr.includes('username')) {

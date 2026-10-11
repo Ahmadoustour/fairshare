@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
-import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, removeLocalCredential, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
+import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, removeLocalCredential, freeEmailFromLocalRegistries, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
 import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
 import { PatternLock } from './PatternLock';
@@ -734,8 +734,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success && res.user) {
       if (currentEmail) {
-        removeLocalCredential(currentEmail);
+        freeEmailFromLocalRegistries(currentEmail, res.user.email, res.user.id);
       }
+      saveRegisteredUser(res.user);
       if (onUpdateAuthUser) {
         onUpdateAuthUser(res.user);
       }
@@ -1012,29 +1013,51 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     // Check against local accounts list first
     const existingAccounts = accounts || [];
-    if (
-      existingAccounts.some((a) => (a.username || '').toLowerCase().replace(/^@+/, '') === cleanUser) ||
-      existingAccounts.some((a) => areEmailsEqual(a.email, cleanEmail))
-    ) {
-      const msg = 'Account already exists. Please login instead.';
+    const isUserTakenInAccounts = existingAccounts.some((a) => {
+      const aUser = (a.username || '').trim().toLowerCase().replace(/^@+/, '');
+      return Boolean(aUser && aUser === cleanUser);
+    });
+    const isEmailTakenInAccounts = existingAccounts.some((a) => {
+      return Boolean(a.email && areEmailsEqual(a.email, cleanEmail));
+    });
+
+    if (isUserTakenInAccounts || isEmailTakenInAccounts) {
+      const msg = isArabic
+        ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+        : 'Account already exists. Please login instead.';
       setNewAccFieldErrors({
-        username: existingAccounts.some((a) => (a.username || '').toLowerCase().replace(/^@+/, '') === cleanUser) ? msg : undefined,
-        email: existingAccounts.some((a) => areEmailsEqual(a.email, cleanEmail)) ? msg : undefined,
+        username: isUserTakenInAccounts ? msg : undefined,
+        email: isEmailTakenInAccounts ? msg : undefined,
       });
       setNewAccError(msg);
       return;
     }
 
-    // Check against registered users registry in local storage
-    const localReg = getRegisteredUsersList();
-    if (
-      localReg.some((rec) => areEmailsEqual(rec?.user?.email, cleanEmail)) ||
-      localReg.some((rec) => (rec?.user?.username || '').toLowerCase().replace(/^@+/, '') === cleanUser)
-    ) {
-      const msg = 'Account already exists. Please login instead.';
+    // Check against registered users registry in local storage (purging any freed emails from changed accounts)
+    const localReg = getRegisteredUsersList().filter((rec) => {
+      if (!rec?.user) return false;
+      const matchingAcc = existingAccounts.find((a) => a.id === rec.user.id);
+      if (matchingAcc && matchingAcc.email && !areEmailsEqual(matchingAcc.email, rec.user.email)) {
+        return false;
+      }
+      return true;
+    });
+
+    const isUserTakenInLocalReg = localReg.some((rec) => {
+      const rUser = (rec?.user?.username || '').trim().toLowerCase().replace(/^@+/, '');
+      return Boolean(rUser && rUser === cleanUser);
+    });
+    const isEmailTakenInLocalReg = localReg.some((rec) => {
+      return Boolean(rec?.user?.email && areEmailsEqual(rec.user.email, cleanEmail));
+    });
+
+    if (isUserTakenInLocalReg || isEmailTakenInLocalReg) {
+      const msg = isArabic
+        ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+        : 'Account already exists. Please login instead.';
       setNewAccFieldErrors({
-        username: localReg.some((rec) => (rec?.user?.username || '').toLowerCase().replace(/^@+/, '') === cleanUser) ? msg : undefined,
-        email: localReg.some((rec) => areEmailsEqual(rec?.user?.email, cleanEmail)) ? msg : undefined,
+        username: isUserTakenInLocalReg ? msg : undefined,
+        email: isEmailTakenInLocalReg ? msg : undefined,
       });
       setNewAccError(msg);
       return;
@@ -1051,7 +1074,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
       if (avail.usernameTaken || avail.emailTaken) {
         setNewAccLoading(false);
-        const msg = 'Account already exists. Please login instead.';
+        const msg = isArabic
+          ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+          : 'Account already exists. Please login instead.';
         setNewAccFieldErrors({
           username: avail.usernameTaken ? msg : undefined,
           email: avail.emailTaken ? msg : undefined,
@@ -1072,9 +1097,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       if (!regRes.success) {
         setNewAccLoading(false);
         const rawErr = regRes.error || '';
-        const msg = (rawErr.toLowerCase().includes('already exists') || rawErr.toLowerCase().includes('مسجل'))
-          ? 'Account already exists. Please login instead.'
-          : (translateServerMessage(rawErr, lang) || 'Account already exists. Please login instead.');
+        const isExistsConflict =
+          rawErr.toLowerCase().includes('already exists') ||
+          rawErr.toLowerCase().includes('مسجل') ||
+          rawErr.toLowerCase().includes('موجود');
+        const msg = isExistsConflict
+          ? (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.')
+          : (translateServerMessage(rawErr, lang) || (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.'));
         setNewAccError(msg);
         return;
       }
@@ -2268,17 +2297,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     <span>{isArabic ? 'اسم المستخدم (User)' : 'Username'}</span>
                     <span className="text-rose-500">*</span>
                   </label>
-                  {usernameAvailability === 'checking' && (
-                    <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                      <span>{isArabic ? 'جارٍ التحقق...' : 'Checking...'}</span>
-                    </span>
-                  )}
-                  {usernameAvailability === 'taken' && (
-                    <span className="text-[10px] text-rose-500 font-bold">
-                      {isArabic ? 'محجوز بالسيرفر ✕' : 'Taken ✕'}
-                    </span>
-                  )}
                 </div>
                 <div className="relative">
                   <input
@@ -2289,11 +2307,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     onChange={(e) => setNewAccUsername(e.target.value.replace(/[^a-zA-Z0-9._]/g, ''))}
                     placeholder="e.g. ahmad_store2"
                     className={`w-full pl-3 pr-8 py-2 rounded-xl bg-white dark:bg-[#121622] border text-xs font-mono font-semibold text-left focus:outline-none ${
-                      newAccFieldErrors.username || usernameAvailability === 'taken'
+                      newAccFieldErrors.username
                         ? 'border-rose-500 text-rose-600'
-                        : usernameAvailability === 'available'
-                        ? 'border-emerald-500 text-emerald-700 dark:text-emerald-300'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white'
+                        : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:border-emerald-500'
                     }`}
                   />
                   <AtSign className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2310,17 +2326,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     <span>{isArabic ? 'البريد الإلكتروني' : 'Email'}</span>
                     <span className="text-rose-500">*</span>
                   </label>
-                  {emailAvailability === 'checking' && (
-                    <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                      <span>{isArabic ? 'جارٍ التحقق...' : 'Checking...'}</span>
-                    </span>
-                  )}
-                  {emailAvailability === 'taken' && (
-                    <span className="text-[10px] text-rose-500 font-bold">
-                      {isArabic ? 'مسجل مسبقاً ✕' : 'Registered ✕'}
-                    </span>
-                  )}
                 </div>
                 <div className="relative">
                   <input
@@ -2331,11 +2336,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     onChange={(e) => setNewAccEmail(e.target.value)}
                     placeholder="user@example.com"
                     className={`w-full pl-3 pr-8 py-2 rounded-xl bg-white dark:bg-[#121622] border text-xs font-mono font-semibold text-left focus:outline-none ${
-                      newAccFieldErrors.email || emailAvailability === 'taken'
+                      newAccFieldErrors.email
                         ? 'border-rose-500 text-rose-600'
-                        : emailAvailability === 'available'
-                        ? 'border-emerald-500 text-emerald-700 dark:text-emerald-300'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white'
+                        : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:border-emerald-500'
                     }`}
                   />
                   <Mail className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />

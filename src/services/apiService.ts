@@ -174,6 +174,65 @@ export function removeLocalCredential(identifier: string) {
   } catch {}
 }
 
+export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string, userId?: string) {
+  if (!oldEmail) return;
+  const cleanOld = oldEmail.trim().toLowerCase();
+  const cleanNew = newEmail ? newEmail.trim().toLowerCase() : '';
+  const cleanUid = userId ? userId.trim().toLowerCase() : '';
+
+  removeLocalCredential(cleanOld);
+  removeRegisteredUser(cleanOld);
+
+  // Clean up inside USERS_REGISTRY_KEY
+  try {
+    const raw = localStorage.getItem(USERS_REGISTRY_KEY);
+    if (raw) {
+      const registry: Record<string, StoredUserRecord> = JSON.parse(raw);
+      let changed = false;
+      for (const [key, val] of Object.entries(registry)) {
+        if (!val?.user) continue;
+        if (areEmailsEqual(val.user.email, cleanOld)) {
+          if (cleanNew && (key.toLowerCase() === cleanUid || val.user.id?.toLowerCase() === cleanUid)) {
+            val.user.email = cleanNew;
+            changed = true;
+          } else {
+            delete registry[key];
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(registry));
+      }
+    }
+  } catch {}
+
+  // Clean up in accounts list in localStorage
+  try {
+    const rawAccs = localStorage.getItem('fairshare_user_accounts_v1');
+    if (rawAccs) {
+      const accs = JSON.parse(rawAccs);
+      if (Array.isArray(accs)) {
+        let accsChanged = false;
+        for (const a of accs) {
+          if (a && areEmailsEqual(a.email, cleanOld)) {
+            if (cleanNew && a.id?.toLowerCase() === cleanUid) {
+              a.email = cleanNew;
+              accsChanged = true;
+            } else if (!cleanUid || a.id?.toLowerCase() === cleanUid) {
+              a.email = cleanNew || '';
+              accsChanged = true;
+            }
+          }
+        }
+        if (accsChanged) {
+          localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify(accs));
+        }
+      }
+    }
+  } catch {}
+}
+
 export function saveLocalCredential(identifier: string, password: string, user?: Partial<AuthUser>) {
   try {
     const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
@@ -373,16 +432,22 @@ export const apiService = {
     let localEmailTaken = false;
 
     if (cleanUser) {
-      const localRec = findLocalRegisteredUser(cleanUser);
-      if (localRec && (!cleanUserId || localRec.user.id.toLowerCase() !== cleanUserId)) {
+      const allRegUsers = getRegisteredUsersList();
+      if (allRegUsers.some((rec) => {
+        if (!rec?.user?.username) return false;
+        const rUser = rec.user.username.trim().toLowerCase().replace(/^@+/, '');
+        const rId = String(rec.user.id || '').trim().toLowerCase();
+        if (cleanUserId && rId === cleanUserId) return false;
+        return rUser === cleanUser;
+      })) {
         localUserTaken = true;
       }
       try {
         const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
         if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
-          const aUser = (a?.username || '').toLowerCase().replace(/^@+/, '');
-          const aId = String(a?.id || '').toLowerCase();
-          return aUser === cleanUser && (!cleanUserId || aId !== cleanUserId);
+          const aUser = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
+          const aId = String(a?.id || '').trim().toLowerCase();
+          return Boolean(aUser && aUser === cleanUser && (!cleanUserId || aId !== cleanUserId));
         })) {
           localUserTaken = true;
         }
@@ -538,7 +603,7 @@ export const apiService = {
       (cleanExEmail && current?.user?.email && areEmailsEqual(current.user.email, cleanExEmail))
     );
     if (!isCurrentSessionUser) {
-      if (cleanUser && (current?.user?.username?.toLowerCase().replace(/^@+/, '') === cleanUser || current?.user?.name?.toLowerCase() === cleanUser)) {
+      if (cleanUser && current?.user?.username && current.user.username.toLowerCase().replace(/^@+/, '') === cleanUser) {
         usernameTaken = true;
         serverVerified = true;
       }
@@ -631,8 +696,10 @@ export const apiService = {
     };
 
     // 1. Fast local check against known duplicates
-    const localExisting = findLocalRegisteredUser(cleanUser) || findLocalRegisteredUser(cleanEmail);
-    if (localExisting) {
+    const allReg = getRegisteredUsersList();
+    const localUserMatch = allReg.find((r) => r?.user?.username && r.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
+    const localEmailMatch = allReg.find((r) => r?.user?.email && areEmailsEqual(r.user.email, cleanEmail));
+    if (localUserMatch || localEmailMatch) {
       return {
         success: false,
         error: 'Account already exists. Please login instead.',

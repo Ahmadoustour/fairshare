@@ -1164,7 +1164,14 @@ app.all(['/api/auth/check-availability', '/auth/check-availability'], (req, res)
       });
     }
 
-    const usernameCheck = cleanUsername ? isUsernameTakenOnServer(cleanUsername, cleanUserId, cleanUsername) : { taken: false };
+    let rawExcludeUsername = '';
+    if (req.body?.excludeUsername) rawExcludeUsername = String(req.body.excludeUsername);
+    if (!rawExcludeUsername && req.body?.currentUsername) rawExcludeUsername = String(req.body.currentUsername);
+    if (!rawExcludeUsername && req.query?.excludeUsername !== undefined) rawExcludeUsername = String(req.query.excludeUsername);
+    if (!rawExcludeUsername && req.query?.currentUsername !== undefined) rawExcludeUsername = String(req.query.currentUsername);
+    const cleanExcludeUsername = rawExcludeUsername.trim().toLowerCase().replace(/^@+/, '');
+
+    const usernameCheck = cleanUsername ? isUsernameTakenOnServer(cleanUsername, cleanUserId, cleanExcludeUsername) : { taken: false };
     const emailCheck = cleanEmail ? isEmailTakenOnServer(cleanEmail, cleanUserId, cleanExcludeEmail, cleanUsername) : { taken: false };
 
     return res.json({
@@ -1242,7 +1249,7 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
     if (existingUser) {
       return res.status(409).json({
         success: false,
-        error: 'Account already exists. Please login instead.',
+        error: isAr ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.',
       });
     }
 
@@ -1251,7 +1258,7 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
     if (userCheck.taken) {
       return res.status(409).json({
         success: false,
-        error: 'Account already exists. Please login instead.',
+        error: isAr ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.',
       });
     }
 
@@ -1260,7 +1267,7 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
-        error: 'Account already exists. Please login instead.',
+        error: isAr ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.',
       });
     }
 
@@ -1546,6 +1553,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     }
 
     // Success: Create the actual user
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const users = getUsers();
     const cleanPendingUser = (pending.userData.username || '').toLowerCase().trim().replace(/^@+/, '');
     const cleanPendingEmail = (pending.userData.email || '').toLowerCase().trim();
@@ -1554,7 +1562,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     if (userCheck.taken) {
       return res.status(409).json({
         success: false,
-        error: 'Account already exists. Please login instead.',
+        error: isAr ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.',
       });
     }
 
@@ -1562,7 +1570,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
-        error: 'Account already exists. Please login instead.',
+        error: isAr ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.',
       });
     }
 
