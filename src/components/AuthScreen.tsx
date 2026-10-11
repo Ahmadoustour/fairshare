@@ -92,35 +92,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     email?: string;
   }>({});
 
-  // Live debounced server availability check for username during typing
-  useEffect(() => {
-    if (authMode !== 'REGISTER') return;
-    const cleanUser = username.trim().toLowerCase().replace(/^@+/, '');
-    if (!cleanUser || cleanUser.length < 3) return;
-
-    const timer = setTimeout(async () => {
-      try {
-        const avail = await apiService.checkAvailability({ username: cleanUser });
-        if (avail.usernameTaken) {
-          const userMsg = isArabic
-            ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر'
-            : 'This username is already taken on the server, please choose another username';
-          setRegisterFieldErrors((prev) => ({ ...prev, username: userMsg }));
-        } else {
-          setRegisterFieldErrors((prev) => {
-            if (prev.username && (prev.username.includes('مسجل') || prev.username.includes('taken'))) {
-              const { username: _, ...rest } = prev;
-              return rest;
-            }
-            return prev;
-          });
-        }
-      } catch {}
-    }, 400);
-
-    return () => clearTimeout(timer);
-  }, [username, authMode, isArabic]);
-
   // UI state
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);

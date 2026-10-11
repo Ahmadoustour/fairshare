@@ -102,7 +102,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Email Change State
   const [isEditingEmail, setIsEditingEmail] = useState(false);
   const [newEmailInput, setNewEmailInput] = useState('');
-  const [newEmailAvailability, setNewEmailAvailability] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
   const [emailOtpSent, setEmailOtpSent] = useState(false);
   const [emailOtpInput, setEmailOtpInput] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
@@ -234,8 +233,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [newAccLoading, setNewAccLoading] = useState(false);
   const [newAccError, setNewAccError] = useState<string | null>(null);
   const [newAccFieldErrors, setNewAccFieldErrors] = useState<{ username?: string; email?: string; password?: string }>({});
-  const [usernameAvailability, setUsernameAvailability] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
-  const [emailAvailability, setEmailAvailability] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
 
   // Format validation helpers
   const isValidEmailFormat = (val: string): boolean => {
@@ -296,173 +293,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
     return { valid: true, message: null };
   };
-
-  // Live debounced server availability check for username during typing
-  useEffect(() => {
-    if (!isAddingAccount) {
-      setUsernameAvailability('idle');
-      return;
-    }
-    const cleanUser = newAccUsername.trim().toLowerCase().replace(/^@+/, '');
-    if (!cleanUser || cleanUser.length < 3) {
-      setUsernameAvailability('idle');
-      return;
-    }
-    const val = validateUsernameFormat(cleanUser);
-    if (!val.valid) {
-      setUsernameAvailability('idle');
-      return;
-    }
-
-    setUsernameAvailability('checking');
-    const timer = setTimeout(async () => {
-      try {
-        const avail = await apiService.checkAvailability({ username: cleanUser });
-        if (avail.usernameTaken) {
-          setUsernameAvailability('taken');
-          setNewAccFieldErrors((prev) => ({
-            ...prev,
-            username: isArabic
-              ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر'
-              : 'This username is already taken on the server',
-          }));
-        } else {
-          setUsernameAvailability('available');
-          setNewAccFieldErrors((prev) => {
-            const copy = { ...prev };
-            delete copy.username;
-            return copy;
-          });
-        }
-      } catch {
-        setUsernameAvailability('idle');
-      }
-    }, 450);
-
-    return () => clearTimeout(timer);
-  }, [newAccUsername, isAddingAccount, isArabic]);
-
-  // Live debounced server availability check for email
-  useEffect(() => {
-    if (!isAddingAccount) {
-      setEmailAvailability('idle');
-      return;
-    }
-    const cleanEmail = newAccEmail.trim().toLowerCase();
-    if (!isValidEmailFormat(cleanEmail)) {
-      setEmailAvailability('idle');
-      return;
-    }
-
-    setEmailAvailability('checking');
-    const timer = setTimeout(async () => {
-      try {
-        const avail = await apiService.checkAvailability({ email: cleanEmail });
-        if (avail.emailTaken) {
-          setEmailAvailability('taken');
-          setNewAccFieldErrors((prev) => ({
-            ...prev,
-            email: isArabic
-              ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى استخدام بريد آخر'
-              : 'This email is already registered on the server',
-          }));
-        } else {
-          setEmailAvailability('available');
-          setNewAccFieldErrors((prev) => {
-            const copy = { ...prev };
-            delete copy.email;
-            return copy;
-          });
-        }
-      } catch {
-        setEmailAvailability('idle');
-      }
-    }, 450);
-
-    return () => clearTimeout(timer);
-  }, [newAccEmail, isAddingAccount, isArabic]);
-
-  // Live debounced server availability check for newEmailInput during typing (change email)
-  useEffect(() => {
-    if (!isEditingEmail) {
-      setNewEmailAvailability('idle');
-      return;
-    }
-    const cleanNew = newEmailInput.trim().toLowerCase();
-    if (!cleanNew || !cleanNew.includes('@') || !cleanNew.includes('.')) {
-      setNewEmailAvailability('idle');
-      return;
-    }
-
-    const currentEmail = (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
-    const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
-    const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
-
-    if (currentEmail && areEmailsEqual(cleanNew, currentEmail)) {
-      setNewEmailAvailability('idle');
-      setEmailError(isArabic ? 'البريد الجديد هو نفس البريد الحالي بالفعل' : 'New email is identical to current email');
-      return;
-    }
-
-    // Strict local duplicate checks across all other accounts in the user's accounts list
-    if ((accounts || []).some((a) => a && a.id !== activeAccount?.id && areEmailsEqual(a.email, cleanNew))) {
-      setNewEmailAvailability('taken');
-      setEmailError(
-        isArabic
-          ? 'عذراً، هذا البريد الإلكتروني مستخدم بالفعل في أحد حساباتك الأخرى'
-          : 'This email is already used in another of your accounts'
-      );
-      return;
-    }
-
-    // Strict local duplicate checks across registered users registry in local storage
-    const localReg = getRegisteredUsersList();
-    if (
-      localReg.some(
-        (rec) =>
-          rec?.user &&
-          rec.user.id !== currentUserId &&
-          (rec.user.username || '').toLowerCase().replace(/^@+/, '') !== currentUsername.toLowerCase().replace(/^@+/, '') &&
-          areEmailsEqual(rec.user.email, cleanNew)
-      )
-    ) {
-      setNewEmailAvailability('taken');
-      setEmailError(
-        isArabic
-          ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر'
-          : 'This email is already registered to another account'
-      );
-      return;
-    }
-
-    setNewEmailAvailability('checking');
-    const timer = setTimeout(async () => {
-      try {
-        const avail = await apiService.checkAvailability({
-          email: cleanNew,
-          userId: currentUserId,
-          username: currentUsername,
-          currentEmail: currentEmail,
-          excludeEmail: currentEmail,
-        });
-        if (avail.emailTaken) {
-          setNewEmailAvailability('taken');
-          setEmailError(
-            isArabic
-              ? 'عذراً، هذا البريد الإلكتروني (الجيميل) مسجل مسبقاً لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.'
-              : 'This email is already registered to another account on the server, please use a different email.'
-          );
-        } else {
-          setNewEmailAvailability('available');
-          setEmailError(null);
-        }
-      } catch {
-        setNewEmailAvailability('idle');
-      }
-    }, 450);
-
-    return () => clearTimeout(timer);
-  }, [newEmailInput, isEditingEmail, activeAccount?.email, activeAccount?.id, activeAccount?.username, authUser?.email, authUser?.id, accounts, isArabic]);
 
   // Security Setup Modal State
   const [securityStep, setSecurityStep] = useState<'main' | 'setup-pin' | 'setup-pattern'>('main');
@@ -530,15 +360,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         isArabic
           ? `يرجى الانتظار ${wait} ثانية قبل إعادة طلب رمز جديد`
           : `Please wait ${wait}s before requesting a new code`
-      );
-      return;
-    }
-
-    if (newEmailAvailability !== 'available') {
-      setEmailError(
-        isArabic
-          ? 'يرجى الانتظار حتى اكتمال التحقق من توفر البريد الإلكتروني في السيرفر'
-          : 'Please wait until email availability check is complete'
       );
       return;
     }
@@ -1074,14 +895,17 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
       if (avail.usernameTaken || avail.emailTaken) {
         setNewAccLoading(false);
-        const msg = isArabic
-          ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
-          : 'Account already exists. Please login instead.';
+        const userMsg = isArabic
+          ? 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر'
+          : 'This username is already taken, please choose another';
+        const emailMsg = isArabic
+          ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى استخدام بريد آخر'
+          : 'This email is already registered on the server';
         setNewAccFieldErrors({
-          username: avail.usernameTaken ? msg : undefined,
-          email: avail.emailTaken ? msg : undefined,
+          username: avail.usernameTaken ? userMsg : undefined,
+          email: avail.emailTaken ? emailMsg : undefined,
         });
-        setNewAccError(msg);
+        setNewAccError(avail.usernameTaken ? userMsg : emailMsg);
         return;
       }
 
@@ -1727,35 +1551,23 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     {!emailOtpSent ? (
                       <form onSubmit={handleSendEmailChangeOtp} className="space-y-2.5">
                         <div className="space-y-1">
-                          <div className="flex items-center justify-between">
-                            <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                              {isArabic ? 'البريد الإلكتروني الجديد' : 'New Email Address'}
-                            </label>
-                            {newEmailAvailability === 'checking' && (
-                              <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                                <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                                <span>{isArabic ? 'جارٍ التحقق...' : 'Checking...'}</span>
-                              </span>
-                            )}
-                            {newEmailAvailability === 'taken' && (
-                              <span className="text-[10px] text-rose-500 font-bold">
-                                {isArabic ? 'مسجل لحساب آخر ✕' : 'Registered to another account ✕'}
-                              </span>
-                            )}
-                          </div>
+                          <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                            {isArabic ? 'البريد الإلكتروني الجديد' : 'New Email Address'}
+                          </label>
                           <input
                             type="email"
                             required
                             value={newEmailInput}
                             dir="ltr"
-                            onChange={(e) => setNewEmailInput(e.target.value)}
+                            onChange={(e) => {
+                              setNewEmailInput(e.target.value);
+                              if (emailError) setEmailError(null);
+                            }}
                             placeholder="new_email@example.com"
                             className={`w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border text-xs font-mono font-semibold text-left focus:outline-none ${
-                              emailError || newEmailAvailability === 'taken'
+                              emailError
                                 ? 'border-rose-500 text-rose-600 dark:text-rose-400'
-                                : newEmailAvailability === 'available'
-                                ? 'border-emerald-500 text-emerald-700 dark:text-emerald-300'
-                                : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white'
+                                : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:border-emerald-500'
                             }`}
                           />
                         </div>
@@ -1766,9 +1578,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             disabled={
                               emailLoading ||
                               emailResendCooldown > 0 ||
-                              newEmailAvailability !== 'available' ||
-                              !newEmailInput.trim() ||
-                              Boolean(emailError)
+                              !newEmailInput.trim()
                             }
                             className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center justify-center gap-1.5"
                           >
@@ -1779,13 +1589,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               </>
                             ) : emailResendCooldown > 0 ? (
                               <span>{isArabic ? `إعادة الإرسال بعد (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})` : `Resend in (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})`}</span>
-                            ) : newEmailAvailability === 'checking' ? (
-                              <>
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                <span>{isArabic ? 'جارٍ التحقق من السيرفر...' : 'Checking server...'}</span>
-                              </>
-                            ) : newEmailAvailability === 'taken' ? (
-                              <span>{isArabic ? 'البريد مسجل مسبقاً بالسيرفر' : 'Email already registered'}</span>
                             ) : authUser.emailVerified ? (
                               <span>{isArabic ? 'إرسال رمز الأمان للبريد الحالي الموثق' : 'Send Security OTP to Current Email'}</span>
                             ) : (

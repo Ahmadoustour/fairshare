@@ -1108,8 +1108,8 @@ function isUsernameTakenOnServer(
           const accUser = String(acc?.username || '').trim().toLowerCase().replace(/^@+/, '');
           if (!accUser || accUser !== cleanTarget) continue;
 
-          const isSameId = cleanExId && (ownerUserId === cleanExId || (acc.id && acc.id.toLowerCase() === cleanExId));
-          const isSameUser = cleanExUser && accUser === cleanExUser;
+          const isSameId = Boolean(cleanExId && acc.id && acc.id.toLowerCase() === cleanExId);
+          const isSameUser = Boolean(cleanExUser && accUser === cleanExUser);
 
           if (!isSameId && !isSameUser) {
             return { taken: true, reason: 'اسم المستخدم مسجل في أحد الحسابات' };
@@ -2996,42 +2996,43 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
       return res.status(400).json({ success: false, error: 'معرف المستخدم وقائمة الحسابات مطلوبة' });
     }
 
-    const ledgers = getLedgers();
-    const accountsKey = `${userId}_accounts_list`;
-    ledgers[accountsKey] = {
-      contacts: [],
-      transactions: accounts,
-      walletCash: 0,
-      updatedAt: new Date().toISOString(),
-    };
-    saveLedgers(ledgers);
-
-    // CRITICAL: Synchronize each account into central users.json registry
+    // CRITICAL: Validate and synchronize each account into central users.json registry
     try {
       const users = getUsers();
       let usersChanged = false;
+      const sanitizedAccounts: any[] = [];
 
       for (const acc of accounts) {
         if (!acc || !acc.id) continue;
         const accId = String(acc.id).trim().toLowerCase();
-        const accUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
-        const accEmail = String(acc.email || '').trim().toLowerCase();
+        let accUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
+        let accEmail = String(acc.email || '').trim().toLowerCase();
 
         let existing = users.find((u) => {
           if (!u) return false;
           const uId = String(u.id || '').trim().toLowerCase();
-          const uUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
-          const uEmail = String(u.email || '').trim().toLowerCase();
-          return uId === accId || (accEmail && areEmailsEqual(uEmail, accEmail)) || (accUser && uUser === accUser);
+          return uId === accId;
         });
 
         if (existing) {
           if (acc.name && existing.name !== acc.name) { existing.name = acc.name; usersChanged = true; }
-          if (accUser && existing.username !== accUser) { existing.username = accUser; usersChanged = true; }
+
+          if (accUser && existing.username !== accUser) {
+            const uCheck = isUsernameTakenOnServer(accUser, existing.id, existing.username);
+            if (!uCheck.taken) {
+              existing.username = accUser;
+              usersChanged = true;
+            } else {
+              // Revert to legal existing username
+              accUser = existing.username;
+              acc.username = existing.username;
+            }
+          }
+
           if (accEmail && !areEmailsEqual(existing.email, accEmail)) {
-            // Check if accEmail is already bound to ANOTHER distinct account
-            const otherUser = users.find((u) => u && u.id.toLowerCase() !== existing!.id.toLowerCase() && areEmailsEqual(u.email, accEmail));
-            if (!otherUser) {
+            // Check if accEmail is already taken by ANY other account
+            const emailCheck = isEmailTakenOnServer(accEmail, existing.id, existing.email, existing.username);
+            if (!emailCheck.taken) {
               const oldEmailToPurge = existing.email;
               const upd = updateUserEmailServerWide(existing.id, accEmail, {
                 username: accUser || existing.username,
@@ -3043,16 +3044,22 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
                 existing = upd.user;
                 usersChanged = true;
               }
+            } else {
+              // Revert to existing email if taken
+              accEmail = existing.email;
+              acc.email = existing.email;
             }
           }
+
           if (acc.phone && existing.phone !== acc.phone) { existing.phone = acc.phone; usersChanged = true; }
           if (acc.age !== undefined && existing.age !== acc.age) { existing.age = acc.age; usersChanged = true; }
           if (acc.avatarColor && existing.avatarColor !== acc.avatarColor) { existing.avatarColor = acc.avatarColor; usersChanged = true; }
           if (acc.emailVerified !== undefined && existing.emailVerified !== acc.emailVerified) { existing.emailVerified = acc.emailVerified; usersChanged = true; }
+          sanitizedAccounts.push(acc);
         } else if (accEmail || accUser) {
-          const emailCollision = accEmail ? users.some((u) => u && areEmailsEqual(u.email, accEmail)) : false;
-          const userCollision = accUser ? users.some((u) => u && u.username && u.username.toLowerCase().replace(/^@+/, '') === accUser) : false;
-          if (!emailCollision && !userCollision) {
+          const emailCheck = accEmail ? isEmailTakenOnServer(accEmail, accId) : { taken: false };
+          const userCheck = accUser ? isUsernameTakenOnServer(accUser, accId) : { taken: false };
+          if (!emailCheck.taken && !userCheck.taken) {
             const newUser: ServerUser = {
               id: acc.id,
               username: accUser || (accEmail ? accEmail.split('@')[0] : `user_${Date.now()}`),
@@ -3067,13 +3074,29 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
             };
             users.push(newUser);
             usersChanged = true;
+            sanitizedAccounts.push(acc);
+          } else {
+            // If email or username taken, do not allow illegal sub-account to be synced as-is
+            console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
           }
+        } else {
+          sanitizedAccounts.push(acc);
         }
       }
 
       if (usersChanged) {
         saveUsers(users);
       }
+
+      const ledgers = getLedgers();
+      const accountsKey = `${userId}_accounts_list`;
+      ledgers[accountsKey] = {
+        contacts: [],
+        transactions: sanitizedAccounts,
+        walletCash: 0,
+        updatedAt: new Date().toISOString(),
+      };
+      saveLedgers(ledgers);
     } catch (e) {
       console.warn('[Sync accounts to users error]', e);
     }
