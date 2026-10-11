@@ -1108,7 +1108,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         username: cleanUser,
         email: cleanEmail,
         avatarColor: newAccColor,
-        mode: newAccMode,
+        mode: 'OFFLINE',
       });
 
       if (onUpdateAuthUser) {
@@ -1295,11 +1295,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         </div>
 
         {/* Email Address displayed on its own line: full-width, clean, and never truncated */}
-        {authUser && (
+        {(activeAccount?.email || authUser?.email) && (
           <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-300 font-mono">
             <Mail className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />
             <span className="break-all select-all font-medium text-slate-800 dark:text-slate-200">
-              {authUser.email}
+              {activeAccount?.email || authUser?.email}
             </span>
           </div>
         )}
@@ -1616,7 +1616,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               : '6-digit verification code sent to:'}
                           </div>
                           <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                            {authUser.email}
+                            {activeAccount?.email || authUser?.email}
                           </div>
                           <div className="text-[11px] text-slate-500 mt-1">
                             {isArabic ? '(يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها Spam)' : '(Please check your Inbox and Spam folder)'}
@@ -1684,8 +1684,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
                       {authUser.emailVerified
                         ? (isArabic
-                            ? `🔒 لدواعي الأمان، سيتم إرسال رمز التحقق إلى بريدك الحالي الموثق (${authUser.email}) للموافقة على تغيير البريد. بعد تأكيد التغيير، سيتحول الحساب إلى غير موثق بالبريد الجديد حتى تقوم بتوثيقه.`
-                            : `🔒 For security, a verification OTP will be sent to your current verified email (${authUser.email}) to approve the change. Once confirmed, your account will become unverified until you verify the new email.`)
+                            ? `🔒 لدواعي الأمان، سيتم إرسال رمز التحقق إلى بريدك الحالي الموثق (${activeAccount?.email || authUser.email}) للموافقة على تغيير البريد. بعد تأكيد التغيير، سيتحول الحساب إلى غير موثق بالبريد الجديد حتى تقوم بتوثيقه.`
+                            : `🔒 For security, a verification OTP will be sent to your current verified email (${activeAccount?.email || authUser.email}) to approve the change. Once confirmed, your account will become unverified until you verify the new email.`)
                         : (isArabic
                             ? '🔒 سيتم إرسال رمز تحقق مؤلف من 6 أرقام إلى بريدك الإلكتروني الجديد لتأكيد ملكيته وتحديث الحساب به.'
                             : '🔒 A 6-digit verification OTP will be sent to your new email address to confirm ownership.')}
@@ -2419,45 +2419,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 </div>
               </div>
 
-              {/* 6. Mode: Offline / Online */}
-              <div className="grid grid-cols-2 gap-2 text-xs pt-1">
-                <button
-                  type="button"
-                  onClick={() => setNewAccMode('OFFLINE')}
-                  className={`p-2.5 rounded-xl border text-center font-bold transition-all cursor-pointer ${
-                    newAccMode === 'OFFLINE'
-                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 bg-white dark:bg-[#121622]'
-                  }`}
-                >
-                  {isArabic ? 'أوفلاين (محلي منفصل)' : 'Offline'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!authUser?.emailVerified) {
-                      setVerifyError(
-                        isArabic
-                          ? '⚠️ غير مسموح باختيار وضع الأونلاين قبل توثيق حساب الجيميل الخاص بك.'
-                          : '⚠️ Online mode requires Gmail verification first.'
-                      );
-                      setIsVerifyingEmail(true);
-                      return;
-                    }
-                    setNewAccMode('ONLINE');
-                  }}
-                  className={`p-2.5 rounded-xl border text-center font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                    newAccMode === 'ONLINE'
-                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 bg-white dark:bg-[#121622]'
-                  }`}
-                >
-                  <span>{isArabic ? 'أونلاين (سحابي متزامن)' : 'Online'}</span>
-                  {!authUser?.emailVerified && <Lock className="w-3 h-3 text-amber-500" />}
-                </button>
-              </div>
-
-              {/* 7. Action Buttons */}
+              {/* 6. Action Buttons */}
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="submit"
@@ -2498,6 +2460,15 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               .filter((acc): acc is UserAccount => Boolean(acc && acc.id))
               .map((acc) => {
                 const isCurrent = Boolean(activeAccount && acc.id === activeAccount.id);
+                const localRec = findLocalRegisteredUser(acc.id) ||
+                                 (acc.email ? findLocalRegisteredUser(acc.email) : null) ||
+                                 (acc.username ? findLocalRegisteredUser(acc.username) : null);
+                const isAccVerified = Boolean(
+                  acc.emailVerified ||
+                  localRec?.user?.emailVerified ||
+                  (acc.id === authUser?.id && authUser?.emailVerified)
+                );
+
                 return (
                   <div
                     key={acc.id}
@@ -2509,14 +2480,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 >
                   <div
                     onClick={() => {
-                      if (acc.mode === 'ONLINE' && !authUser?.emailVerified) {
-                        setVerifyError(
+                      if (acc.mode === 'ONLINE' && !isAccVerified) {
+                        onUpdateAccount(acc.id, { mode: 'OFFLINE' });
+                        onShowToast(
                           isArabic
-                            ? '⚠️ هذا الحساب مضبوط على وضع الأونلاين. غير مسموح باستخدامه قبل توثيق حسابك في الجيميل.'
-                            : '⚠️ This account operates in Online mode. Please verify your Gmail account first.'
+                            ? '⚠️ هذا الحساب غير موثق؛ تم تفعيل وضع الأوفلاين وتقييد الميزات السحابية حتى توثيق الجيميل.'
+                            : '⚠️ Account is unverified; operating in Offline mode until email is verified.'
                         );
-                        setIsVerifyingEmail(true);
-                        return;
                       }
                       onSwitchAccount(acc.id);
                     }}
@@ -2561,13 +2531,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       type="button"
                       onClick={() => {
                         const targetMode = acc.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-                        if (targetMode === 'ONLINE' && !authUser?.emailVerified) {
-                          setVerifyError(
+                        if (targetMode === 'ONLINE' && !isAccVerified) {
+                          onShowToast(
                             isArabic
-                              ? '⚠️ غير مسموح بتفعيل وضع الأونلاين قبل توثيق بريد الجيميل.'
-                              : '⚠️ Cannot switch to Online mode without verifying your email.'
+                              ? '⚠️ غير مسموح بتفعيل وضع الأونلاين لهذا الحساب قبل توثيق بريد الجيميل الخاص به.'
+                              : '⚠️ Online mode is only selectable if this account is fully verified.'
                           );
-                          setIsVerifyingEmail(true);
                           return;
                         }
                         onUpdateAccount(acc.id, { mode: targetMode });
@@ -2580,7 +2549,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       title={isArabic ? 'التحويل بين أوفلاين وأونلاين' : 'Toggle mode'}
                     >
                       <span>{acc.mode === 'ONLINE' ? 'Online' : 'Offline'}</span>
-                      {acc.mode === 'OFFLINE' && !authUser?.emailVerified && (
+                      {acc.mode === 'OFFLINE' && !isAccVerified && (
                         <Lock className="w-2.5 h-2.5 text-amber-500" />
                       )}
                     </button>

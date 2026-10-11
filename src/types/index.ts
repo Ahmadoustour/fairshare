@@ -22,6 +22,7 @@ export interface UserAccount {
   createdAt: string;
   mode: AppSyncMode;
   isCurrent?: boolean;
+  emailVerified?: boolean;
 }
 
 export interface Transaction {

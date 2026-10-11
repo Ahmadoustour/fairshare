@@ -761,16 +761,12 @@ function isEmailTakenOnServer(
     const uEmail = String(u.email || '').trim().toLowerCase();
     if (!uEmail || !areEmailsEqual(uEmail, cleanTarget)) continue;
 
-    // Strict account isolation: is this the SAME user/account that currently owns this email or is reverting?
+    // Strict account isolation: is this the SAME user/account by ID, username, or own email?
     const isSameId = Boolean(cleanExId && u.id && u.id.toLowerCase() === cleanExId);
-    const isSameUser = Boolean(
-      cleanExUser &&
-      u.username &&
-      u.username.toLowerCase().replace(/^@+/, '') === cleanExUser
-    );
-    const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(uEmail, cleanExEmail));
+    const isSameUser = Boolean(cleanExUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanExUser);
+    const isSameOwnEmail = Boolean(cleanExEmail && areEmailsEqual(uEmail, cleanExEmail));
 
-    if (!isSameId && !isSameUser && !isSameEmail) {
+    if (!isSameId && !isSameUser && !isSameOwnEmail) {
       return { taken: true, reason: 'البريد مسجل لحساب آخر على السيرفر (سواء كان موثقاً أم لا)' };
     }
   }
@@ -785,15 +781,14 @@ function isEmailTakenOnServer(
           const accEmail = String(acc?.email || '').trim().toLowerCase();
           if (!accEmail || !areEmailsEqual(accEmail, cleanTarget)) continue;
 
-          // Check if this sub-account is the SAME account being edited or reverting
+          // Check if this sub-account is the SAME account being edited
           const accId = String(acc.id || '').trim().toLowerCase();
-          const accUser = String(acc?.username || '').toLowerCase().replace(/^@+/, '');
-
+          const accUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
           const isSameId = Boolean(cleanExId && accId && accId === cleanExId);
           const isSameUser = Boolean(cleanExUser && accUser && accUser === cleanExUser);
-          const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(accEmail, cleanExEmail));
+          const isSameOwnEmail = Boolean(cleanExEmail && areEmailsEqual(accEmail, cleanExEmail));
 
-          if (!isSameId && !isSameUser && !isSameEmail) {
+          if (!isSameId && !isSameUser && !isSameOwnEmail) {
             return { taken: true, reason: 'مسجل في قائمة حسابات لحساب آخر بالسيرفر' };
           }
         }
@@ -2213,32 +2208,57 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       });
     }
 
-    // 1. Strict Duplicate Email Check: Is new email already registered to ANY other account on the server?
-    const emailCheck = isEmailTakenOnServer(cleanNewEmail, cleanUserId, currentEmail, currentUsername);
-    if (emailCheck.taken) {
-      return res.status(409).json({
-        success: false,
-        error: isAr
-          ? 'عذراً، هذا البريد الإلكتروني (الجيميل) مسجل بالفعل لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.'
-          : 'This email is already registered to another account on the server, please use a different email.',
-      });
-    }
-
-    // 2. Check if new email is identical to current email
-    if (currentEmail && currentEmail === cleanNewEmail) {
+    // 1. Check if new email is identical to current email
+    if (currentEmail && areEmailsEqual(cleanNewEmail, currentEmail)) {
       return res.status(400).json({
         success: false,
         error: isAr ? 'البريد الإلكتروني الجديد مطابق تماماً لبريدك الحالي!' : 'New email is identical to current email!',
       });
     }
 
-    // 3. Locate current user on server flexibly (by ID, current email, or username)
-    let user = users.find(
-      (u) =>
-        (cleanUserId && (u.id.toLowerCase() === cleanUserId || (u.username && u.username.toLowerCase() === cleanUserId) || (u.email && u.email.toLowerCase() === cleanUserId))) ||
-        (currentEmail && u.email && u.email.toLowerCase() === currentEmail) ||
-        (currentUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername)
-    );
+    // 2. Strict Duplicate Email Check: Is new email already registered to ANY other account on the server?
+    const emailCheck = isEmailTakenOnServer(cleanNewEmail, cleanUserId, currentEmail, currentUsername);
+    if (emailCheck.taken) {
+      return res.status(409).json({
+        success: false,
+        error: isAr
+          ? 'عذراً، هذا البريد الإلكتروني مسجل بالفعل لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.'
+          : 'This email is already registered to another account on the server, please use a different email.',
+      });
+    }
+
+    // Check directly across all registered users in users.json to ensure no cross-account collisions
+    const existingWithNewEmail = users.find((u) => u && u.email && areEmailsEqual(u.email, cleanNewEmail));
+    if (existingWithNewEmail) {
+      const isCaller = Boolean(
+        (cleanUserId && existingWithNewEmail.id && existingWithNewEmail.id.toLowerCase() === cleanUserId) ||
+        (currentEmail && existingWithNewEmail.email && areEmailsEqual(existingWithNewEmail.email, currentEmail)) ||
+        (currentUsername && existingWithNewEmail.username && existingWithNewEmail.username.toLowerCase().replace(/^@+/, '') === currentUsername)
+      );
+
+      if (!isCaller) {
+        return res.status(409).json({
+          success: false,
+          error: isAr
+            ? 'عذراً، هذا البريد الإلكتروني مسجل بالفعل لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.'
+            : 'This email is already registered to another account on the server, please use a different email.',
+        });
+      } else {
+        return res.status(400).json({
+          success: false,
+          error: isAr ? 'البريد الإلكتروني الجديد مطابق تماماً لبريدك الحالي!' : 'New email is identical to current email!',
+        });
+      }
+    }
+
+    // 3. Locate current user on server strictly by ID, current verified email, or username
+    let user = cleanUserId ? users.find((u) => u.id && u.id.toLowerCase() === cleanUserId) : undefined;
+    if (!user && currentEmail) {
+      user = users.find((u) => u.email && areEmailsEqual(u.email, currentEmail));
+    }
+    if (!user && currentUsername) {
+      user = users.find((u) => u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername);
+    }
 
     // If user is not yet saved in server-data (e.g. offline session, local registration, or server restart),
     // automatically sync/register them into server users list so the request NEVER fails with 'المستخدم غير موجود'!
@@ -2257,7 +2277,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       saveUsers(users);
     }
 
-    if (user.email.toLowerCase() === cleanNewEmail) {
+    if (user.email && areEmailsEqual(user.email, cleanNewEmail)) {
       return res.status(400).json({
         success: false,
         error: isAr ? 'البريد الإلكتروني الجديد مطابق تماماً لبريدك الحالي!' : 'New email is identical to current email!',
@@ -2933,7 +2953,7 @@ app.post(['/api/sync/restore', '/sync/restore'], (req, res) => {
   }
 });
 
-// 5. USER ACCOUNTS SYNC (Sync sub-accounts list to server database)
+// 5. USER ACCOUNTS SYNC (Sync sub-accounts list to server database & central users ledger)
 app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
   try {
     const { userId, accounts } = req.body || {};
@@ -2951,9 +2971,143 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
     };
     saveLedgers(ledgers);
 
+    // CRITICAL: Synchronize each account into central users.json registry
+    try {
+      const users = getUsers();
+      let usersChanged = false;
+
+      for (const acc of accounts) {
+        if (!acc || !acc.id) continue;
+        const accId = String(acc.id).trim().toLowerCase();
+        const accUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
+        const accEmail = String(acc.email || '').trim().toLowerCase();
+
+        let existing = users.find((u) => {
+          if (!u) return false;
+          const uId = String(u.id || '').trim().toLowerCase();
+          const uUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
+          const uEmail = String(u.email || '').trim().toLowerCase();
+          return uId === accId || (accEmail && areEmailsEqual(uEmail, accEmail)) || (accUser && uUser === accUser);
+        });
+
+        if (existing) {
+          if (acc.name && existing.name !== acc.name) { existing.name = acc.name; usersChanged = true; }
+          if (accUser && existing.username !== accUser) { existing.username = accUser; usersChanged = true; }
+          if (accEmail && !areEmailsEqual(existing.email, accEmail)) {
+            // Check if accEmail is already bound to ANOTHER distinct account
+            const otherUser = users.find((u) => u && u.id.toLowerCase() !== existing!.id.toLowerCase() && areEmailsEqual(u.email, accEmail));
+            if (!otherUser) {
+              existing.email = accEmail;
+              usersChanged = true;
+            }
+          }
+          if (acc.phone && existing.phone !== acc.phone) { existing.phone = acc.phone; usersChanged = true; }
+          if (acc.age !== undefined && existing.age !== acc.age) { existing.age = acc.age; usersChanged = true; }
+          if (acc.avatarColor && existing.avatarColor !== acc.avatarColor) { existing.avatarColor = acc.avatarColor; usersChanged = true; }
+          if (acc.emailVerified !== undefined && existing.emailVerified !== acc.emailVerified) { existing.emailVerified = acc.emailVerified; usersChanged = true; }
+        } else if (accEmail || accUser) {
+          const emailCollision = accEmail ? users.some((u) => u && areEmailsEqual(u.email, accEmail)) : false;
+          const userCollision = accUser ? users.some((u) => u && u.username && u.username.toLowerCase().replace(/^@+/, '') === accUser) : false;
+          if (!emailCollision && !userCollision) {
+            const newUser: ServerUser = {
+              id: acc.id,
+              username: accUser || (accEmail ? accEmail.split('@')[0] : `user_${Date.now()}`),
+              email: accEmail,
+              passwordHash: '',
+              name: acc.name || 'User',
+              phone: acc.phone,
+              age: acc.age,
+              avatarColor: acc.avatarColor || 'from-emerald-500 to-teal-600',
+              createdAt: acc.createdAt || new Date().toISOString(),
+              emailVerified: Boolean(acc.emailVerified),
+            };
+            users.push(newUser);
+            usersChanged = true;
+          }
+        }
+      }
+
+      if (usersChanged) {
+        saveUsers(users);
+      }
+    } catch (e) {
+      console.warn('[Sync accounts to users error]', e);
+    }
+
     return res.json({ success: true, message: 'تم حفظ ومزامنة الحسابات مع السيرفر بنجاح ✓' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في حفظ الحسابات' });
+  }
+});
+
+// RESOLVE IDENTIFIER (Username or Email -> User Profile & Associated Email for Login)
+app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/resolve-email', '/auth/resolve-email'], (req, res) => {
+  try {
+    const rawId = String(req.body?.identifier || req.query?.identifier || req.body?.username || req.query?.username || '').trim();
+    if (!rawId) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم أو البريد الإلكتروني مطلوب' });
+    }
+    const cleanId = rawId.toLowerCase();
+    const cleanIdNoAt = cleanId.replace(/^@+/, '');
+
+    const users = getUsers();
+    let matched = users.find((u) => {
+      if (!u) return false;
+      const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
+      const uEmail = String(u.email || '').toLowerCase();
+      const uId = String(u.id || '').toLowerCase();
+      const uPhone = String(u.phone || '').trim().toLowerCase();
+      return uUser === cleanIdNoAt || areEmailsEqual(uEmail, cleanId) || uId === cleanId || uPhone === cleanId;
+    });
+
+    if (!matched) {
+      // Also check ledgers.json sub-accounts
+      try {
+        const ledgers = getLedgers();
+        for (const [key, entry] of Object.entries(ledgers)) {
+          if (key.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
+            for (const acc of entry.transactions) {
+              if (!acc) continue;
+              const aUser = String(acc.username || '').toLowerCase().replace(/^@+/, '');
+              const aEmail = String(acc.email || '').toLowerCase();
+              const aId = String(acc.id || '').toLowerCase();
+              if (aUser === cleanIdNoAt || areEmailsEqual(aEmail, cleanId) || aId === cleanId) {
+                matched = {
+                  id: acc.id,
+                  username: acc.username || aUser,
+                  email: acc.email || '',
+                  passwordHash: '',
+                  name: acc.name,
+                  phone: acc.phone,
+                  age: acc.age,
+                  avatarColor: acc.avatarColor,
+                  createdAt: acc.createdAt || new Date().toISOString(),
+                  emailVerified: Boolean(acc.emailVerified || acc.mode === 'ONLINE'),
+                };
+                break;
+              }
+            }
+          }
+          if (matched) break;
+        }
+      } catch {}
+    }
+
+    if (!matched) {
+      return res.status(404).json({ success: false, error: 'لم يتم العثور على حساب بهذا المعرف' });
+    }
+
+    return res.json({
+      success: true,
+      id: matched.id,
+      username: matched.username,
+      email: matched.email,
+      name: matched.name,
+      emailVerified: Boolean(matched.emailVerified),
+      avatarColor: matched.avatarColor,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة الطلب' });
   }
 });
 

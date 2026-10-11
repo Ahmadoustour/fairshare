@@ -432,7 +432,8 @@ export async function firebaseRegisterUser(
   username?: string,
   phone?: string,
   age?: number,
-  avatarColor?: string
+  avatarColor?: string,
+  excludeUserId?: string
 ): Promise<{ success: boolean; user?: any; error?: string }> {
   const auth = getAuthInstance();
   if (!auth) return { success: false, error: 'تعذر الاتصال بخدمة المصادقة' };
@@ -440,43 +441,61 @@ export async function firebaseRegisterUser(
     const cleanEmail = email.trim().toLowerCase();
     const cleanUsername = (username || email.split('@')[0]).trim().toLowerCase().replace(/^@+/, '');
 
-    // 1. Strict pre-check on Firebase Auth & Firestore
-    const avail = await checkFirebaseAvailability({ username: cleanUsername, email: cleanEmail });
-    if (avail.usernameTaken) {
-      return { success: false, error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر' };
-    }
-    if (avail.emailTaken) {
-      return { success: false, error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر' };
-    }
-
-    // 2. Strict pre-check with Server Database to prevent cross-platform / cross-browser duplicate registration
-    try {
-      const q = new URLSearchParams();
-      if (cleanUsername) q.set('username', cleanUsername);
-      if (cleanEmail) q.set('email', cleanEmail);
-      const sRes = await fetch(`/api/auth/check-availability?${q.toString()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: cleanUsername, email: cleanEmail }),
-      });
-      if (sRes.ok) {
-        const sData = await sRes.json();
-        if (sData?.emailTaken) {
-          return { success: false, error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر' };
-        }
-        if (sData?.usernameTaken) {
-          return { success: false, error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر' };
-        }
+    // 1. Strict pre-check on Firebase Auth & Firestore (unless registering with known excludeUserId)
+    if (!excludeUserId) {
+      const avail = await checkFirebaseAvailability({ username: cleanUsername, email: cleanEmail, excludeUserId });
+      if (avail.usernameTaken) {
+        return { success: false, error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر' };
       }
-    } catch {}
+      if (avail.emailTaken) {
+        return { success: false, error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر' };
+      }
 
-    const { createUserWithEmailAndPassword, updateProfile } = await import('firebase/auth');
-    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
-    if (cred.user) {
+      // 2. Strict pre-check with Server Database to prevent cross-platform / cross-browser duplicate registration
+      try {
+        const q = new URLSearchParams();
+        if (cleanUsername) q.set('username', cleanUsername);
+        if (cleanEmail) q.set('email', cleanEmail);
+        if (excludeUserId) q.set('excludeUserId', excludeUserId);
+        const sRes = await fetch(`/api/auth/check-availability?${q.toString()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: cleanUsername, email: cleanEmail, excludeUserId }),
+        });
+        if (sRes.ok) {
+          const sData = await sRes.json();
+          if (sData?.emailTaken) {
+            return { success: false, error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر' };
+          }
+          if (sData?.usernameTaken) {
+            return { success: false, error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر' };
+          }
+        }
+      } catch {}
+    }
+
+    const { createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfile } = await import('firebase/auth');
+    let cred: any = null;
+    try {
+      cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
+    } catch (createErr: any) {
+      if (createErr?.code === 'auth/email-already-in-use') {
+        // User already in Firebase Auth, attempt direct sign in
+        try {
+          cred = await signInWithEmailAndPassword(auth, cleanEmail, pass);
+        } catch {
+          return { success: false, error: 'البريد الإلكتروني مسجل مسبقاً، يرجى تسجيل الدخول مباشرة' };
+        }
+      } else {
+        throw createErr;
+      }
+    }
+
+    if (cred && cred.user) {
       await updateProfile(cred.user, { displayName: name }).catch(() => {});
 
       const userDoc = {
-        id: cred.user.uid,
+        id: excludeUserId || cred.user.uid,
         username: cleanUsername,
         email: cred.user.email || cleanEmail,
         name: name.trim(),
@@ -528,28 +547,63 @@ export async function firebaseLoginUser(
     ]);
   };
 
-  // If user entered a username instead of email, look up their email in Firestore (timeout 2.5s)
+  // If user entered a username instead of email, resolve their email before Firebase Auth execution
   if (!cleanId.includes('@')) {
-    const db = getDbInstance();
-    if (db) {
-      try {
-        const { collection, query, where, getDocs } = await import('firebase/firestore');
-        const usersRef = collection(db, 'fairshare_users');
-        const q = query(usersRef, where('username', '==', cleanId));
-        const snap = await withTimeout(getDocs(q), 2500, null as any);
-        if (snap && !snap.empty) {
-          const matched = snap.docs[0].data();
-          if (matched && matched.email) {
-            targetEmail = String(matched.email).toLowerCase().trim();
+    // 1. Check local storage registry
+    try {
+      const rawReg = localStorage.getItem('fairshare_registered_users_registry_v2');
+      if (rawReg) {
+        const reg = JSON.parse(rawReg);
+        for (const r of Object.values(reg) as any[]) {
+          const uName = (r?.user?.username || '').toLowerCase().replace(/^@+/, '');
+          if ((uName === cleanId.replace(/^@+/, '') || r?.user?.id?.toLowerCase() === cleanId) && r?.user?.email) {
+            targetEmail = String(r.user.email).toLowerCase().trim();
+            break;
           }
         }
-      } catch (e) {
-        console.warn('[Firestore username lookup warning]', e);
+      }
+    } catch {}
+
+    // 2. Query Server identifier resolver if still not resolved
+    if (!targetEmail.includes('@')) {
+      try {
+        const resRes = await withTimeout(
+          fetch(`/api/auth/resolve-identifier?identifier=${encodeURIComponent(cleanId)}`),
+          2000,
+          null as any
+        );
+        if (resRes && resRes.ok) {
+          const rData = await resRes.json();
+          if (rData && rData.email && rData.email.includes('@')) {
+            targetEmail = String(rData.email).toLowerCase().trim();
+          }
+        }
+      } catch {}
+    }
+
+    // 3. Fallback to Firestore lookup
+    if (!targetEmail.includes('@')) {
+      const db = getDbInstance();
+      if (db) {
+        try {
+          const { collection, query, where, getDocs } = await import('firebase/firestore');
+          const usersRef = collection(db, 'fairshare_users');
+          const q = query(usersRef, where('username', '==', cleanId.replace(/^@+/, '')));
+          const snap = await withTimeout(getDocs(q), 2500, null as any);
+          if (snap && !snap.empty) {
+            const matched = snap.docs[0].data();
+            if (matched && matched.email) {
+              targetEmail = String(matched.email).toLowerCase().trim();
+            }
+          }
+        } catch (e) {
+          console.warn('[Firestore username lookup warning]', e);
+        }
       }
     }
   }
 
-  // If identifier is not a valid email, Firebase Auth cannot authenticate directly
+  // If identifier could not be resolved to a valid email, Firebase Auth cannot authenticate
   if (!targetEmail.includes('@')) {
     return { success: false, error: 'FIREBASE_REQUIRES_EMAIL' };
   }

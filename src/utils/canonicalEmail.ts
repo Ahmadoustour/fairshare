@@ -21,7 +21,7 @@ export function canonicalizeEmail(email: string | undefined | null): string {
   domain = domain.trim();
 
   if (domain === 'gmail.com' || domain === 'googlemail.com') {
-    local = local.replace(/[\._\-]/g, '').split('+')[0];
+    local = local.replace(/\./g, '').split('+')[0];
     domain = 'gmail.com';
   }
 

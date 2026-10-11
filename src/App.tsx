@@ -1148,12 +1148,18 @@ export default function App() {
   };
 
   const handleUpdateAccount = (id: string, updates: Partial<UserAccount>) => {
-    // Prevent switching to ONLINE if user has not verified their email
-    if (updates.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
+    const target = storageService.getAccounts().find((a) => a.id === id);
+    const matchedUser = findLocalRegisteredUser(id) ||
+                        (target?.email ? findLocalRegisteredUser(target.email) : null) ||
+                        (target?.username ? findLocalRegisteredUser(target.username) : null);
+    const isTargetVerified = Boolean(target?.emailVerified || matchedUser?.user?.emailVerified);
+
+    // Prevent switching to ONLINE if this specific account has not verified its email
+    if (updates.mode === 'ONLINE' && !isTargetVerified) {
       showToast(
         isArabic
-          ? '⚠️ غير مسموح بالانتقال إلى وضع الأونلاين قبل توثيق حسابك في الجيميل أولاً.'
-          : '⚠️ Cannot switch to Online mode without verifying your Gmail account first.'
+          ? '⚠️ غير مسموح بتفعيل وضع الأونلاين لهذا الحساب قبل توثيق بريد الجيميل الخاص به.'
+          : '⚠️ Online mode is only selectable if this account is fully verified.'
       );
       return;
     }
@@ -1172,14 +1178,23 @@ export default function App() {
   };
 
   const handleSwitchAccount = (id: string) => {
-    const target = storageService.getAccounts().find((a) => a.id === id);
-    if (target?.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
+    let target = storageService.getAccounts().find((a) => a.id === id);
+    if (!target) return;
+
+    // Dynamically evaluate target account verification
+    const matchedUser = findLocalRegisteredUser(target.id) ||
+                        (target.email ? findLocalRegisteredUser(target.email) : null) ||
+                        (target.username ? findLocalRegisteredUser(target.username) : null);
+    const isTargetVerified = Boolean(target.emailVerified || matchedUser?.user?.emailVerified);
+
+    // If target account is unverified, enforce OFFLINE mode so online features are restricted
+    if (!isTargetVerified && target.mode === 'ONLINE') {
+      target = storageService.updateAccount(target.id, { mode: 'OFFLINE' });
       showToast(
         isArabic
-          ? '⚠️ لا يمكن التبديل إلى هذا الحساب لأنه يعمل في وضع الأونلاين ويتطلب توثيق بريد الجيميل أولاً.'
-          : '⚠️ This account operates in Online mode. Please verify your Gmail account first.'
+          ? '⚠️ هذا الحساب غير موثق؛ تم تفعيل وضع الأوفلاين وتقييد الميزات السحابية حتى توثيق الجيميل.'
+          : '⚠️ Account is unverified; operating in Offline mode until email is verified.'
       );
-      return;
     }
 
     const switched = storageService.setActiveAccount(id);
@@ -1188,40 +1203,37 @@ export default function App() {
     loadAccountLedger(switched);
 
     // Update active authUser session so header and profile match the active account!
-    const matchedUser = findLocalRegisteredUser(switched.id) || findLocalRegisteredUser(switched.username || '') || findLocalRegisteredUser(switched.email || '');
     if (matchedUser && matchedUser.user) {
-      setAuthUser(matchedUser.user);
-      apiService.saveSession(matchedUser.user, `tok_${matchedUser.user.id}_${Date.now()}`);
+      const updatedUser: AuthUser = {
+        ...matchedUser.user,
+        emailVerified: isTargetVerified,
+      };
+      setAuthUser(updatedUser);
+      apiService.saveSession(updatedUser, `tok_${updatedUser.id}_${Date.now()}`);
     } else if (switched.username || switched.email) {
-      setAuthUser({
+      const newAuth: AuthUser = {
         id: switched.id,
         username: switched.username || switched.name,
         email: switched.email || '',
         name: switched.name,
         avatarColor: switched.avatarColor,
         createdAt: switched.createdAt,
-        emailVerified: Boolean(switched.mode === 'ONLINE' && authUser?.emailVerified),
-      });
+        emailVerified: isTargetVerified,
+      };
+      setAuthUser(newAuth);
+      apiService.saveSession(newAuth, `tok_${switched.id}_${Date.now()}`);
     }
 
     showToast(
       isArabic
         ? `تم التبديل إلى: ${switched.name} (${switched.mode === 'ONLINE' ? 'أونلاين' : 'أوفلاين'})`
-        : `Switched to ${switched.name}`
+        : `Switched to ${switched.name} (${switched.mode === 'ONLINE' ? 'Online' : 'Offline'})`
     );
   };
 
-  const handleCreateAccount = (data: Partial<UserAccount> & { name: string; avatarColor: string; mode: AppSyncMode }) => {
-    if (data.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
-      showToast(
-        isArabic
-          ? '⚠️ غير مسموح بإنشاء حساب في وضع الأونلاين قبل توثيق بريد الجيميل أولاً.'
-          : '⚠️ Cannot create an Online account before verifying your Gmail account.'
-      );
-      return;
-    }
-
-    const created = storageService.createAccount(data);
+  const handleCreateAccount = (data: Partial<UserAccount> & { name: string; avatarColor: string; mode?: AppSyncMode }) => {
+    // New sub-accounts start in OFFLINE mode until email verification is complete
+    const created = storageService.createAccount({ ...data, mode: 'OFFLINE' });
     setActiveAccount(created);
     const newAccountsList = storageService.getAccounts();
     setAccounts(newAccountsList);

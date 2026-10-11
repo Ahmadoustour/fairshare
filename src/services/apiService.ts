@@ -288,6 +288,55 @@ export const apiService = {
   },
 
   /**
+   * Resolves an identifier (Username or Email) to full user record & associated email
+   */
+  async resolveIdentifier(identifier: string): Promise<{ success: boolean; email?: string; username?: string; user?: AuthUser } | null> {
+    if (!identifier) return null;
+    const rawId = identifier.trim();
+    const cleanId = rawId.toLowerCase();
+    const cleanIdNoAt = cleanId.replace(/^@+/, '');
+
+    // 1. Check local storage registry
+    const local = findLocalRegisteredUser(cleanId);
+    if (local?.user?.email) {
+      return { success: true, email: local.user.email, username: local.user.username, user: local.user };
+    }
+
+    // 2. Query server identifier resolver
+    try {
+      const res = await fetch(`/api/auth/resolve-identifier?identifier=${encodeURIComponent(rawId)}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.success && data.email) {
+          return { success: true, email: data.email, username: data.username, user: data };
+        }
+      }
+    } catch {}
+
+    // 3. Check Firebase Firestore if configured
+    if (isFirebaseConfigured() && !cleanId.includes('@')) {
+      try {
+        const { getDbInstance } = await import('./firebase');
+        const db = getDbInstance();
+        if (db) {
+          const { collection, query, where, getDocs } = await import('firebase/firestore');
+          const usersRef = collection(db, 'fairshare_users');
+          const q = query(usersRef, where('username', '==', cleanIdNoAt));
+          const snap = await getDocs(q);
+          if (!snap.empty) {
+            const d = snap.docs[0].data();
+            if (d && d.email) {
+              return { success: true, email: d.email, username: d.username, user: d as any };
+            }
+          }
+        }
+      } catch {}
+    }
+
+    return null;
+  },
+
+  /**
    * Real-time availability check for username and email (Ultra-fast & Comprehensive)
    */
   async checkAvailability(
@@ -378,7 +427,7 @@ export const apiService = {
       } catch {}
     }
 
-    // 2. Direct fast fetch to server endpoint with 6s timeout and caller signal support (AUTHORITATIVE)
+    // 2. Direct fast fetch to server endpoint with 2.5s timeout and caller signal support (AUTHORITATIVE)
     try {
       const q = new URLSearchParams();
       if (cleanUser) q.set('username', cleanUser);
@@ -387,7 +436,7 @@ export const apiService = {
       if (cleanExEmail) q.set('excludeEmail', cleanExEmail);
 
       const controller = new AbortController();
-      const internalTimeout = setTimeout(() => controller.abort(), 6000);
+      const internalTimeout = setTimeout(() => controller.abort(), 2500);
 
       // Listen to external caller abort signal if provided
       if (signal) {
@@ -455,8 +504,8 @@ export const apiService = {
       usernameTaken = true;
     }
 
-    // 3. Fast check against Firebase if configured
-    if (isFirebaseConfigured() && (!usernameTaken || !emailTaken)) {
+    // 3. Fallback to Firebase ONLY if server check could not be completed
+    if (!serverVerified && isFirebaseConfigured() && (!usernameTaken || !emailTaken)) {
       try {
         const fbPromise = checkFirebaseAvailability({
           username: !usernameTaken ? cleanUser : undefined,
@@ -467,7 +516,7 @@ export const apiService = {
           excludeEmail: cleanExEmail || undefined,
         });
         const timeoutPromise = new Promise<{ usernameTaken: boolean; emailTaken: boolean }>((r) =>
-          setTimeout(() => r({ usernameTaken: false, emailTaken: false }), 3500)
+          setTimeout(() => r({ usernameTaken: false, emailTaken: false }), 2000)
         );
         const fbRes = await Promise.race([fbPromise, timeoutPromise]);
         if (fbRes.usernameTaken) {
@@ -581,27 +630,7 @@ export const apiService = {
       name: params.name.trim(),
     };
 
-    // 1. Strict Server Availability Check before any registration attempt
-    try {
-      const availCheck = await this.checkAvailability({
-        username: cleanUser,
-        email: cleanEmail,
-      });
-      if (availCheck.usernameTaken) {
-        return {
-          success: false,
-          error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر',
-        };
-      }
-      if (availCheck.emailTaken) {
-        return {
-          success: false,
-          error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
-        };
-      }
-    } catch {}
-
-    // 2. Offline fallback check against local registry only if server was unreachable
+    // 1. Fast local check against known duplicates
     const localExisting = findLocalRegisteredUser(cleanUser) || findLocalRegisteredUser(cleanEmail);
     if (localExisting) {
       if (localExisting.user.username.toLowerCase().replace(/^@+/, '') === cleanUser) {
@@ -616,7 +645,62 @@ export const apiService = {
       };
     }
 
-    // 3. If Firebase is configured, ensure username is checked before Firebase account creation
+    // 2. Direct fast registration on Server (authoritative check & storage in users.json)
+    try {
+      const controller = new AbortController();
+      const timerId = setTimeout(() => controller.abort(), 6000);
+
+      const res = await fetch('/api/auth/register-init', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: JSON.stringify(cleanParams),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timerId);
+
+      const text = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {}
+
+      if (data && typeof data === 'object') {
+        const normalized = normalizeAuthResponse(data);
+        if (normalized.success && normalized.user && normalized.token) {
+          this.saveSession(normalized.user, normalized.token);
+          saveRegisteredUser(normalized.user, cleanParams.password);
+          saveLocalCredential(cleanParams.username, cleanParams.password, normalized.user);
+          saveLocalCredential(cleanParams.email, cleanParams.password, normalized.user);
+          if (cleanParams.phone) saveLocalCredential(cleanParams.phone, cleanParams.password, normalized.user);
+
+          // Non-blocking Firebase registration in background if configured
+          if (isFirebaseConfigured()) {
+            firebaseRegisterUser(
+              cleanParams.email,
+              cleanParams.password,
+              cleanParams.name,
+              cleanParams.username,
+              cleanParams.phone,
+              cleanParams.age,
+              cleanParams.avatarColor,
+              normalized.user.id
+            ).catch(() => {});
+          }
+
+          return normalized;
+        }
+
+        return normalized;
+      }
+    } catch (err: any) {
+      console.warn('[AuthService] registerInit direct attempt failed:', err);
+    }
+
+    // 3. Fallback to Firebase if server was unreachable
     if (isFirebaseConfigured()) {
       try {
         const fbRes = await firebaseRegisterUser(
@@ -629,32 +713,11 @@ export const apiService = {
           cleanParams.avatarColor
         );
         if (fbRes.success && fbRes.user) {
-          // Synchronize with server and ensure server does not have a duplicate
-          try {
-            const sRes = await fetch('/api/auth/register-init', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                ...cleanParams,
-                id: fbRes.user.id,
-                userId: fbRes.user.id,
-              }),
-            });
-            const sData = await sRes.json().catch(() => null);
-            if (sRes.status === 409 || (sData && !sData.success && (sData.error?.includes('البريد') || sData.error?.includes('email')))) {
-              return {
-                success: false,
-                error: sData?.error || 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
-              };
-            }
-          } catch {}
-
           const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
           this.saveSession(fbRes.user, token);
           saveRegisteredUser(fbRes.user, cleanParams.password);
-          saveLocalCredential(cleanParams.username, cleanParams.password);
-          saveLocalCredential(cleanParams.email, cleanParams.password);
-          if (cleanParams.phone) saveLocalCredential(cleanParams.phone, cleanParams.password);
+          saveLocalCredential(cleanParams.username, cleanParams.password, fbRes.user);
+          saveLocalCredential(cleanParams.email, cleanParams.password, fbRes.user);
 
           return {
             success: true,
@@ -663,58 +726,10 @@ export const apiService = {
             message: 'تم إنشاء الحساب بنجاح والدخول مباشرة!',
           };
         } else if (fbRes.error) {
-          return {
-            success: false,
-            error: fbRes.error,
-          };
+          return { success: false, error: fbRes.error };
         }
       } catch (fbErr: any) {
         console.warn('[Firebase Register Catch]', fbErr);
-      }
-    }
-
-    const endpoints = ['/api/auth/register-init', '/api/auth/register', '/auth/register-init'];
-
-    for (const endpoint of endpoints) {
-      try {
-        const controller = new AbortController();
-        const timerId = setTimeout(() => controller.abort(), 8000);
-
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: JSON.stringify(cleanParams),
-          signal: controller.signal,
-        });
-
-        clearTimeout(timerId);
-
-        if (res.status === 404) {
-          continue;
-        }
-
-        const text = await res.text();
-        let data: any = null;
-        try {
-          data = JSON.parse(text);
-        } catch {}
-
-        if (data && typeof data === 'object') {
-          const normalized = normalizeAuthResponse(data);
-          if (normalized.success && normalized.user && normalized.token) {
-            this.saveSession(normalized.user, normalized.token);
-            saveRegisteredUser(normalized.user, cleanParams.password);
-            saveLocalCredential(cleanParams.username, cleanParams.password);
-            saveLocalCredential(cleanParams.email, cleanParams.password);
-            if (cleanParams.phone) saveLocalCredential(cleanParams.phone, cleanParams.password);
-          }
-          return normalized;
-        }
-      } catch (err: any) {
-        console.warn('[AuthService] registerInit network attempt failed:', err);
       }
     }
 
@@ -949,6 +964,17 @@ export const apiService = {
     password: string;
   }): Promise<AuthResponse> {
     const cleanId = params.identifier.trim().toLowerCase();
+    let targetEmail = cleanId.includes('@') ? cleanId : '';
+
+    // If identifier is a username, resolve its associated email in advance for Firebase Auth
+    if (!targetEmail) {
+      try {
+        const resolved = await this.resolveIdentifier(cleanId);
+        if (resolved?.email && resolved.email.includes('@')) {
+          targetEmail = resolved.email.toLowerCase().trim();
+        }
+      } catch {}
+    }
 
     // 1. Call server auth endpoint FIRST (authoritative source of truth, fast and handles usernames & emails)
     try {
@@ -976,8 +1002,11 @@ export const apiService = {
           this.saveSession(normalized.user, normalized.token);
         }
         // Non-blocking Firebase sync in background if configured and user has email
-        if (isFirebaseConfigured() && normalized.user?.email) {
-          firebaseLoginUser(normalized.user.email, params.password).catch(() => {});
+        if (isFirebaseConfigured()) {
+          const fbTargetEmail = normalized.user?.email || targetEmail;
+          if (fbTargetEmail && fbTargetEmail.includes('@')) {
+            firebaseLoginUser(fbTargetEmail, params.password).catch(() => {});
+          }
         }
         return normalized;
       }
@@ -1015,7 +1044,7 @@ export const apiService = {
         // If server explicitly returned 401, check if Firebase has credentials for this account
         if (res.status === 401 && isFirebaseConfigured()) {
           try {
-            const fbRes = await firebaseLoginUser(cleanId, params.password);
+            const fbRes = await firebaseLoginUser(targetEmail || cleanId, params.password);
             if (fbRes.success && fbRes.user) {
               const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
               this.saveSession(fbRes.user, token);
@@ -1050,7 +1079,7 @@ export const apiService = {
     // 3. Try Firebase fallback if configured
     if (isFirebaseConfigured()) {
       try {
-        const fbRes = await firebaseLoginUser(cleanId, params.password);
+        const fbRes = await firebaseLoginUser(targetEmail || cleanId, params.password);
         if (fbRes.success && fbRes.user) {
           const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
           this.saveSession(fbRes.user, token);
