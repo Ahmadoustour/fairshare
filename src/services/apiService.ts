@@ -345,6 +345,21 @@ export const apiService = {
       if (localRec && (!cleanUserId || (localRec.user.id.toLowerCase() !== cleanUserId && localRec.user.username.toLowerCase().replace(/^@+/, '') !== cleanUser))) {
         localEmailTaken = true;
       }
+      const allRegUsers = getRegisteredUsersList();
+      if (allRegUsers.some((rec) => {
+        if (!rec?.user) return false;
+        const rEmail = (rec.user.email || '').toLowerCase();
+        const rId = String(rec.user.id || '').toLowerCase();
+        const rUser = (rec.user.username || '').toLowerCase().replace(/^@+/, '');
+        const isSame = Boolean(
+          (cleanUserId && rId === cleanUserId) ||
+          (cleanUser && rUser === cleanUser) ||
+          (cleanExEmail && areEmailsEqual(rEmail, cleanExEmail))
+        );
+        return areEmailsEqual(rEmail, cleanEmail) && !isSame;
+      })) {
+        localEmailTaken = true;
+      }
       try {
         const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
         if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
@@ -432,10 +447,12 @@ export const apiService = {
       }
     } catch {}
 
-    // Fall back to local records ONLY if the server could not be reached (offline)
-    if (!serverVerified) {
-      if (cleanUser && localUserTaken) usernameTaken = true;
-      if (cleanEmail && localEmailTaken && (!cleanExEmail || !areEmailsEqual(cleanEmail, cleanExEmail))) emailTaken = true;
+    // Strict local duplicate enforcement: if local check confirmed taken by another account, enforce it
+    if (localEmailTaken && (!cleanExEmail || !areEmailsEqual(cleanEmail, cleanExEmail))) {
+      emailTaken = true;
+    }
+    if (localUserTaken) {
+      usernameTaken = true;
     }
 
     // 3. Fast check against Firebase if configured
@@ -1265,6 +1282,7 @@ export const apiService = {
           saveLocalCredential(data.user.email, existingPass, data.user);
           if (data.user.username) saveLocalCredential(data.user.username, existingPass, data.user);
           if (data.user.id) saveLocalCredential(data.user.id, existingPass, data.user);
+          if (params.userId) saveLocalCredential(params.userId, existingPass, data.user);
         }
         saveRegisteredUser(data.user, existingPass || undefined);
 

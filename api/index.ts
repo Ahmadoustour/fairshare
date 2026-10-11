@@ -761,14 +761,8 @@ function isEmailTakenOnServer(
     const uEmail = String(u.email || '').trim().toLowerCase();
     if (!uEmail || !areEmailsEqual(uEmail, cleanTarget)) continue;
 
-    // Strict account isolation: is this the same user?
-    const isSameId = Boolean(
-      cleanExId &&
-      u.id &&
-      (u.id.toLowerCase() === cleanExId ||
-       u.id.toLowerCase().includes(cleanExId) ||
-       cleanExId.includes(u.id.toLowerCase()))
-    );
+    // Strict account isolation: is this the SAME user/account that currently owns this email or is reverting?
+    const isSameId = Boolean(cleanExId && u.id && u.id.toLowerCase() === cleanExId);
     const isSameUser = Boolean(
       cleanExUser &&
       u.username &&
@@ -781,38 +775,24 @@ function isEmailTakenOnServer(
     }
   }
 
-  // 2. Check ledgers.json (sub-accounts synced to the server across all users)
+  // 2. Check ledgers.json (sub-accounts synced to the server across all users in _accounts_list)
   try {
     const ledgers = getLedgers();
     for (const [key, entry] of Object.entries(ledgers)) {
       if (key.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
-        const ownerUserId = key.replace('_accounts_list', '').toLowerCase();
-
-        // If this ledger belongs to the excluded user, these are this user's own accounts
-        const isOwner = Boolean(
-          (cleanExId && (ownerUserId === cleanExId || ownerUserId.includes(cleanExId) || cleanExId.includes(ownerUserId))) ||
-          (cleanExUser && (ownerUserId === cleanExUser || ownerUserId.includes(cleanExUser) || cleanExUser.includes(ownerUserId)))
-        );
-        if (isOwner) {
-          continue;
-        }
-
         for (const acc of entry.transactions) {
+          if (!acc) continue;
           const accEmail = String(acc?.email || '').trim().toLowerCase();
           if (!accEmail || !areEmailsEqual(accEmail, cleanTarget)) continue;
 
-          // Check if this sub-account belongs to the excluded user
+          // Check if this sub-account is the SAME account being edited or reverting
+          const accId = String(acc.id || '').trim().toLowerCase();
           const accUser = String(acc?.username || '').toLowerCase().replace(/^@+/, '');
-          const isSameId = Boolean(
-            cleanExId &&
-            acc.id &&
-            (acc.id.toLowerCase() === cleanExId || ownerUserId === cleanExId || cleanExId.includes(ownerUserId) || ownerUserId.includes(cleanExId))
-          );
-          const isSameUser = Boolean(
-            cleanExUser &&
-            (accUser === cleanExUser || ownerUserId === cleanExUser)
-          );
+
+          const isSameId = Boolean(cleanExId && accId && accId === cleanExId);
+          const isSameUser = Boolean(cleanExUser && accUser && accUser === cleanExUser);
           const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(accEmail, cleanExEmail));
+
           if (!isSameId && !isSameUser && !isSameEmail) {
             return { taken: true, reason: 'مسجل في قائمة حسابات لحساب آخر بالسيرفر' };
           }
@@ -828,9 +808,12 @@ function isEmailTakenOnServer(
       const cleanPEmail = pEmail.toLowerCase().trim();
       const cleanDataEmail = String(pData?.userData?.email || '').toLowerCase().trim();
       if (areEmailsEqual(cleanPEmail, cleanTarget) || areEmailsEqual(cleanDataEmail, cleanTarget)) {
-        if (cleanExId && pData?.userData?.id && (pData.userData.id.toLowerCase() === cleanExId || cleanExId.includes(pData.userData.id.toLowerCase()))) continue;
-        if (cleanExUser && pData?.userData?.username && pData.userData.username.toLowerCase().replace(/^@+/, '') === cleanExUser) continue;
-        if (cleanExEmail && areEmailsEqual(cleanExEmail, cleanTarget)) continue;
+        const pId = String(pData?.userData?.id || '').trim().toLowerCase();
+        const pUser = String(pData?.userData?.username || '').trim().toLowerCase().replace(/^@+/, '');
+        const isSameId = Boolean(cleanExId && pId && pId === cleanExId);
+        const isSameUser = Boolean(cleanExUser && pUser && pUser === cleanExUser);
+        const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(cleanExEmail, cleanTarget));
+        if (isSameId || isSameUser || isSameEmail) continue;
         return { taken: true, reason: 'قيد التسجيل في السيرفر' };
       }
     }
@@ -840,10 +823,13 @@ function isEmailTakenOnServer(
   try {
     for (const [, pChange] of pendingEmailChanges.entries()) {
       if (pChange && pChange.newEmail && areEmailsEqual(pChange.newEmail, cleanTarget)) {
-        if (cleanExId && pChange.userId && (pChange.userId.toLowerCase() === cleanExId || cleanExId.includes(pChange.userId.toLowerCase()))) continue;
-        if (cleanExUser && pChange.username && pChange.username.toLowerCase().replace(/^@+/, '') === cleanExUser) continue;
-        if (cleanExEmail && pChange.oldEmail && areEmailsEqual(pChange.oldEmail, cleanExEmail)) continue;
-        if (cleanExEmail && areEmailsEqual(pChange.newEmail, cleanExEmail)) continue;
+        const changeId = String(pChange.userId || '').trim().toLowerCase();
+        const changeUser = String(pChange.username || '').trim().toLowerCase().replace(/^@+/, '');
+        const isSameId = Boolean(cleanExId && changeId && changeId === cleanExId);
+        const isSameUser = Boolean(cleanExUser && changeUser && changeUser === cleanExUser);
+        const isSameOld = Boolean(cleanExEmail && areEmailsEqual(pChange.oldEmail, cleanExEmail));
+        const isSameNew = Boolean(cleanExEmail && areEmailsEqual(pChange.newEmail, cleanExEmail));
+        if (isSameId || isSameUser || isSameOld || isSameNew) continue;
         if (Date.now() < pChange.expiresAt) {
           return { taken: true, reason: 'طلب تغيير قيد الانتظار لحساب آخر' };
         }
@@ -855,9 +841,12 @@ function isEmailTakenOnServer(
   try {
     for (const [, pVer] of pendingEmailVerifications.entries()) {
       if (pVer && pVer.email && areEmailsEqual(pVer.email, cleanTarget)) {
-        if (cleanExId && pVer.userId && (pVer.userId.toLowerCase() === cleanExId || cleanExId.includes(pVer.userId.toLowerCase()))) continue;
-        if (cleanExUser && (pVer as any).username && (pVer as any).username.toLowerCase().replace(/^@+/, '') === cleanExUser) continue;
-        if (cleanExEmail && areEmailsEqual(pVer.email, cleanExEmail)) continue;
+        const verId = String(pVer.userId || '').trim().toLowerCase();
+        const verUser = String((pVer as any).username || '').trim().toLowerCase().replace(/^@+/, '');
+        const isSameId = Boolean(cleanExId && verId && verId === cleanExId);
+        const isSameUser = Boolean(cleanExUser && verUser && verUser === cleanExUser);
+        const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(pVer.email, cleanExEmail));
+        if (isSameId || isSameUser || isSameEmail) continue;
         if (Date.now() < pVer.expiresAt) {
           return { taken: true, reason: 'طلب توثيق قيد الانتظار لحساب آخر' };
         }
@@ -1032,6 +1021,8 @@ function updateUserEmailServerWide(
   }
   pendingEmailChanges.delete(cleanTargetNew);
   pendingEmailVerifications.delete(cleanTargetNew);
+  deleteStoredPendingRegistration(cleanTargetNew);
+  if (cleanOld) deleteStoredPendingRegistration(cleanOld);
 
   const updatedUsers = getUsers();
   const finalUser = updatedUsers.find(

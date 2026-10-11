@@ -27,7 +27,8 @@ import {
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
-import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, findLocalRegisteredUser } from '../services/apiService';
+import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
+import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
@@ -392,14 +393,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setNewEmailAvailability('idle');
       return;
     }
-    if (authUser && cleanNew === authUser.email.toLowerCase()) {
+
+    const currentEmail = (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
+    const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
+    const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
+
+    if (currentEmail && areEmailsEqual(cleanNew, currentEmail)) {
       setNewEmailAvailability('idle');
       setEmailError(isArabic ? 'البريد الجديد هو نفس البريد الحالي بالفعل' : 'New email is identical to current email');
       return;
     }
 
-    // Strict local duplicate checks across accounts
-    if ((accounts || []).some((a) => a.id !== activeAccount?.id && (a.email || '').toLowerCase() === cleanNew)) {
+    // Strict local duplicate checks across all other accounts in the user's accounts list
+    if ((accounts || []).some((a) => a && a.id !== activeAccount?.id && areEmailsEqual(a.email, cleanNew))) {
       setNewEmailAvailability('taken');
       setEmailError(
         isArabic
@@ -409,15 +415,35 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
+    // Strict local duplicate checks across registered users registry in local storage
+    const localReg = getRegisteredUsersList();
+    if (
+      localReg.some(
+        (rec) =>
+          rec?.user &&
+          rec.user.id !== currentUserId &&
+          (rec.user.username || '').toLowerCase().replace(/^@+/, '') !== currentUsername.toLowerCase().replace(/^@+/, '') &&
+          areEmailsEqual(rec.user.email, cleanNew)
+      )
+    ) {
+      setNewEmailAvailability('taken');
+      setEmailError(
+        isArabic
+          ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر'
+          : 'This email is already registered to another account'
+      );
+      return;
+    }
+
     setNewEmailAvailability('checking');
     const timer = setTimeout(async () => {
       try {
         const avail = await apiService.checkAvailability({
           email: cleanNew,
-          userId: authUser?.id,
-          username: authUser?.username,
-          currentEmail: authUser?.email,
-          excludeEmail: authUser?.email,
+          userId: currentUserId,
+          username: currentUsername,
+          currentEmail: currentEmail,
+          excludeEmail: currentEmail,
         });
         if (avail.emailTaken) {
           setNewEmailAvailability('taken');
@@ -436,7 +462,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }, 450);
 
     return () => clearTimeout(timer);
-  }, [newEmailInput, isEditingEmail, authUser?.email, authUser?.id, activeAccount?.id, accounts, isArabic]);
+  }, [newEmailInput, isEditingEmail, activeAccount?.email, activeAccount?.id, activeAccount?.username, authUser?.email, authUser?.id, accounts, isArabic]);
 
   // Security Setup Modal State
   const [securityStep, setSecurityStep] = useState<'main' | 'setup-pin' | 'setup-pattern'>('main');
@@ -489,8 +515,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Handle Email Change - Step 1: Send OTP (to old email if verified for security, or new email if unverified)
   const handleSendEmailChangeOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authUser) return;
     setEmailError(null);
+
+    const currentEmail = (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
+    const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
+    const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
+    const isAccountVerified = Boolean(
+      authUser?.id === activeAccount?.id ? authUser?.emailVerified : (activeAccount?.mode === 'ONLINE')
+    );
 
     if (emailResendCooldown > 0 || getEmailCd() > 0) {
       const wait = Math.max(emailResendCooldown, getEmailCd());
@@ -517,17 +549,36 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    if (cleanNew === authUser.email.toLowerCase()) {
+    if (currentEmail && areEmailsEqual(cleanNew, currentEmail)) {
       setEmailError(isArabic ? 'البريد الجديد هو نفس البريد الحالي بالفعل' : 'New email is identical to current email');
       return;
     }
 
     // Check against local accounts first
-    if ((accounts || []).some((a) => a.id !== activeAccount?.id && (a.email || '').toLowerCase() === cleanNew)) {
+    if ((accounts || []).some((a) => a && a.id !== activeAccount?.id && areEmailsEqual(a.email, cleanNew))) {
       setEmailError(
         isArabic
           ? 'عذراً، هذا البريد الإلكتروني مستخدم بالفعل في أحد حساباتك الأخرى'
           : 'This email is already used in another of your accounts'
+      );
+      return;
+    }
+
+    // Check against registered users registry in local storage
+    const localReg = getRegisteredUsersList();
+    if (
+      localReg.some(
+        (rec) =>
+          rec?.user &&
+          rec.user.id !== currentUserId &&
+          (rec.user.username || '').toLowerCase().replace(/^@+/, '') !== currentUsername.toLowerCase().replace(/^@+/, '') &&
+          areEmailsEqual(rec.user.email, cleanNew)
+      )
+    ) {
+      setEmailError(
+        isArabic
+          ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر'
+          : 'This email is already registered to another account'
       );
       return;
     }
@@ -538,10 +589,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     try {
       const avail = await apiService.checkAvailability({
         email: cleanNew,
-        userId: authUser.id,
-        username: authUser.username,
-        currentEmail: authUser.email,
-        excludeEmail: authUser.email,
+        userId: currentUserId,
+        username: currentUsername,
+        currentEmail: currentEmail,
+        excludeEmail: currentEmail,
       });
       if (avail.emailTaken) {
         setEmailLoading(false);
@@ -553,13 +604,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       }
     } catch {}
 
-    const isUnverified = !authUser.emailVerified;
+    const isUnverified = !isAccountVerified;
 
     const res = await apiService.sendEmailChangeOtp({
-      userId: authUser.id,
-      currentEmail: authUser.email,
-      username: authUser.username,
-      name: authUser.name,
+      userId: currentUserId,
+      currentEmail: currentEmail,
+      username: currentUsername,
+      name: activeAccount?.name || authUser?.name,
       newEmail: cleanNew,
       isUnverified,
       lang,
@@ -568,15 +619,15 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       setEmailOtpSent(true);
-      CooldownStorage.set('email_change_' + authUser.id, 60);
-      CooldownStorage.set('email_change_' + authUser.email, 60);
+      CooldownStorage.set('email_change_' + currentUserId, 60);
+      if (currentEmail) CooldownStorage.set('email_change_' + currentEmail, 60);
       if (cleanNew) CooldownStorage.set('email_change_' + cleanNew, 60);
-      if (authUser.username) CooldownStorage.set('email_change_' + authUser.username, 60);
+      if (currentUsername) CooldownStorage.set('email_change_' + currentUsername, 60);
       setEmailResendCooldown(60);
-      const recipient = (res as any).recipientEmail || (authUser.emailVerified ? authUser.email : cleanNew);
+      const recipient = (res as any).recipientEmail || (isAccountVerified ? currentEmail : cleanNew);
       setEmailSentToRecipient(recipient);
       onShowToast(
-        authUser.emailVerified
+        isAccountVerified
           ? (isArabic
               ? `تم إرسال رمز الأمان إلى بريدك الحالي (${recipient}) للموافقة على التغيير (تفقد الوارد وSpam)`
               : `Security code sent to your current verified email (${recipient})`)
@@ -587,10 +638,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     } else {
       if ((res as any).remainingSeconds) {
         const rem = Number((res as any).remainingSeconds);
-        CooldownStorage.set('email_change_' + authUser.id, rem);
-        CooldownStorage.set('email_change_' + authUser.email, rem);
+        CooldownStorage.set('email_change_' + currentUserId, rem);
+        if (currentEmail) CooldownStorage.set('email_change_' + currentEmail, rem);
         if (cleanNew) CooldownStorage.set('email_change_' + cleanNew, rem);
-        if (authUser.username) CooldownStorage.set('email_change_' + authUser.username, rem);
+        if (currentUsername) CooldownStorage.set('email_change_' + currentUsername, rem);
         setEmailResendCooldown(rem);
       }
       const err = translateServerMessage(res.error, lang);
@@ -600,17 +651,24 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   // Handle Resend Email Change OTP
   const handleResendEmailChangeOtp = async () => {
-    if (!authUser || emailResendCooldown > 0 || getEmailCd() > 0 || emailLoading) return;
+    const currentEmail = (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
+    const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
+    const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
+    const isAccountVerified = Boolean(
+      authUser?.id === activeAccount?.id ? authUser?.emailVerified : (activeAccount?.mode === 'ONLINE')
+    );
+
+    if (emailResendCooldown > 0 || getEmailCd() > 0 || emailLoading) return;
     setEmailError(null);
     const cleanNew = newEmailInput.trim().toLowerCase();
-    const isUnverified = !authUser.emailVerified;
+    const isUnverified = !isAccountVerified;
 
     setEmailLoading(true);
     const res = await apiService.sendEmailChangeOtp({
-      userId: authUser.id,
-      currentEmail: authUser.email,
-      username: authUser.username,
-      name: authUser.name,
+      userId: currentUserId,
+      currentEmail: currentEmail,
+      username: currentUsername,
+      name: activeAccount?.name || authUser?.name,
       newEmail: cleanNew,
       isUnverified,
       lang,
@@ -618,15 +676,15 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setEmailLoading(false);
 
     if (res.success) {
-      CooldownStorage.set('email_change_' + authUser.id, 60);
-      CooldownStorage.set('email_change_' + authUser.email, 60);
+      CooldownStorage.set('email_change_' + currentUserId, 60);
+      if (currentEmail) CooldownStorage.set('email_change_' + currentEmail, 60);
       if (cleanNew) CooldownStorage.set('email_change_' + cleanNew, 60);
-      if (authUser.username) CooldownStorage.set('email_change_' + authUser.username, 60);
+      if (currentUsername) CooldownStorage.set('email_change_' + currentUsername, 60);
       setEmailResendCooldown(60);
-      const recipient = (res as any).recipientEmail || (authUser.emailVerified ? authUser.email : cleanNew);
+      const recipient = (res as any).recipientEmail || (isAccountVerified ? currentEmail : cleanNew);
       setEmailSentToRecipient(recipient);
       onShowToast(
-        authUser.emailVerified
+        isAccountVerified
           ? (isArabic
               ? `تمت إعادة إرسال رمز الأمان إلى بريدك الحالي (${recipient}) بنجاح`
               : `Security code resent to your current email (${recipient})`)
@@ -637,10 +695,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     } else {
       if ((res as any).remainingSeconds) {
         const rem = Number((res as any).remainingSeconds);
-        CooldownStorage.set('email_change_' + authUser.id, rem);
-        CooldownStorage.set('email_change_' + authUser.email, rem);
+        CooldownStorage.set('email_change_' + currentUserId, rem);
+        if (currentEmail) CooldownStorage.set('email_change_' + currentEmail, rem);
         if (cleanNew) CooldownStorage.set('email_change_' + cleanNew, rem);
-        if (authUser.username) CooldownStorage.set('email_change_' + authUser.username, rem);
+        if (currentUsername) CooldownStorage.set('email_change_' + currentUsername, rem);
         setEmailResendCooldown(rem);
       }
       const err = translateServerMessage(res.error, lang);
@@ -651,8 +709,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Handle Email Change - Step 2: Verify OTP and update
   const handleVerifyEmailChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authUser) return;
     setEmailError(null);
+
+    const currentEmail = (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
+    const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
+    const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
 
     if (!emailOtpInput.trim()) {
       setEmailError(isArabic ? 'يرجى إدخال رمز التحقق' : 'Please enter verification code');
@@ -663,9 +724,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     setEmailLoading(true);
     const res = await apiService.verifyEmailChange({
-      userId: authUser.id,
-      currentEmail: authUser.email,
-      username: authUser.username,
+      userId: currentUserId,
+      currentEmail: currentEmail,
+      username: currentUsername,
       newEmail: cleanNew,
       otp: emailOtpInput.trim(),
     });
@@ -675,17 +736,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       if (onUpdateAuthUser) {
         onUpdateAuthUser(res.user);
       }
-      // If the account changed email and is now unverified (Point 2):
-      if (!res.user.emailVerified) {
-        onUpdateAccount(activeAccount.id, {
-          email: res.user.email,
-          mode: 'OFFLINE', // must switch to OFFLINE because online requires verified email!
-        });
-      } else {
-        onUpdateAccount(activeAccount.id, {
-          email: res.user.email,
-        });
-      }
+      onUpdateAccount(activeAccount.id, {
+        email: res.user.email,
+        mode: res.user.emailVerified ? 'ONLINE' : 'OFFLINE',
+      });
       setIsEditingEmail(false);
       setEmailOtpSent(false);
       setNewEmailInput('');
@@ -961,9 +1015,24 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setNewAccError(msg);
       return;
     }
-    if (existingAccounts.some((a) => (a.email || '').toLowerCase() === cleanEmail)) {
+    if (existingAccounts.some((a) => areEmailsEqual(a.email, cleanEmail))) {
       const msg = isArabic ? 'البريد الإلكتروني هذا مستخدم بالفعل في أحد حساباتك' : 'This email is already used in your accounts';
       setNewAccFieldErrors({ email: msg });
+      setNewAccError(msg);
+      return;
+    }
+
+    // Check against registered users registry in local storage
+    const localReg = getRegisteredUsersList();
+    if (localReg.some((rec) => areEmailsEqual(rec?.user?.email, cleanEmail))) {
+      const msg = isArabic ? 'البريد الإلكتروني هذا مسجل مسبقاً لحساب آخر' : 'This email is already registered to another account';
+      setNewAccFieldErrors({ email: msg });
+      setNewAccError(msg);
+      return;
+    }
+    if (localReg.some((rec) => (rec?.user?.username || '').toLowerCase().replace(/^@+/, '') === cleanUser)) {
+      const msg = isArabic ? 'اسم المستخدم هذا مسجل بالفعل لحساب آخر' : 'This username is already taken';
+      setNewAccFieldErrors({ username: msg });
       setNewAccError(msg);
       return;
     }
@@ -1016,12 +1085,21 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       const registeredUser = regRes.user;
       const newUserId = registeredUser?.id || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
+      const effectiveUser: AuthUser = registeredUser || {
+        id: newUserId,
+        username: cleanUser,
+        email: cleanEmail,
+        name: cleanName,
+        avatarColor: newAccColor,
+        createdAt: new Date().toISOString(),
+        emailVerified: false,
+      };
+
       // Save credentials locally so user can authenticate or switch seamlessly
-      if (registeredUser) {
-        saveRegisteredUser(registeredUser, password);
-        saveLocalCredential(cleanUser, password, registeredUser);
-        saveLocalCredential(cleanEmail, password, registeredUser);
-      }
+      saveRegisteredUser(effectiveUser, password);
+      saveLocalCredential(cleanUser, password, effectiveUser);
+      saveLocalCredential(cleanEmail, password, effectiveUser);
+      saveLocalCredential(newUserId, password, effectiveUser);
 
       // 3. Add to accounts list and activate
       onCreateAccount({
@@ -1032,6 +1110,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         avatarColor: newAccColor,
         mode: newAccMode,
       });
+
+      if (onUpdateAuthUser) {
+        onUpdateAuthUser(effectiveUser);
+      }
+      apiService.saveSession(effectiveUser, `tok_${newUserId}_${Date.now()}`);
 
       setNewAccLoading(false);
       setNewAccName('');
@@ -1428,7 +1511,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         <h4 className="text-xs font-bold text-slate-900 dark:text-white">
                           {isArabic ? 'البريد الإلكتروني للحساب' : 'Account Email'}
                         </h4>
-                        {authUser.emailVerified ? (
+                        {(authUser?.id === activeAccount?.id ? authUser?.emailVerified : activeAccount?.mode === 'ONLINE') ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 flex items-center gap-1">
                             <CheckCircle2 className="w-3 h-3" />
                             <span>{isArabic ? 'موثق ومؤكد ✓' : 'Verified ✓'}</span>
@@ -1441,7 +1524,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         )}
                       </div>
                       <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                        {authUser.email}
+                        {activeAccount?.email || authUser?.email || (isArabic ? 'لم يتم ربط بريد إلكتروني' : 'No email linked')}
                       </p>
                     </div>
                   </div>

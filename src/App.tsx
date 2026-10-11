@@ -1228,12 +1228,29 @@ export default function App() {
     syncUserAccounts(newAccountsList);
     loadAccountLedger(created);
 
-    // If account has registered user credentials, activate light session
-    if (data.username || data.email) {
-      const matchedUser = findLocalRegisteredUser(created.id) || findLocalRegisteredUser(data.username || '') || findLocalRegisteredUser(data.email || '');
+    // If account has registered user credentials or username/email, activate session
+    if (data.username || data.email || created.username || created.email) {
+      const matchedUser =
+        findLocalRegisteredUser(created.id) ||
+        findLocalRegisteredUser(data.username || created.username || '') ||
+        findLocalRegisteredUser(data.email || created.email || '');
       if (matchedUser && matchedUser.user) {
         setAuthUser(matchedUser.user);
         apiService.saveSession(matchedUser.user, `tok_${matchedUser.user.id}_${Date.now()}`);
+      } else {
+        const newAuth: AuthUser = {
+          id: created.id,
+          username: created.username || data.username || created.name,
+          email: created.email || data.email || '',
+          name: created.name,
+          phone: created.phone || data.phone || '',
+          age: created.age || data.age,
+          avatarColor: created.avatarColor,
+          createdAt: created.createdAt,
+          emailVerified: Boolean(created.mode === 'ONLINE'),
+        };
+        setAuthUser(newAuth);
+        apiService.saveSession(newAuth, `tok_${created.id}_${Date.now()}`);
       }
     }
 
