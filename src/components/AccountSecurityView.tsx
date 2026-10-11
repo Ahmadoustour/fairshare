@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
-import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
+import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, removeLocalCredential, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
 import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
 import { PatternLock } from './PatternLock';
@@ -733,6 +733,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setEmailLoading(false);
 
     if (res.success && res.user) {
+      if (currentEmail) {
+        removeLocalCredential(currentEmail);
+      }
       if (onUpdateAuthUser) {
         onUpdateAuthUser(res.user);
       }
@@ -1009,30 +1012,30 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     // Check against local accounts list first
     const existingAccounts = accounts || [];
-    if (existingAccounts.some((a) => (a.username || '').toLowerCase().replace(/^@+/, '') === cleanUser)) {
-      const msg = isArabic ? 'اسم المستخدم هذا مسجل بالفعل في أحد حساباتك' : 'This username already exists in your accounts';
-      setNewAccFieldErrors({ username: msg });
-      setNewAccError(msg);
-      return;
-    }
-    if (existingAccounts.some((a) => areEmailsEqual(a.email, cleanEmail))) {
-      const msg = isArabic ? 'البريد الإلكتروني هذا مستخدم بالفعل في أحد حساباتك' : 'This email is already used in your accounts';
-      setNewAccFieldErrors({ email: msg });
+    if (
+      existingAccounts.some((a) => (a.username || '').toLowerCase().replace(/^@+/, '') === cleanUser) ||
+      existingAccounts.some((a) => areEmailsEqual(a.email, cleanEmail))
+    ) {
+      const msg = 'Account already exists. Please login instead.';
+      setNewAccFieldErrors({
+        username: existingAccounts.some((a) => (a.username || '').toLowerCase().replace(/^@+/, '') === cleanUser) ? msg : undefined,
+        email: existingAccounts.some((a) => areEmailsEqual(a.email, cleanEmail)) ? msg : undefined,
+      });
       setNewAccError(msg);
       return;
     }
 
     // Check against registered users registry in local storage
     const localReg = getRegisteredUsersList();
-    if (localReg.some((rec) => areEmailsEqual(rec?.user?.email, cleanEmail))) {
-      const msg = isArabic ? 'البريد الإلكتروني هذا مسجل مسبقاً لحساب آخر' : 'This email is already registered to another account';
-      setNewAccFieldErrors({ email: msg });
-      setNewAccError(msg);
-      return;
-    }
-    if (localReg.some((rec) => (rec?.user?.username || '').toLowerCase().replace(/^@+/, '') === cleanUser)) {
-      const msg = isArabic ? 'اسم المستخدم هذا مسجل بالفعل لحساب آخر' : 'This username is already taken';
-      setNewAccFieldErrors({ username: msg });
+    if (
+      localReg.some((rec) => areEmailsEqual(rec?.user?.email, cleanEmail)) ||
+      localReg.some((rec) => (rec?.user?.username || '').toLowerCase().replace(/^@+/, '') === cleanUser)
+    ) {
+      const msg = 'Account already exists. Please login instead.';
+      setNewAccFieldErrors({
+        username: localReg.some((rec) => (rec?.user?.username || '').toLowerCase().replace(/^@+/, '') === cleanUser) ? msg : undefined,
+        email: localReg.some((rec) => areEmailsEqual(rec?.user?.email, cleanEmail)) ? msg : undefined,
+      });
       setNewAccError(msg);
       return;
     }
@@ -1046,22 +1049,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         email: cleanEmail,
       });
 
-      if (avail.usernameTaken) {
+      if (avail.usernameTaken || avail.emailTaken) {
         setNewAccLoading(false);
-        const msg = isArabic
-          ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر'
-          : 'This username is already taken on the server, please choose another username';
-        setNewAccFieldErrors({ username: msg });
-        setNewAccError(msg);
-        return;
-      }
-
-      if (avail.emailTaken) {
-        setNewAccLoading(false);
-        const msg = isArabic
-          ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى استخدام بريد آخر'
-          : 'This email is already registered on the server, please use another email';
-        setNewAccFieldErrors({ email: msg });
+        const msg = 'Account already exists. Please login instead.';
+        setNewAccFieldErrors({
+          username: avail.usernameTaken ? msg : undefined,
+          email: avail.emailTaken ? msg : undefined,
+        });
         setNewAccError(msg);
         return;
       }
@@ -1077,7 +1071,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
       if (!regRes.success) {
         setNewAccLoading(false);
-        const msg = translateServerMessage(regRes.error, lang) || (isArabic ? 'تعذر إنشاء الحساب بالسيرفر' : 'Failed to register account');
+        const rawErr = regRes.error || '';
+        const msg = (rawErr.toLowerCase().includes('already exists') || rawErr.toLowerCase().includes('مسجل'))
+          ? 'Account already exists. Please login instead.'
+          : (translateServerMessage(rawErr, lang) || 'Account already exists. Please login instead.');
         setNewAccError(msg);
         return;
       }
@@ -1711,12 +1708,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 <span>{isArabic ? 'جارٍ التحقق...' : 'Checking...'}</span>
                               </span>
                             )}
-                            {newEmailAvailability === 'available' && (
-                              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-0.5">
-                                <Check className="w-2.5 h-2.5" />
-                                <span>{isArabic ? 'متاح بالسيرفر ✓' : 'Available ✓'}</span>
-                              </span>
-                            )}
                             {newEmailAvailability === 'taken' && (
                               <span className="text-[10px] text-rose-500 font-bold">
                                 {isArabic ? 'مسجل لحساب آخر ✕' : 'Registered to another account ✕'}
@@ -2283,12 +2274,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       <span>{isArabic ? 'جارٍ التحقق...' : 'Checking...'}</span>
                     </span>
                   )}
-                  {usernameAvailability === 'available' && (
-                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-0.5">
-                      <Check className="w-2.5 h-2.5" />
-                      <span>{isArabic ? 'متاح بالسيرفر ✓' : 'Available ✓'}</span>
-                    </span>
-                  )}
                   {usernameAvailability === 'taken' && (
                     <span className="text-[10px] text-rose-500 font-bold">
                       {isArabic ? 'محجوز بالسيرفر ✕' : 'Taken ✕'}
@@ -2329,12 +2314,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     <span className="text-[10px] text-slate-400 flex items-center gap-1">
                       <Loader2 className="w-2.5 h-2.5 animate-spin" />
                       <span>{isArabic ? 'جارٍ التحقق...' : 'Checking...'}</span>
-                    </span>
-                  )}
-                  {emailAvailability === 'available' && (
-                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-0.5">
-                      <Check className="w-2.5 h-2.5" />
-                      <span>{isArabic ? 'متاح بالسيرفر ✓' : 'Available ✓'}</span>
                     </span>
                   )}
                   {emailAvailability === 'taken' && (

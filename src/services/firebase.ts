@@ -444,11 +444,8 @@ export async function firebaseRegisterUser(
     // 1. Strict pre-check on Firebase Auth & Firestore (unless registering with known excludeUserId)
     if (!excludeUserId) {
       const avail = await checkFirebaseAvailability({ username: cleanUsername, email: cleanEmail, excludeUserId });
-      if (avail.usernameTaken) {
-        return { success: false, error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر' };
-      }
-      if (avail.emailTaken) {
-        return { success: false, error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر' };
+      if (avail.usernameTaken || avail.emailTaken) {
+        return { success: false, error: 'Account already exists. Please login instead.' };
       }
 
       // 2. Strict pre-check with Server Database to prevent cross-platform / cross-browser duplicate registration
@@ -464,28 +461,20 @@ export async function firebaseRegisterUser(
         });
         if (sRes.ok) {
           const sData = await sRes.json();
-          if (sData?.emailTaken) {
-            return { success: false, error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر' };
-          }
-          if (sData?.usernameTaken) {
-            return { success: false, error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر' };
+          if (sData?.emailTaken || sData?.usernameTaken) {
+            return { success: false, error: 'Account already exists. Please login instead.' };
           }
         }
       } catch {}
     }
 
-    const { createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfile } = await import('firebase/auth');
+    const { createUserWithEmailAndPassword, updateProfile } = await import('firebase/auth');
     let cred: any = null;
     try {
       cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
     } catch (createErr: any) {
       if (createErr?.code === 'auth/email-already-in-use') {
-        // User already in Firebase Auth, attempt direct sign in
-        try {
-          cred = await signInWithEmailAndPassword(auth, cleanEmail, pass);
-        } catch {
-          return { success: false, error: 'البريد الإلكتروني مسجل مسبقاً، يرجى تسجيل الدخول مباشرة' };
-        }
+        return { success: false, error: 'Account already exists. Please login instead.' };
       } else {
         throw createErr;
       }
@@ -978,10 +967,11 @@ export async function firebaseUpdateEmail(
       ).catch((e) => console.warn('[Firestore update user doc error]', e));
     }
 
-    // 6. Save credentials under new email
+    // 6. Save credentials under new email and completely detach old email
     if (effectivePassword) {
       try {
         const creds = JSON.parse(localStorage.getItem('fairshare_user_credentials_v1') || '{}');
+        if (cleanOld) delete creds[cleanOld];
         creds[cleanE] = effectivePassword;
         if (effectiveUid) creds[effectiveUid] = effectivePassword;
         localStorage.setItem('fairshare_user_credentials_v1', JSON.stringify(creds));

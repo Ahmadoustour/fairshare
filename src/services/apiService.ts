@@ -633,15 +633,9 @@ export const apiService = {
     // 1. Fast local check against known duplicates
     const localExisting = findLocalRegisteredUser(cleanUser) || findLocalRegisteredUser(cleanEmail);
     if (localExisting) {
-      if (localExisting.user.username.toLowerCase().replace(/^@+/, '') === cleanUser) {
-        return {
-          success: false,
-          error: 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر أو تسجيل الدخول',
-        };
-      }
       return {
         success: false,
-        error: 'البريد الإلكتروني هذا مسجل مسبقاً، يرجى تسجيل الدخول أو استخدام بريد آخر',
+        error: 'Account already exists. Please login instead.',
       };
     }
 
@@ -1300,12 +1294,18 @@ export const apiService = {
       if (res.ok && data.success && data.user) {
         this.updateSessionUser({ email: data.user.email, emailVerified: Boolean(data.user.emailVerified) });
 
-        // Update credentials store with new email
+        const cleanOldEmail = (params.currentEmail || '').trim().toLowerCase();
+
+        // Update credentials store with new email and detach old email
         const existingPass =
           getLocalCredential(params.userId) ||
           (data.user.username ? getLocalCredential(data.user.username) : null) ||
-          (params.currentEmail ? getLocalCredential(params.currentEmail) : null) ||
-          (params.newEmail ? getLocalCredential(params.newEmail) : null);
+          (params.newEmail ? getLocalCredential(params.newEmail) : null) ||
+          (cleanOldEmail ? getLocalCredential(cleanOldEmail) : null);
+
+        if (cleanOldEmail) {
+          removeLocalCredential(cleanOldEmail);
+        }
 
         if (existingPass) {
           saveLocalCredential(data.user.email, existingPass, data.user);
@@ -1313,6 +1313,31 @@ export const apiService = {
           if (data.user.id) saveLocalCredential(data.user.id, existingPass, data.user);
           if (params.userId) saveLocalCredential(params.userId, existingPass, data.user);
         }
+
+        // Update local registered users registry and detach old email
+        try {
+          const raw = localStorage.getItem(USERS_REGISTRY_KEY);
+          if (raw) {
+            const registry: Record<string, StoredUserRecord> = JSON.parse(raw);
+            for (const [key, val] of Object.entries(registry)) {
+              if (
+                val.user?.id === data.user.id ||
+                (data.user.username && val.user?.username?.toLowerCase().replace(/^@+/, '') === data.user.username.toLowerCase().replace(/^@+/, '')) ||
+                (cleanOldEmail && val.user?.email && areEmailsEqual(val.user.email, cleanOldEmail))
+              ) {
+                val.user.email = data.user.email;
+                if (data.user.emailVerified !== undefined) {
+                  val.user.emailVerified = data.user.emailVerified;
+                }
+              }
+              if (cleanOldEmail && (key.toLowerCase() === cleanOldEmail || areEmailsEqual(key, cleanOldEmail))) {
+                delete registry[key];
+              }
+            }
+            localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(registry));
+          }
+        } catch {}
+
         saveRegisteredUser(data.user, existingPass || undefined);
 
         // Sync to Firestore & Firebase Auth (real login method)

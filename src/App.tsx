@@ -29,7 +29,8 @@ import { SettleConfirmModal } from './components/SettleConfirmModal';
 import { AccountSecurityView } from './components/AccountSecurityView';
 import { AuthScreen } from './components/AuthScreen';
 import { PendingOnlineBanner } from './components/PendingOnlineBanner';
-import { apiService, AuthUser, findLocalRegisteredUser } from './services/apiService';
+import { apiService, AuthUser, findLocalRegisteredUser, removeLocalCredential } from './services/apiService';
+import { areEmailsEqual } from './utils/canonicalEmail';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 
 export default function App() {
@@ -1162,6 +1163,10 @@ export default function App() {
           : '⚠️ Online mode is only selectable if this account is fully verified.'
       );
       return;
+    }
+
+    if (updates.email && target?.email && !areEmailsEqual(updates.email, target.email)) {
+      removeLocalCredential(target.email);
     }
 
     const updated = storageService.updateAccount(id, updates);

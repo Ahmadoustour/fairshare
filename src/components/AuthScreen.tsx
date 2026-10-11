@@ -20,7 +20,7 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { apiService, AuthUser } from '../services/apiService';
+import { apiService, AuthUser, findLocalRegisteredUser } from '../services/apiService';
 import { Language, translateServerMessage } from '../utils/translations';
 import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
@@ -413,30 +413,37 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     try {
       setLoading(true);
 
+      // Check against local known users first
+      const localExisting = findLocalRegisteredUser(cleanUser) || findLocalRegisteredUser(cleanEmail);
+      if (localExisting) {
+        setLoading(false);
+        const existsMsg = 'Account already exists. Please login instead.';
+        if (localExisting.user.username.toLowerCase().replace(/^@+/, '') === cleanUser) {
+          setRegisterFieldErrors((prev) => ({ ...prev, username: existsMsg }));
+        } else {
+          setRegisterFieldErrors((prev) => ({ ...prev, email: existsMsg }));
+        }
+        setErrorMessage(existsMsg);
+        if (containerRef.current) containerRef.current.scrollTop = 0;
+        return;
+      }
+
       // On-click server verification for username and email
       const availCheck = await apiService.checkAvailability({
         username: cleanUser,
         email: cleanEmail,
       });
 
-      if (availCheck.usernameTaken) {
+      if (availCheck.usernameTaken || availCheck.emailTaken) {
         setLoading(false);
-        const userMsg = isArabic
-          ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر'
-          : 'This username is already taken on the server, please choose another username';
-        setRegisterFieldErrors((prev) => ({ ...prev, username: userMsg }));
-        setErrorMessage(userMsg);
-        if (containerRef.current) containerRef.current.scrollTop = 0;
-        return;
-      }
-
-      if (availCheck.emailTaken) {
-        setLoading(false);
-        const emailMsg = isArabic
-          ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر'
-          : 'This email is already registered, please sign in or use another email';
-        setRegisterFieldErrors((prev) => ({ ...prev, email: emailMsg }));
-        setErrorMessage(emailMsg);
+        const existsMsg = 'Account already exists. Please login instead.';
+        if (availCheck.usernameTaken) {
+          setRegisterFieldErrors((prev) => ({ ...prev, username: existsMsg }));
+        }
+        if (availCheck.emailTaken) {
+          setRegisterFieldErrors((prev) => ({ ...prev, email: existsMsg }));
+        }
+        setErrorMessage(existsMsg);
         if (containerRef.current) containerRef.current.scrollTop = 0;
         return;
       }
@@ -490,8 +497,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           CooldownStorage.set('email_verify_' + cleanEmail, rem);
           setResendCooldown(rem);
         }
-        const rawErr = translateServerMessage(res.error, lang) || '';
         const originalErr = (res.error || '').toLowerCase();
+        const existsConflict = originalErr.includes('already exists') || originalErr.includes('مسجل');
+        const rawErr = existsConflict
+          ? 'Account already exists. Please login instead.'
+          : (translateServerMessage(res.error, lang) || '');
         if (originalErr.includes('البريد') || originalErr.includes('email') || originalErr.includes('gmail')) {
           setRegisterFieldErrors({ email: rawErr });
         } else if (originalErr.includes('المستخدم') || originalErr.includes('الاسم') || originalErr.includes('username')) {

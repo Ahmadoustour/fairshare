@@ -387,6 +387,7 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
     'تعذر مزامنة السجلات مع السيرفر': 'Could not sync records with server.',
     'تعذر استرجاع السجلات من السيرفر': 'Could not restore records from server.',
     'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً': 'Could not start registration, please check details and try again.',
+    'الحساب مسجل مسبقاً، يرجى تسجيل الدخول بدلاً من ذلك': 'Account already exists. Please login instead.',
     'تم تسجيل الدخول بنجاح!': 'Signed in successfully!',
     'تم إنشاء الحساب بنجاح والدخول مباشرة!': 'Account created successfully! Signed in directly.',
     'تم تغيير كلمة المرور بنجاح ✓': 'Password changed successfully ✓',
@@ -408,6 +409,9 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
   if (!isAr) {
     if (toEnMap[trimmed]) return toEnMap[trimmed];
     // Dynamic matching
+    if (trimmed.includes('الحساب مسجل')) {
+      return 'Account already exists. Please login instead.';
+    }
     if (trimmed.includes('البريد') && (trimmed.includes('مسجل') || trimmed.includes('مسبقاً') || trimmed.includes('مسبقا'))) {
       return 'This email is already registered, please sign in directly.';
     }
@@ -439,6 +443,9 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
   } else {
     if (toArMap[trimmed]) return toArMap[trimmed];
     const lower = trimmed.toLowerCase();
+    if (lower.includes('account already exists')) {
+      return 'الحساب مسجل مسبقاً، يرجى تسجيل الدخول بدلاً من ذلك';
+    }
     if (lower.includes('email') && (lower.includes('registered') || lower.includes('taken') || lower.includes('in use'))) {
       return 'البريد الإلكتروني مسجل مسبقاً، يرجى تسجيل الدخول مباشرة';
     }

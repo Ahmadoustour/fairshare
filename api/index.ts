@@ -972,6 +972,17 @@ function updateUserEmailServerWide(
         }
       }
     }
+    // Re-key any ledger entries containing cleanOld so the old email is completely detached
+    if (cleanOld) {
+      for (const key of Object.keys(ledgers)) {
+        if (key.includes(cleanOld)) {
+          const newKey = key.split(cleanOld).join(cleanTargetNew);
+          ledgers[newKey] = ledgers[key];
+          delete ledgers[key];
+          ledgersChanged = true;
+        }
+      }
+    }
     if (ledgersChanged) {
       saveLedgers(ledgers);
     }
@@ -1219,30 +1230,19 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
 
     const explicitId = String(req.body.id || req.body.userId || '').trim();
 
-    // Check if this exact user already exists (e.g. created via Firebase Auth sync)
+    // Check if this user or credentials already exist on the server
     let existingUser = explicitId ? users.find((u) => u.id.toLowerCase() === explicitId.toLowerCase()) : undefined;
     if (!existingUser && cleanUsername) {
-      existingUser = users.find((u) => u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUsername && areEmailsEqual(u.email, cleanEmail));
+      existingUser = users.find((u) =>
+        (u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUsername) ||
+        (u.email && areEmailsEqual(u.email, cleanEmail))
+      );
     }
 
     if (existingUser) {
-      existingUser.username = cleanUsername;
-      existingUser.email = cleanEmail;
-      if (password) existingUser.passwordHash = String(password).trim();
-      if (name) existingUser.name = String(name).trim();
-      if (phone) existingUser.phone = String(phone).trim();
-      if (age) existingUser.age = parseInt(String(age), 10);
-      if (avatarColor) existingUser.avatarColor = avatarColor;
-      saveUsers(users);
-
-      const safeUser = { ...existingUser };
-      delete (safeUser as any).passwordHash;
-      const token = `tok_${existingUser.id}_${Date.now()}`;
-      return res.status(200).json({
-        success: true,
-        user: safeUser,
-        token,
-        message: isAr ? 'تم تحديث بيانات الحساب بنجاح والدخول مباشرة!' : 'Account synced successfully!',
+      return res.status(409).json({
+        success: false,
+        error: 'Account already exists. Please login instead.',
       });
     }
 
@@ -1251,9 +1251,7 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
     if (userCheck.taken) {
       return res.status(409).json({
         success: false,
-        error: isAr
-          ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر'
-          : 'This username is already taken on the server, please choose another username',
+        error: 'Account already exists. Please login instead.',
       });
     }
 
@@ -1262,9 +1260,7 @@ app.post(['/api/auth/register-init', '/auth/register-init', '/api/auth/register'
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
-        error: isAr
-          ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر'
-          : 'This email is already registered, please sign in or use another email',
+        error: 'Account already exists. Please login instead.',
       });
     }
 
@@ -1558,7 +1554,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     if (userCheck.taken) {
       return res.status(409).json({
         success: false,
-        error: 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر',
+        error: 'Account already exists. Please login instead.',
       });
     }
 
@@ -1566,7 +1562,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
-        error: 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر',
+        error: 'Account already exists. Please login instead.',
       });
     }
 
