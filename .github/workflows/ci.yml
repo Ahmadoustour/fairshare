@@ -34,5 +34,20 @@ jobs:
       - name: Build Application
         run: npm run build
 
-      - name: Run Test Suite
+      - name: Run Experimental Tests (Jest Suite - 406 Tests)
         run: npm test
+
+      - name: Start Server for Live Bot Testing
+        run: |
+          npx tsx server.ts &
+          for i in {1..30}; do
+            if curl -s -f http://localhost:3000/api/health > /dev/null 2>&1; then
+              echo "Server is ready on http://localhost:3000"
+              break
+            fi
+            echo "Waiting for server to become ready ($i/30)..."
+            sleep 1
+          done
+
+      - name: Run Real Live Bot Tests (1827 Live Tests)
+        run: node scripts/test-live-bot.js http://localhost:3000

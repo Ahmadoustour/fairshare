@@ -1,0 +1,3637 @@
+﻿2026-10-26T19:39:19.6426859Z ##[group]Run npm test
+npm test
+shell: /usr/bin/bash -e {0}
+
+> fairshare@0.0.0 test
+> NODE_ENV=test node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit
+
+(node:2262) ExperimentalWarning: VM Modules is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.warn
+    [Sync Accounts] Rejected duplicate sub-account email/username: usera_1793043560896@example.com usera_1793043560896
+
+      6333 |             sanitizedAccounts.push(acc);
+      6334 |           } else {
+    > 6335 |             console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+           |                     ^
+      6336 |           }
+      6337 |         } else {
+      6338 |           sanitizedAccounts.push(acc);
+
+      at warn (api/index.ts:6335:21)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at next (node_modules/express/lib/router/route.js:149:13)
+      at Route.dispatch (node_modules/express/lib/router/route.js:119:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at node_modules/express/lib/router/index.js:284:15
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1695:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1585:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:791:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:176:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:143:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:105:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:93:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at node_modules/body-parser/lib/read.js:155:5
+      at invokeCallback (node_modules/raw-body/index.js:238:16)
+      at done (node_modules/raw-body/index.js:227:7)
+      at IncomingMessage.onEnd (node_modules/raw-body/index.js:287:7)
+
+  console.warn
+    [Sync Accounts] Rejected duplicate sub-account email/username: usera_1793043560896@example.com subacc1_1793043560896
+
+      6333 |             sanitizedAccounts.push(acc);
+      6334 |           } else {
+    > 6335 |             console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+           |                     ^
+      6336 |           }
+      6337 |         } else {
+      6338 |           sanitizedAccounts.push(acc);
+
+      at warn (api/index.ts:6335:21)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at next (node_modules/express/lib/router/route.js:149:13)
+      at Route.dispatch (node_modules/express/lib/router/route.js:119:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at node_modules/express/lib/router/index.js:284:15
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1695:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1585:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:791:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:176:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:143:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:105:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:93:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at node_modules/body-parser/lib/read.js:155:5
+      at invokeCallback (node_modules/raw-body/index.js:238:16)
+      at done (node_modules/raw-body/index.js:227:7)
+      at IncomingMessage.onEnd (node_modules/raw-body/index.js:287:7)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <rate_target_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <rate_target_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <cooldown_1793043560896@gmail.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <cooldown_1793043560896@gmail.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <change_cd_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <change_cd_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <cycle_new_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <cycle_new_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <boom_b1_1793043561363@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <boom_b1_1793043561363@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <boom_a1_1793043561363@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <boom_a1_1793043561363@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_boom_b_1793043561389@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_boom_b_1793043561389@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_boom_a_1793043561389@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_boom_a_1793043561389@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_b_1793043561423@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_b_1793043561423@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_a_1793043561423@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_a_1793043561423@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w2_b_1793043561451@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w2_b_1793043561451@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w2_a_1793043561451@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w2_a_1793043561451@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_b_1793043561485@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_b_1793043561485@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_a_1793043561485@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_a_1793043561485@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_b_1793043561515@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_b_1793043561515@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_a_1793043561515@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_a_1793043561515@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <lock_new_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <lock_new_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.warn
+    [Sync Accounts] Rejected duplicate sub-account email/username: lock_new_1793043560896@example.com sub_illegal_1793043560896
+
+      6333 |             sanitizedAccounts.push(acc);
+      6334 |           } else {
+    > 6335 |             console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+           |                     ^
+      6336 |           }
+      6337 |         } else {
+      6338 |           sanitizedAccounts.push(acc);
+
+      at warn (api/index.ts:6335:21)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at next (node_modules/express/lib/router/route.js:149:13)
+      at Route.dispatch (node_modules/express/lib/router/route.js:119:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at node_modules/express/lib/router/index.js:284:15
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1695:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1585:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:791:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:176:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:143:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:105:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:93:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at node_modules/body-parser/lib/read.js:155:5
+      at invokeCallback (node_modules/raw-body/index.js:238:16)
+      at done (node_modules/raw-body/index.js:227:7)
+      at IncomingMessage.onEnd (node_modules/raw-body/index.js:287:7)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reused_new_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reused_new_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_ch_new_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_ch_new_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_reuse_new_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_reuse_new_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <dual_new_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <dual_new_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <replaced_new_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <replaced_new_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_freed_new_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_freed_new_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <verpass_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <verpass_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <verpass_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <verpass_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg_old_1793043560896@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg_old_1793043560896@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg_old_1793043560896@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg_old_1793043560896@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg_new_1793043560896@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg_new_1793043560896@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_old_1793043560896@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_old_1793043560896@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_new_1793043560896@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_new_1793043560896@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.warn
+    [Sync Accounts] Rejected duplicate sub-account email/username:  usera_1793043560896
+
+      6333 |             sanitizedAccounts.push(acc);
+      6334 |           } else {
+    > 6335 |             console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+           |                     ^
+      6336 |           }
+      6337 |         } else {
+      6338 |           sanitizedAccounts.push(acc);
+
+      at warn (api/index.ts:6335:21)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at next (node_modules/express/lib/router/route.js:149:13)
+      at Route.dispatch (node_modules/express/lib/router/route.js:119:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at node_modules/express/lib/router/index.js:284:15
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1695:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1585:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:791:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:176:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:143:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:105:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:93:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at node_modules/body-parser/lib/read.js:155:5
+      at invokeCallback (node_modules/raw-body/index.js:238:16)
+      at done (node_modules/raw-body/index.js:227:7)
+      at IncomingMessage.onEnd (node_modules/raw-body/index.js:287:7)
+
+  console.warn
+    [Sync Accounts] Rejected duplicate sub-account email/username:  shared_sub_target_1793043560896
+
+      6333 |             sanitizedAccounts.push(acc);
+      6334 |           } else {
+    > 6335 |             console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+           |                     ^
+      6336 |           }
+      6337 |         } else {
+      6338 |           sanitizedAccounts.push(acc);
+
+      at warn (api/index.ts:6335:21)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at next (node_modules/express/lib/router/route.js:149:13)
+      at Route.dispatch (node_modules/express/lib/router/route.js:119:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at node_modules/express/lib/router/index.js:284:15
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1695:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1585:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:791:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:176:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:143:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:105:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:93:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at node_modules/body-parser/lib/read.js:155:5
+      at invokeCallback (node_modules/raw-body/index.js:238:16)
+      at done (node_modules/raw-body/index.js:227:7)
+      at IncomingMessage.onEnd (node_modules/raw-body/index.js:287:7)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fb_cleanup_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fb_cleanup_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <my.personal.gmail.1793043560902@gmail.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <my.personal.gmail.1793043560902@gmail.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <my.personal.gmail.1793043560902@gmail.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <my.personal.gmail.1793043560902@gmail.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <cycle.sub.gmail.1793043560902@gmail.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <cycle.sub.gmail.1793043560902@gmail.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p1_new_1793043560902@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p1_new_1793043560902@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p1_old_1793043560902@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p1_old_1793043560902@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p2_new_1793043560902@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p2_new_1793043560902@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p3_new_1793043560902@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p3_new_1793043560902@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p3_old_1793043560902@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p3_old_1793043560902@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p4_new_1793043560902@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p4_new_1793043560902@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <replay_1793043562591@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <replay_1793043562591@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <otp_bf_1793043562606@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <otp_bf_1793043562606@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <notif_1793043562770.new@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <notif_1793043562770.new@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <notif_1793043562770.new@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <notif_1793043562770.new@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm1.new.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm1.new.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm1.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm1.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm1.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm1.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm1.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm1.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm2.new.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm2.new.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm2.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm2.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm2.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm2.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm2.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm2.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm3.new.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm3.new.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm3.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm3.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm3.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm3.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm3.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm3.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm4.new.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm4.new.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm4.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm4.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm4.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm4.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1793043560896@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1793043560896@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm4.old.1793043563983@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm4.old.1793043563983@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_cd_1793043560906@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_cd_1793043560906@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jest_grid_reg_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jest_grid_reg_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jest_grid_reg_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jest_grid_reg_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jest_grid_sub_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jest_grid_sub_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jest_grid_sub_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jest_grid_sub_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub3b_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub3b_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub3a_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub3a_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub3b_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub3b_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub3a_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub3a_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub4_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub4_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg4_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg4_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg4_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg4_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub4_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub4_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg4_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg4_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub4_1793043560907@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub4_1793043560907@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg2_sec_1793043560908@test.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg2_sec_1793043560908@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg1_sec_1793043560908@test.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg1_sec_1793043560908@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub2_sec_1793043560908@test.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub2_sec_1793043560908@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub1_sec_1793043560908@test.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub1_sec_1793043560908@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg2_sec_1793043560908@test.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg2_sec_1793043560908@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg2_sec_1793043560908@test.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg2_sec_1793043560908@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_lim_1793043560909@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_lim_1793043560909@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_rb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_rb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sa_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sa_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_ra_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_ra_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_rb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_rb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sa_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sa_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_ra_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_ra_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_rb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_rb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sa_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sa_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_ra_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_ra_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_rb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_rb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sa_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sa_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_ra_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_ra_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_rb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_rb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_rb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_rb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_sb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_sb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_sb_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_sb_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_sa_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_sa_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_sa_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_sa_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_ra_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_ra_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_ra_1793043560910@fairshare-test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_ra_1793043560910@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+PASS tests/auth-logic.test.ts (5.77 s)
+  FairShare Logic & Security Test Suite (Double-Check Pipeline)
+    1. Email Uniqueness & Duplication Prevention
+      ✓ detects existing email via /api/auth/check-availability (7 ms)
+      ✓ detects canonical Gmail email duplicate (with dots or plus alias) (7 ms)
+      ✓ rejects regular registration with an already registered email (HTTP 409) (4 ms)
+      ✓ strictly rejects registration when entering identical information of an existing user and NEVER logs into the account (4 ms)
+      ✓ strictly rejects registration with uppercase or whitespace variations of existing user info (3 ms)
+      ✓ strictly rejects duplicate registration via /api/auth/register endpoint and never creates user session (4 ms)
+      ✓ strictly rejects registration when only the username matches an existing user (different email) (4 ms)
+      ✓ strictly rejects registration when only the email matches an existing user (different username) (4 ms)
+      ✓ strictly rejects creating an account in AccountList with identical info of an existing account and NEVER logs in or grants session (113 ms)
+      ✓ prevents sub-accounts sync from adding an email already taken by another registered user (77 ms)
+      ✓ ensures sub-account emails registered in _accounts_list are marked taken server-wide (9 ms)
+    2. Rate Limiting (60-second cooldown bypass protection)
+      ✓ blocks immediate second request to send-verification-otp within cooldown window (11 ms)
+      ✓ prevents rate-limit cooldown bypass using uppercase or alias variations (12 ms)
+      ✓ enforces 60-second cooldown on send-email-change-otp as well (11 ms)
+    3. Unified Server-Wide Email Replacement & Untying Old Emails
+      ✓ atomically updates email across server, detaches old email, and allows old email reuse (23 ms)
+      ✓ Scenario 1.1: Boomerang Email Change (Online Account: A -> B -> A) allows user to switch back to original email without error (25 ms)
+      ✓ Scenario 1.2: Boomerang Email Change (Sub-Account: A -> B -> A) allows sub-account to switch back to original email without error (34 ms)
+      ✓ Scenario 2.1: WAY 1 (Online -> Online) Cross-Account Email Change Transfer (A -> B, then C -> A) (29 ms)
+      ✓ Scenario 2.2: WAY 2 (Sub-Account -> Sub-Account) Cross-Account Email Change Transfer (A -> B, then C -> A) (33 ms)
+      ✓ Scenario 2.3: WAY 3 (Online -> Sub-Account) Cross-Account Email Change Transfer (A -> B, then C -> A) (31 ms)
+      ✓ Scenario 2.4: WAY 4 (Sub-Account -> Online) Cross-Account Email Change Transfer (A -> B, then C -> A) (33 ms)
+      ✓ locks the new email across the entire server: cannot be registered or used for email change by another account (102 ms)
+      ✓ allows the old replaced email to be reused in AccountList, new registrations, and email changes (23 ms)
+      ✓ when changing email of an account from AccountList, locks the new email server-wide from being used by new registration or any other account (19 ms)
+      ✓ when changing email of an account from AccountList, the replaced old email can be immediately reused to register a new account or change another account email (20 ms)
+      ✓ strictly rejects login using the old replaced email and prevents dual-email access to the same account (31 ms)
+      ✓ strictly prevents claiming old replaced email is registered to another account when creating a new account or adding from AccountList (35 ms)
+    4. Username vs Email Separation & Independent Validation
+      ✓ evaluates username availability independently from email (7 ms)
+      ✓ evaluates email availability independently from username (3 ms)
+      ✓ only checks username if email is omitted, and vice-versa (4 ms)
+      ✓ applies strict username-specific formatting rules without confusing with email (4 ms)
+      ✓ allows login by username OR email while keeping them strictly identified (7 ms)
+    5. Password Change & Reset Security
+      ✓ rejects password change (Method 1) when old password is wrong (4 ms)
+      ✓ rejects password change if new password is identical to old password (2 ms)
+      ✓ allows password change (Method 1) when old password is correct (6 ms)
+      ✓ blocks password reset via email (Method 2) for non-existent account (HTTP 404) (3 ms)
+      ✓ strictly rejects password reset requests providing username instead of registered email (HTTP 400) (3 ms)
+      ✓ blocks password reset via email (Method 2) if account is unverified (HTTP 403) (5 ms)
+      ✓ allows password reset via email (Method 2) for verified account, verifies OTP, and sets new password (34 ms)
+      ✓ rejects password change via old password for passwordless sub-accounts and requires OTP reset (5 ms)
+      ✓ enforces forgot-password email isolation on regular account: rejects old replaced email with 404, accepts new verified email with 200 (42 ms)
+      ✓ enforces forgot-password email isolation on sub-account from accounts list: rejects old replaced email with 404, accepts new verified email with 200 (33 ms)
+    6. AccountList vs Registration Mutual Isolation
+      ✓ prevents normal registration from hijacking a username created in AccountList (4 ms)
+      ✓ prevents normal registration from hijacking an email created in AccountList (6 ms)
+      ✓ prevents normal registration from hijacking a username created in AccountList even without an email (7 ms)
+      ✓ prevents AccountList from stealing a username already taken by an existing registered user (78 ms)
+      ✓ prevents AccountList from stealing a username already taken by another sub-account in a different AccountList (75 ms)
+    7. Transaction Integrity & Amount Exploit Prevention
+      ✓ strictly rejects create-online transaction with zero amount (Zero Amount Exploit Rejection) (5 ms)
+      ✓ strictly rejects create-online transaction with self (Self-Lending Shield) (3 ms)
+      ✓ rejects create-online transaction with negative amount (Inversion Attack Prevention) (3 ms)
+      ✓ rejects create-online transaction with NaN or invalid string (4 ms)
+      ✓ rejects create-online transaction with Infinity or non-finite numbers (3 ms)
+      ✓ rejects create-online transaction when required username parameters are missing (4 ms)
+      ✓ accepts valid positive transaction and creates mirrored transaction for counterparty (11 ms)
+      ✓ sanitizes sync-ledgers payload to accept zero/negative and discard NaN transactions without crashing (7 ms)
+      ✓ prevents modifying or cancelling an already confirmed (immutable) transaction (64 ms)
+      ✓ allows counterparty to legitimately reject a pending transaction with reason and updates finalStatus to REJECTED (62 ms)
+    8. Real ONLINE Mode Lifecycle & Operations
+      ✓ verifies that accounts in ONLINE mode have emailVerified=true and valid online auth sessions (7 ms)
+      ✓ finds verified online users in real-time online user search (/api/users/search) (5 ms)
+      ✓ creates a real online transaction with mode=ONLINE and status=PENDING_APPROVAL (9 ms)
+      ✓ counterparty responds and confirms the online transaction to CONFIRMED (54 ms)
+      ✓ synchronizes and persists full online ledger data (/api/sync-ledgers) (4 ms)
+    9. OTP Test Inspection, Cloudflare & Server Test Account Lifecycle & Complete Cleanup
+      ✓ creates an online test account and verifies OTP retrieval via /api/test/get-otp without external mail client (14 ms)
+      ✓ confirms the test account is active and marked taken across server availability checks (2 ms)
+      ✓ permanently deletes the test account from server and Cloudflare (/api/test/delete-user) (5 ms)
+      ✓ confirms the test account is completely gone and its username/email are 100% available again (6 ms)
+    10. Verification Lifecycle: Before/After Email Change, Verified/Unverified, New vs Accounts List
+      ✓ creates new account in unverified state and recognizes own email as available without false conflict (8 ms)
+      ✓ verifies the new account BEFORE changing email via OTP flow (11 ms)
+      ✓ changes email of the verified account and verifies the account AFTER email change (18 ms)
+      ✓ allows restoring or changing back to user original Gmail without false collision ("وهو أصلاً لي") (4 ms)
+      ✓ creates account in Accounts List (_accounts_list) and completes verification lifecycle (16 ms)
+      10.B. Symmetrical Freed Email Re-use Across All Origins Matrix
+        ✓ Permutation 1: New Reg changes email ➔ freed old email is accepted in Accounts List Sub-Account without rejection (35 ms)
+        ✓ Permutation 2: Accounts List Sub-Account changes email ➔ freed old email is accepted in New Reg without rejection (22 ms)
+        ✓ Permutation 3: Accounts List Sub-Account changes email ➔ freed old email is accepted in another Accounts List Sub-Account (31 ms)
+        ✓ Permutation 4: New Reg changes email ➔ freed old email is accepted in another New Reg account (22 ms)
+    11. Advanced Security & Attack Prevention
+      ✓ strictly enforces password case-sensitivity during login (rejects lowercase variations) (4 ms)
+      ✓ enforces IP-based rate limiting on repeated failed logins (HTTP 429) without locking legitimate user out (16 ms)
+      ✓ invalidates existing session tokens when user changes password (Token Revocation) (12 ms)
+      ✓ prevents OTP replay attack (already used OTP cannot be reused) (16 ms)
+      ✓ invalidates pending OTP after 5 consecutive incorrect attempts (Brute-Force Guard) (17 ms)
+      ✓ rejects changing email to a canonical alias of the user current email (Self-Change Rejection) (6 ms)
+    12. In-App Randomized Anti-Bot Challenge
+      ✓ generates a randomized mathematical security challenge via /api/auth/bot-challenge (3 ms)
+      ✓ rejects incorrect answers to the anti-bot challenge (4 ms)
+      ✓ verifies correct answer, returns single-use token, and blocks replay (5 ms)
+    13. WAF & Unauthorized Bot Privilege Stripping Security Tests
+      ✓ blocks malicious scanner user-agents via WAF (HTTP 403) (2 ms)
+      ✓ blocks exploit injection payloads in request URL (HTTP 403) (2 ms)
+      ✓ strictly rejects registration when test privileges are stripped (HTTP 403) (3 ms)
+      ✓ strictly rejects account list creation when test privileges are stripped (HTTP 403) (4 ms)
+      ✓ strictly rejects login when test privileges are stripped (HTTP 403) (3 ms)
+      ✓ strictly rejects password change when test privileges are stripped (HTTP 403) (3 ms)
+      ✓ strictly rejects email change when test privileges are stripped (HTTP 403) (3 ms)
+    14. Advanced Registration & Verification Security Controls
+      ✓ strictly triggers Honeypot Trap and returns HTTP 403 when fax_number is filled (3 ms)
+      ✓ strictly triggers Honeypot Trap and returns HTTP 403 during login when fax_number is filled (3 ms)
+      ✓ strictly rejects reuse of verified bot token (Single Use / Replay Attack Prevention) (8 ms)
+      ✓ strictly rejects bot token when expired (> 3 minutes) (6 ms)
+      ✓ strictly rejects registration with disposable email domains (tempmail, yopmail, mailinator) (11 ms)
+      ✓ accepts registration with legitimate personal, educational, and institutional domains (19 ms)
+      ✓ backdates unverified user by 8 days, purges them from database, and returns accountDeleted on validate-session (14 ms)
+    15. Security Hardening & Bot Tests (Technical Requirements)
+      ✓ strictly triggers Honeypot Trap on batch accounts (/api/sync/accounts) and returns HTTP 403 isBot:true (2 ms)
+      ✓ strictly triggers Honeypot Trap on direct password change and returns HTTP 403 isBot:true (3 ms)
+      ✓ strictly triggers Honeypot Trap on send-reset-otp and returns HTTP 403 isBot:true (2 ms)
+      ✓ strictly triggers Honeypot Trap on reset-password-with-otp and returns HTTP 403 isBot:true (3 ms)
+      ✓ strictly triggers Honeypot Trap on send-email-change-otp and returns HTTP 403 isBot:true (3 ms)
+      ✓ strictly triggers Honeypot Trap on verify-email-change and returns HTTP 403 isBot:true (2 ms)
+      ✓ strictly rejects disposable emails in batch accounts list creation (3 ms)
+      ✓ strictly rejects disposable emails when requesting email change (2 ms)
+      ✓ rejects passwords that are common dictionary words or have low entropy (6 ms)
+      ✓ rejects weak passwords in batch accounts list creation, direct change, and OTP reset (6 ms)
+      ✓ ensures cross-account password history independence: Account 2 can use Account 1 past password (10 ms)
+      ✓ guarantees notification recipient isolation and prevents duplicate or misdirected emails during email change (22 ms)
+      ✓ strictly prevents reusing the last 3 passwords for the same account (Password History Guard) (16 ms)
+      ✓ enforces device fingerprinting limit: max 5 sub-accounts per device within 24 hours (16 ms)
+      ✓ applies a 24-hour (1 full day) cool-down freezing sensitive online financial transactions after password change (10 ms)
+      ✓ generates unique TOTP secrets, configures 2FA, and validates TOTP codes (18 ms)
+      ✓ strictly enforces Honeypot trap returning HTTP 403 and isBot: true across all 5 scopes (14 ms)
+      ✓ automatically purges 8-day expired unverified accounts and revokes active sessions with HTTP 401 (18 ms)
+      ✓ revokes active sessions on all other devices immediately when password is changed on current device (10 ms)
+    16. Comprehensive Financial Integrity, Multi-Currency (All 11 Currencies), Concurrency & Edge Cases
+      ✓ verifies valid rates, bilingual formatting, and bidirectional conversion for ALL 11 currencies (20 ms)
+      ✓ successfully registers online transactions on the server in ALL 11 currencies literally (71 ms)
+      ✓ prevents JavaScript floating-point drift and achieves exact 0.00 SETTLED status after micro-transactions (2 ms)
+      ✓ accurately parses Arabic-Indic numerals, Arabic commas, and decimal commas without magnitude errors (3 ms)
+      ✓ strips RTL override characters and prevents sign inversion or financial text deception (1 ms)
+      ✓ enforces idempotency on repeated transaction submission and prevents double-debt creation (18 ms)
+      ✓ generates well-formed, safe WhatsApp settlement summaries for multi-currency transactions and Arabic text (7 ms)
+    17. Full 1:1 Mirror Lifecycle for Accounts List Sub-Accounts (Every Single Test Executed on Sub-Account)
+      ✓ creates sub-account in accounts list and persists it into server user registry (4 ms)
+      ✓ detects taken email and username created via accounts list and rejects duplicates (5 ms)
+      ✓ verifies sub-account email via OTP flow and elevates it to real ONLINE mode (12 ms)
+      ✓ supports login for sub-account via username, email, and @-prefixed username, and rejects wrong password or casing (15 ms)
+      ✓ changes sub-account password, rejects wrong old password, and revokes old session tokens (13 ms)
+      ✓ executes full online financial transaction lifecycle with sub-account: create, confirm, and reject (125 ms)
+      ✓ strictly enforces bilateral immutability guard on sub-account transactions: blocks cancellation from BOTH debtor and creditor (HTTP 403) (65 ms)
+      ✓ executes full forgot-password OTP reset lifecycle on sub-account, revoking old password and logging in with new password (16 ms)
+      ✓ executes full email replacement lifecycle on sub-account, disassociates old email from login, and frees old email for other users (24 ms)
+      ✓ executes online transactions in ALL 11 currencies for sub-account and validates ledger consistency (680 ms)
+      ✓ strictly triggers Honeypot trap on sub-account password and email operations returning HTTP 403 isBot:true (4 ms)
+      ✓ executes all 4 cross-account email replacement permutations seamlessly without rejection (483 ms)
+      ✓ enforces 60-second cooldown rate limiting on sub-account OTP endpoints and blocks bypass attempts via uppercase/plus alias (13 ms)
+      ✓ strictly rejects weak passwords and disposable emails during sub-account operations (4 ms)
+      ✓ strictly blocks sub-account operations when authorized test privileges are stripped (WAF HTTP 403 Bot Rejection) (3 ms)
+      ✓ solves in-app anti-bot security challenge for sub-account and rejects challenge replay (4 ms)
+    18. Strict Separation & Zero-Confusion Between Display Names (name) and Usernames (username)
+      ✓ allows multiple accounts to share the exact same display name (name) while strictly requiring distinct usernames (9 ms)
+      ✓ strictly prevents display name from colliding with or hijacking another user username during login (15 ms)
+      ✓ sub-accounts in Accounts List strictly preserve both display name and username without cross-contamination (7 ms)
+    19. The 4-Way Universal Verification Matrix (Every Feature Verified in All 4 Paradigms)
+      ✓ WAY 1: executes full lifecycle, profile update, password change & reset, 2FA, vault backup, session & search on account created via New Registration (66 ms)
+      ✓ WAY 2: executes full lifecycle, profile update, password change & reset, 2FA, vault backup, session & search on sub-account created via Accounts List (54 ms)
+      ✓ WAY 3: executes bilateral interactions, financial resolution (CONFIRM/REJECT/Immutable Guard), password isolation, 2FA uniqueness & vault backup between Sub-Account A and Sub-Account B (both in Accounts List) (161 ms)
+      ✓ WAY 4: executes cross-origin bilateral financial transactions (CONFIRM/REJECT/Immutable Guard), password isolation, 2FA isolation, vault backup & directory search between New Reg and Accounts List Sub-Account (223 ms)
+    21. The 4-Way Security & Integrity Deep Suite
+      ✓ 1. Race Condition & Double-Action: Concurrent CONFIRM and REJECT yields 1 winner and 409 Conflict (134 ms)
+      ✓ 2. Signed Amount Inversion Attack: Rejects negative amounts and direction mismatches (5 ms)
+      ✓ 3. Large Scale & Sub-Cent: 500,000,000 LBP stays non-scientific (not 5e+8) and 0.001 rounds accurately (9 ms)
+      ✓ 4. Secret Vault Auto-Restore: 100% restores sub-accounts, contacts, transactions, and cash after localStorage wipe (4 ms)
+      ✓ 5. XSS & Unicode Injection: Sanitizes <script>, <img> tags, and RTL overrides without corrupting text or JSON (10 ms)
+      ✓ 6. WhatsApp Settlement Summary: Accurate multi-currency arithmetic, separation, and valid URL encoding (4 ms)
+    22. Mandatory Network Integrity & 4-Way Operational Matrix
+      ✓ enforces mandatory network and server verification for password changes across both registration types (13 ms)
+      ✓ enforces 1:1 parity for Accounts List sub-accounts requiring server verification for password changes and login (16 ms)
+    23. Atomic Concurrent Settle Shield & SMTP Failure Resilience Matrix
+      ✓ enforces atomic mutex lock: 5 concurrent requests via Promise.all on /api/ledger/settle accept exactly 1 and reject 4 with 409 Conflict (53 ms)
+      ✓ enforces atomic mutex lock: 5 concurrent responses on /api/transactions/respond-online accept exactly 1 and reject 4 with 409 Conflict (60 ms)
+      ✓ survives simulated SMTP timeout with HTTP 504 and SMTP failure with HTTP 502 with zero server crashes (5 ms)
+      ✓ generates isolated single-transaction WhatsApp share messages symmetrically across WAY 1, WAY 2, WAY 3, and WAY 4 without bulk dumping (4 ms)
+    19. Profile Update (Name, AvatarColor, Age, Phone) Across The 4 Ways Matrix
+      ✓ WAY 1: Online Creditor <---> Online Debtor Profile Update and Successful Persistence (15 ms)
+      ✓ WAY 2: Sub-Account Creditor <---> Sub-Account Debtor Profile Update and Successful Persistence (14 ms)
+      ✓ WAY 3: Online Creditor <---> Sub-Account Debtor Profile Update and Successful Persistence (13 ms)
+      ✓ WAY 4: Sub-Account Creditor <---> Online Debtor Profile Update and Successful Persistence (13 ms)
+    20. The 4-Way Strict Field Validation & Boundary Invariants (Name, Age, Phone, Username, Email, Password)
+      ✓ WAY 1: Online Creditor & Debtor Field Length & Boundary Validations (18 ms)
+      ✓ WAY 2: Sub-Account Creditor & Debtor Validation and Profile Limits (11 ms)
+      ✓ WAY 3: Online Creditor <---> Sub-Account Debtor Cross-Origin Field Rules (9 ms)
+      ✓ WAY 4: Sub-Account Creditor <---> Online Debtor Inverted Field Rules (10 ms)
+      ✓ Field limits enforced on Forgot-Password, Password Change, and Email Change for Both Account Types (52 ms)
+    21. The 5 New Core Invariants Across The 4 Ways Matrix (فحوصات تجريبية شاملة)
+      ✓ Invariant 1: Single Settlement Endpoint Shield across 4 Ways (/api/ledger/settle & /api/transactions/settle) (226 ms)
+      ✓ Invariant 2: Non-Positive Partial Repayment Shield across 4 Ways (/api/transactions/partial-repayment) (49 ms)
+      ✓ Invariant 3: Direct Cashflow Extension Rejection Shield across 4 Ways (/api/transactions/extend-debt) (46 ms)
+      ✓ Invariant 4: Non-Existent Pending Extension Guard across 4 Ways (/api/transactions/extend-debt) (52 ms)
+      ✓ Invariant 5: Wallet Cash Fast Sync Shield across 4 Ways (/api/sync/wallet-cash) (33 ms)
+    22. The Extended Core Invariants Across The 4 Ways Matrix (فحوصات تجريبية شاملة)
+      ✓ Invariant 1: FIFO Multi-Debt Settlement across 4 Ways (/api/transactions/settle-multi-debt) (118 ms)
+      ✓ Invariant 2: Simultaneous Registration Race Guard across 4 Ways (Promise.all duplicate prevention) (24 ms)
+      ✓ Invariant 3: User Search Boundary & Privacy Shield across 4 Ways (/api/users/search) (14 ms)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <deb_1793043566445@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <deb_1793043566445@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <deb_1793043566445@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <deb_1793043566445@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <cred_1793043566445@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <cred_1793043566445@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <deb_1793043566445@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <deb_1793043566445@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_regb_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_regb_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_rega_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_rega_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_regb_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_regb_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_regb_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_regb_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_rega_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_rega_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_regb_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_regb_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_regb_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_regb_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_rega_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_rega_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <subb_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <subb_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <suba_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <suba_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <subb_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <subb_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <subb_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <subb_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <suba_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <suba_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <subb_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <subb_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <subb_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <subb_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <suba_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <suba_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_sub_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_sub_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_reg_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_reg_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_sub_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_sub_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_sub_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_sub_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_sub_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_sub_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_reg_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_reg_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_reg_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_reg_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_sub_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_sub_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_reg_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_reg_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_reg_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_reg_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_sub_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_sub_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_reg_1793043566424@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_reg_1793043566424@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_reg2_1793043566425@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_reg2_1793043566425@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_reg1_1793043566425@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_reg1_1793043566425@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_reg2_1793043566425@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_reg2_1793043566425@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_reg2_1793043566425@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_reg2_1793043566425@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_subb_1793043566425@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_subb_1793043566425@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_suba_1793043566425@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_suba_1793043566425@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_subd_1793043566425@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_subd_1793043566425@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_regc_1793043566425@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_regc_1793043566425@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_regd_1793043566425@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_regd_1793043566425@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_subc_1793043566425@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_subc_1793043566425@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <j_pro_regb_1793043575314@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <j_pro_regb_1793043575314@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <j_pro_rega_1793043575314@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <j_pro_rega_1793043575314@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <j_pro_subb_1793043575314@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <j_pro_subb_1793043575314@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <j_pro_subb_1793043575314@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <j_pro_subb_1793043575314@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <j_pro_regb_1793043575314@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <j_pro_regb_1793043575314@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jregb_1793043578771@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jregb_1793043578771@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jregb_1793043578771@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jregb_1793043578771@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jrega_1793043578771@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jrega_1793043578771@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jregb_1793043578771@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jregb_1793043578771@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jregb_1793043578771@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jregb_1793043578771@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jsubb_1793043578771@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jsubb_1793043578771@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jsuba_1793043578771@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jsuba_1793043578771@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jsubb_1793043578771@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jsubb_1793043578771@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jsubb_1793043578771@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jsubb_1793043578771@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jsubb_1793043578771@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jsubb_1793043578771@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <ext_rb_1793043567403@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <ext_rb_1793043567403@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <dyn_reg_deb_1793043566430@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <dyn_reg_deb_1793043566430@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <dyn_sub_deb_1793043566430@fairshare.local>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <dyn_sub_deb_1793043566430@fairshare.local> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <dyn_sub_d3_1793043566430@fairshare.sub>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <dyn_sub_d3_1793043566430@fairshare.sub> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <dyn_reg_d4_1793043566430@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <dyn_reg_d4_1793043566430@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <rc_u1b_1793043566433@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <rc_u1b_1793043566433@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <rc_sub2b_1793043566433@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <rc_sub2b_1793043566433@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <rc_sub2a_1793043566433@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <rc_sub2a_1793043566433@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <rc_u1a_1793043566433@example.com>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <rc_u1a_1793043566433@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_a_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_a_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_a_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_a_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_a_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_a_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_a_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_a_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_a_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_a_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_a_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_a_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_a_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_a_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_a_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_a_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_a_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_a_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_a_1793043566434@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_a_1793043566434@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.warn
+    [StorageService] QuotaExceededError intercepted: seamlessly degrading to in-memory store.
+
+      100 |     if (isQuota) {
+      101 |       quotaExceededDetected = true;
+    > 102 |       console.warn('[StorageService] QuotaExceededError intercepted: seamlessly degrading to in-memory store.');
+          |               ^
+      103 |       inMemoryStorage.set(key, value);
+      104 |       return false;
+      105 |     }
+
+      at warn (src/services/storageService.ts:102:15)
+      at Object.safeLocalStorageSet [as saveTransactions] (src/services/storageService.ts:219:5)
+      at saveTransactions (tests/debt-notifications-lifecycle.test.ts:6175:26)
+      at Object.<anonymous> (node_modules/expect/build/toThrowMatchers.js:74:11)
+      at Object.throwingMatcher [as toThrow] (node_modules/expect/build/index.js:320:21)
+      at Object.toThrow (tests/debt-notifications-lifecycle.test.ts:6176:16)
+
+  console.warn
+    [StorageService] QuotaExceededError intercepted: seamlessly degrading to in-memory store.
+
+      100 |     if (isQuota) {
+      101 |       quotaExceededDetected = true;
+    > 102 |       console.warn('[StorageService] QuotaExceededError intercepted: seamlessly degrading to in-memory store.');
+          |               ^
+      103 |       inMemoryStorage.set(key, value);
+      104 |       return false;
+      105 |     }
+
+      at warn (src/services/storageService.ts:102:15)
+      at Object.safeLocalStorageSet [as saveSettings] (src/services/storageService.ts:315:5)
+      at Object.saveSettings [as getSettings] (src/services/storageService.ts:304:12)
+      at Object.getSettings [as collectOfflineData] (src/services/offlineVaultService.ts:119:37)
+      at Object.collectOfflineData [as syncToVault] (src/services/offlineVaultService.ts:298:28)
+      at Object.syncToVault (tests/debt-notifications-lifecycle.test.ts:6184:52)
+
+  console.warn
+    [OfflineVault] LocalStorage QuotaExceededError caught: gracefully falling back to memory & IndexedDB
+
+      305 |         if (isQuotaExceededError(err)) {
+      306 |           vaultQuotaExceededHandled = true;
+    > 307 |           console.warn('[OfflineVault] LocalStorage QuotaExceededError caught: gracefully falling back to memory & IndexedDB');
+          |                   ^
+      308 |         }
+      309 |         inMemoryVaultStore.set(LOCAL_MIRROR_KEY, encoded);
+      310 |       }
+
+      at Object.warn [as syncToVault] (src/services/offlineVaultService.ts:307:19)
+      at Object.syncToVault (tests/debt-notifications-lifecycle.test.ts:6184:52)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <audit_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <audit_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <audit_cred_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <audit_cred_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <audit_cred_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <audit_cred_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <audit_deb_1793043566436@test.org>
+
+      at log (api/index.ts:2396:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <audit_deb_1793043566436@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2407:13)
+
+PASS tests/debt-notifications-lifecycle.test.ts
+  Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell Suite
+    1. Debt Due Date & Remaining Time Formatter (Bilingual)
+      ✓ accurately calculates remaining time for future deadlines in Arabic and English (2 ms)
+      ✓ accurately detects and formats overdue deadlines in Arabic and English
+      ✓ handles invalid date strings gracefully without throwing exceptions (1 ms)
+    2. In-App Notification Center & Bell Badge Lifecycle
+      ✓ stores notifications, calculates unread counts, marks read, and deletes (1 ms)
+      ✓ isolates notifications per account ID to prevent cross-account leak (1 ms)
+    3. Automated Debt Deadline Scanning (Offline & Online)
+      ✓ triggers overdue notification for debtor and creditor when deadline has elapsed (1 ms)
+      ✓ does NOT trigger deadline notification for direct expenses or already settled debts
+    4. Server-Side Debt Due Date Extension Endpoint (/api/transactions/extend-debt)
+      ✓ Rule 1: Creditor directly extends debt without requiring approval (7 ms)
+      ✓ Rule 2: Debtor requests extension -> recorded as PENDING approval (9 ms)
+      ✓ Rule 3: Creditor approves debtor request -> updates dueDate and records in history (6 ms)
+    5. Professional Reminder Notice Online Endpoint (/api/transactions/send-debt-reminder)
+      ✓ dispatches polite reminder notice without throwing (3 ms)
+      ✓ rejects reminder request when usernames are missing (3 ms)
+    6. Complete Notification Center Suite (Password, Email, Login, Account Creation & Debt Actions)
+      ✓ dispatches and logs notifications for password change, password reset, and email change (1 ms)
+      ✓ records account creation notification for BOTH new registration and accounts list sub-account
+      ✓ records notifications for full debt extension lifecycle (direct extend, request, accept, reject)
+    7. The 4-Way Universal Debt Extension, Timestamp, Notification & Rejection Matrix
+      WAY 1: New Registration User A <---> New Registration User B
+        ✓ Way 1.1: Debtor sends extension request -> arrives in Creditor ledger as PENDING (7 ms)
+        ✓ Way 1.2: Creditor accepts extension -> stamps extendedAt and writes to extensionHistory (9 ms)
+        ✓ Way 1.3: Creditor directly extends debt -> updates dueDate without approval and stamps extendedAt (10 ms)
+        ✓ Way 1.4: Debtor requests another extension -> Creditor REJECTS -> stamped as REJECTED (13 ms)
+        ✓ Way 1.5: Debt transaction rejection -> marked as REJECTED on both accounts with reason (63 ms)
+      WAY 2: Sub-Account A <---> Sub-Account B (Accounts List)
+        ✓ Way 2.1: SubB requests extension -> SubA approves -> dual-ledger updated with extendedAt and notifications (14 ms)
+        ✓ Way 2.2: SubA directly extends debt without approval -> records extendedAt and newDueDate in both ledgers (8 ms)
+        ✓ Way 2.3: SubB requests another extension -> SubA REJECTS -> marked as REJECTED in extension history (12 ms)
+        ✓ Way 2.4: SubA creates transaction -> SubB rejects transaction -> marked as REJECTED on both sides (65 ms)
+      WAY 3: New Registration Creditor <---> Sub-Account Debtor
+        ✓ Way 3.1: Sub Debtor requests extension -> Reg Creditor accepts -> dual-ledger updated with extendedAt (13 ms)
+        ✓ Way 3.2: Reg Creditor directly extends debt without approval (9 ms)
+        ✓ Way 3.3: Rejection of transaction -> marked as REJECTED in both ledgers (62 ms)
+      WAY 4: Sub-Account Creditor <---> New Registration Debtor
+        ✓ Way 4.1: Reg Debtor requests extension -> Sub Creditor approves -> stamps extendedAt in both ledgers (16 ms)
+        ✓ Way 4.2: Sub Creditor directly extends debt without approval -> records extendedAt (8 ms)
+        ✓ Way 4.3: Reg Debtor requests another extension -> Sub Creditor REJECTS extension -> stamped REJECTED (13 ms)
+      8. The 4-Way User Edge Cases & Defensive Shields Matrix (Past Dates, Duplicate Pending, Settled/Rejected & Spam)
+        ✓ Way 1 Edge Cases (Reg <-> Reg): Blocks past/earlier date, duplicate pending, settled/rejected extensions & spam (38 ms)
+        ✓ Way 2 Edge Cases (Sub <-> Sub): Blocks earlier dates, duplicate pending, settled debts (20 ms)
+        ✓ Way 3 Edge Cases (Reg Creditor <-> Sub Debtor): Blocks rejected transaction extension and past dates (67 ms)
+        ✓ Way 4 Edge Cases (Sub Creditor <-> Reg Debtor): Blocks duplicate pending request and enforces cooldown (20 ms)
+      9. The 9 Proactive Cases Matrix Suite
+        ✓ Proactive Case 3: Edit Pending Transaction before counterparty approval (Creator only, 403 for non-creator) (218 ms)
+        ✓ Proactive Case 1: Partial Repayment preserves originalAmount, updates remainingAmount and preserves dueDate (3 ms)
+        ✓ Proactive Case 2: Over-payment is strictly rejected with 400 Bad Request across all 4 Ways (WAY 1..4) to prevent reverse phantom debts (29 ms)
+        ✓ Proactive Case 4: Contact Archive Room protection in Online mode (non-zero balance blocked from archive, zero balance archived) and Offline deletion
+        ✓ Proactive Case 8: Corrupted / Tampered Backup strictly rejected (6 ms)
+        ✓ Proactive Cases 5, 6, 7 & 9: Collision, Segregation, Deep-Linking & Search / Overdue Filtering (1 ms)
+      10. The 9 Real-User Journeys Across The 4-Way Universal Matrix
+        Journey 1: Wallet Cash & Debt Settlement Synchronization (4 Ways)
+          ✓ WAY 1 (Reg A Creditor <-> Reg B Debtor): Debt settlement increases creditor cash, zeros debt balance, and creates settlement record
+          ✓ WAY 2 (Sub A Creditor <-> Sub B Debtor): Sub-account debt settlement syncs wallet cash and zeroes balance in isolation
+          ✓ WAY 3 (Reg A Creditor <-> Sub B Debtor): Cross-account settlement syncs creditor wallet cash and preserves transaction history
+          ✓ WAY 4 (Sub A Creditor <-> Reg B Debtor): Sub-account creditor receives settlement and updates cash balance (1 ms)
+        Journey 2: Screen Lock Security & 100% Balances Masking (4 Ways)
+          ✓ WAY 1 & WAY 2: PIN and Pattern validation: rejects wrong code and unlocks with correct code
+          ✓ WAY 3 & WAY 4: Privacy Eye 100% Masking: Masks active cash, inflows, outflows, total net debt, and contact balances with dots (1 ms)
+        Journey 3: Contact Renaming Cascade & Name vs Username Rules (4 Ways)
+          ✓ WAY 1 (Offline Mode): Accepts free naming, preserves linked transactions upon renaming, and blocks duplicate names
+          ✓ WAY 2, 3, 4 (Online Mode): Strictly binds contact to unique @username and rejects duplicates
+        Journey 4: Quick Input Smart Parser Multi-Currency, Digits & Custom Categories (4 Ways)
+          ✓ WAY 1 & WAY 2: Accurately parses Arabic-Indic numerals, decimal commas, and signs (1 ms)
+          ✓ WAY 3 & WAY 4: Custom Categories preserved without dropping across accounts
+        Journey 5: Currency Switching Impact (4 Ways)
+          ✓ WAY 1, 2, 3, 4: Preserves exact originalAmount and originalCurrency when switching display currency (1 ms)
+        Journey 6: WhatsApp Multi-Currency Separation & URL Safe Formatting (4 Ways)
+          ✓ WAY 1, 2, 3, 4: Separates multiple currencies into distinct lines and prevents arithmetic cross-summing (3 ms)
+        Journey 7: Large Data Vault Stress Test (4 Ways)
+          ✓ WAY 1, 2, 3, 4: Backs up and 100% restores large datasets (20 contacts, 60 transactions) after storage purge (5 ms)
+        Journey 8: Anti-Spam Professional Reminder Cooldown (4 Ways)
+          ✓ WAY 1, 2, 3, 4: Sends professional reminder notice and enforces cooldown on rapid duplicate dispatches (6 ms)
+        Journey 9: Online Network Connectivity Guard vs Offline Freedom (4 Ways)
+          ✓ WAY 1, 2, 3, 4: Offline mode allows free operations without network; Online mode requires active connection (1 ms)
+        Journey 10: Debt Due Date Extension, Grace Period & Overdue Notification Matrix (4 Ways)
+          ✓ WAY 1 (Reg A Creditor <-> Reg B Debtor): Debt extension lifecycle (Request, Accept, Direct Extend, Validation & Settlement Guard) (30 ms)
+          ✓ WAY 2 (Sub-Account Local & Offline Isolation): Tracks overdue deadline alerts, remaining time calculation & local deadline updates (1 ms)
+          ✓ WAY 3 (Sub A <-> Sub B Bilateral Extension): Rejection of pending extension retains original deadline and prevents duplicates (21 ms)
+          ✓ WAY 4 (Cross-Origin New Reg <-> Sub-Account): Cross-origin direct extension succeeds with symmetrical synchronization (16 ms)
+    11. Confirmation Safeguards, Backup Integrity & Network Boundary Matrix (4 Ways)
+      WAY 1: New Reg <---> New Reg (Confirmation Safeguards, Backup & Network)
+        ✓ Way 1.1: Account deletion guard prevents unconfirmed deletion and enforces credential cleanup on confirm (1 ms)
+        ✓ Way 1.2: Corrupted JSON backup is rejected and valid restore succeeds (1 ms)
+        ✓ Way 1.3: Network boundary enforces offline independence and online connectivity requirement (1 ms)
+      WAY 2: Sub-Account <---> Sub-Account (Confirmation Safeguards, Backup & Network)
+        ✓ Way 2.1: Sub-account deletion guard requires confirmed action in accounts list
+        ✓ Way 2.2: Notification clear-all guard isolates clearance strictly to targeted sub-account (1 ms)
+      WAY 3: New Reg Creditor <---> Sub-Account Debtor (Confirmation Safeguards, Backup & Network)
+        ✓ Way 3.1: Cross-origin debt settlement requires confirmed modal action
+        ✓ Way 3.2: Cross-origin tampered backup is rejected and leaves active accounts uncorrupted (2 ms)
+      WAY 4: Sub-Account Creditor <---> New Reg Debtor (Confirmation Safeguards, Backup & Network)
+        ✓ Way 4.1: Sub-account creditor contact lifecycle (Offline deletion allowed locally, Online deletion permanently disabled and routed to Archive Room)
+        ✓ Way 4.2: Sub-account creditor offline operations proceed without network dependencies
+    12. Cross-Currency Debt Settlement & Daily Exchange Rate Matrix (4 Ways - Online & Offline)
+      WAY 1: New Reg <---> New Reg (Online & Offline Cross-Currency Settlement)
+        ✓ Way 1.1: 100 EUR debt maintains immutable originalAmount while settled in USD via live exchange rate
+        ✓ Way 1.2: Offline cross-currency settlement using cached exchange rates without network
+      WAY 2: Sub-Account <---> Sub-Account (Isolated Cross-Currency Settlement)
+        ✓ Way 2.1: Sub-account partial debt repayment in another currency retains remaining balance and due date (1 ms)
+        ✓ Way 2.2: Sub-account offline multi-currency debt zero-float settlement
+      WAY 3: New Reg Creditor <---> Sub-Account Debtor (Cross-Origin Multi-Currency)
+        ✓ Way 3.1: Cross-origin debt settlement in foreign currency zeroes balance in dual ledgers (1 ms)
+        ✓ Way 3.2: Offline cross-origin fallback rates preserve exchange integrity
+      WAY 4: Sub-Account Creditor <---> New Reg Debtor (Strict Overpayment Prohibition & Zero Drift)
+        ✓ Way 4.1: Cross-currency full settlement accurately clears EUR debt to 0.00 while overpayment is strictly prohibited
+        ✓ Way 4.2: Sub-creditor confirms offline settlement remains valid without server sync
+    13. Biometrics, WebAuthn & Security Lock Screen Matrix (4 Ways - Online & Offline)
+      WAY 1: New Reg Account (Biometric WebAuthn Unlock Online & Offline)
+        ✓ Way 1.1: WebAuthn authenticator detection returns false safely in environments without navigator.credentials (2 ms)
+        ✓ Way 1.2: Enabling biometrics in SecurityConfig persists in storage and operates in online mode
+        ✓ Way 1.3: Biometric authentication operates offline 100% locally without network requests
+      WAY 2: Sub-Account (Biometric Isolation & Local Credential Auth)
+        ✓ Way 2.1: Sub-account security configuration maintains isolated biometrics preference (1 ms)
+        ✓ Way 2.2: Offline sub-account can unlock via biometrics or fallback pattern
+      WAY 3: Cross-Origin New Reg Creditor (Biometric Failure Fallback to PIN)
+        ✓ Way 3.1: When biometrics is cancelled or unavailable, system seamlessly falls back to PIN keypad
+        ✓ Way 3.2: Online credentials remain authenticated and protected behind biometric lock
+      WAY 4: Cross-Origin Sub Creditor (Biometric Failure Fallback to Pattern & Privacy Shield)
+        ✓ Way 4.1: Biometrics failure falls back to Swipe Pattern without exposing unmasked balances
+        ✓ Way 4.2: Biometrics and PIN/Pattern operate seamlessly in both online and offline network states
+    14. Universal 4-Way Extended Matrix (Self-Lending, Zero Amount, Currency Cash, Emoji & UTC)
+      ✓ WAY 1 (New Reg <-> New Reg): Strictly blocks self-lending and zero amount, supports emojis and foreign cash (15 ms)
+      ✓ WAY 2 (Sub-Account <-> Sub-Account): Strictly blocks self-lending and zero amount in sub-account isolation (7 ms)
+      ✓ WAY 3 (New Reg Creditor <-> Sub Debtor): Cross-origin self-lending blocked, zero-amount rejected, emojis supported (7 ms)
+      ✓ WAY 4 (Sub Creditor <-> New Reg Debtor): Inverted cross-origin self-lending blocked, zero-amount rejected, emojis supported (9 ms)
+    15. The 4-Way Universal Archive Room & Online Immutability Matrix
+      ✓ WAY 1 (New Reg Creditor <-> New Reg Debtor): Full Archive lifecycle, non-zero guard, archive segregation, restore & online deletion immunity (1 ms)
+      ✓ WAY 2 (Sub-Account Creditor <-> Sub-Account Debtor): Isolated sub-account archive segregation, restore & online deletion immunity
+      ✓ WAY 3 (New Reg Creditor <-> Sub Debtor): Cross-origin archive, multi-currency history retention & online immutability (1 ms)
+      ✓ WAY 4 (Sub Creditor <-> New Reg Debtor): Inverted cross-origin archive room lifecycle, deletion shield & restore
+    15. Dynamic Counterparty Registration & Instant Retry Matrix (4 Ways)
+      WAY 1: New Reg Creditor <---> New Reg Debtor (Dynamic Registration & Retry)
+        ✓ Way 1.1: Submitting to unregistered username fails, increments counter to 1 (2 ms)
+        ✓ Way 1.2: Debtor dynamically registers on server -> availability check flips to true (4 ms)
+        ✓ Way 1.3: Creditor re-submits exact same username -> transaction succeeds and counter resets to 0 (8 ms)
+      WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Dynamic Sub-Account Registration & Retry)
+        ✓ Way 2.1: Target sub-account unregistered -> availability is false, attempt incremented (1 ms)
+        ✓ Way 2.2: Sub-account debtor created on server -> availability check flips to true (5 ms)
+        ✓ Way 2.3: Retry to newly synced sub-account succeeds and clears failed counter (8 ms)
+      WAY 3: New Reg Creditor <---> Sub-Account Debtor (Dynamic Cross-Origin & Retry)
+        ✓ Way 3.1: Initially unregistered username fails check and increments attempts (1 ms)
+        ✓ Way 3.2: Counterparty registers as sub-account -> availability check returns true (7 ms)
+        ✓ Way 3.3: Reg Creditor re-submits -> cross-origin debt created and counter resets to 0 (8 ms)
+      WAY 4: Sub-Account Creditor <---> New Reg Debtor (Inverted Dynamic & Retry)
+        ✓ Way 4.1: Sub Creditor targets unregistered username -> fails and records attempt (2 ms)
+        ✓ Way 4.2: Debtor dynamically registers as full user -> availability flips to true (4 ms)
+        ✓ Way 4.3: Sub Creditor re-submits exact username -> succeeds and clears counter to 0 (11 ms)
+    16. The 4-Way Universal 11 Improvements Matrix (Points 1 to 11 Across All 4 Ways)
+      WAY 1: New Reg Creditor <---> New Reg Debtor (Points 1 - 11 Full Invariants)
+        ✓ Way 1 - Point 1: Wallet Cash Currency Conversion formula maintains exact monetary equivalence
+        ✓ Way 1 - Point 2: purgeOnlineVault wipes online keys cleanly while preserving offline accounts (1 ms)
+        ✓ Way 1 - Point 3: Anti-Spam 7 failed attempts triggers 15-minute cooldown and blocks submit for online users (1 ms)
+        ✓ Way 1 - Point 4: App visibility change / blur triggers security lock
+        ✓ Way 1 - Point 5: Cross-tab storage sync handler retrieves fresh transactions without data loss (1 ms)
+        ✓ Way 1 - Point 6: Settlement rate options (Fixed Date Rate vs Floating Settlement Rate) are preserved
+        ✓ Way 1 - Point 7: Double-submit guard prevents duplicate transaction creation while isSubmitting is true
+        ✓ Way 1 - Point 8: Strict numeric parsing treats 50,5 as 50.5 and does not multiply by 1000 (1 ms)
+        ✓ Way 1 - Point 9: Archive Room & Online Immutability (Online deletion is blocked, archiving requires 0.00 balance)
+        ✓ Way 1 - Point 10: Local date consistency and draft auto-save/restore lifecycle in localStorage (1 ms)
+        ✓ Way 1 - Point 11: Multi-Tags, 24-Hour Rule, and Fair Approvals Matrix (Debtor approval required, Creditor waiver direct)
+      WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Points 1 - 11 Full Invariants)
+        ✓ Way 2 - Point 1: Sub-account wallet cash conversion maintains exact equivalence across currencies (1 ms)
+        ✓ Way 2 - Point 2: Sub-account offline vault is completely immune and preserved when online is purged
+        ✓ Way 2 - Point 3: Offline sub-accounts NEVER trigger anti-spam cooldown; arbitrary contact names accepted without server checks
+        ✓ Way 2 - Point 4: Offline sub-account auto-locks when document is hidden or blurred (1 ms)
+        ✓ Way 2 - Point 5: Offline sub-account cross-tab storage sync updates active ledger state
+        ✓ Way 2 - Point 6: Settlement rate options (Fixed Date Rate vs Floating Rate) are available in OFFLINE mode
+        ✓ Way 2 - Point 7: Sub-account double-submit guard blocks duplicate submissions
+        ✓ Way 2 - Point 8: Sub-account decimal parsing strictly literal (250,25 -> 250.25) (1 ms)
+        ✓ Way 2 - Point 9: Offline deletion freedom (Offline mode permits local deletion as well as Archive Room)
+        ✓ Way 2 - Point 10: Sub-account local date consistency and draft save/restore in offline mode
+        ✓ Way 2 - Point 11: Multi-Tags, 24-Hour Rule, and Direct Creditor Actions in Sub-Accounts (1 ms)
+      WAY 3: New Reg Creditor <---> Sub-Account Debtor (Points 1 - 11 Cross-Origin Invariants)
+        ✓ Way 3 - Point 1: Cross-origin wallet cash conversion
+        ✓ Way 3 - Point 2: Online creditor logout purges online keys; sub-account debtor offline keys preserved
+        ✓ Way 3 - Point 3: Online creditor typing invalid online handle triggers anti-spam check; offline sub-contact unaffected (1 ms)
+        ✓ Way 3 - Point 4: Cross-origin security lock triggers on blur/visibilitychange
+        ✓ Way 3 - Point 5: Cross-origin storage sync updates ledger without data collision
+        ✓ Way 3 - Point 6: Cross-origin supports both FIXED_AT_CREATION and FLOATING_MARKET_RATE
+        ✓ Way 3 - Point 7: Cross-origin double-submit guard prevents duplicate transaction dispatch (1 ms)
+        ✓ Way 3 - Point 8: Cross-origin strict parsing accurately parses decimals (89,90 -> 89.9)
+        ✓ Way 3 - Point 9: Cross-origin Archive Room & Online Immutability (Online creditor cannot delete records; must archive at 0.00)
+        ✓ Way 3 - Point 10: Cross-origin draft recovery and local date consistency
+        ✓ Way 3 - Point 11: Multi-Tags, 24-Hour Rule, and Creditor Unilateral Reduction across origins (1 ms)
+      WAY 4: Sub-Account Creditor <---> New Reg Debtor (Points 1 - 11 Inverted Invariants)
+        ✓ Way 4 - Point 1: Inverted wallet cash conversion
+        ✓ Way 4 - Point 2: Online debtor logout purges online keys while sub-account creditor offline vault remains 100% intact
+        ✓ Way 4 - Point 3: Sub-account creditor operating offline is never blocked by online anti-spam
+        ✓ Way 4 - Point 4: Inverted auto-lock on blur/hidden
+        ✓ Way 4 - Point 5: Inverted cross-tab storage sync updates active sub-account ledger
+        ✓ Way 4 - Point 6: Inverted mode supports both FIXED_AT_CREATION and FLOATING_MARKET_RATE
+        ✓ Way 4 - Point 7: Inverted double-submit guard prevents duplicate transaction dispatch
+        ✓ Way 4 - Point 8: Inverted strict parsing (-1200,50 -> -1200.5) (1 ms)
+        ✓ Way 4 - Point 9: Inverted Archive Room & Deletion (Sub-creditor has local deletion, online debtor has online immutability)
+        ✓ Way 4 - Point 10: Inverted local date consistency and draft persistence
+        ✓ Way 4 - Point 11: Multi-Tags, 24-Hour Rule, and Creditor Unilateral Actions in Inverted Matrix
+    17. The 4-Way Universal Edge Cases & Robustness Matrix (Points 1 - 11 Hardening across 4 Ways)
+      WAY 1: Online <---> Online Hardening Invariants
+        ✓ Way 1.1: Max 3 Rejections Shield blocks 4th request from requester within 24h, receiver remains unblocked
+        ✓ Way 1.2: Error Recovery ensures isSubmitting resets cleanly in finally block
+        ✓ Way 1.3: Hyperinflation & Multi-Payment: Fixed Date Rate locks historical USD vs Floating Market Rate
+        ✓ Way 1.4: Draft Purge on Logout wipes fairshare_draft_ONLINE and keeps OFFLINE drafts intact
+        ✓ Way 1.5: Arabic-Indic, leading dot, trailing dot and space-separated thousands parsing
+        ✓ Way 1.6: Auto-Unarchive: new transaction on archived contact restores it to active list (1 ms)
+        ✓ Way 1.7: WebAuthn Focus Shield prevents infinite lock loops when biometric dialog loses window focus
+        ✓ Way 1.8: 7-Attempt Cooldown and Auto-Reset cycle (1 ms)
+        ✓ Way 1.9: Online <---> Online Oversized Payload & Memory Protection Shield (HTTP 413) (118 ms)
+      WAY 2: Offline <---> Offline Hardening Invariants
+        ✓ Way 2.1: Sub-account 3-rejection shield isolated to local transactions (1 ms)
+        ✓ Way 2.2: Offline error recovery safely resets isSubmitting in finally
+        ✓ Way 2.3: Offline cross-currency hyperinflation partial repayment tracking
+        ✓ Way 2.4: Offline drafts are never purged by online logout actions
+        ✓ Way 2.5: Sub-account decimal parsing with leading and trailing dot (.50 and 250.) (1 ms)
+        ✓ Way 2.6: Sub-account auto-unarchive on receiving new local transaction
+        ✓ Way 2.7: Sub-account biometric blur shield
+        ✓ Way 2.8: Offline contacts bypass 7-attempt server anti-spam
+        ✓ Way 2.9: Offline <---> Offline Sub-account 4MB & 10,000 Transactions Shield (HTTP 413) (105 ms)
+      WAY 3: Online Creditor <---> Sub-Account Debtor Hardening Invariants
+        ✓ Way 3.1: Cross-origin 3-rejection limit protects sub-account debtor from online creditor spam
+        ✓ Way 3.2: Cross-origin error recovery keeps online interface responsive on network drops
+        ✓ Way 3.3: Cross-origin multi-step partial settlement with floating market rate (1 ms)
+        ✓ Way 3.4: Online creditor logout wipes online draft while sub-debtor offline data is untouched
+        ✓ Way 3.5: Cross-origin strict parsing preserves Arabic comma decimals (٧٥،٢٥ -> 75.25)
+        ✓ Way 3.6: Cross-origin auto-unarchive on debt addition
+        ✓ Way 3.7: Cross-origin WebAuthn blur immunity (1 ms)
+        ✓ Way 3.8: Online creditor handle verification enforces 15-minute cooldown on 7 invalid attempts
+        ✓ Way 3.9: Online Creditor <---> Sub-Account Debtor Cross-origin Oversized Payload Shield (HTTP 413) (109 ms)
+      WAY 4: Sub-Account Creditor <---> Online Debtor Hardening Invariants
+        ✓ Way 4.1: Inverted 3-rejection limit applies to sub-creditor requester
+        ✓ Way 4.2: Inverted error recovery ensures button unlock
+        ✓ Way 4.3: Inverted hyperinflation settlement with locked creation rate
+        ✓ Way 4.4: Online debtor logout does not affect sub-creditor offline vault
+        ✓ Way 4.5: Inverted strict parsing handles negative leading decimals (-.99 -> -0.99)
+        ✓ Way 4.6: Inverted auto-unarchive restores debtor card to active list
+        ✓ Way 4.7: Inverted biometric blur shield holds state
+        ✓ Way 4.8: Inverted sub-account operation is immune to online anti-spam lock
+        ✓ Way 4.9: Sub-Account Creditor <---> Online Debtor Inverted Oversized Payload Shield (HTTP 413) (105 ms)
+    18. Simultaneous Edit vs Settle Race Condition Guard (4 Ways)
+      ✓ WAY 1: Simultaneous Edit vs Settle Race (Online Creditor <-> Online Debtor) prevents Data Drift (65 ms)
+      ✓ WAY 2: Simultaneous Edit vs Settle Race (Sub-Account Creditor <-> Sub-Account Debtor) prevents Data Drift (64 ms)
+      ✓ WAY 3: Simultaneous Edit vs Settle Race (Online Creditor <-> Sub-Account Debtor) prevents Data Drift (62 ms)
+      ✓ WAY 4: Simultaneous Edit vs Settle Race (Sub-Account Creditor <-> Online Debtor) prevents Data Drift (61 ms)
+    19. The Universal Matrix Completion & Defensive Suite Across The 4 Ways
+      19.1: Bilateral Netting Engine
+        ✓ Self-netting is strictly rejected with 400 (1 ms)
+        ✓ Non-existent mutual debts rejected with canNet: false (2 ms)
+        ✓ WAY 1 (Online Creditor <-> Online Debtor): Accurately offsets mutual debts and calculates net balance (20 ms)
+        ✓ WAY 2 (Sub-Account Creditor <-> Sub-Account Debtor): Offsets mutual debts with exact balance (22 ms)
+      19.2: Tri-Currency Cross-Settlement & Multi-Installment Variable Rates Across 4 Ways
+        ✓ Divergent triangular exchange rates (>5% mismatch) rejected with 400 (2 ms)
+        ✓ Symmetrical 4-Way Multi-Installment Tri-Currency Repayment with different currencies, changing rates, overpayment block, and repaymentHistory (70 ms)
+      19.3: Foreign Currency Overpayment Prohibition & Multi-Installment Partial Repayment Across 4 Ways
+        ✓ Symmetrical 4-Way strict HTTP 400 rejection on foreign overpayment (including stronger-currency numeric trap) & variable-rate partial repayments (83 ms)
+      19.4: Smart Non-Destructive Backup Merge
+        ✓ Merges contacts and transactions without deleting previous data (4 ms)
+      19.5: Step-Up PIN & Biometrics Re-Authentication & Single-Use Anti-Replay Across 4 Ways
+        ✓ Invalid PIN is rejected with 401 Unauthorized (2 ms)
+        ✓ Unsupported action is rejected with 400 Bad Request (1 ms)
+        ✓ Symmetrical 4-Way single-use stepUpToken consumption (200 OK) and replay rejection (401 Unauthorized) (15 ms)
+      19.6: Export Throttling & Abuse Guard
+        ✓ Second immediate export request triggers 429 Too Many Requests (3 ms)
+        ✓ x-bypass-cooldown header bypasses export rate limiting cleanly (1 ms)
+      19.7: Security Rules & Financial Policy (security.rules)
+        ✓ security.rules guards repayments & step-up tokens
+      19.8: Direct Cashflow (Income/Expense) Mutability vs Bilateral Debt Deletion Immunity Across 4 Ways
+        ✓ Symmetrical 4-Way Direct Income/Expense mutability with wallet cash adjustment vs Bilateral Debt Deletion Immunity (HTTP 403 Forbidden) (96 ms)
+      19.9: Smart Confirmed Debt Amount Modification (Unilateral Creditor Decrease vs Bilateral Approval on Increase/Debtor Decrease) Across 4 Ways
+        ✓ Symmetrical 4-Way Creditor decreases confirmed debt immediately without debtor approval, whereas debt increase requires counterparty approval & blocks self-approval (236 ms)
+    20: Multi-Vector Security, Idempotency, Concurrency & Resilience Suite
+      ✓ 20.1: Step-Up Token Microsecond Replay Race - Atomic Check-and-Set guarantees single-use (4 ms)
+      ✓ 20.2: Browser QuotaExceededError - Graceful Degradation to in-memory store and chunked sync (59 ms)
+      ✓ 20.3: Stale Exchange Rates Drift - Triggers exact bilingual warning when rates outdated (2 ms)
+      ✓ 20.4: Mid-Flight Network Drop & Idempotency - Prevents duplicate transactions on retries (8 ms)
+      ✓ 20.5: Multi-Device Active Concurrent Sessions & Live Bidirectional Sync Across The 4 Ways Matrix (115 ms)
+      ✓ 20.6: Timezone Skew & UTC Normalization - Normalizes foreign offsets (+12/-12) to ISO-8601 UTC (14 ms)
+      ✓ 20.7: Payload Limits & 413 Handling & System Resilience Across The 4 Ways Matrix (42 ms)
+    21. The 7 Advanced Financial & System Invariants
+      ✓ 21.1: Zero-Leakage Arbitrage Cycle & Multi-Currency Conservation Across The 4 Ways Matrix (109 ms)
+      ✓ 21.2: Multi-Currency Conservation & Triangular Closed-Loop Utility (convertBetweenCurrencies) (1 ms)
+      ✓ 21.3: Leap Year (2028-02-29) Due-Date & Calendar Month Clamping (addMonthsSmart) Across The 4 Ways Matrix (88 ms)
+      ✓ 21.4: Daylight Saving Time (DST) & Remaining Time Boundary Resilience (getRemainingTimeText) (3 ms)
+      ✓ 21.5: Concurrent Double FIFO Settlement Race with Mutex Row Locking Across The 4 Ways Matrix (193 ms)
+      ✓ 21.6: Complex Unicode, ZWJ & Emojis Resilience Across The 4 Ways Matrix (50 ms)
+      ✓ 21.7: Network Flapping / Chaos Simulation (5 Rapid Drops & Reconnects) Across The 4 Ways Matrix (121 ms)
+      ✓ 21.8: Audit Trail Non-Repudiation (Immutable History & Roles) Across The 4 Ways Matrix (181 ms)
+      ✓ 21.9: Zero-Balance Phantom Unarchive Guard Across The 4 Ways Matrix (82 ms)
+    22: Comprehensive Defense & Fortification Invariants
+      ✓ 22.1: Global Sliding-Window Rate Limiter returns HTTP 429 when client threshold is exceeded (11 ms)
+      ✓ 22.2: Global Deep Input Sanitization cleans XSS, dangerous scripts, and BiDi overrides from request bodies (1 ms)
+      ✓ 22.3: Credential integrity is preserved (passwords & tokens not altered by sanitization)
+      ✓ 22.4: Secure Cookie utility sets HttpOnly, SameSite=Strict and path attributes correctly
+
+PASS tests/cloudflare-storage.test.ts
+  Cloudflare Edge Storage Integration & Migration Invariants
+    ✓ Cloud Provider Info endpoint confirms Cloudflare as primary cloud provider (9 ms)
+    ✓ Legacy /api/config/firebase endpoint returns decommissioned Cloudflare provider status without crash (2 ms)
+    ✓ Cloudflare status endpoint (/api/cloudflare/status) returns safe status report without leaking secrets (2 ms)
+    ✓ Cloudflare OTP helpers handle unconfigured/local fallback safely without throwing (1 ms)
+    ✓ getCloudflareConfig reads trimmed environment variables or empty strings (1 ms)
+
+Test Suites: 3 passed, 3 total
+Tests:       406 passed, 406 total
+Snapshots:   0 total
+Time:        10.039 s
+Ran all test suites.
+Force exiting Jest: Have you considered using `--detectOpenHandles` to detect async operations that kept running after all tests finished?
