@@ -828,7 +828,7 @@ export const apiService = {
       if (!res.ok) {
         return {
           success: false,
-          error: data?.error || 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.',
+          error: data?.error ? safeString(data.error) : (data?.message ? safeString(data.message) : 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'),
         };
       }
 
@@ -1965,9 +1965,9 @@ export const apiService = {
       const data = await res.json();
       if (res.status === 401 && data?.sessionRevoked) {
         this.clearSession();
-        return { valid: false, sessionRevoked: true, error: data?.error };
+        return { valid: false, sessionRevoked: true, error: data?.error ? safeString(data.error) : undefined };
       }
-      return { valid: Boolean(data?.valid !== false), error: data?.error };
+      return { valid: Boolean(data?.valid !== false), error: data?.error ? safeString(data.error) : undefined };
     } catch {
       return { valid: true }; // Network tolerance for offline/client mode
     }
@@ -2008,7 +2008,7 @@ export const apiService = {
       return {
         success: Boolean(data?.success && data?.verified),
         token: data?.token,
-        error: data?.error,
+        error: data?.error ? safeString(data.error) : undefined,
         isBot: Boolean(data?.isBot),
       };
     } catch (err: any) {

@@ -1289,7 +1289,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
       if (!regRes.success) {
         setNewAccLoading(false);
-        const rawErr = regRes.error || '';
+        const rawErr = safeString(regRes.error);
         const isExistsConflict =
           rawErr.toLowerCase().includes('already exists') ||
           rawErr.toLowerCase().includes('مسجل') ||

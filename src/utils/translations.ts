@@ -2,6 +2,8 @@
  * FairShare - Bilingual Arabic & English Localization Dictionary
  */
 
+import { safeString } from './safeString';
+
 export type Language = 'ar' | 'en';
 
 export const TRANSLATIONS = {
@@ -344,12 +346,27 @@ export function formatAccountName(name: string | undefined | null, lang: Languag
 /**
  * Universal server/API error and notification translator
  */
-export function translateServerMessage(msg: string | undefined | null, lang: Language): string {
+export function translateServerMessage(msg: any, lang: Language): string {
   if (!msg) return '';
-  const trimmed = msg.trim();
-  if (!trimmed) return '';
+  const safe = safeString(msg).trim();
+  if (!safe) return '';
 
   const isAr = lang === 'ar';
+
+  // Defensive guard against raw JavaScript runtime engine TypeError/SyntaxError strings leaking to UI
+  if (
+    safe.includes('is not a function') ||
+    safe.includes('Cannot read property') ||
+    safe.includes('Cannot read properties') ||
+    safe.includes('undefined is not') ||
+    safe.includes('[object Object]')
+  ) {
+    return isAr
+      ? 'حدث خطأ غير متوقع أثناء معالجة الطلب، يرجى إعادة المحاولة'
+      : 'An unexpected error occurred while processing your request, please try again.';
+  }
+
+  const trimmed = safe;
 
   const toEnMap: Record<string, string> = {
     'البريد الإلكتروني غير مسجل بالسيرفر ولم يتم العثور عليه. يرجى التأكد من البريد أو إنشاء حساب جديد.': 'This email is not registered on the server. Please check your email or create a new account.',

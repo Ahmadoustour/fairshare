@@ -704,7 +704,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           CooldownStorage.set('email_verify_' + cleanEmail, rem);
           setResendCooldown(rem);
         }
-        const originalErr = (res.error || '').toLowerCase();
+        const originalErr = safeString(res.error).toLowerCase();
         const existsConflict =
           originalErr.includes('already exists') ||
           originalErr.includes('مسجل') ||
@@ -738,7 +738,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(translateServerMessage(err?.message || err, lang) || (isArabic ? 'حدث خطأ غير متوقع أثناء معالجة الطلب' : 'Unexpected error during registration'));
+      const errMsg = safeString(err?.message || err);
+      setErrorMessage(translateServerMessage(errMsg, lang) || (isArabic ? 'حدث خطأ غير متوقع أثناء معالجة الطلب' : 'Unexpected error during registration'));
       if (containerRef.current) {
         containerRef.current.scrollTop = 0;
       }
@@ -775,7 +776,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(translateServerMessage(err?.message || err, lang) || (isArabic ? 'حدث خطأ أثناء التحقق' : 'Verification error'));
+      const errMsg = safeString(err?.message || err);
+      setErrorMessage(translateServerMessage(errMsg, lang) || (isArabic ? 'حدث خطأ أثناء التحقق' : 'Verification error'));
     }
   };
 
