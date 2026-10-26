@@ -178,6 +178,7 @@ app.use((req, res, next) => {
 
 // Instant Fail-Safe Ping & Availability Health Check (Zero-Lag & Cold-Start Immune)
 app.all(['/api/health', '/health', '/api/ping', '/ping'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   return res.status(200).json({ status: 'ok', serverTime: new Date().toISOString() });
 });
 
