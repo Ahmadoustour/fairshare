@@ -80,6 +80,6 @@
     "src/services/cloudflare.ts": "عميل واجهة المستخدم للتواصل مع مسارات Cloudflare في السيرفر والتحقق من حالة الربط واختبار التوكن.",
     "tests/cloudflare-storage.test.ts": "حزمة اختبارات وتحقق مؤتمتة (cloudflare-storage.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
     ".github/workflows/ci.yml": "ملف تكوين ومصدر برمجي للمشروع (ci.yml).",
-    "package-lock.json": "ملف تكوين ومصدر برمجي للمشروع (package-lock.json)."
+    "src/components/GitHubActionsModal.tsx": "مكون واجهة مستخدم React (GitHubActionsModal) لعرض وإدارة عناصر الشاشة."
   }
 }

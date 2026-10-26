@@ -177,7 +177,7 @@ app.use((req, res, next) => {
 });
 
 // Instant Fail-Safe Ping & Availability Health Check (Zero-Lag & Cold-Start Immune)
-app.get(['/api/health', '/health', '/api/ping', '/ping'], (_req, res) => {
+app.get(['/api/health', '/health', '/api', '/api/ping', '/ping'], (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   return res.status(200).json({ status: 'ok', serverTime: new Date().toISOString() });
 });
@@ -10218,11 +10218,6 @@ app.post(['/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge'], (req,
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message });
   }
-});
-
-// Server Health check
-app.get(['/api/health', '/health', '/api', '/api/ping', '/ping'], (_req, res) => {
-  res.json({ status: 'ok', serverTime: new Date().toISOString() });
 });
 
 // Catch-all for unmatched API routes to ensure JSON is returned and never Vite HTML

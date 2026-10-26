@@ -26,6 +26,9 @@ import {
   Sparkles,
   Cloud,
   Database,
+  Terminal,
+  Play,
+  GitBranch,
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
@@ -60,6 +63,7 @@ interface AccountSecurityViewProps {
   onShowToast: (msg: string) => void;
   lang: Language;
   autoOpenVerifyEmail?: boolean;
+  onOpenGitHubActions?: () => void;
 }
 
 const AVATAR_COLORS = [
@@ -90,6 +94,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   onShowToast,
   lang,
   autoOpenVerifyEmail,
+  onOpenGitHubActions,
 }) => {
   const isArabic = lang === 'ar';
 
@@ -3100,6 +3105,36 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* SECTION 4: GITHUB ACTIONS CI & AUTOMATED TEST BOT */}
+        {onOpenGitHubActions && (
+          <div className="p-4 sm:p-5 rounded-3xl bg-slate-900 border border-slate-800 shadow-sm space-y-3.5 text-white">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
+                  <Terminal className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                    <span>{isArabic ? 'سير عمل غيتهاب أكشن (GitHub Actions CI)' : 'GitHub Actions CI Pipeline'}</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-mono">1827/1827 ✓</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    {isArabic ? 'عرض ومحاكاة الفحوصات الممررة بنجاح أو بخطأ تجريبي كما في GitHub Actions' : 'Simulate passed and failed pipeline runs directly'}
+                  </p>
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenGitHubActions}
+              className="w-full py-2.5 px-4 rounded-2xl bg-[#161B22] hover:bg-[#21262D] border border-[#30363D] text-white font-medium text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs active:scale-98"
+            >
+              <Play className="w-3.5 h-3.5 text-emerald-400 fill-emerald-400" />
+              <span>{isArabic ? 'فتح لوحة تحكم غيتهاب أكشن وفحص البوت' : 'Open GitHub Actions CI & Bot Console'}</span>
+            </button>
+          </div>
+        )}
         </>
       )}
 

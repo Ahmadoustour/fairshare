@@ -34,6 +34,7 @@ import { DebtExtensionModal } from './components/DebtExtensionModal';
 import { DebtReductionModal } from './components/DebtReductionModal';
 import { ProfessionalReminderModal } from './components/ProfessionalReminderModal';
 import { NotificationCenterModal } from './components/NotificationCenterModal';
+import { GitHubActionsModal } from './components/GitHubActionsModal';
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
 import { areEmailsEqual } from './utils/canonicalEmail';
@@ -144,6 +145,7 @@ export default function App() {
   const [debtExtensionModalTx, setDebtExtensionModalTx] = useState<Transaction | null>(null);
   const [reminderModalTx, setReminderModalTx] = useState<Transaction | null>(null);
   const [debtReductionModalTx, setDebtReductionModalTx] = useState<Transaction | null>(null);
+  const [isGitHubActionsOpen, setIsGitHubActionsOpen] = useState(false);
 
   // Sync notifications whenever active account changes or notifications event triggers
   useEffect(() => {
@@ -3713,6 +3715,7 @@ export default function App() {
           showBalanceCards={activeTab === 'CONTACTS'}
           unreadNotificationsCount={notifications.filter((n) => !n.read).length}
           onOpenNotifications={() => setIsNotificationCenterOpen(true)}
+          onOpenGitHubActions={() => setIsGitHubActionsOpen(true)}
         />
 
         {/* Unverified Account Warning Banner */}
@@ -3906,6 +3909,7 @@ export default function App() {
               onShowToast={showToast}
               lang={lang}
               autoOpenVerifyEmail={autoOpenVerifyEmail}
+              onOpenGitHubActions={() => setIsGitHubActionsOpen(true)}
             />
           )}
         </main>
@@ -4069,6 +4073,13 @@ export default function App() {
         onSendOnlineReminder={handleSendOnlineReminder}
         onRecordReminderSent={handleRecordReminderSent}
         isOnlineMode={activeAccount.mode === 'ONLINE'}
+      />
+
+      {/* GitHub Actions CI & Live Bot Testing Dashboard Modal */}
+      <GitHubActionsModal
+        isOpen={isGitHubActionsOpen}
+        onClose={() => setIsGitHubActionsOpen(false)}
+        lang={lang}
       />
     </div>
   );
