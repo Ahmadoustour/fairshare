@@ -33,7 +33,7 @@ import {
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
 import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, removeLocalCredential, freeEmailFromLocalRegistries, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
-import { cloudflareService, CloudflareStatusResponse } from '../services/cloudflare';
+
 import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
 import { notificationService } from '../services/notificationService';
@@ -63,7 +63,6 @@ interface AccountSecurityViewProps {
   onShowToast: (msg: string) => void;
   lang: Language;
   autoOpenVerifyEmail?: boolean;
-  onOpenGitHubActions?: () => void;
 }
 
 const AVATAR_COLORS = [
@@ -94,7 +93,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   onShowToast,
   lang,
   autoOpenVerifyEmail,
-  onOpenGitHubActions,
 }) => {
   const isArabic = lang === 'ar';
 
@@ -118,50 +116,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
 
-  // Cloudflare Storage Status & Sync
-  const [cfStatus, setCfStatus] = useState<CloudflareStatusResponse | null>(null);
-  const [isCheckingCf, setIsCheckingCf] = useState(false);
-  const [isSyncingCf, setIsSyncingCf] = useState(false);
-
-  useEffect(() => {
-    cloudflareService.getStatus().then((st) => {
-      if (st) setCfStatus(st);
-    });
-  }, []);
-
-  const handleTestCloudflare = async () => {
-    setIsCheckingCf(true);
-    try {
-      const res = await cloudflareService.verifyToken();
-      if (res.valid) {
-        onShowToast(isArabic ? '✓ اتصال Cloudflare API v4 نشط ومؤكد بنجاح' : '✓ Cloudflare token verified active');
-      } else {
-        onShowToast(isArabic ? `⚠️ ${res.error || 'تعذر التحقق من التوكن'}` : `⚠️ ${res.error || 'Verification failed'}`);
-      }
-      const updated = await cloudflareService.getStatus();
-      if (updated) setCfStatus(updated);
-    } catch {
-      onShowToast(isArabic ? '⚠️ فشل فحص الاتصال' : '⚠️ Test failed');
-    } finally {
-      setIsCheckingCf(false);
-    }
-  };
-
-  const handleSyncCloudflare = async () => {
-    setIsSyncingCf(true);
-    try {
-      const res = await cloudflareService.triggerCloudSync();
-      if (res.success) {
-        onShowToast(isArabic ? '✓ تمت مزامنة كافة السجلات والمستخدمين إلى Cloudflare KV بنجاح' : '✓ Full sync to Cloudflare KV complete');
-      } else {
-        onShowToast(isArabic ? `⚠️ ${res.message || 'فشلت المزامنة السحابية'}` : `⚠️ ${res.message || 'Sync failed'}`);
-      }
-    } catch {
-      onShowToast(isArabic ? '⚠️ حدث خطأ أثناء المزامنة' : '⚠️ Sync error');
-    } finally {
-      setIsSyncingCf(false);
-    }
-  };
 
 
   // Persistent Cooldown Helpers
@@ -3016,125 +2970,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           )}
         </div>
 
-        {/* Cloudflare Edge Cloud Storage Box */}
-        <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-500 flex items-center justify-center flex-shrink-0">
-                <Cloud className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  {isArabic ? 'السحابة والتخزين الدائم (Cloudflare KV)' : 'Cloudflare Edge Storage'}
-                  {cfStatus?.configured && cfStatus?.verified ? (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                      {isArabic ? 'نشط' : 'Active'}
-                    </span>
-                  ) : (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400">
-                      {isArabic ? 'بانتظار المفاتيح' : 'Awaiting Keys'}
-                    </span>
-                  )}
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {isArabic
-                    ? 'تخزين سحابي مشفر وفائق السرعة على شبكة Cloudflare العالمية (KV Edge Storage)'
-                    : 'High-speed persistent storage on Cloudflare global edge network (KV Edge Storage)'}
-                </p>
-              </div>
-            </div>
-          </div>
 
-          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/80 dark:border-slate-800/80 space-y-2.5 text-xs">
-            <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
-              <span>{isArabic ? 'حالة التوكن (Token Status):' : 'Token Status:'}</span>
-              <span className="font-semibold text-slate-900 dark:text-white">
-                {cfStatus?.verified
-                  ? (isArabic ? '✓ نشط ومؤكد (Verified)' : '✓ Verified')
-                  : (cfStatus?.configured ? (isArabic ? 'مضبوط ولكن غير مؤكد' : 'Configured') : (isArabic ? 'غير مضبوط في Vercel' : 'Not Set in Vercel'))}
-              </span>
-            </div>
 
-            {cfStatus?.accountMask && (
-              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
-                <span>{isArabic ? 'معرف الحساب (Account ID):' : 'Account ID:'}</span>
-                <span className="font-mono text-slate-900 dark:text-white">{cfStatus.accountMask}</span>
-              </div>
-            )}
-
-            {cfStatus?.mode && (
-              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
-                <span>{isArabic ? 'نوع التخزين السحابي:' : 'Storage Engine:'}</span>
-                <span className="font-semibold text-slate-900 dark:text-white">{cfStatus.mode}</span>
-              </div>
-            )}
-
-            {cfStatus?.d1DatabaseMask && (
-              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
-                <span>{isArabic ? 'قاعدة D1 SQL:' : 'D1 Database ID:'}</span>
-                <span className="font-mono text-slate-900 dark:text-white">{cfStatus.d1DatabaseMask}</span>
-              </div>
-            )}
-
-            {cfStatus?.kvNamespaceMask && (
-              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
-                <span>{isArabic ? 'مساحة KV (Namespace):' : 'KV Namespace:'}</span>
-                <span className="font-mono text-slate-900 dark:text-white">{cfStatus.kvNamespaceMask}</span>
-              </div>
-            )}
-
-            <div className="pt-2 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={handleTestCloudflare}
-                disabled={isCheckingCf}
-                className="flex-1 py-2 px-3 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isCheckingCf ? 'animate-spin' : ''}`} />
-                {isArabic ? 'فحص الاتصال' : 'Verify'}
-              </button>
-              <button
-                type="button"
-                onClick={handleSyncCloudflare}
-                disabled={isSyncingCf}
-                className="flex-1 py-2 px-3 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 shadow-sm"
-              >
-                <Database className={`w-3.5 h-3.5 ${isSyncingCf ? 'animate-spin' : ''}`} />
-                {isArabic ? 'مزامنة السجلات' : 'Sync to Cloud'}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* SECTION 4: GITHUB ACTIONS CI & AUTOMATED TEST BOT */}
-        {onOpenGitHubActions && (
-          <div className="p-4 sm:p-5 rounded-3xl bg-slate-900 border border-slate-800 shadow-sm space-y-3.5 text-white">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
-                  <Terminal className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                    <span>{isArabic ? 'سير عمل غيتهاب أكشن (GitHub Actions CI)' : 'GitHub Actions CI Pipeline'}</span>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-mono">1827/1827 ✓</span>
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    {isArabic ? 'عرض ومحاكاة الفحوصات الممررة بنجاح أو بخطأ تجريبي كما في GitHub Actions' : 'Simulate passed and failed pipeline runs directly'}
-                  </p>
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenGitHubActions}
-              className="w-full py-2.5 px-4 rounded-2xl bg-[#161B22] hover:bg-[#21262D] border border-[#30363D] text-white font-medium text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs active:scale-98"
-            >
-              <Play className="w-3.5 h-3.5 text-emerald-400 fill-emerald-400" />
-              <span>{isArabic ? 'فتح لوحة تحكم غيتهاب أكشن وفحص البوت' : 'Open GitHub Actions CI & Bot Console'}</span>
-            </button>
-          </div>
-        )}
         </>
       )}
 

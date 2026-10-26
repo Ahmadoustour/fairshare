@@ -56,7 +56,6 @@ interface HeaderProps {
   showBalanceCards?: boolean;
   unreadNotificationsCount?: number;
   onOpenNotifications?: () => void;
-  onOpenGitHubActions?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -80,7 +79,6 @@ export const Header: React.FC<HeaderProps> = ({
   showBalanceCards = true,
   unreadNotificationsCount = 0,
   onOpenNotifications,
-  onOpenGitHubActions,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -182,21 +180,7 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          {/* GitHub Actions CI & Bot Test Runner Button */}
-          {onOpenGitHubActions && (
-            <button
-              type="button"
-              onClick={onOpenGitHubActions}
-              className="px-2 py-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 transition-all active:scale-95 cursor-pointer flex items-center gap-1.5 shadow-xs"
-              title={isArabic ? 'سير عمل غيتهاب أكشن وفحوصات البوت (1827 فحصاً ✓)' : 'GitHub Actions CI & Bot Tests (1827 Tests ✓)'}
-              aria-label="GitHub Actions CI"
-            >
-              <span className="w-4 h-4 rounded-full bg-emerald-500/20 text-emerald-500 border border-emerald-500/60 flex items-center justify-center">
-                <Check className="w-2.5 h-2.5 stroke-[3] text-emerald-500" />
-              </span>
-              <span className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400">CI</span>
-            </button>
-          )}
+
 
           {/* Privacy Eye Toggle (ONLY security control in the top bar!) */}
           {onToggleHideBalances && (
