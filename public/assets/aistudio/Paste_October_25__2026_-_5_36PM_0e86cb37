@@ -1,0 +1,3162 @@
+✅ [PASS] Test 422: Live Permutation 1 email change verified successfully
+❌ [FAIL] Test 423 (Section 18b: Live Cross-Account Email Replacement & Re-Use (All 4 Permutations)): Permutation 1: New account logs in with new email (HTTP 200)
+
+❌ [Live Bot Test Failed]:
+   Section: Section 18b: Live Cross-Account Email Replacement & Re-Use (All 4 Permutations)
+   Error: Assertion failed: Permutation 1: New account logs in with new email (HTTP 200)
+   Request: POST https://fairshare-coral-delta.vercel.app/api/auth/login
+   Payload: {"identifier":"p1.new.1792942008672@fairshare-test.org","password":"Live#Str0ng!Pass2026"}
+   Response Status: 401
+   Response Body: {"success":false,"requiresCaptcha":false,"backoffDelaySeconds":0,"error":"اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة"}
+
+❌ [LIVE_TEST_FAILURE on Cycle 1]
+----------------------------------------------------
+🚨 [فشل فحص الموقع الحي على Vercel]:
+{
+  "section": "Section 18b: Live Cross-Account Email Replacement & Re-Use (All 4 Permutations)",
+  "testNumber": 423,
+  "errorMessage": "Assertion failed: Permutation 1: New account logs in with new email (HTTP 200)",
+  "lastRequest": {
+    "url": "https://fairshare-coral-delta.vercel.app/api/auth/login",
+    "method": "POST",
+    "body": {
+      "identifier": "p1.new.1792942008672@fairshare-test.org",
+      "password": "Live#Str0ng!Pass2026"
+    },
+    "headers": {}
+  },
+  "lastResponse": {
+    "status": 401,
+    "ok": false,
+    "body": {
+      "success": false,
+      "requiresCaptcha": false,
+      "backoffDelaySeconds": 0,
+      "error": "اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة"
+    },
+    "headers": {}
+  },
+  "targetUrl": "https://fairshare-coral-delta.vercel.app",
+  "timestamp": "2026-10-25T15:26:49.567Z"
+}
+----------------------------------------------------
+
+[Healer Cycle 1] Sending failure report and codebase to Gemini for repair...
+[Gemini] Calling gemini-3.8-flash via [GEMINI_API_KEY_1] (Attempt 1/30)...
+[Gemini Error on GEMINI_API_KEY_1 / gemini-3.8-flash] {"error":{"code":403,"message":"The Gemini API free tier is not available for this project. To use the Gemini API, please set up billing to upgrade to the paid tier at https://aistudio.google.com/billing. For more information, see https://ai.google.dev/gemini-api/docs/troubleshooting#project-unavailable.","status":"PERMISSION_DENIED"}}
+[KeyRotation] Switched to active key: GEMINI_API_KEY_2
+[KeyRotation] Disabling invalid/denied key GEMINI_API_KEY_1. Reason: {"error":{"code":403,"message":"The Gemini API free tier is not available for this project. To use the Gemini API, please set up billing to upgrade to the paid tier at https://aistudio.google.com/billing. For more information, see https://ai.google.dev/gemini-api/docs/troubleshooting#project-unavailable.","status":"PERMISSION_DENIED"}}
+[Healer Backoff] Waiting 2s before next attempt...
+[Gemini] Calling gemini-3.8-flash via [GEMINI_API_KEY_2] (Attempt 2/30)...
+[Gemini Error on GEMINI_API_KEY_2 / gemini-3.8-flash] {"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}
+[KeyRotation] Rotated from GEMINI_API_KEY_2 to GEMINI_API_KEY_3. Reason: {"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}
+[ModelBackoff] Model gemini-3.8-flash is experiencing temporary high demand (503). Switching to alternative model.
+[Healer Backoff] Waiting 9s before next attempt...
+[Gemini] Calling gemini-3.5-flash via [GEMINI_API_KEY_3] (Attempt 3/30)...
+[Gemini Error on GEMINI_API_KEY_3 / gemini-3.5-flash] {"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}
+[KeyRotation] Rotated from GEMINI_API_KEY_3 to GEMINI_API_KEY_4. Reason: {"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}
+[Healer Backoff] Waiting 11s before next attempt...
+[ModelBackoff] Model gemini-3.5-flash is experiencing temporary high demand (503). Switching to alternative model.
+[Gemini] Calling gemini-3.1-flash-lite via [GEMINI_API_KEY_4] (Attempt 4/30)...
+
+====================================================
+🛠️ [تقرير إصلاح الذكاء الاصطناعي - الدورة 1]:
+   تم اكتشاف أن الاختبار فشل بسبب عدم تطابق في معالجة البريد الإلكتروني عند تسجيل الدخول. في ملف api/index.ts، كانت دالة 'isEmailRetired' تعيد دائماً false، مما يمنع النظام من التعرف على البريد الإلكتروني المستبدل بشكل صحيح، كما أن دالة 'isEmailTakenOnServer' كانت تفتقر إلى التحقق الدقيق من البريد الإلكتروني المستبدل (Retired Email) عند محاولة تسجيل الدخول. تم إصلاح المنطق لضمان أن البريد الإلكتروني المستبدل يتم التعامل معه كبريد غير صالح لتسجيل الدخول، مع ضمان إتاحة استخدامه فوراً لأي حساب جديد وفقاً للقواعد.
+====================================================
+
+[Patching] Successfully applied patch chunk to: api/index.ts
+[Patching] Successfully applied patch chunk to: api/index.ts
+[ProjectMap] Added new file: .healer-repaired
+[ProjectMap] Updated description for: api/index.ts
+[ProjectMap] project-map.json successfully updated and synchronized!
+
+[Healer Cycle 1] Changes applied. Verifying locally with npm test...
+
+[Double-Check Pipeline] Running local automated test suite (npm test)...
+
+> fairshare@0.0.0 test
+> NODE_ENV=test node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.warn
+    [Sync Accounts] Rejected duplicate sub-account email/username: usera_1792942039613@example.com usera_1792942039613
+
+      6449 |             sanitizedAccounts.push(acc);
+      6450 |           } else {
+    > 6451 |             console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+           |                     ^
+      6452 |           }
+      6453 |         } else {
+      6454 |           sanitizedAccounts.push(acc);
+
+      at warn (api/index.ts:6451:21)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at next (node_modules/express/lib/router/route.js:149:13)
+      at Route.dispatch (node_modules/express/lib/router/route.js:119:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at node_modules/express/lib/router/index.js:284:15
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1495:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1385:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:164:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:130:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:92:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:80:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at node_modules/body-parser/lib/read.js:155:5
+      at invokeCallback (node_modules/raw-body/index.js:238:16)
+      at done (node_modules/raw-body/index.js:227:7)
+      at IncomingMessage.onEnd (node_modules/raw-body/index.js:287:7)
+
+  console.warn
+    [Sync Accounts] Rejected duplicate sub-account email/username: usera_1792942039613@example.com subacc1_1792942039613
+
+      6449 |             sanitizedAccounts.push(acc);
+      6450 |           } else {
+    > 6451 |             console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+           |                     ^
+      6452 |           }
+      6453 |         } else {
+      6454 |           sanitizedAccounts.push(acc);
+
+      at warn (api/index.ts:6451:21)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at next (node_modules/express/lib/router/route.js:149:13)
+      at Route.dispatch (node_modules/express/lib/router/route.js:119:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at node_modules/express/lib/router/index.js:284:15
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1495:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1385:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:164:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:130:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:92:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:80:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at node_modules/body-parser/lib/read.js:155:5
+      at invokeCallback (node_modules/raw-body/index.js:238:16)
+      at done (node_modules/raw-body/index.js:227:7)
+      at IncomingMessage.onEnd (node_modules/raw-body/index.js:287:7)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <rate_target_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <rate_target_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <cooldown_1792942039613@gmail.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <cooldown_1792942039613@gmail.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <change_cd_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <change_cd_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <cycle_new_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <cycle_new_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <boom_b1_1792942040078@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <boom_b1_1792942040078@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <boom_a1_1792942040078@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <boom_a1_1792942040078@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_boom_b_1792942040105@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_boom_b_1792942040105@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_boom_a_1792942040105@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_boom_a_1792942040105@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_b_1792942040129@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_b_1792942040129@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_a_1792942040129@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_a_1792942040129@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w2_b_1792942040157@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w2_b_1792942040157@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w2_a_1792942040157@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w2_a_1792942040157@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_b_1792942040190@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_b_1792942040190@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_a_1792942040190@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_a_1792942040190@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_b_1792942040219@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_b_1792942040219@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_a_1792942040219@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_a_1792942040219@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <lock_new_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <lock_new_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.warn
+    [Sync Accounts] Rejected duplicate sub-account email/username: lock_new_1792942039613@example.com sub_illegal_1792942039613
+
+      6449 |             sanitizedAccounts.push(acc);
+      6450 |           } else {
+    > 6451 |             console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+           |                     ^
+      6452 |           }
+      6453 |         } else {
+      6454 |           sanitizedAccounts.push(acc);
+
+      at warn (api/index.ts:6451:21)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at next (node_modules/express/lib/router/route.js:149:13)
+      at Route.dispatch (node_modules/express/lib/router/route.js:119:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at node_modules/express/lib/router/index.js:284:15
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1495:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1385:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:164:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:130:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:92:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:80:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at node_modules/body-parser/lib/read.js:155:5
+      at invokeCallback (node_modules/raw-body/index.js:238:16)
+      at done (node_modules/raw-body/index.js:227:7)
+      at IncomingMessage.onEnd (node_modules/raw-body/index.js:287:7)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reused_new_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reused_new_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_ch_new_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_ch_new_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_reuse_new_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_reuse_new_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <dual_new_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <dual_new_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <replaced_new_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <replaced_new_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_freed_new_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_freed_new_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <verpass_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <verpass_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <verpass_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <verpass_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg_old_1792942039613@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg_old_1792942039613@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg_old_1792942039613@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg_old_1792942039613@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg_new_1792942039613@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg_new_1792942039613@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_old_1792942039613@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_old_1792942039613@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_new_1792942039613@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_new_1792942039613@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.warn
+    [Sync Accounts] Rejected duplicate sub-account email/username:  usera_1792942039613
+
+      6449 |             sanitizedAccounts.push(acc);
+      6450 |           } else {
+    > 6451 |             console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+           |                     ^
+      6452 |           }
+      6453 |         } else {
+      6454 |           sanitizedAccounts.push(acc);
+
+      at warn (api/index.ts:6451:21)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at next (node_modules/express/lib/router/route.js:149:13)
+      at Route.dispatch (node_modules/express/lib/router/route.js:119:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at node_modules/express/lib/router/index.js:284:15
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1495:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1385:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:164:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:130:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:92:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:80:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at node_modules/body-parser/lib/read.js:155:5
+      at invokeCallback (node_modules/raw-body/index.js:238:16)
+      at done (node_modules/raw-body/index.js:227:7)
+      at IncomingMessage.onEnd (node_modules/raw-body/index.js:287:7)
+
+  console.warn
+    [Sync Accounts] Rejected duplicate sub-account email/username:  shared_sub_target_1792942039613
+
+      6449 |             sanitizedAccounts.push(acc);
+      6450 |           } else {
+    > 6451 |             console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+           |                     ^
+      6452 |           }
+      6453 |         } else {
+      6454 |           sanitizedAccounts.push(acc);
+
+      at warn (api/index.ts:6451:21)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at next (node_modules/express/lib/router/route.js:149:13)
+      at Route.dispatch (node_modules/express/lib/router/route.js:119:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at node_modules/express/lib/router/index.js:284:15
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1495:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:1385:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:164:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:130:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:92:3)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at next (api/index.ts:80:12)
+      at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)
+      at trim_prefix (node_modules/express/lib/router/index.js:328:13)
+      at node_modules/express/lib/router/index.js:286:9
+      at Function.process_params (node_modules/express/lib/router/index.js:346:12)
+      at next (node_modules/express/lib/router/index.js:280:10)
+      at node_modules/body-parser/lib/read.js:155:5
+      at invokeCallback (node_modules/raw-body/index.js:238:16)
+      at done (node_modules/raw-body/index.js:227:7)
+      at IncomingMessage.onEnd (node_modules/raw-body/index.js:287:7)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fb_cleanup_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fb_cleanup_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <my.personal.gmail.1792942039617@gmail.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <my.personal.gmail.1792942039617@gmail.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <my.personal.gmail.1792942039617@gmail.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <my.personal.gmail.1792942039617@gmail.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <cycle.sub.gmail.1792942039617@gmail.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <cycle.sub.gmail.1792942039617@gmail.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p1_new_1792942039617@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p1_new_1792942039617@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p1_old_1792942039617@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p1_old_1792942039617@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p2_new_1792942039617@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p2_new_1792942039617@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p3_new_1792942039617@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p3_new_1792942039617@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p3_old_1792942039617@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p3_old_1792942039617@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <p4_new_1792942039617@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <p4_new_1792942039617@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <replay_1792942041216@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <replay_1792942041216@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <otp_bf_1792942041230@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <otp_bf_1792942041230@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <notif_1792942041385.new@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <notif_1792942041385.new@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <notif_1792942041385.new@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <notif_1792942041385.new@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <userb_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <userb_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub.mirror.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub.mirror.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <new.sub.1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <new.sub.1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm1.new.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm1.new.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm1.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm1.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm1.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm1.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm1.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm1.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm2.new.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm2.new.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm2.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm2.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm2.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm2.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm2.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm2.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm3.new.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm3.new.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm3.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm3.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm3.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm3.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm3.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm3.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm4.new.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm4.new.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm4.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm4.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm4.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm4.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <usera_1792942039613@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <usera_1792942039613@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <perm4.old.1792942042543@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <perm4.old.1792942042543@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_cd_1792942039619@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_cd_1792942039619@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jest_grid_reg_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jest_grid_reg_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jest_grid_reg_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jest_grid_reg_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jest_grid_sub_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jest_grid_sub_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jest_grid_sub_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jest_grid_sub_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub3b_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub3b_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub3a_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub3a_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub3b_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub3b_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub3a_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub3a_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub4_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub4_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg4_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg4_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg4_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg4_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub4_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub4_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg4_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg4_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub4_1792942039620@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub4_1792942039620@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg2_sec_1792942039621@test.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg2_sec_1792942039621@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg1_sec_1792942039621@test.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg1_sec_1792942039621@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub2_sec_1792942039621@test.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub2_sec_1792942039621@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub1_sec_1792942039621@test.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub1_sec_1792942039621@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg2_sec_1792942039621@test.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg2_sec_1792942039621@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <reg2_sec_1792942039621@test.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <reg2_sec_1792942039621@test.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <sub_lim_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <sub_lim_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_rb_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_rb_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sb_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sb_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sa_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sa_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_ra_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_ra_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_rb_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_rb_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sb_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sb_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sa_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sa_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_ra_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_ra_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_rb_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_rb_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sb_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sb_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sa_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sa_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_ra_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_ra_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_rb_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_rb_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sb_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sb_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_sa_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_sa_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_inv_ra_1792942039622@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_inv_ra_1792942039622@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_rb_1792942039623@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_rb_1792942039623@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_rb_1792942039623@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_rb_1792942039623@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_sb_1792942039623@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_sb_1792942039623@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_sb_1792942039623@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_sb_1792942039623@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_sa_1792942039623@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_sa_1792942039623@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_sa_1792942039623@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_sa_1792942039623@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_ra_1792942039623@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_ra_1792942039623@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <u_ext_ra_1792942039623@fairshare-test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <u_ext_ra_1792942039623@fairshare-test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <deb_1792942044948@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <deb_1792942044948@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <deb_1792942044948@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <deb_1792942044948@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <cred_1792942044948@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <cred_1792942044948@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <deb_1792942044948@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <deb_1792942044948@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_regb_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_regb_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_rega_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_rega_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_regb_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_regb_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_regb_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_regb_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_rega_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_rega_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_regb_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_regb_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_regb_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_regb_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w1_rega_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w1_rega_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <subb_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <subb_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <suba_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <suba_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <subb_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <subb_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <subb_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <subb_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <suba_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <suba_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <subb_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <subb_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <subb_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <subb_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <suba_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <suba_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_sub_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_sub_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_reg_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_reg_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_sub_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_sub_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_sub_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_sub_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_sub_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_sub_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w3_reg_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w3_reg_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_reg_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_reg_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_sub_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_sub_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_reg_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_reg_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_reg_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_reg_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_sub_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_sub_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <w4_reg_1792942044927@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <w4_reg_1792942044927@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_reg2_1792942044928@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_reg2_1792942044928@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_reg1_1792942044928@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_reg1_1792942044928@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_reg2_1792942044928@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_reg2_1792942044928@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_reg2_1792942044928@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_reg2_1792942044928@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_subb_1792942044928@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_subb_1792942044928@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_suba_1792942044928@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_suba_1792942044928@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_subd_1792942044928@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_subd_1792942044928@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_regc_1792942044928@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_regc_1792942044928@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_regd_1792942044928@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_regd_1792942044928@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <edge_subc_1792942044928@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <edge_subc_1792942044928@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <j_pro_regb_1792942053817@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <j_pro_regb_1792942053817@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <j_pro_rega_1792942053817@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <j_pro_rega_1792942053817@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <j_pro_subb_1792942053817@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <j_pro_subb_1792942053817@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <j_pro_subb_1792942053817@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <j_pro_subb_1792942053817@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <j_pro_regb_1792942053817@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <j_pro_regb_1792942053817@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jregb_1792942057274@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jregb_1792942057274@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jregb_1792942057274@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jregb_1792942057274@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jrega_1792942057274@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jrega_1792942057274@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jregb_1792942057274@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jregb_1792942057274@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jregb_1792942057274@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jregb_1792942057274@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jsubb_1792942057274@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jsubb_1792942057274@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jsuba_1792942057274@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jsuba_1792942057274@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jsubb_1792942057274@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jsubb_1792942057274@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jsubb_1792942057274@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jsubb_1792942057274@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <jsubb_1792942057274@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <jsubb_1792942057274@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <ext_rb_1792942045745@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <ext_rb_1792942045745@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <dyn_reg_deb_1792942044933@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <dyn_reg_deb_1792942044933@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <dyn_sub_deb_1792942044933@fairshare.local>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <dyn_sub_deb_1792942044933@fairshare.local> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <dyn_sub_d3_1792942044933@fairshare.sub>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <dyn_sub_d3_1792942044933@fairshare.sub> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <dyn_reg_d4_1792942044933@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <dyn_reg_d4_1792942044933@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <rc_u1b_1792942044936@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <rc_u1b_1792942044936@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <rc_sub2b_1792942044936@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <rc_sub2b_1792942044936@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <rc_sub2a_1792942044936@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <rc_sub2a_1792942044936@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <rc_u1a_1792942044936@example.com>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <rc_u1a_1792942044936@example.com> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_a_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_a_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_a_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_a_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_a_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_a_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_a_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_a_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_a_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_a_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_a_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_a_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_a_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_a_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_a_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_a_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_reg_b_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_reg_b_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_a_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_a_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <s19_sub_a_1792942044937@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <s19_sub_a_1792942044937@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.warn
+    [StorageService] QuotaExceededError intercepted: seamlessly degrading to in-memory store.
+
+      100 |     if (isQuota) {
+      101 |       quotaExceededDetected = true;
+    > 102 |       console.warn('[StorageService] QuotaExceededError intercepted: seamlessly degrading to in-memory store.');
+          |               ^
+      103 |       inMemoryStorage.set(key, value);
+      104 |       return false;
+      105 |     }
+
+      at warn (src/services/storageService.ts:102:15)
+      at Object.safeLocalStorageSet [as saveTransactions] (src/services/storageService.ts:219:5)
+      at saveTransactions (tests/debt-notifications-lifecycle.test.ts:6177:26)
+      at Object.<anonymous> (node_modules/expect/build/toThrowMatchers.js:74:11)
+      at Object.throwingMatcher [as toThrow] (node_modules/expect/build/index.js:320:21)
+      at Object.toThrow (tests/debt-notifications-lifecycle.test.ts:6178:16)
+
+  console.warn
+    [StorageService] QuotaExceededError intercepted: seamlessly degrading to in-memory store.
+
+      100 |     if (isQuota) {
+      101 |       quotaExceededDetected = true;
+    > 102 |       console.warn('[StorageService] QuotaExceededError intercepted: seamlessly degrading to in-memory store.');
+          |               ^
+      103 |       inMemoryStorage.set(key, value);
+      104 |       return false;
+      105 |     }
+
+      at warn (src/services/storageService.ts:102:15)
+      at Object.safeLocalStorageSet [as saveSettings] (src/services/storageService.ts:315:5)
+      at Object.saveSettings [as getSettings] (src/services/storageService.ts:304:12)
+      at Object.getSettings [as collectOfflineData] (src/services/offlineVaultService.ts:119:37)
+      at Object.collectOfflineData [as syncToVault] (src/services/offlineVaultService.ts:298:28)
+      at Object.syncToVault (tests/debt-notifications-lifecycle.test.ts:6186:52)
+
+  console.warn
+    [OfflineVault] LocalStorage QuotaExceededError caught: gracefully falling back to memory & IndexedDB
+
+      305 |         if (isQuotaExceededError(err)) {
+      306 |           vaultQuotaExceededHandled = true;
+    > 307 |           console.warn('[OfflineVault] LocalStorage QuotaExceededError caught: gracefully falling back to memory & IndexedDB');
+          |                   ^
+      308 |         }
+      309 |         inMemoryVaultStore.set(LOCAL_MIRROR_KEY, encoded);
+      310 |       }
+
+      at Object.warn [as syncToVault] (src/services/offlineVaultService.ts:307:19)
+      at Object.syncToVault (tests/debt-notifications-lifecycle.test.ts:6186:52)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <fifo_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <fifo_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <inv_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <inv_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <audit_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <audit_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <audit_cred_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <audit_cred_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <audit_cred_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <audit_cred_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+  console.log
+    [FairShare Mailer] Sending verification email to <audit_deb_1792942044938@test.org>
+
+      at log (api/index.ts:2263:11)
+
+  console.log
+    [FairShare Mailer] Simulated test delivery to <audit_deb_1792942044938@test.org> (Test Mail Active)
+
+      at log (api/index.ts:2274:13)
+
+
+✅ Local test suite passed with patch applied!
+🎉 [Success] Code successfully repaired and verified 100%!

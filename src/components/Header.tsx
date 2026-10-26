@@ -16,6 +16,8 @@ import {
   RefreshCw,
   Sun,
   Moon,
+  Bell,
+  AlertTriangle,
 } from 'lucide-react';
 import { CurrencyCode, Transaction, Contact, UserAccount } from '../types';
 import {
@@ -25,8 +27,12 @@ import {
   convertToBase,
   getExchangeRateFromUSD,
   syncRealExchangeRates,
+  isRateStale,
+  getStaleRatesWarning,
+  setCustomManualRate,
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
+import { parseSignedAmount } from '../utils/smartParser';
 
 interface HeaderProps {
   currentCurrency: CurrencyCode;
@@ -48,6 +54,8 @@ interface HeaderProps {
   hideBalances?: boolean;
   onToggleHideBalances?: () => void;
   showBalanceCards?: boolean;
+  unreadNotificationsCount?: number;
+  onOpenNotifications?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -69,6 +77,8 @@ export const Header: React.FC<HeaderProps> = ({
   hideBalances = false,
   onToggleHideBalances,
   showBalanceCards = true,
+  unreadNotificationsCount = 0,
+  onOpenNotifications,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -77,6 +87,8 @@ export const Header: React.FC<HeaderProps> = ({
   const [walletInput, setWalletInput] = useState(currentWalletCashUSD.toString());
   const [editWalletCurrency, setEditWalletCurrency] = useState<CurrencyCode>(walletCurrency);
   const [isSyncingRates, setIsSyncingRates] = useState(false);
+  const [isEditingRate, setIsEditingRate] = useState(false);
+  const [customRateInput, setCustomRateInput] = useState('');
 
   // 1. Calculate persistent Net Debt Position from contacts (debts only!)
   let netDebtPositionUSD = 0; // Positive = you owe people; Negative = people owe you
@@ -107,9 +119,9 @@ export const Header: React.FC<HeaderProps> = ({
 
   const handleSaveWallet = (e: React.FormEvent) => {
     e.preventDefault();
-    const val = parseFloat(walletInput.replace(/[^0-9.]/g, ''));
-    if (!isNaN(val) && val >= 0) {
-      onUpdateWalletCash(val, editWalletCurrency);
+    const parsed = parseSignedAmount(walletInput);
+    if (parsed.isValid && parsed.amount >= 0) {
+      onUpdateWalletCash(parsed.amount, editWalletCurrency);
       setIsEditingWallet(false);
     }
   };
@@ -144,8 +156,30 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* Right Controls: Privacy Eye, Theme, Language & Currency */}
+        {/* Right Controls: Notification Bell, Privacy Eye, Theme, Language & Currency */}
         <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Notification Bell Button */}
+          {onOpenNotifications && (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              className={`p-1.5 rounded-xl border transition-all active:scale-95 cursor-pointer relative ${
+                unreadNotificationsCount > 0
+                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                  : 'bg-white dark:bg-[#121721] text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 border-slate-200/90 dark:border-slate-800'
+              }`}
+              title={isArabic ? 'الإشعارات والتنبيهات' : 'Notifications'}
+              aria-label={isArabic ? 'الإشعارات والتنبيهات' : 'Notifications'}
+            >
+              <Bell className="w-4 h-4 stroke-[2]" />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 text-white font-mono text-[9px] font-bold flex items-center justify-center shadow-xs">
+                  {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {/* Privacy Eye Toggle (ONLY security control in the top bar!) */}
           {onToggleHideBalances && (
             <button
@@ -351,10 +385,81 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="text-base sm:text-lg font-bold font-mono text-slate-900 dark:text-zinc-200 truncate tabular-nums">
                 {hideBalances ? '••••••' : `≈ ${formatCurrencyValue(walletCashInBaseUSD, secondaryCurrency, isArabic)}`}
               </span>
-              <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-mono whitespace-nowrap">
-                1 USD = {secondaryRate.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[secondaryCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
-              </span>
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-mono whitespace-nowrap">
+                  1 USD = {secondaryRate.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[secondaryCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomRateInput(String(secondaryRate));
+                    setIsEditingRate(!isEditingRate);
+                  }}
+                  title={isArabic ? 'مراجعة وتعديل سعر الصرف يدوياً' : 'Review and edit exchange rate manually'}
+                  className="p-1 rounded text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200 hover:bg-slate-200/60 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                >
+                  <Edit2 className="w-3 h-3" />
+                </button>
+              </div>
             </div>
+
+            {/* Manual Exchange Rate Inline Editor */}
+            {isEditingRate && (
+              <div className="p-2 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 space-y-1.5 animate-in fade-in-50 duration-150">
+                <div className="text-[10px] font-medium text-slate-600 dark:text-zinc-300">
+                  {isArabic ? `تعديل يدوي لسعر 1 USD مقابل ${CURRENCY_CONFIG[secondaryCurrency]?.[isArabic ? 'nameAr' : 'nameEn']}:` : `Manual rate for 1 USD to ${secondaryCurrency}:`}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    step="any"
+                    value={customRateInput}
+                    onChange={(e) => setCustomRateInput(e.target.value)}
+                    placeholder="Rate"
+                    className="flex-1 px-2 py-1 text-xs font-mono font-bold bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-700 rounded-md focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const parsed = Number(customRateInput);
+                      if (parsed > 0) {
+                        setCustomManualRate(secondaryCurrency, parsed);
+                        setIsEditingRate(false);
+                        onShowToast(isArabic ? 'تم حفظ سعر الصرف اليدوي بنجاح' : 'Custom rate saved successfully');
+                      }
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md cursor-pointer transition-colors"
+                  >
+                    {isArabic ? 'حفظ' : 'Save'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingRate(false)}
+                    className="px-2 py-1 text-[11px] bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400 rounded-md cursor-pointer"
+                  >
+                    {isArabic ? 'إلغاء' : 'Cancel'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Stale Exchange Rates Drift Warning Badge (Requirement 3) */}
+            {isRateStale() && (
+              <div className="flex items-start gap-1.5 p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] leading-tight">
+                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 text-amber-500 mt-0.5" />
+                <span className="flex-1 font-medium">{getStaleRatesWarning(isArabic)}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomRateInput(String(secondaryRate));
+                    setIsEditingRate(true);
+                  }}
+                  className="underline hover:text-amber-900 dark:hover:text-amber-100 cursor-pointer whitespace-nowrap font-bold flex-shrink-0"
+                >
+                  {isArabic ? 'تعديل يدوياً' : 'Edit'}
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Cash flow indicators */}

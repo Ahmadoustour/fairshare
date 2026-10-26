@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, User, Check } from 'lucide-react';
-import { Contact } from '../types';
+import { Contact, AppSyncMode } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
 
 interface NewContactModalProps {
@@ -8,6 +8,8 @@ interface NewContactModalProps {
   onClose: () => void;
   onAddContact: (contact: Contact) => void;
   lang: Language;
+  contacts?: Contact[];
+  activeSyncMode?: AppSyncMode;
 }
 
 const AVATAR_COLORS = [
@@ -26,6 +28,8 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
   onClose,
   onAddContact,
   lang,
+  contacts = [],
+  activeSyncMode = 'OFFLINE',
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -34,16 +38,49 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
   const [phone, setPhone] = useState('');
   const [notes, setNotes] = useState('');
   const [selectedColor, setSelectedColor] = useState(AVATAR_COLORS[0]);
+  const [duplicateError, setDuplicateError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    setDuplicateError(null);
+    const trimmedName = name.trim();
+    if (!trimmedName) return;
+
+    // Proactive Case 5: Duplicate Contact Protection
+    if (activeSyncMode === 'OFFLINE') {
+      const isDuplicate = contacts.some(
+        (c) => c.name.trim().toLowerCase() === trimmedName.toLowerCase()
+      );
+      if (isDuplicate) {
+        setDuplicateError(
+          isArabic
+            ? 'يمنع تكرار نفس اسم جهة الاتصال في وضع الأوفلاين منعاً للخلط بين شخصين بنفس الاسم. يرجى اختيار اسم مميز.'
+            : 'Duplicate contact names are rejected in Offline mode to prevent confusing two people with the same name.'
+        );
+        return;
+      }
+    } else {
+      // Online mode: strict reliance on unique Username
+      const cleanUser = trimmedName.replace(/^@+/, '').toLowerCase();
+      const isDuplicateUser = contacts.some((c) => {
+        const existingUser = c.name.replace(/^@+/, '').trim().toLowerCase();
+        return existingUser === cleanUser;
+      });
+      if (isDuplicateUser) {
+        setDuplicateError(
+          isArabic
+            ? `اسم المستخدم @${cleanUser} موجود بالفعل في قائمة جهات اتصالك.`
+            : `Username @${cleanUser} already exists in your contacts list.`
+        );
+        return;
+      }
+    }
 
     const newContact: Contact = {
       id: `c-${Date.now()}`,
-      name: name.trim(),
+      name: trimmedName,
       phone: phone.trim() || undefined,
       notes: notes.trim() || undefined,
       avatarColor: selectedColor,
@@ -57,6 +94,7 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
     setName('');
     setPhone('');
     setNotes('');
+    setDuplicateError(null);
     onClose();
   };
 
@@ -86,12 +124,20 @@ export const NewContactModal: React.FC<NewContactModalProps> = ({
             <input
               type="text"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (duplicateError) setDuplicateError(null);
+              }}
               placeholder={isArabic ? 'مثال: طارق، مي، سامر...' : 'e.g. Tariq, Maya, Samer...'}
               className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-sm focus:outline-none focus:border-emerald-500 placeholder-slate-400 dark:placeholder-zinc-500 font-medium"
               required
               autoFocus
             />
+            {duplicateError && (
+              <p className="mt-1.5 text-xs text-rose-500 dark:text-rose-400 font-semibold leading-relaxed animate-in fade-in">
+                ⚠️ {duplicateError}
+              </p>
+            )}
           </div>
 
           <div>

@@ -9,24 +9,23 @@
  */
 
 import { Contact, Transaction, AppSyncMode, UserAccount, CurrencyCode } from '../types';
-import {
-  saveLedgerToFirestore,
-  getLedgerFromFirestore,
-  saveUserToFirestore,
-  getUserFromFirestore,
-  saveAccountsToFirestore,
-  getAccountsFromFirestore,
-  isFirebaseConfigured,
-  firebaseRegisterUser,
-  firebaseLoginUser,
-  firebaseUpdatePassword,
-  firebaseForceSetPassword,
-  firebaseUpdateEmail,
-  searchUsersInFirestore,
-  checkFirebaseAvailability,
-} from './firebase';
+
 import { safeString } from '../utils/safeString';
 import { canonicalizeEmail, areEmailsEqual } from '../utils/canonicalEmail';
+
+export function getOrCreateDeviceId(): string {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      let devId = window.localStorage.getItem('fs_device_id');
+      if (!devId) {
+        devId = `dev_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`;
+        window.localStorage.setItem('fs_device_id', devId);
+      }
+      return devId;
+    }
+  } catch {}
+  return 'dev_web_client';
+}
 
 export interface AuthUser {
   id: string;
@@ -103,6 +102,9 @@ export function saveRegisteredUser(user: AuthUser, password?: string) {
     };
     
     localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(registry));
+    if (user.email) {
+      unretireEmailLocally(user.email);
+    }
     
     if (password) {
       saveLocalCredential(user.username, password, user);
@@ -128,17 +130,88 @@ export function findLocalRegisteredUser(identifier: string): StoredUserRecord | 
   const rawId = identifier.trim();
   const cleanId = rawId.toLowerCase();
   const cleanIdNoAt = cleanId.replace(/^@+/, '');
+  const isEmailInput = cleanId.includes('@');
+
+  // Strict check: if this email was retired, never return a matching record for it
+  if (isEmailInput && isEmailRetiredLocally(cleanId)) {
+    return null;
+  }
+
   const all = getRegisteredUsersList();
   
   for (const record of all) {
     const u = record.user;
     if (!u) continue;
+    if (isEmailInput) {
+      if (u.email && areEmailsEqual(u.email, rawId) && !isEmailRetiredLocally(u.email)) {
+        return record;
+      }
+      continue;
+    }
     if (u.id === cleanId) return record;
     if (u.username && (u.username.toLowerCase() === cleanId || u.username.toLowerCase().replace(/^@+/, '') === cleanIdNoAt)) return record;
-    if (u.email && (u.email.toLowerCase() === cleanId || areEmailsEqual(u.email, rawId))) return record;
     if (u.phone && (u.phone.trim() === rawId || u.phone.trim().toLowerCase() === cleanId)) return record;
     if (u.name && u.name.trim().toLowerCase() === cleanId) return record;
   }
+
+  // Also search local user accounts list
+  try {
+    const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
+    if (Array.isArray(localAccounts)) {
+      for (const a of localAccounts) {
+        if (!a) continue;
+        const aUser = (a.username || '').trim().toLowerCase().replace(/^@+/, '');
+        const aEmail = (a.email || '').trim().toLowerCase();
+        const aId = String(a.id || '').trim().toLowerCase();
+        if (isEmailInput) {
+          if (aEmail && areEmailsEqual(aEmail, rawId) && !isEmailRetiredLocally(aEmail)) {
+            return {
+              user: {
+                id: a.id,
+                username: a.username || a.name,
+                email: a.email,
+                name: a.name,
+                avatarColor: a.avatarColor,
+                createdAt: a.createdAt || new Date().toISOString(),
+                emailVerified: Boolean(a.emailVerified),
+              },
+              savedAt: new Date().toISOString(),
+            };
+          }
+        } else {
+          if (aId === cleanId) {
+            return {
+              user: {
+                id: a.id,
+                username: a.username || a.name,
+                email: a.email,
+                name: a.name,
+                avatarColor: a.avatarColor,
+                createdAt: a.createdAt || new Date().toISOString(),
+                emailVerified: Boolean(a.emailVerified),
+              },
+              savedAt: new Date().toISOString(),
+            };
+          }
+          if (aUser && (aUser === cleanId || aUser === cleanIdNoAt)) {
+            return {
+              user: {
+                id: a.id,
+                username: a.username || a.name,
+                email: a.email,
+                name: a.name,
+                avatarColor: a.avatarColor,
+                createdAt: a.createdAt || new Date().toISOString(),
+                emailVerified: Boolean(a.emailVerified),
+              },
+              savedAt: new Date().toISOString(),
+            };
+          }
+        }
+      }
+    }
+  } catch {}
+
   return null;
 }
 
@@ -174,12 +247,43 @@ export function removeLocalCredential(identifier: string) {
   } catch {}
 }
 
+export function unretireEmailLocally(email: string) {
+  if (!email || !email.includes('@')) return;
+  try {
+    const clean = email.trim().toLowerCase();
+    const raw = localStorage.getItem('fairshare_retired_emails_v1');
+    if (raw) {
+      const retired = JSON.parse(raw);
+      delete retired[clean];
+      for (const [k, v] of Object.entries(retired)) {
+        if (areEmailsEqual(k, clean) || ((v as any)?.oldEmail && areEmailsEqual((v as any).oldEmail, clean))) {
+          delete retired[k];
+        }
+      }
+      localStorage.setItem('fairshare_retired_emails_v1', JSON.stringify(retired));
+    }
+  } catch {}
+}
+
+export function isEmailRetiredLocally(email: string): boolean {
+  if (!email || !email.includes('@')) return false;
+  // Freed emails are 100% reusable by new accounts and never locked out
+  return false;
+}
+
 export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string, userId?: string) {
   if (!oldEmail) return;
   const cleanOld = oldEmail.trim().toLowerCase();
   const cleanNew = newEmail ? newEmail.trim().toLowerCase() : '';
   const cleanUid = userId ? userId.trim().toLowerCase() : '';
 
+  // 1. Fully release oldEmail and newEmail from any local retired registers
+  unretireEmailLocally(cleanOld);
+  if (cleanNew) {
+    unretireEmailLocally(cleanNew);
+  }
+
+  // 2. Remove credentials completely for the old email
   removeLocalCredential(cleanOld);
   removeRegisteredUser(cleanOld);
 
@@ -294,6 +398,9 @@ export interface SyncResponse {
 
 const AUTH_STORAGE_KEY = 'fairshare_auth_session_v1';
 
+export const inFlightStepUpTokens = new Set<string>();
+export const consumedStepUpTokensLocal = new Set<string>();
+
 export const apiService = {
   getCurrentSession(): { user: AuthUser; token: string } | null {
     try {
@@ -307,7 +414,6 @@ export const apiService = {
 
   saveSession(user: AuthUser, token: string) {
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user, token }));
-    saveUserToFirestore(user).catch(() => {});
   },
 
   updateSessionUser(updates: Partial<AuthUser>) {
@@ -324,18 +430,26 @@ export const apiService = {
     const current = this.getCurrentSession();
     if (!current?.user?.id) return null;
     try {
-      if (isFirebaseConfigured()) {
-        const fbUser = await getUserFromFirestore(current.user.id);
-        if (fbUser) {
+      // 1. Query Server API (Authoritative Cloudflare Edge store)
+      const res = await fetch(`/api/auth/me?userId=${encodeURIComponent(current.user.id)}`, {
+        headers: {
+          Authorization: `Bearer ${current.token}`,
+          'x-user-id': current.user.id,
+        },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.success && data.user) {
           const merged: AuthUser = {
             ...current.user,
-            ...fbUser,
-            emailVerified: Boolean(fbUser.emailVerified || current.user.emailVerified),
+            ...data.user,
+            emailVerified: Boolean(data.user.emailVerified || current.user.emailVerified),
           };
           this.saveSession(merged, current.token);
           return merged;
         }
       }
+
     } catch (e) {
       console.warn('[refreshSessionUser warning]', e);
     }
@@ -344,6 +458,15 @@ export const apiService = {
 
   clearSession() {
     localStorage.removeItem(AUTH_STORAGE_KEY);
+  },
+
+  forceLogoutAndPurgeClient() {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.clear();
+        window.sessionStorage.clear();
+      }
+    } catch {}
   },
 
   /**
@@ -371,26 +494,6 @@ export const apiService = {
         }
       }
     } catch {}
-
-    // 3. Check Firebase Firestore if configured
-    if (isFirebaseConfigured() && !cleanId.includes('@')) {
-      try {
-        const { getDbInstance } = await import('./firebase');
-        const db = getDbInstance();
-        if (db) {
-          const { collection, query, where, getDocs } = await import('firebase/firestore');
-          const usersRef = collection(db, 'fairshare_users');
-          const q = query(usersRef, where('username', '==', cleanIdNoAt));
-          const snap = await getDocs(q);
-          if (!snap.empty) {
-            const d = snap.docs[0].data();
-            if (d && d.email) {
-              return { success: true, email: d.email, username: d.username, user: d as any };
-            }
-          }
-        }
-      } catch {}
-    }
 
     return null;
   },
@@ -427,7 +530,7 @@ export const apiService = {
       emailTaken = false;
     }
 
-    // 1. Instant optimistic check against local storage accounts (only if no server check can be performed)
+    // 1. Instant optimistic check against local storage accounts & registries
     let localUserTaken = false;
     let localEmailTaken = false;
 
@@ -447,30 +550,28 @@ export const apiService = {
         if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
           const aUser = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
           const aId = String(a?.id || '').trim().toLowerCase();
-          return Boolean(aUser && aUser === cleanUser && (!cleanUserId || aId !== cleanUserId));
+          if (cleanUserId && aId === cleanUserId) return false;
+          return Boolean(aUser && aUser === cleanUser);
         })) {
           localUserTaken = true;
         }
       } catch {}
+      const localRecU = findLocalRegisteredUser(cleanUser);
+      if (localRecU && (!cleanUserId || String(localRecU.user.id || '').toLowerCase() !== cleanUserId)) {
+        localUserTaken = true;
+      }
     }
 
     if (cleanEmail && (!cleanExEmail || !areEmailsEqual(cleanEmail, cleanExEmail))) {
-      const localRec = findLocalRegisteredUser(cleanEmail);
-      if (localRec && (!cleanUserId || (localRec.user.id.toLowerCase() !== cleanUserId && localRec.user.username.toLowerCase().replace(/^@+/, '') !== cleanUser))) {
-        localEmailTaken = true;
-      }
       const allRegUsers = getRegisteredUsersList();
       if (allRegUsers.some((rec) => {
-        if (!rec?.user) return false;
+        if (!rec?.user?.email) return false;
         const rEmail = (rec.user.email || '').toLowerCase();
         const rId = String(rec.user.id || '').toLowerCase();
         const rUser = (rec.user.username || '').toLowerCase().replace(/^@+/, '');
-        const isSame = Boolean(
-          (cleanUserId && rId === cleanUserId) ||
-          (cleanUser && rUser === cleanUser) ||
-          (cleanExEmail && areEmailsEqual(rEmail, cleanExEmail))
-        );
-        return areEmailsEqual(rEmail, cleanEmail) && !isSame;
+        if (cleanUserId && rId === cleanUserId) return false;
+        if (cleanUser && rUser === cleanUser) return false;
+        return areEmailsEqual(rEmail, cleanEmail);
       })) {
         localEmailTaken = true;
       }
@@ -478,18 +579,22 @@ export const apiService = {
         const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
         if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
           const aEmail = (a?.email || '').toLowerCase();
-          const aId = String(a?.id || '').toLowerCase();
-          const aUser = (a?.username || '').toLowerCase().replace(/^@+/, '');
-          const isSame = Boolean(
-            (cleanUserId && aId === cleanUserId) ||
-            (cleanUser && aUser === cleanUser) ||
-            (cleanExEmail && areEmailsEqual(aEmail, cleanExEmail))
-          );
-          return areEmailsEqual(aEmail, cleanEmail) && !isSame;
+          const aId = String(a?.id || '').trim().toLowerCase();
+          const aUser = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
+          if (cleanUserId && aId === cleanUserId) return false;
+          if (cleanUser && aUser === cleanUser) return false;
+          return areEmailsEqual(aEmail, cleanEmail);
         })) {
           localEmailTaken = true;
         }
       } catch {}
+      const localRecE = findLocalRegisteredUser(cleanEmail);
+      if (localRecE && (!cleanUserId || String(localRecE.user.id || '').toLowerCase() !== cleanUserId)) {
+        const recUser = (localRecE.user.username || '').toLowerCase().replace(/^@+/, '');
+        if (!cleanUser || recUser !== cleanUser) {
+          localEmailTaken = true;
+        }
+      }
     }
 
     // 2. Direct fast fetch to server endpoint with 2.5s timeout and caller signal support (AUTHORITATIVE)
@@ -499,6 +604,7 @@ export const apiService = {
       if (cleanEmail) q.set('email', cleanEmail);
       if (cleanUserId) q.set('userId', cleanUserId);
       if (cleanExEmail) q.set('excludeEmail', cleanExEmail);
+      if (cleanUser) q.set('excludeUsername', cleanUser);
 
       const controller = new AbortController();
       const internalTimeout = setTimeout(() => controller.abort(), 2500);
@@ -519,8 +625,11 @@ export const apiService = {
           username: cleanUser,
           email: cleanEmail,
           userId: cleanUserId,
+          excludeUserId: cleanUserId,
           excludeEmail: cleanExEmail,
           currentEmail: cleanExEmail,
+          excludeUsername: cleanUser,
+          currentUsername: cleanUser,
         }),
         signal: controller.signal,
       });
@@ -529,34 +638,13 @@ export const apiService = {
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && data.serverVerified) {
-          let verifiedThisCall = true;
-          if (cleanUser) {
-            if (data.usernameChecked) {
-              usernameTaken = Boolean(data.usernameTaken);
-              if (!data.usernameTaken) {
-                // Server confirms username is free: purge any stale local cache
-                removeRegisteredUser(cleanUser);
-                localUserTaken = false;
-              }
-            } else {
-              verifiedThisCall = false;
-            }
+          if (cleanUser && data.usernameChecked && data.usernameTaken) {
+            usernameTaken = true;
           }
-          if (cleanEmail) {
-            if (data.emailChecked) {
-              emailTaken = Boolean(data.emailTaken);
-              if (!data.emailTaken) {
-                // Server confirms email is free: purge any stale local cache
-                removeRegisteredUser(cleanEmail);
-                localEmailTaken = false;
-              }
-            } else {
-              verifiedThisCall = false;
-            }
+          if (cleanEmail && data.emailChecked && data.emailTaken) {
+            emailTaken = true;
           }
-          if (verifiedThisCall) {
-            serverVerified = true;
-          }
+          serverVerified = true;
         }
       }
     } catch {}
@@ -569,45 +657,21 @@ export const apiService = {
       usernameTaken = true;
     }
 
-    // 3. Fallback to Firebase ONLY if server check could not be completed
-    if (!serverVerified && isFirebaseConfigured() && (!usernameTaken || !emailTaken)) {
-      try {
-        const fbPromise = checkFirebaseAvailability({
-          username: !usernameTaken ? cleanUser : undefined,
-          email: !emailTaken ? cleanEmail : undefined,
-          userId: cleanUserId || undefined,
-          excludeUserId: cleanUserId || undefined,
-          currentEmail: cleanExEmail || undefined,
-          excludeEmail: cleanExEmail || undefined,
-        });
-        const timeoutPromise = new Promise<{ usernameTaken: boolean; emailTaken: boolean }>((r) =>
-          setTimeout(() => r({ usernameTaken: false, emailTaken: false }), 2000)
-        );
-        const fbRes = await Promise.race([fbPromise, timeoutPromise]);
-        if (fbRes.usernameTaken) {
-          usernameTaken = true;
-          serverVerified = true;
-        }
-        if (fbRes.emailTaken) {
-          emailTaken = true;
-          serverVerified = true;
-        }
-      } catch {}
-    }
 
-    // 4. Cached active session check: only check if querying against someone OTHER than the active user
+
+    // 4. Cached active session check: ensure active account credentials cannot be hijacked for new registration
     const current = this.getCurrentSession();
-    const isCurrentSessionUser = Boolean(
-      (cleanUserId && current?.user?.id?.toLowerCase() === cleanUserId) ||
-      (cleanUser && current?.user?.username?.toLowerCase().replace(/^@+/, '') === cleanUser) ||
+    const isSelfEditing = Boolean(
+      (cleanUserId && current?.user?.id && current.user.id.toLowerCase() === cleanUserId) ||
       (cleanExEmail && current?.user?.email && areEmailsEqual(current.user.email, cleanExEmail))
     );
-    if (!isCurrentSessionUser) {
-      if (cleanUser && current?.user?.username && current.user.username.toLowerCase().replace(/^@+/, '') === cleanUser) {
+
+    if (!isSelfEditing && current?.user) {
+      if (cleanUser && current.user.username && current.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser) {
         usernameTaken = true;
         serverVerified = true;
       }
-      if (cleanEmail && current?.user?.email && areEmailsEqual(current.user.email, cleanEmail) && (!cleanExEmail || !areEmailsEqual(cleanEmail, cleanExEmail))) {
+      if (cleanEmail && current.user.email && areEmailsEqual(current.user.email, cleanEmail)) {
         emailTaken = true;
         serverVerified = true;
       }
@@ -675,7 +739,7 @@ export const apiService = {
   },
 
   /**
-   * 1. Register: Registers account in Firebase (or server) and enables immediate login access
+   * 1. Register: Registers account in Cloudflare KV storage (or server) and enables immediate login access
    */
   async registerInit(params: {
     username: string;
@@ -685,9 +749,18 @@ export const apiService = {
     phone?: string;
     age?: number;
     avatarColor?: string;
+    fax_number?: string;
+    botToken?: string;
   }): Promise<AuthResponse> {
     const cleanUser = params.username.trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = params.email.trim().toLowerCase();
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        error: 'يتطلب إنشاء حساب جديد اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لحجز المعرفات والمزامنة بالسيرفر',
+      };
+    }
     const cleanParams = {
       ...params,
       username: cleanUser,
@@ -695,14 +768,36 @@ export const apiService = {
       name: params.name.trim(),
     };
 
-    // 1. Fast local check against known duplicates
+    // 1. Fast local check against known duplicates across all accounts and registries
     const allReg = getRegisteredUsersList();
     const localUserMatch = allReg.find((r) => r?.user?.username && r.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
     const localEmailMatch = allReg.find((r) => r?.user?.email && areEmailsEqual(r.user.email, cleanEmail));
-    if (localUserMatch || localEmailMatch) {
+
+    let accUserMatch = false;
+    let accEmailMatch = false;
+    try {
+      const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
+      if (Array.isArray(localAccounts)) {
+        accUserMatch = localAccounts.some((a: any) => {
+          const u1 = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
+          const n1 = (a?.name || '').trim().toLowerCase().replace(/^@+/, '');
+          return Boolean((u1 && u1 === cleanUser) || (n1 && n1 === cleanUser));
+        });
+        accEmailMatch = localAccounts.some((a: any) => a?.email && areEmailsEqual(a.email, cleanEmail));
+      }
+    } catch {}
+
+    const localRecU = findLocalRegisteredUser(cleanUser);
+    const localRecE = findLocalRegisteredUser(cleanEmail);
+
+    const activeSession = this.getCurrentSession();
+    const sessionUserMatch = Boolean(activeSession?.user?.username && activeSession.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
+    const sessionEmailMatch = Boolean(activeSession?.user?.email && areEmailsEqual(activeSession.user.email, cleanEmail));
+
+    if (localUserMatch || localEmailMatch || accUserMatch || accEmailMatch || localRecU || localRecE || sessionUserMatch || sessionEmailMatch) {
       return {
         success: false,
-        error: 'Account already exists. Please login instead.',
+        error: 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.',
       };
     }
 
@@ -716,6 +811,7 @@ export const apiService = {
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
+          'x-device-id': getOrCreateDeviceId(),
         },
         body: JSON.stringify(cleanParams),
         signal: controller.signal,
@@ -729,6 +825,13 @@ export const apiService = {
         data = JSON.parse(text);
       } catch {}
 
+      if (!res.ok) {
+        return {
+          success: false,
+          error: data?.error || 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.',
+        };
+      }
+
       if (data && typeof data === 'object') {
         const normalized = normalizeAuthResponse(data);
         if (normalized.success && normalized.user && normalized.token) {
@@ -738,20 +841,6 @@ export const apiService = {
           saveLocalCredential(cleanParams.email, cleanParams.password, normalized.user);
           if (cleanParams.phone) saveLocalCredential(cleanParams.phone, cleanParams.password, normalized.user);
 
-          // Non-blocking Firebase registration in background if configured
-          if (isFirebaseConfigured()) {
-            firebaseRegisterUser(
-              cleanParams.email,
-              cleanParams.password,
-              cleanParams.name,
-              cleanParams.username,
-              cleanParams.phone,
-              cleanParams.age,
-              cleanParams.avatarColor,
-              normalized.user.id
-            ).catch(() => {});
-          }
-
           return normalized;
         }
 
@@ -759,39 +848,6 @@ export const apiService = {
       }
     } catch (err: any) {
       console.warn('[AuthService] registerInit direct attempt failed:', err);
-    }
-
-    // 3. Fallback to Firebase if server was unreachable
-    if (isFirebaseConfigured()) {
-      try {
-        const fbRes = await firebaseRegisterUser(
-          cleanParams.email,
-          cleanParams.password,
-          cleanParams.name,
-          cleanParams.username,
-          cleanParams.phone,
-          cleanParams.age,
-          cleanParams.avatarColor
-        );
-        if (fbRes.success && fbRes.user) {
-          const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
-          this.saveSession(fbRes.user, token);
-          saveRegisteredUser(fbRes.user, cleanParams.password);
-          saveLocalCredential(cleanParams.username, cleanParams.password, fbRes.user);
-          saveLocalCredential(cleanParams.email, cleanParams.password, fbRes.user);
-
-          return {
-            success: true,
-            user: fbRes.user,
-            token,
-            message: 'تم إنشاء الحساب بنجاح والدخول مباشرة!',
-          };
-        } else if (fbRes.error) {
-          return { success: false, error: fbRes.error };
-        }
-      } catch (fbErr: any) {
-        console.warn('[Firebase Register Catch]', fbErr);
-      }
     }
 
     return {
@@ -850,7 +906,7 @@ export const apiService = {
   },
 
   /**
-   * Confirm Email Verification OTP (6-digit code) and mark verified in session & Firestore
+   * Confirm Email Verification OTP (6-digit code) and mark verified in session & cloud storage
    */
   async confirmVerifyEmailOtp(userId: string, otp: string, email?: string, username?: string): Promise<AuthResponse> {
     const endpoints = ['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'];
@@ -885,21 +941,6 @@ export const apiService = {
             const currentTok = currentSession?.token || `tok_${data.user.id || userId}`;
             this.saveSession(updatedUser, currentTok);
 
-            // Also ensure Firestore & Firebase Auth login credentials have emailVerified = true
-            if (isFirebaseConfigured() && updatedUser.id) {
-              saveUserToFirestore({
-                id: updatedUser.id,
-                username: updatedUser.username,
-                email: updatedUser.email,
-                name: updatedUser.name,
-                phone: updatedUser.phone,
-                age: updatedUser.age,
-                avatarColor: updatedUser.avatarColor,
-                emailVerified: true,
-              }).catch((e) => console.warn('[Firestore emailVerified sync warning]', e));
-              const pass = getLocalCredential(userId) || getLocalCredential(updatedUser.email) || (updatedUser.username ? getLocalCredential(updatedUser.username) : undefined);
-              firebaseUpdateEmail(updatedUser.email, pass || undefined, email).catch(() => {});
-            }
 
             return {
               success: true,
@@ -1018,16 +1059,26 @@ export const apiService = {
 
 
   /**
-   * Login: Signs in via Server endpoint (fast and authoritative) with safe Firebase and offline fallbacks
+   * Login: Signs in via Server endpoint (fast and authoritative) with safe cloud and offline fallbacks
    */
   async login(params: {
     identifier: string;
     password: string;
+    fax_number?: string;
+    botToken?: string;
   }): Promise<AuthResponse> {
     const cleanId = params.identifier.trim().toLowerCase();
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        error: 'يتطلب تسجيل الدخول اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) للمصادقة مع السيرفر',
+      };
+    }
+
     let targetEmail = cleanId.includes('@') ? cleanId : '';
 
-    // If identifier is a username, resolve its associated email in advance for Firebase Auth
+    // If identifier is a username, resolve its associated email in advance for authentication
     if (!targetEmail) {
       try {
         const resolved = await this.resolveIdentifier(cleanId);
@@ -1044,7 +1095,10 @@ export const apiService = {
 
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-device-id': getOrCreateDeviceId(),
+        },
         body: JSON.stringify(params),
         signal: controller.signal,
       });
@@ -1056,108 +1110,85 @@ export const apiService = {
         data = JSON.parse(text);
       } catch {}
 
+      // If server explicitly reported this email as retired/revoked, stop immediately
+      if (data && data.retiredEmail) {
+        if (cleanId.includes('@')) {
+          freeEmailFromLocalRegistries(cleanId, data.newEmail);
+        }
+        return normalizeAuthResponse(data);
+      }
+
+      // If Honeypot triggered or bot challenge failed, reject immediately
+      if (res.status === 403 || data?.isBot) {
+        return normalizeAuthResponse(data || { success: false, error: 'تم حظر الطلب بواسطة نظام الحماية' });
+      }
+
       if (res.ok && data && data.success && data.user && data.token) {
         const normalized = normalizeAuthResponse(data);
         if (normalized.user && normalized.token) {
           saveRegisteredUser(normalized.user, params.password);
           this.saveSession(normalized.user, normalized.token);
-        }
-        // Non-blocking Firebase sync in background if configured and user has email
-        if (isFirebaseConfigured()) {
-          const fbTargetEmail = normalized.user?.email || targetEmail;
-          if (fbTargetEmail && fbTargetEmail.includes('@')) {
-            firebaseLoginUser(fbTargetEmail, params.password).catch(() => {});
+          if (cleanId.includes('@')) {
+            unretireEmailLocally(cleanId);
           }
         }
         return normalized;
       }
 
-      // Check local user registry if server rejected or user is not found on server
-      const localRecord = findLocalRegisteredUser(cleanId);
-      const cleanPass = params.password.trim();
-      const localPass = localRecord?.password || getLocalCredential(cleanId);
+      // Check local user registry if server rejected or user is not found on server (only for non-retired identifiers)
+      if (!cleanId.includes('@') || !isEmailRetiredLocally(cleanId)) {
+        const localRecord = findLocalRegisteredUser(cleanId);
+        const cleanPass = params.password.trim();
+        const localPass = localRecord?.password || getLocalCredential(cleanId);
 
-      if (localRecord?.user && localPass && (localPass === cleanPass || localPass === params.password)) {
-        const token = `tok_loc_${localRecord.user.id}_${Date.now()}`;
-        this.saveSession(localRecord.user, token);
-        saveRegisteredUser(localRecord.user, cleanPass);
+        if (localRecord?.user && localPass && (localPass === cleanPass || localPass === params.password)) {
+          const token = `tok_loc_${localRecord.user.id}_${Date.now()}`;
+          this.saveSession(localRecord.user, token);
+          saveRegisteredUser(localRecord.user, cleanPass);
 
-        // Re-sync user to server in background so server also learns about this user!
-        fetch('/api/auth/sync-credentials', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            identifier: localRecord.user.username,
-            password: cleanPass,
+          // Re-sync user to server in background so server also learns about this user!
+          fetch('/api/auth/sync-credentials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              identifier: localRecord.user.username,
+              password: cleanPass,
+              user: localRecord.user,
+            }),
+          }).catch(() => {});
+
+          return {
+            success: true,
             user: localRecord.user,
-          }),
-        }).catch(() => {});
-
-        return {
-          success: true,
-          user: localRecord.user,
-          token,
-          message: 'تم تسجيل الدخول بنجاح!',
-        };
+            token,
+            message: 'تم تسجيل الدخول بنجاح!',
+          };
+        }
       }
 
       if (data && typeof data === 'object') {
-        // If server explicitly returned 401, check if Firebase has credentials for this account
-        if (res.status === 401 && isFirebaseConfigured()) {
-          try {
-            const fbRes = await firebaseLoginUser(targetEmail || cleanId, params.password);
-            if (fbRes.success && fbRes.user) {
-              const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
-              this.saveSession(fbRes.user, token);
-              saveRegisteredUser(fbRes.user, params.password);
-              return { success: true, user: fbRes.user, token };
-            }
-          } catch {}
-        }
         return normalizeAuthResponse(data);
       }
     } catch (err: any) {
       console.warn('[Auth] Server login fetch error or timeout:', err);
     }
 
-    // 2. If server was unreachable or timed out, check local user registry
-    const cleanPass = params.password.trim();
-    const localRecord = findLocalRegisteredUser(cleanId);
-    const localPass = localRecord?.password || getLocalCredential(cleanId);
+    // 2. If server was unreachable or timed out, check local user registry (only if non-retired)
+    if (!cleanId.includes('@') || !isEmailRetiredLocally(cleanId)) {
+      const cleanPass = params.password.trim();
+      const localRecord = findLocalRegisteredUser(cleanId);
+      const localPass = localRecord?.password || getLocalCredential(cleanId);
 
-    if (localRecord?.user && localPass && (localPass === cleanPass || localPass === params.password)) {
-      const token = `tok_loc_${localRecord.user.id}_${Date.now()}`;
-      this.saveSession(localRecord.user, token);
-      saveRegisteredUser(localRecord.user, cleanPass);
-      return {
-        success: true,
-        user: localRecord.user,
-        token,
-        message: 'تم تسجيل الدخول بنجاح!',
-      };
-    }
-
-    // 3. Try Firebase fallback if configured
-    if (isFirebaseConfigured()) {
-      try {
-        const fbRes = await firebaseLoginUser(targetEmail || cleanId, params.password);
-        if (fbRes.success && fbRes.user) {
-          const token = `fb_tok_${fbRes.user.id}_${Date.now()}`;
-          this.saveSession(fbRes.user, token);
-          saveRegisteredUser(fbRes.user, params.password);
-          return {
-            success: true,
-            user: fbRes.user,
-            token,
-          };
-        } else if (fbRes.error && fbRes.error !== 'FIREBASE_REQUIRES_EMAIL') {
-          return {
-            success: false,
-            error: fbRes.error,
-          };
-        }
-      } catch (fbErr: any) {
-        console.warn('[Firebase Login Warning]', fbErr);
+      if (localRecord?.user && localPass && (localPass === cleanPass || localPass === params.password)) {
+        const token = `tok_loc_${localRecord.user.id}_${Date.now()}`;
+        this.saveSession(localRecord.user, token);
+        saveRegisteredUser(localRecord.user, cleanPass);
+        return {
+          success: true,
+          user: localRecord.user,
+          token,
+          message: 'تم تسجيل الدخول بنجاح!',
+        };
       }
     }
 
@@ -1185,6 +1216,12 @@ export const apiService = {
     email?: string;
     username?: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        error: 'يتطلب تغيير كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لتحديث أمان الحساب بالسيرفر',
+      };
+    }
     try {
       const res = await fetch('/api/auth/change-password-direct', {
         method: 'POST',
@@ -1199,9 +1236,6 @@ export const apiService = {
           username: params.username,
         });
 
-        if (isFirebaseConfigured()) {
-          firebaseForceSetPassword(params.newPassword).catch(() => {});
-        }
 
         return {
           ...serverRes,
@@ -1215,7 +1249,10 @@ export const apiService = {
         error: serverRes?.error ? safeString(serverRes.error) : 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
       };
     } catch (err: any) {
-      return { success: false, error: 'تعذر الاتصال بالسيرفر لتغيير كلمة المرور' };
+      return {
+        success: false,
+        error: 'تعذر الاتصال بالسيرفر. يتطلب تغيير كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi)',
+      };
     }
   },
 
@@ -1227,6 +1264,12 @@ export const apiService = {
     email?: string;
     username?: string;
   }): Promise<{ success: boolean; message?: string; error?: string; email?: string; code?: string }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        error: 'يتطلب إرسال رمز استعادة كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi)',
+      };
+    }
     try {
       const res = await fetch('/api/auth/send-reset-otp', {
         method: 'POST',
@@ -1256,6 +1299,12 @@ export const apiService = {
     newPassword: string;
     confirmPassword: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        error: 'يتطلب تغيير أو تعيين كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لتحديث السيرفر',
+      };
+    }
     try {
       const res = await fetch('/api/auth/reset-password-with-otp', {
         method: 'POST',
@@ -1271,9 +1320,6 @@ export const apiService = {
           username: params.username,
         });
 
-        if (isFirebaseConfigured()) {
-          firebaseForceSetPassword(params.newPassword).catch(() => {});
-        }
 
         return {
           ...data,
@@ -1352,26 +1398,28 @@ export const apiService = {
         headers['Authorization'] = `Bearer ${session.token}`;
       }
 
+      const cleanOldEmail = (params.currentEmail || '').trim().toLowerCase();
+      const existingPass =
+        getLocalCredential(params.userId) ||
+        (params.username ? getLocalCredential(params.username) : null) ||
+        (params.newEmail ? getLocalCredential(params.newEmail) : null) ||
+        (cleanOldEmail ? getLocalCredential(cleanOldEmail) : null);
+
       const res = await fetch('/api/auth/verify-email-change', {
         method: 'POST',
         headers,
-        body: JSON.stringify(params),
+        body: JSON.stringify({
+          ...params,
+          currentPassword: existingPass || undefined,
+        }),
       });
       const data = await res.json();
       if (res.ok && data.success && data.user) {
         this.updateSessionUser({ email: data.user.email, emailVerified: Boolean(data.user.emailVerified) });
 
-        const cleanOldEmail = (params.currentEmail || '').trim().toLowerCase();
-
-        // Update credentials store with new email and detach old email
-        const existingPass =
-          getLocalCredential(params.userId) ||
-          (data.user.username ? getLocalCredential(data.user.username) : null) ||
-          (params.newEmail ? getLocalCredential(params.newEmail) : null) ||
-          (cleanOldEmail ? getLocalCredential(cleanOldEmail) : null);
-
+        // Purge old email completely and record in retired registry
         if (cleanOldEmail) {
-          removeLocalCredential(cleanOldEmail);
+          freeEmailFromLocalRegistries(cleanOldEmail, data.user.email, data.user.id);
         }
 
         if (existingPass) {
@@ -1407,15 +1455,7 @@ export const apiService = {
 
         saveRegisteredUser(data.user, existingPass || undefined);
 
-        // Sync to Firestore & Firebase Auth (real login method)
-        saveUserToFirestore(data.user).catch(() => {});
-        if (isFirebaseConfigured()) {
-          try {
-            await firebaseUpdateEmail(data.user.email, existingPass || undefined, params.currentEmail);
-          } catch (e) {
-            console.warn('[Firebase email update error]', e);
-          }
-        }
+
       }
       return {
         ...data,
@@ -1429,7 +1469,7 @@ export const apiService = {
   },
 
   /**
-   * Updates user profile (Name, Phone, Age, AvatarColor) and syncs across Server, Firestore, and Session
+   * Updates user profile (Name, Phone, Age, AvatarColor) and syncs across Server and Session
    */
   async updateProfile(params: {
     userId: string;
@@ -1449,16 +1489,9 @@ export const apiService = {
     };
     this.updateSessionUser(updatedFields);
 
-    // 2. Save to Firebase Firestore if configured
     const current = this.getCurrentSession();
-    if (current?.user) {
-      saveUserToFirestore({
-        ...current.user,
-        ...updatedFields,
-      }).catch((e) => console.warn('[Firestore update profile warning]', e));
-    }
 
-    // 4. Save to Server database
+    // 2. Save to Server database
     try {
       const res = await fetch('/api/auth/update-profile', {
         method: 'POST',
@@ -1489,7 +1522,7 @@ export const apiService = {
   },
 
   /**
-   * Syncs contacts and transactions to the server and Firebase Firestore cloud database.
+   * Syncs contacts and transactions to the server and Cloudflare Edge KV cloud database.
    * STRICT: PIN code and pattern are excluded!
    */
   async backupLedger(params: {
@@ -1504,13 +1537,6 @@ export const apiService = {
     secondaryCurrency?: CurrencyCode;
   }): Promise<SyncResponse> {
     try {
-      // Direct backup to Firebase Firestore cloud database
-      saveLedgerToFirestore(params.userId, params.accountId, params.mode, {
-        contacts: params.contacts,
-        transactions: params.transactions,
-        walletCash: params.walletCash,
-      }).catch((err) => console.warn('[Backup] Firestore async error:', err));
-
       const res = await fetch('/api/sync/backup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1560,42 +1586,8 @@ export const apiService = {
       if (data && data.success && data.hasData) {
         return data;
       }
-
-      // Fallback: If server has no records yet, try Firebase Firestore cloud database!
-      const firestoreData = await getLedgerFromFirestore(params.userId, params.accountId, params.mode);
-      if (firestoreData && (firestoreData.contacts?.length > 0 || firestoreData.transactions?.length > 0 || typeof firestoreData.walletCash === 'number')) {
-        return {
-          success: true,
-          hasData: true,
-          contacts: firestoreData.contacts,
-          transactions: firestoreData.transactions,
-          walletCash: firestoreData.walletCash,
-          currency: firestoreData.currency as any,
-          walletCurrency: firestoreData.walletCurrency as any,
-          secondaryCurrency: firestoreData.secondaryCurrency as any,
-          updatedAt: firestoreData.updatedAt,
-        };
-      }
-
       return data;
     } catch (err: any) {
-      // In case server fetch fails (offline or server error), try Firestore directly
-      try {
-        const firestoreData = await getLedgerFromFirestore(params.userId, params.accountId, params.mode);
-        if (firestoreData) {
-          return {
-            success: true,
-            hasData: true,
-            contacts: firestoreData.contacts,
-            transactions: firestoreData.transactions,
-            walletCash: firestoreData.walletCash,
-            currency: firestoreData.currency as any,
-            walletCurrency: firestoreData.walletCurrency as any,
-            secondaryCurrency: firestoreData.secondaryCurrency as any,
-            updatedAt: firestoreData.updatedAt,
-          };
-        }
-      } catch {}
       return { success: false, error: 'تعذر استرجاع السجلات من السيرفر' };
     }
   },
@@ -1612,16 +1604,36 @@ export const apiService = {
       }
     } catch {}
 
-    // Direct Firestore search fallback (ideal for Vercel deployment)
-    try {
-      return await searchUsersInFirestore(query);
-    } catch {
-      return [];
-    }
+    return [];
   },
 
   /**
    * Create an online transaction and dispatch email notification to counterparty
+   */
+  /**
+   * Pre-flight size check for payloads to avoid network waste and 413 crashes
+   */
+  checkPayloadSize(data: any, limitBytes: number = 5 * 1024 * 1024, isArabic: boolean = true): { valid: boolean; size: number; error?: string } {
+    try {
+      const json = JSON.stringify(data);
+      const size = new Blob([json]).size;
+      if (size > limitBytes) {
+        return {
+          valid: false,
+          size,
+          error: isArabic
+            ? 'حجم البيانات يتجاوز الحد الأقصى المسموح به للإرسال (الحد الأقصى 5 ميجابايت)'
+            : 'Payload exceeds the maximum allowed transmission size (limit: 5MB)',
+        };
+      }
+      return { valid: true, size };
+    } catch {
+      return { valid: true, size: 0 };
+    }
+  },
+
+  /**
+   * Create an online transaction with idempotency key and exponential retry on network drops
    */
   async createOnlineTransaction(params: {
     senderUserId: string;
@@ -1629,17 +1641,68 @@ export const apiService = {
     senderName: string;
     targetUsername: string;
     transaction: any;
-  }): Promise<{ success: boolean; targetUserFound?: boolean; emailSent?: boolean; message?: string }> {
-    try {
-      const res = await fetch('/api/transactions/create-online', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      });
-      return await res.json();
-    } catch (err: any) {
-      return { success: false, message: 'تعذر إرسال إشعار المعاملة أونلاين' };
+    idempotencyKey?: string;
+  }): Promise<{
+    success: boolean;
+    targetUserFound?: boolean;
+    emailSent?: boolean;
+    message?: string;
+    isIdempotentReplay?: boolean;
+    payloadTooLarge?: boolean;
+    error?: string;
+  }> {
+    // 1. Pre-flight payload limit check
+    const sizeCheck = this.checkPayloadSize(params);
+    if (!sizeCheck.valid) {
+      return {
+        success: false,
+        payloadTooLarge: true,
+        error: sizeCheck.error,
+        message: sizeCheck.error,
+      };
     }
+
+    // 2. Generate unique idempotency key for this transaction
+    const idempotencyKey =
+      params.idempotencyKey ||
+      params.transaction?.idempotencyKey ||
+      `idemp_${params.transaction?.id || Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    params.idempotencyKey = idempotencyKey;
+    if (params.transaction && typeof params.transaction === 'object') {
+      params.transaction.idempotencyKey = idempotencyKey;
+    }
+
+    const payload = JSON.stringify(params);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-idempotency-key': idempotencyKey,
+    };
+
+    // 3. Resilient fetch with exponential retry on mid-flight network drops
+    let attempt = 0;
+    const maxAttempts = 3;
+    let delayMs = 300;
+
+    while (attempt < maxAttempts) {
+      try {
+        const res = await fetch('/api/transactions/create-online', {
+          method: 'POST',
+          headers,
+          body: payload,
+        });
+        return await res.json();
+      } catch (err: any) {
+        attempt++;
+        if (attempt >= maxAttempts) {
+          return { success: false, message: 'تعذر إرسال إشعار المعاملة أونلاين بعد عدة محاولات بسبب انقطاع الاتصال' };
+        }
+        // Exponential backoff wait
+        await new Promise((r) => setTimeout(r, delayMs));
+        delayMs *= 2;
+      }
+    }
+
+    return { success: false, message: 'تعذر إرسال إشعار المعاملة أونلاين' };
   },
 
   /**
@@ -1667,17 +1730,188 @@ export const apiService = {
   },
 
   /**
-   * Saves and syncs user accounts (profiles) list across Server and Firebase Firestore
+   * Edit a pending transaction before counterparty approval
+   */
+  async editPendingTransaction(params: {
+    transactionId: string;
+    senderUsername: string;
+    newAmount?: number;
+    newCurrency?: string;
+    newNote?: string;
+    newDueDate?: string;
+    newReasons?: string[];
+  }): Promise<{ success: boolean; message?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/transactions/edit-pending', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: 'تعذر تعديل المعاملة المعلقة' };
+    }
+  },
+
+  /**
+   * Delete a Direct Cashflow (Income / Expense) transaction across server ledgers.
+   * Note: Attempting to delete any Debt transaction is strictly rejected by server with HTTP 403.
+   */
+  async deleteDirectTransaction(params: {
+    userId: string;
+    accountId?: string;
+    username?: string;
+    transactionId: string;
+    walletCash?: number;
+  }): Promise<{ success: boolean; deletedCount?: number; debtDeletionForbidden?: boolean; message?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/transactions/delete-direct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: 'تعذر حذف المعاملة من السيرفر' };
+    }
+  },
+
+  /**
+   * Edit a Direct Cashflow (Income / Expense) transaction across server ledgers.
+   */
+  async editDirectTransaction(params: {
+    userId: string;
+    accountId?: string;
+    username?: string;
+    transactionId: string;
+    updates: {
+      contactName?: string;
+      flowType?: 'INCOME' | 'EXPENSE';
+      originalAmount?: number;
+      signedAmount?: number;
+      originalCurrency?: string;
+      note?: string;
+      reasons?: string[];
+      category?: string;
+    };
+    walletCash?: number;
+  }): Promise<{ success: boolean; updatedCount?: number; message?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/transactions/edit-direct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: 'تعذر تعديل المعاملة على السيرفر' };
+    }
+  },
+
+  /**
+   * Modify a Confirmed Debt transaction amount with smart asymmetric bilateral rules:
+   * - Creditor Decrease: applied immediately & unilaterally without debtor approval.
+   * - Debt Increase (either party) or Debtor Decrease: creates pendingAmountModification requiring counterparty ACCEPT/REJECT.
+   */
+  async modifyConfirmedDebt(params: {
+    transactionId: string;
+    actorUsername: string;
+    counterpartyUsername?: string;
+    actionType: 'PROPOSE_OR_APPLY' | 'ACCEPT' | 'REJECT' | 'CANCEL';
+    newAmount?: number;
+    currency?: string;
+    newNote?: string;
+    newReasons?: string[];
+    newDueDate?: string;
+    reason?: string;
+  }): Promise<{
+    success: boolean;
+    appliedImmediately?: boolean;
+    requiresApproval?: boolean;
+    status?: string;
+    previousAmount?: number;
+    newAmount?: number;
+    deltaAmount?: number;
+    currency?: string;
+    pendingAmountModification?: any;
+    message?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/transactions/modify-debt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: 'تعذر إرسال تعديل مبلغ الدين للسيرفر' };
+    }
+  },
+
+  /**
+   * Partial Repayment with Strict Overpayment Prohibition & Cross-Currency Support
+   */
+  async partialRepayDebt(params: {
+    debtTransactionId: string;
+    payerUsername: string;
+    recipientUsername: string;
+    paymentAmount: number;
+    currency?: string;
+    paymentCurrency?: string;
+    exchangeRate?: number;
+    note?: string;
+  }): Promise<{
+    success: boolean;
+    originalAmount?: number;
+    remainingAmount?: number;
+    settledAmount?: number;
+    dueDate?: string;
+    isSettled?: boolean;
+    alreadySettled?: boolean;
+    overpaymentBlocked?: boolean;
+    exceedsDebt?: boolean;
+    excessAmount?: number;
+    repaymentHistory?: any[];
+    message?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/transactions/partial-repayment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: 'تعذر معالجة سداد الدين' };
+    }
+  },
+
+
+
+  /**
+   * Validates backup integrity and protects against corrupted files
+   */
+  async validateBackup(backupContent: string): Promise<{ success: boolean; valid: boolean; error?: string; message?: string }> {
+    try {
+      const res = await fetch('/api/sync/validate-backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backupContent }),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, valid: false, error: 'الملف تالف أو غير متوافق' };
+    }
+  },
+
+  /**
+   * Saves and syncs user accounts (profiles) list to Server & Cloudflare KV
    */
   async saveUserAccounts(userId: string, accounts: UserAccount[]): Promise<boolean> {
     if (!userId || !Array.isArray(accounts)) return false;
 
-    // 1. Save to Firebase Firestore if configured
-    saveAccountsToFirestore(userId, accounts).catch((e) =>
-      console.warn('[Firestore save accounts warning]', e)
-    );
-
-    // 2. Save to Server database
     try {
       const res = await fetch('/api/sync/accounts', {
         method: 'POST',
@@ -1692,12 +1926,11 @@ export const apiService = {
   },
 
   /**
-   * Retrieves user accounts (profiles) list from Server or Firebase Firestore
+   * Retrieves user accounts (profiles) list from Server & Cloudflare KV
    */
   async getUserAccounts(userId: string): Promise<UserAccount[] | null> {
     if (!userId) return null;
 
-    // 1. Try server
     try {
       const res = await fetch('/api/sync/get-accounts', {
         method: 'POST',
@@ -1710,14 +1943,362 @@ export const apiService = {
       }
     } catch {}
 
-    // 2. Try Firestore fallback
-    try {
-      const fbAccounts = await getAccountsFromFirestore(userId);
-      if (fbAccounts && Array.isArray(fbAccounts) && fbAccounts.length > 0) {
-        return fbAccounts;
-      }
-    } catch {}
-
     return null;
+  },
+
+  /**
+   * Validates user session token against server password revocation timestamps
+   */
+  async validateSession(token?: string): Promise<{ valid: boolean; sessionRevoked?: boolean; accountDeleted?: boolean; error?: string }> {
+    const activeToken = token || this.getCurrentSession()?.token;
+    if (!activeToken) return { valid: false, error: 'No active session token' };
+
+    try {
+      const res = await fetch('/api/auth/validate-session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({ token: activeToken }),
+      });
+      const data = await res.json();
+      if (res.status === 401 && data?.sessionRevoked) {
+        this.clearSession();
+        return { valid: false, sessionRevoked: true, error: data?.error };
+      }
+      return { valid: Boolean(data?.valid !== false), error: data?.error };
+    } catch {
+      return { valid: true }; // Network tolerance for offline/client mode
+    }
+  },
+
+  /**
+   * Fetches an in-app randomized anti-bot challenge ("أنا لست روبوتًا")
+   */
+  async getBotChallenge(): Promise<{
+    challengeId: string;
+    question: string;
+    questionEn: string;
+    prompt: string;
+  } | null> {
+    try {
+      const res = await fetch('/api/auth/bot-challenge');
+      const data = await res.json();
+      if (data && data.success && data.challengeId) {
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Verifies an in-app anti-bot challenge
+   */
+  async verifyBotChallenge(challengeId: string, answer: number, telemetry?: any): Promise<{ success: boolean; token?: string; error?: string; isBot?: boolean }> {
+    try {
+      const res = await fetch('/api/auth/verify-bot-challenge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId, answer, telemetry }),
+      });
+      const data = await res.json();
+      return {
+        success: Boolean(data?.success && data?.verified),
+        token: data?.token,
+        error: data?.error,
+        isBot: Boolean(data?.isBot),
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Error verifying challenge' };
+    }
+  },
+
+  /**
+   * Extends or requests extension of debt deadline online
+   */
+  async extendDebtOnline(params: {
+    transactionId: string;
+    requestedBy: string;
+    newDueDate: string;
+    actionType: 'DIRECT_EXTEND' | 'REQUEST' | 'ACCEPT' | 'REJECT';
+    reason?: string;
+    counterpartyUsername?: string;
+  }): Promise<{ success: boolean; message?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/transactions/extend-debt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر تمديد الأجل' };
+    }
+  },
+
+  /**
+   * Dispatches professional debt payment reminder online
+   */
+  async sendDebtReminderOnline(params: {
+    transactionId: string;
+    senderUsername: string;
+    targetUsername: string;
+    amount: number;
+    currency: string;
+    customMessage?: string;
+  }): Promise<{ success: boolean; message?: string; emailSent?: boolean }> {
+    try {
+      const res = await fetch('/api/transactions/send-debt-reminder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'تعذر إرسال التنبيه عبر السيرفر' };
+    }
+  },
+
+  /**
+   * Settle multiple debts cascading by FIFO order
+   */
+  async settleMultiDebtOnline(params: {
+    payerUsername: string;
+    recipientUsername: string;
+    paymentAmount: number;
+    currency?: string;
+    debtTransactionIds?: string[];
+  }): Promise<{ success: boolean; settledTxIds?: string[]; partiallySettledTxIds?: string[]; totalApplied?: number; message?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/transactions/settle-multi-debt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر معالجة السداد المتعدد' };
+    }
+  },
+
+  /**
+   * Bilateral Netting Engine: Automatic offset of mutual debts
+   */
+  async performBilateralNetting(params: {
+    userA: string;
+    userB: string;
+    currency?: string;
+    mode?: string;
+    debtTransactionIds?: string[];
+  }): Promise<{
+    success: boolean;
+    isNetting?: boolean;
+    canNet?: boolean;
+    offsetAmount?: number;
+    netBalance?: number;
+    netDebtor?: string;
+    netCreditor?: string;
+    currency?: string;
+    settledDebtsCount?: number;
+    message?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/debts/netting', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر إجراء المقاصة التلقائية' };
+    }
+  },
+
+  /**
+   * Tri-Currency Cross-Settlement with triangular parity validation
+   */
+  async performTriCurrencySettle(params: {
+    debtTransactionId: string;
+    debtCurrency: string;
+    settlementCurrency: string;
+    accountLedgerCurrency: string;
+    paymentAmountInB: number;
+    exchangeRates: {
+      rateAtoB: number;
+      rateBtoC: number;
+      rateAtoC?: number;
+    };
+    payerUsername?: string;
+    recipientUsername?: string;
+    note?: string;
+  }): Promise<{
+    success: boolean;
+    triCurrencySettled?: boolean;
+    currencyA?: string;
+    currencyB?: string;
+    currencyC?: string;
+    paymentAmountInB?: number;
+    settledAmountInA?: number;
+    creditedAmountInC?: number;
+    remainingDebtInA?: number;
+    remainingAmount?: number;
+    isSettled?: boolean;
+    alreadySettled?: boolean;
+    overpaymentBlocked?: boolean;
+    exceedsDebt?: boolean;
+    repaymentHistory?: any[];
+    message?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/transactions/tri-currency-settle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر معالجة التسوية الثلاثية' };
+    }
+  },
+
+  /**
+   * Smart non-destructive backup merge with conflict resolution
+   */
+  async mergeBackupData(params: {
+    userId: string;
+    contacts?: Contact[];
+    transactions?: Transaction[];
+    walletCash?: number;
+    mode?: string;
+  }): Promise<{
+    success: boolean;
+    merged?: boolean;
+    stats?: {
+      contactsBefore: number;
+      contactsAfter: number;
+      contactsAdded: number;
+      transactionsBefore: number;
+      transactionsAfter: number;
+      transactionsAdded: number;
+      conflictsResolved: number;
+    };
+    message?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/sync/backup-merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر دمج النسخة الاحتياطية' };
+    }
+  },
+
+  /**
+   * Step-Up Re-Authentication Guard (PIN / Biometrics / Pattern)
+   */
+  async verifyStepUp(params: {
+    userId?: string;
+    username?: string;
+    action: 'CREATE_TRANSACTION' | 'SETTLE_DEBT' | 'DELETE_TRANSACTION' | 'NETTING_SETTLEMENT' | 'CLEAR_LEDGER' | 'EXPORT_BACKUP';
+    pinCode?: string;
+    patternPath?: number[];
+    biometricVerified?: boolean;
+  }): Promise<{
+    success: boolean;
+    verified?: boolean;
+    action?: string;
+    stepUpToken?: string;
+    expiresInSeconds?: number;
+    message?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/security/verify-step-up', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر تأكيد أمان العملية' };
+    }
+  },
+
+  /**
+   * Export Backup / Data with 15s rate-limiting & abuse guard
+   */
+  async exportBackupOnline(userId: string, options?: { bypassCooldown?: boolean }): Promise<{
+    success: boolean;
+    inCooldown?: boolean;
+    remainingSeconds?: number;
+    backup?: any;
+    error?: string;
+  }> {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (options?.bypassCooldown) {
+        headers['x-bypass-cooldown'] = 'true';
+      }
+      const res = await fetch(`/api/export-backup?userId=${encodeURIComponent(userId)}`, {
+        method: 'GET',
+        headers,
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر تصدير البيانات' };
+    }
+  },
+
+  /**
+   * Consume Step-Up Token (Strict Single-Use Anti-Replay Guard)
+   * UI: locks the submit click, prevents instantaneous double submit, and wipes token immediately upon first call.
+   */
+  async consumeStepUpToken(stepUpToken: string, action?: string): Promise<{
+    success: boolean;
+    consumed?: boolean;
+    tokenAlreadyConsumed?: boolean;
+    tokenInvalid?: boolean;
+    error?: string;
+  }> {
+    if (!stepUpToken) {
+      return { success: false, error: 'رمز التفويض الأمني مطلوب' };
+    }
+    // Lock submission click and prevent instantaneous double submit
+    if (inFlightStepUpTokens.has(stepUpToken) || consumedStepUpTokensLocal.has(stepUpToken)) {
+      return {
+        success: false,
+        tokenAlreadyConsumed: true,
+        error: 'Token already consumed - تم استهلاك رمز التفويض مسبقاً ومنع تكرار الإرسال',
+      };
+    }
+    inFlightStepUpTokens.add(stepUpToken);
+
+    try {
+      const res = await fetch('/api/security/consume-step-up', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stepUpToken, action }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.success) {
+        consumedStepUpTokensLocal.add(stepUpToken);
+      } else if (res.status === 409 || res.status === 401 || data?.tokenAlreadyConsumed) {
+        consumedStepUpTokensLocal.add(stepUpToken);
+      }
+      return data;
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر استهلاك رمز الأمان' };
+    } finally {
+      inFlightStepUpTokens.delete(stepUpToken);
+    }
   },
 };

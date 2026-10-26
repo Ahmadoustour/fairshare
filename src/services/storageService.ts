@@ -74,6 +74,53 @@ const DEFAULT_SETTINGS: AppSettings = {
   security: DEFAULT_SECURITY,
 };
 
+export const inMemoryStorage = new Map<string, string>();
+export let quotaExceededDetected = false;
+
+export function resetQuotaExceededState(): void {
+  quotaExceededDetected = false;
+  inMemoryStorage.clear();
+}
+
+export function safeLocalStorageSet(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    if (quotaExceededDetected) {
+      inMemoryStorage.delete(key);
+    }
+    return true;
+  } catch (err: any) {
+    const isQuota =
+      err?.name === 'QuotaExceededError' ||
+      err?.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      err?.code === 22 ||
+      err?.code === 1014 ||
+      (err?.message && String(err.message).toLowerCase().includes('quota'));
+    
+    if (isQuota) {
+      quotaExceededDetected = true;
+      console.warn('[StorageService] QuotaExceededError intercepted: seamlessly degrading to in-memory store.');
+      inMemoryStorage.set(key, value);
+      return false;
+    }
+    inMemoryStorage.set(key, value);
+    return false;
+  }
+}
+
+export function safeLocalStorageGet(key: string): string | null {
+  try {
+    const val = localStorage.getItem(key);
+    if (val !== null) return val;
+    if (!quotaExceededDetected) {
+      return null;
+    }
+  } catch {
+    return inMemoryStorage.get(key) ?? null;
+  }
+  return inMemoryStorage.get(key) ?? null;
+}
+
 type StorageChangeListener = () => void;
 let offlineChangeListeners: StorageChangeListener[] = [];
 
@@ -97,7 +144,7 @@ export const storageService = {
 
   getStorageKey(prefix: string, accountId?: string, mode?: AppSyncMode): string {
     const accounts = this.getAccounts();
-    const activeId = accountId || localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+    const activeId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
     const acc = accounts.find((a) => a.id === activeId);
     const accMode = mode || acc?.mode || 'OFFLINE';
     return `${prefix}_${activeId}_${accMode}`;
@@ -105,12 +152,12 @@ export const storageService = {
 
   getContacts(accountId?: string, mode?: AppSyncMode): Contact[] {
     const key = this.getStorageKey('fairshare_contacts', accountId, mode);
-    const raw = localStorage.getItem(key);
+    const raw = safeLocalStorageGet(key);
     if (!raw) {
       // Check legacy once for initial migration
-      const legacy = localStorage.getItem(STORAGE_KEYS.CONTACTS);
+      const legacy = safeLocalStorageGet(STORAGE_KEYS.CONTACTS);
       if (legacy && key.includes('acc_main_OFFLINE')) {
-        localStorage.setItem(key, legacy);
+        safeLocalStorageSet(key, legacy);
         try {
           return JSON.parse(legacy);
         } catch {
@@ -128,7 +175,7 @@ export const storageService = {
 
   saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_contacts', accountId, mode);
-    localStorage.setItem(key, JSON.stringify(contacts));
+    safeLocalStorageSet(key, JSON.stringify(contacts));
     if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
       this.notifyOfflineChange();
     }
@@ -136,12 +183,12 @@ export const storageService = {
 
   getTransactions(accountId?: string, mode?: AppSyncMode): Transaction[] {
     const key = this.getStorageKey('fairshare_txs', accountId, mode);
-    const raw = localStorage.getItem(key);
+    const raw = safeLocalStorageGet(key);
     if (!raw) {
       // Check legacy once for initial migration
-      const legacy = localStorage.getItem(STORAGE_KEYS.TRANSACTIONS);
+      const legacy = safeLocalStorageGet(STORAGE_KEYS.TRANSACTIONS);
       if (legacy && key.includes('acc_main_OFFLINE')) {
-        localStorage.setItem(key, legacy);
+        safeLocalStorageSet(key, legacy);
         try {
           const parsed = JSON.parse(legacy);
           return parsed.map((tx: any) => ({
@@ -169,7 +216,7 @@ export const storageService = {
 
   saveTransactions(transactions: Transaction[], accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_txs', accountId, mode);
-    localStorage.setItem(key, JSON.stringify(transactions));
+    safeLocalStorageSet(key, JSON.stringify(transactions));
     if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
       this.notifyOfflineChange();
     }
@@ -181,26 +228,26 @@ export const storageService = {
    * always the exact same balance and never splits or resets!
    */
   getWalletCash(accountId?: string, mode?: AppSyncMode): number {
-    const activeId = accountId || localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+    const activeId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
     
     // 1. Try unified key for this account first
     const unifiedKey = `fairshare_wallet_cash_${activeId}`;
-    const rawUnified = localStorage.getItem(unifiedKey);
+    const rawUnified = safeLocalStorageGet(unifiedKey);
     if (rawUnified !== null) {
       return parseFloat(rawUnified) || 0;
     }
 
     // 2. Check legacy mode-specific keys for this specific account
-    const legacyOffline = localStorage.getItem(`fairshare_wallet_cash_${activeId}_OFFLINE`);
-    const legacyOnline = localStorage.getItem(`fairshare_wallet_cash_${activeId}_ONLINE`);
+    const legacyOffline = safeLocalStorageGet(`fairshare_wallet_cash_${activeId}_OFFLINE`);
+    const legacyOnline = safeLocalStorageGet(`fairshare_wallet_cash_${activeId}_ONLINE`);
     if (legacyOffline !== null) {
       const val = parseFloat(legacyOffline) || 0;
-      localStorage.setItem(unifiedKey, val.toString());
+      safeLocalStorageSet(unifiedKey, val.toString());
       return val;
     }
     if (legacyOnline !== null) {
       const val = parseFloat(legacyOnline) || 0;
-      localStorage.setItem(unifiedKey, val.toString());
+      safeLocalStorageSet(unifiedKey, val.toString());
       return val;
     }
 
@@ -209,25 +256,25 @@ export const storageService = {
   },
 
   saveWalletCash(cash: number, accountId?: string, mode?: AppSyncMode): void {
-    const activeId = accountId || localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+    const activeId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
     const unifiedKey = `fairshare_wallet_cash_${activeId}`;
     const cashStr = cash.toString();
 
     // 1. Save unified key strictly for this account
-    localStorage.setItem(unifiedKey, cashStr);
+    safeLocalStorageSet(unifiedKey, cashStr);
 
     // 2. Mirror to legacy keys for this account
-    localStorage.setItem(`fairshare_wallet_cash_${activeId}_OFFLINE`, cashStr);
-    localStorage.setItem(`fairshare_wallet_cash_${activeId}_ONLINE`, cashStr);
+    safeLocalStorageSet(`fairshare_wallet_cash_${activeId}_OFFLINE`, cashStr);
+    safeLocalStorageSet(`fairshare_wallet_cash_${activeId}_ONLINE`, cashStr);
 
     // 4. Mirror into app settings immediately
     try {
-      const rawSettings = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+      const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
       if (rawSettings) {
         const s = JSON.parse(rawSettings);
         if (s.currentWalletCashUSD !== cash) {
           s.currentWalletCashUSD = cash;
-          localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
+          safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
         }
       }
     } catch {}
@@ -236,7 +283,7 @@ export const storageService = {
   },
 
   getGroups(): Group[] {
-    const raw = localStorage.getItem(STORAGE_KEYS.GROUPS);
+    const raw = safeLocalStorageGet(STORAGE_KEYS.GROUPS);
     if (!raw) {
       return [];
     }
@@ -248,11 +295,11 @@ export const storageService = {
   },
 
   saveGroups(groups: Group[]): void {
-    localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(groups));
+    safeLocalStorageSet(STORAGE_KEYS.GROUPS, JSON.stringify(groups));
   },
 
   getSettings(): AppSettings {
-    const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+    const raw = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
     if (!raw) {
       this.saveSettings(DEFAULT_SETTINGS);
       return DEFAULT_SETTINGS;
@@ -265,7 +312,7 @@ export const storageService = {
   },
 
   saveSettings(settings: AppSettings): void {
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+    safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
   },
 
   resetToDefault(): { contacts: Contact[]; transactions: Transaction[]; groups: Group[] } {
@@ -280,13 +327,18 @@ export const storageService = {
   },
 
   clearAll(): void {
-    localStorage.removeItem(STORAGE_KEYS.CONTACTS);
-    localStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
-    localStorage.removeItem(STORAGE_KEYS.GROUPS);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.CONTACTS);
+      localStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
+      localStorage.removeItem(STORAGE_KEYS.GROUPS);
+    } catch {}
+    inMemoryStorage.delete(STORAGE_KEYS.CONTACTS);
+    inMemoryStorage.delete(STORAGE_KEYS.TRANSACTIONS);
+    inMemoryStorage.delete(STORAGE_KEYS.GROUPS);
   },
 
   getAccounts(): UserAccount[] {
-    const raw = localStorage.getItem(STORAGE_KEYS.ACCOUNTS);
+    const raw = safeLocalStorageGet(STORAGE_KEYS.ACCOUNTS);
     if (!raw) {
       return [];
     }
@@ -313,7 +365,7 @@ export const storageService = {
   },
 
   saveAccounts(accounts: UserAccount[]): void {
-    localStorage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(accounts));
+    safeLocalStorageSet(STORAGE_KEYS.ACCOUNTS, JSON.stringify(accounts));
   },
 
   createDefaultAccount(): UserAccount {
@@ -334,30 +386,30 @@ export const storageService = {
       (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
     );
     if (realAccounts.length > 0) {
-      const activeId = localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
+      const activeId = safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
       const found = realAccounts.find((a) => a && a.id === activeId);
       if (found) return found;
       const current = realAccounts.find((a) => a && a.isCurrent) || realAccounts[0];
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, current.id);
+      safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, current.id);
       return current;
     }
     if (accounts.length === 0) {
       const defaultAcc = this.createDefaultAccount();
       this.saveAccounts([defaultAcc]);
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, defaultAcc.id);
+      safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, defaultAcc.id);
       return defaultAcc;
     }
-    const activeId = localStorage.getItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
+    const activeId = safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const found = accounts.find((a) => a && a.id === activeId);
     if (found) return found;
     const current = accounts.find((a) => a && a.isCurrent) || accounts[0];
     if (current) {
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, current.id);
+      safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, current.id);
       return current;
     }
     const defaultAcc = this.createDefaultAccount();
     this.saveAccounts([defaultAcc]);
-    localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, defaultAcc.id);
+    safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, defaultAcc.id);
     return defaultAcc;
   },
 
@@ -366,7 +418,7 @@ export const storageService = {
     if (accounts.length === 0) {
       const defaultAcc = { ...this.createDefaultAccount(), id };
       this.saveAccounts([defaultAcc]);
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, id);
+      safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, id);
       return defaultAcc;
     }
     const updated = accounts.map((a) => ({
@@ -374,7 +426,7 @@ export const storageService = {
       isCurrent: a.id === id,
     }));
     this.saveAccounts(updated);
-    localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, id);
+    safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, id);
     return updated.find((a) => a.id === id) || accounts[0];
   },
 
@@ -397,7 +449,7 @@ export const storageService = {
     const updated: UserAccount[] = accounts.map((a) => ({ ...a, isCurrent: false }));
     updated.push(newAccount);
     this.saveAccounts(updated);
-    localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, newAccount.id);
+    safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, newAccount.id);
     return newAccount;
   },
 
@@ -417,7 +469,7 @@ export const storageService = {
       };
       const updatedList = accounts.length > 0 ? [...accounts, newAcc] : [newAcc];
       this.saveAccounts(updatedList);
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, id);
+      safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, id);
       return newAcc;
     }
     const updatedAcc: UserAccount = {
@@ -442,7 +494,40 @@ export const storageService = {
     }
     filtered[0].isCurrent = true;
     this.saveAccounts(filtered);
-    localStorage.setItem(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, filtered[0].id);
+    safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, filtered[0].id);
     return filtered[0];
+  },
+
+  /**
+   * Comprehensive Online Vault Purge:
+   * Wipes all online data keys for the given account from browser localStorage,
+   * guaranteeing no exposed financial transactions remain on shared devices,
+   * while completely preserving all offline accounts and offline vaults.
+   */
+  purgeOnlineVault(accountId: string): void {
+    if (!accountId) return;
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (
+          (k.includes(accountId) && k.includes('ONLINE')) ||
+          k.startsWith(`fairshare_notifications_${accountId}`) ||
+          k.startsWith(`fairshare_notifications_v1_${accountId}`) ||
+          k.startsWith(`fairshare_notified_debt_deadlines_v1_${accountId}`) ||
+          k.startsWith(`fairshare_txs_${accountId}`) ||
+          k.startsWith(`fairshare_contacts_${accountId}`) ||
+          k.startsWith(`fairshare_wallet_cash_${accountId}`) ||
+          k.startsWith(`fairshare_vault_${accountId}`) ||
+          k === 'fairshare_draft_ONLINE' ||
+          k === `fairshare_draft_${accountId}`
+        ) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+      localStorage.removeItem('fairshare_draft_ONLINE');
+    } catch {}
   },
 };

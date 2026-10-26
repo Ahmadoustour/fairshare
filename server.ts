@@ -16,14 +16,13 @@ const getDirname = (): string => {
 };
 const __dirname: string = getDirname();
 
-const server = http.createServer(app);
+const isDev = process.env.NODE_ENV !== 'production';
 const portArgIdx = process.argv.indexOf('--port');
 const portFromArgs = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? Number(process.argv[portArgIdx + 1]) : null;
-const envPort = process.env.PORT ? Number(process.env.PORT) : null;
-const PORT = portFromArgs || (envPort && envPort !== 8080 ? envPort : 3000);
+const PORT = portFromArgs || (!isDev && process.env.PORT ? Number(process.env.PORT) : 3000);
+const server = http.createServer(app);
 
 async function startServer() {
-  const isDev = process.env.NODE_ENV !== 'production';
 
   if (isDev) {
     const vitePkg = 'vite';

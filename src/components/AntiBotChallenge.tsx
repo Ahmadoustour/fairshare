@@ -1,0 +1,275 @@
+import React, { useState, useEffect } from 'react';
+import { ShieldCheck, RefreshCw, CheckCircle2, Bot, AlertCircle } from 'lucide-react';
+import { apiService } from '../services/apiService';
+import { Language } from '../utils/translations';
+
+interface AntiBotChallengeProps {
+  onVerified: (isVerified: boolean, token?: string) => void;
+  lang?: Language;
+  className?: string;
+}
+
+export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
+  onVerified,
+  lang = 'ar',
+  className = '',
+}) => {
+  const isAr = lang === 'ar';
+  const [challengeId, setChallengeId] = useState<string>('');
+  const [question, setQuestion] = useState<string>('');
+  const [userAnswer, setUserAnswer] = useState<string>('');
+  const [isVerified, setIsVerified] = useState<boolean>(false);
+  const [isBotDetected, setIsBotDetected] = useState<boolean>(false);
+  const [isOpen, setIsOpen] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+
+  // Telemetry trackers for genuine human behavior vs bot scripts
+  const openedAtRef = React.useRef<number>(0);
+  const interactionCountRef = React.useRef<number>(0);
+
+  // Local fallback challenge if offline or server delayed
+  const [localAnswer, setLocalAnswer] = useState<number | null>(null);
+
+  const fetchNewChallenge = async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    setUserAnswer('');
+    setIsBotDetected(false);
+    openedAtRef.current = Date.now();
+    interactionCountRef.current = 0;
+
+    try {
+      const serverChallenge = await apiService.getBotChallenge();
+      if (serverChallenge) {
+        setChallengeId(serverChallenge.challengeId);
+        setQuestion(isAr ? serverChallenge.question : serverChallenge.questionEn);
+        setLocalAnswer(null);
+        setLoading(false);
+        return;
+      }
+    } catch {}
+
+    // Fallback: local random math challenge
+    const a = Math.floor(2 + Math.random() * 8);
+    const b = Math.floor(1 + Math.random() * 8);
+    const sum = a + b;
+    setChallengeId(`local_${Date.now()}`);
+    setQuestion(isAr ? `ما ناتج: ${a} + ${b} ؟` : `What is ${a} + ${b} ?`);
+    setLocalAnswer(sum);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    if (isOpen && !isVerified) {
+      openedAtRef.current = Date.now();
+      interactionCountRef.current = 0;
+      fetchNewChallenge();
+    }
+  }, [isOpen, isAr]);
+
+  const recordHumanInteraction = () => {
+    interactionCountRef.current += 1;
+  };
+
+  const handleBoxClick = (e: React.MouseEvent) => {
+    if (isVerified) return;
+    if (e && e.isTrusted === false) {
+      setIsBotDetected(true);
+      setIsVerified(false);
+      setErrorMsg(isAr ? 'تم رصد محاولة نقر آلي غير بشري (Bot Detected)' : 'Automated synthetic click detected');
+      onVerified(false, undefined);
+      return;
+    }
+    openedAtRef.current = Date.now();
+    interactionCountRef.current += 1;
+    setIsOpen(true);
+  };
+
+  const handleVerify = async (e?: React.SyntheticEvent) => {
+    if (e) e.preventDefault();
+
+    // 1. In-Browser Bot Detection Heuristics
+    const now = Date.now();
+    const elapsed = openedAtRef.current > 0 ? now - openedAtRef.current : 0;
+    const isSynthetic = e && ('isTrusted' in e) && e.isTrusted === false;
+    const isHeadless = typeof navigator !== 'undefined' && Boolean((navigator as any).webdriver);
+    const isInstant = elapsed > 0 && elapsed < 600;
+    const hasZeroInteraction = interactionCountRef.current === 0;
+
+    if (isSynthetic || isHeadless || isInstant || hasZeroInteraction) {
+      setIsVerified(false);
+      setIsBotDetected(true);
+      setErrorMsg(
+        isAr
+          ? 'تم اكتشاف نشاط آلي غير مصرح به (Bot Detected). تم رفض التحقق ومنع تفعيل علامة الصح.'
+          : 'Automated bot activity detected. Verification blocked and checkmark disabled.'
+      );
+      onVerified(false, undefined);
+      setLoading(false);
+      return;
+    }
+
+    const ansNum = Number(userAnswer.trim());
+    if (isNaN(ansNum) || userAnswer.trim() === '') {
+      setErrorMsg(isAr ? 'يرجى إدخال رقم صحيح للإجابة' : 'Please enter a valid number');
+      return;
+    }
+
+    setLoading(true);
+    setErrorMsg(null);
+
+    // If local fallback was used
+    if (localAnswer !== null) {
+      if (ansNum === localAnswer) {
+        setIsVerified(true);
+        setIsBotDetected(false);
+        setIsOpen(false);
+        onVerified(true, `local_verified_${challengeId}`);
+      } else {
+        setErrorMsg(isAr ? 'إجابة غير صحيحة، حاول مجدداً' : 'Incorrect answer, please try again');
+        fetchNewChallenge();
+      }
+      setLoading(false);
+      return;
+    }
+
+    // Server verification with telemetry
+    const res = await apiService.verifyBotChallenge(challengeId, ansNum, {
+      elapsedMs: elapsed,
+      isTrusted: e && 'isTrusted' in e ? e.isTrusted : true,
+      isHeadless,
+    });
+
+    if (res.isBot || !res.success || !res.token) {
+      setIsVerified(false);
+      setIsBotDetected(true);
+      setErrorMsg(
+        res.error ||
+        (isAr
+          ? 'تم اكتشاف نشاط آلي غير مصرح به (Bot Detected). تم رفض التحقق وحظر المحاولة.'
+          : 'Automated bot activity detected. Verification blocked.')
+      );
+      onVerified(false, undefined);
+      setLoading(false);
+      return;
+    }
+
+    setIsVerified(true);
+    setIsBotDetected(false);
+    setIsOpen(false);
+    onVerified(true, res.token);
+    setLoading(false);
+  };
+
+  return (
+    <div
+      onMouseMove={recordHumanInteraction}
+      onTouchStart={recordHumanInteraction}
+      className={`p-3.5 rounded-2xl border transition-all duration-200 select-none ${
+        isVerified
+          ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+          : isBotDetected
+          ? 'bg-rose-500/10 border-rose-500/40 text-rose-600 dark:text-rose-400'
+          : 'bg-slate-100/70 dark:bg-slate-900/60 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+      } ${className}`}
+    >
+      <div
+        onClick={handleBoxClick}
+        className={`flex items-center justify-between cursor-pointer ${isVerified ? 'cursor-default' : ''}`}
+      >
+        <div className="flex items-center gap-3">
+          <div className={`w-6 h-6 rounded-lg flex items-center justify-center transition-all ${
+            isVerified
+              ? 'bg-emerald-500 text-white shadow-sm shadow-emerald-500/30'
+              : isBotDetected
+              ? 'bg-rose-500/20 border-2 border-rose-500 text-rose-500'
+              : 'border-2 border-slate-400 dark:border-slate-600 hover:border-emerald-500 bg-white dark:bg-slate-800'
+          }`}>
+            {isVerified && <CheckCircle2 className="w-4 h-4 stroke-[3]" />}
+            {isBotDetected && !isVerified && <AlertCircle className="w-4 h-4 stroke-[3] text-rose-500" />}
+          </div>
+          <div>
+            <div className="text-sm font-semibold flex items-center gap-1.5">
+              <span>
+                {isBotDetected
+                  ? (isAr ? 'تم رصد بوت آلي - محظور' : 'Bot Detected - Blocked')
+                  : (isAr ? 'أنا لست روبوتًا' : 'I am not a robot')}
+              </span>
+              {isVerified && <span className="text-xs text-emerald-500 font-bold">✓</span>}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {isVerified
+                ? (isAr ? 'تم التحقق البشري بنجاح' : 'Human verification passed')
+                : isBotDetected
+                ? (isAr ? 'تم حظر المحاولة الآلية لمنع الاستغلال' : 'Attempt blocked to prevent automation')
+                : (isAr ? 'فحص أمان' : 'Security check')}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 text-slate-400 dark:text-slate-500">
+          <ShieldCheck className={`w-5 h-5 ${isBotDetected ? 'text-rose-500' : 'text-emerald-500/70'}`} />
+          <span className="text-[10px] font-mono tracking-wider opacity-75">FairShare Shield</span>
+        </div>
+      </div>
+
+      {isOpen && !isVerified && (
+        <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800/80 animate-in fade-in duration-200">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+              <Bot className="w-4 h-4 text-emerald-500" />
+              {loading ? (isAr ? 'جاري تجهيز الاختبار...' : 'Preparing challenge...') : question}
+            </span>
+            <button
+              type="button"
+              onClick={fetchNewChallenge}
+              disabled={loading}
+              className="p-1 text-slate-400 hover:text-emerald-500 transition-colors rounded-md"
+              title={isAr ? 'تغيير السؤال' : 'Refresh question'}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          <div className="flex gap-2">
+            <input
+              type="number"
+              value={userAnswer}
+              onChange={(e) => setUserAnswer(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleVerify(e);
+                }
+              }}
+              placeholder={isAr ? 'اكتب الناتج هنا...' : 'Enter answer...'}
+              autoFocus
+              className="flex-1 px-3 py-1.5 text-sm rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 text-center font-mono"
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                handleVerify(e);
+              }}
+              disabled={loading || !userAnswer.trim()}
+              className="px-4 py-1.5 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 transition-colors shadow-sm"
+            >
+              {isAr ? 'تأكيد' : 'Verify'}
+            </button>
+          </div>
+
+          {errorMsg && (
+            <div className="mt-2 text-xs text-rose-500 dark:text-rose-400 flex items-center gap-1">
+              <AlertCircle className="w-3.5 h-3.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

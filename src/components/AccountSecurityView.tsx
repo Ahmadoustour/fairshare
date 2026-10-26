@@ -24,17 +24,22 @@ import {
   RotateCcw,
   Loader2,
   Sparkles,
+  Cloud,
+  Database,
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
 import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, removeLocalCredential, freeEmailFromLocalRegistries, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
+import { cloudflareService, CloudflareStatusResponse } from '../services/cloudflare';
 import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
+import { notificationService } from '../services/notificationService';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
 import { LogoutConfirmModal } from './LogoutConfirmModal';
 import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
+import { AntiBotChallenge } from './AntiBotChallenge';
 
 interface AccountSecurityViewProps {
   authUser: AuthUser | null;
@@ -93,6 +98,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   // Profile Edit State
   const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [accountToDelete, setAccountToDelete] = useState<UserAccount | null>(null);
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [name, setName] = useState(activeAccount.name || '');
   const [phone, setPhone] = useState(activeAccount.phone || '');
@@ -106,6 +112,53 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [emailOtpInput, setEmailOtpInput] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
+
+  // Cloudflare Storage Status & Sync
+  const [cfStatus, setCfStatus] = useState<CloudflareStatusResponse | null>(null);
+  const [isCheckingCf, setIsCheckingCf] = useState(false);
+  const [isSyncingCf, setIsSyncingCf] = useState(false);
+
+  useEffect(() => {
+    cloudflareService.getStatus().then((st) => {
+      if (st) setCfStatus(st);
+    });
+  }, []);
+
+  const handleTestCloudflare = async () => {
+    setIsCheckingCf(true);
+    try {
+      const res = await cloudflareService.verifyToken();
+      if (res.valid) {
+        onShowToast(isArabic ? '✓ اتصال Cloudflare API v4 نشط ومؤكد بنجاح' : '✓ Cloudflare token verified active');
+      } else {
+        onShowToast(isArabic ? `⚠️ ${res.error || 'تعذر التحقق من التوكن'}` : `⚠️ ${res.error || 'Verification failed'}`);
+      }
+      const updated = await cloudflareService.getStatus();
+      if (updated) setCfStatus(updated);
+    } catch {
+      onShowToast(isArabic ? '⚠️ فشل فحص الاتصال' : '⚠️ Test failed');
+    } finally {
+      setIsCheckingCf(false);
+    }
+  };
+
+  const handleSyncCloudflare = async () => {
+    setIsSyncingCf(true);
+    try {
+      const res = await cloudflareService.triggerCloudSync();
+      if (res.success) {
+        onShowToast(isArabic ? '✓ تمت مزامنة كافة السجلات والمستخدمين إلى Cloudflare KV بنجاح' : '✓ Full sync to Cloudflare KV complete');
+      } else {
+        onShowToast(isArabic ? `⚠️ ${res.message || 'فشلت المزامنة السحابية'}` : `⚠️ ${res.message || 'Sync failed'}`);
+      }
+    } catch {
+      onShowToast(isArabic ? '⚠️ حدث خطأ أثناء المزامنة' : '⚠️ Sync error');
+    } finally {
+      setIsSyncingCf(false);
+    }
+  };
+
+
   // Persistent Cooldown Helpers
   const getEmailCd = () => {
     if (!authUser) return 0;
@@ -134,6 +187,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   const [emailResendCooldown, setEmailResendCooldown] = useState(getEmailCd);
   const [emailSentToRecipient, setEmailSentToRecipient] = useState('');
+  const [isEmailChangeBotVerified, setIsEmailChangeBotVerified] = useState(false);
+  const [isPasswordChangeBotVerified, setIsPasswordChangeBotVerified] = useState(false);
+  const [isNewAccountBotVerified, setIsNewAccountBotVerified] = useState(false);
 
   // Post-Login Email Verification State (with auto-open support)
   const [isVerifyingEmail, setIsVerifyingEmail] = useState(() => Boolean(autoOpenVerifyEmail && !authUser?.emailVerified));
@@ -221,12 +277,22 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     return () => clearInterval(timer);
   }, [resetOtpCooldown, authUser?.id, authUser?.email]);
 
+  // Sync profile form when activeAccount updates
+  useEffect(() => {
+    setName(activeAccount.name || '');
+    setPhone(activeAccount.phone || '');
+    setAge(activeAccount.age ? String(activeAccount.age) : '');
+    setAvatarColor(activeAccount.avatarColor || AVATAR_COLORS[0]);
+  }, [activeAccount.id, activeAccount.name, activeAccount.phone, activeAccount.age, activeAccount.avatarColor]);
+
   // New Account Full Registration State
   const [isAddingAccount, setIsAddingAccount] = useState(false);
   const [newAccName, setNewAccName] = useState('');
   const [newAccUsername, setNewAccUsername] = useState('');
   const [newAccEmail, setNewAccEmail] = useState('');
   const [newAccPassword, setNewAccPassword] = useState('');
+  const [newAccPhone, setNewAccPhone] = useState('');
+  const [newAccAge, setNewAccAge] = useState('');
   const [showNewAccPassword, setShowNewAccPassword] = useState(false);
   const [newAccMode, setNewAccMode] = useState<AppSyncMode>('OFFLINE');
   const [newAccColor, setNewAccColor] = useState(AVATAR_COLORS[1]);
@@ -294,6 +360,90 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     return { valid: true, message: null };
   };
 
+  const validatePasswordClient = (
+    pwd: string,
+    uName?: string,
+    uEmail?: string
+  ): { valid: boolean; message: string | null } => {
+    const clean = String(pwd || '');
+    if (!clean) {
+      return { valid: false, message: isArabic ? 'كلمة المرور مطلوبة' : 'Password is required' };
+    }
+    if (clean.length < 8) {
+      return {
+        valid: false,
+        message: isArabic
+          ? 'يجب أن لا تقل كلمة المرور عن 8 خانات لضمان أمان الحساب'
+          : 'Password must be at least 8 characters',
+      };
+    }
+    if (clean.length > 64) {
+      return {
+        valid: false,
+        message: isArabic
+          ? 'كلمة المرور طويلة جداً (الحد الأقصى 64 خانة)'
+          : 'Password cannot exceed 64 characters',
+      };
+    }
+    if (!/[a-zA-Z]/.test(clean)) {
+      return {
+        valid: false,
+        message: isArabic
+          ? 'يجب أن تحتوي كلمة المرور على حرف إنجليزي واحد على الأقل'
+          : 'Password must contain at least one letter',
+      };
+    }
+    if (!/[0-9]/.test(clean)) {
+      return {
+        valid: false,
+        message: isArabic
+          ? 'يجب أن تحتوي كلمة المرور على رقم واحد على الأقل'
+          : 'Password must contain at least one number',
+      };
+    }
+
+    let classCount = 0;
+    if (/[a-z]/.test(clean)) classCount++;
+    if (/[A-Z]/.test(clean)) classCount++;
+    if (/[0-9]/.test(clean)) classCount++;
+    if (/[^a-zA-Z0-9]/.test(clean)) classCount++;
+
+    if (classCount < 3) {
+      return {
+        valid: false,
+        message: isArabic
+          ? 'يجب أن تحتوي كلمة المرور على 3 أنواع مختلفة على الأقل من: أحرف كبيرة، أحرف صغيرة، أرقام، رموز خاصة'
+          : 'Password must contain at least 3 character classes (uppercase, lowercase, numbers, symbols)',
+      };
+    }
+
+    const lower = clean.toLowerCase();
+    if (uName) {
+      const uClean = uName.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (uClean.length >= 3 && lower.includes(uClean)) {
+        return {
+          valid: false,
+          message: isArabic
+            ? 'لا يجوز تضمين اسم المستخدم كجزء من كلمة المرور'
+            : 'Cannot include username in password',
+        };
+      }
+    }
+    if (uEmail && uEmail.includes('@')) {
+      const localPart = uEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (localPart.length >= 3 && lower.includes(localPart)) {
+        return {
+          valid: false,
+          message: isArabic
+            ? 'لا يجوز تضمين البريد الإلكتروني كجزء من كلمة المرور'
+            : 'Cannot include email in password',
+        };
+      }
+    }
+
+    return { valid: true, message: null };
+  };
+
   // Security Setup Modal State
   const [securityStep, setSecurityStep] = useState<'main' | 'setup-pin' | 'setup-pattern'>('main');
   const [pinInput, setPinInput] = useState('');
@@ -307,11 +457,34 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Save Profile Changes
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-
     const trimmedName = name.trim();
+    if (!trimmedName || trimmedName.length < 2 || trimmedName.length > 50) {
+      onShowToast(isArabic ? 'يجب أن يتراوح الاسم بين حرفين و 50 حرفاً كحد أقصى' : 'Name must be between 2 and 50 characters');
+      return;
+    }
+
     const cleanPhone = phone.trim() || undefined;
-    const parsedAge = age ? parseInt(age, 10) : undefined;
+    if (cleanPhone) {
+      if (cleanPhone.length > 20) {
+        onShowToast(isArabic ? 'رقم الهاتف يجب ألا يتجاوز 20 خانة' : 'Phone number cannot exceed 20 characters');
+        return;
+      }
+      const digitsOnly = cleanPhone.replace(/\D/g, '');
+      if (digitsOnly.length < 7 || digitsOnly.length > 15) {
+        onShowToast(isArabic ? 'رقم الهاتف يجب أن يتضمن بين 7 و 15 رقماً وفق المعايير الدولية' : 'Phone must contain between 7 and 15 digits');
+        return;
+      }
+    }
+
+    let parsedAge: number | undefined = undefined;
+    if (age) {
+      const pAge = parseInt(age, 10);
+      if (isNaN(pAge) || pAge < 8 || pAge > 100) {
+        onShowToast(isArabic ? 'العمر يجب أن يكون رقماً صحيحاً بين 8 و 100 سنة' : 'Age must be an integer between 8 and 100 years');
+        return;
+      }
+      parsedAge = pAge;
+    }
 
     // 1. Update active local sub-account
     onUpdateAccount(activeAccount.id, {
@@ -321,19 +494,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       avatarColor,
     });
 
-    // 2. If user is logged in, sync to server, Firestore, and auth session
-    if (authUser) {
+    // 2. If user is logged in, sync to server and auth session
+    if (authUser || activeAccount?.id) {
       const res = await apiService.updateProfile({
-        userId: authUser.id,
-        email: authUser.email,
-        username: authUser.username,
+        userId: activeAccount.id || authUser?.id,
+        email: activeAccount.email || authUser?.email,
+        username: activeAccount.username || authUser?.username,
         name: trimmedName,
         phone: cleanPhone,
         age: parsedAge,
         avatarColor,
       });
 
-      if (res.user && onUpdateAuthUser) {
+      if (res.user && onUpdateAuthUser && authUser?.id === activeAccount.id) {
         onUpdateAuthUser(res.user);
       }
     }
@@ -342,17 +515,36 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     onShowToast(isArabic ? 'تم حفظ وتحديث بياناتك الشخصية بنجاح ✓' : 'Profile updated successfully ✓');
   };
 
+  const checkAccountVerified = (acc?: UserAccount | null) => {
+    if (!acc) return false;
+    if (acc.emailVerified) return true;
+    if (authUser && (authUser.id === acc.id || (acc.email && areEmailsEqual(acc.email, authUser.email))) && authUser.emailVerified) {
+      return true;
+    }
+    const localRec = findLocalRegisteredUser(acc.id) ||
+                     (acc.email ? findLocalRegisteredUser(acc.email) : null) ||
+                     (acc.username ? findLocalRegisteredUser(acc.username) : null);
+    return Boolean(localRec?.user?.emailVerified);
+  };
+
   // Handle Email Change - Step 1: Send OTP (to old email if verified for security, or new email if unverified)
   const handleSendEmailChangeOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setEmailError(null);
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setEmailError(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تغيير البريد الإلكتروني اتصالاً نشطاً بالشبكة لإرسال رمز التحقق إلى بريدك.'
+          : 'No internet connection (4G or Wi-Fi). Email change requires an active connection.'
+      );
+      return;
+    }
+
     const currentEmail = (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
     const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
     const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
-    const isAccountVerified = Boolean(
-      authUser?.id === activeAccount?.id ? authUser?.emailVerified : (activeAccount?.mode === 'ONLINE')
-    );
+    const isAccountVerified = checkAccountVerified(activeAccount);
 
     if (emailResendCooldown > 0 || getEmailCd() > 0) {
       const wait = Math.max(emailResendCooldown, getEmailCd());
@@ -365,8 +557,32 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     const cleanNew = newEmailInput.trim().toLowerCase();
-    if (!cleanNew || !cleanNew.includes('@') || !cleanNew.includes('.')) {
-      setEmailError(isArabic ? 'يرجى إدخال بريد إلكتروني صالح' : 'Please enter a valid email address');
+    if (!isValidEmailFormat(cleanNew)) {
+      setEmailError(
+        isArabic
+          ? 'صيغة البريد الإلكتروني غير صحيحة، يرجى كتابة بريد صالح بين 6 و 128 حرفاً (مثال: name@domain.com)'
+          : 'Invalid email format (must be between 6 and 128 characters)'
+      );
+      return;
+    }
+
+    const disposableDomainPatterns = [
+      'tempmail', 'temp-mail', 'yopmail', 'mailinator', '10minutemail', 'guerrillamail',
+      'sharklasers', 'trashmail', 'dispostable', 'getairmail', 'mytemp.email', 'fakemail',
+      'mohmal', 'throwawaymail', 'crazymailing', 'nada.ltd', 'inboxkitten', 'burnermail'
+    ];
+    const emailDomain = cleanNew.split('@')[1] || '';
+    if (disposableDomainPatterns.some((pattern) => emailDomain.includes(pattern))) {
+      setEmailError(
+        isArabic
+          ? 'عذراً، لا يُسمح بتغيير البريد إلى خدمة بريد مؤقت أو وهمي. يرجى استخدام بريد إلكتروني دائم.'
+          : 'Disposable or temporary email services are not permitted. Please use a permanent email address.'
+      );
+      return;
+    }
+
+    if (!isEmailChangeBotVerified) {
+      setEmailError(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot');
       return;
     }
 
@@ -475,9 +691,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     const currentEmail = (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
     const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
     const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
-    const isAccountVerified = Boolean(
-      authUser?.id === activeAccount?.id ? authUser?.emailVerified : (activeAccount?.mode === 'ONLINE')
-    );
+    const isAccountVerified = checkAccountVerified(activeAccount);
 
     if (emailResendCooldown > 0 || getEmailCd() > 0 || emailLoading) return;
     setEmailError(null);
@@ -565,6 +779,30 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         email: res.user.email,
         mode: res.user.emailVerified ? 'ONLINE' : 'OFFLINE',
       });
+      notificationService.addNotification({
+        type: 'SECURITY_EMAIL_CHANGED',
+        title: isArabic ? '✉️ تم تغيير البريد الإلكتروني' : '✉️ Email Address Changed',
+        message: isArabic
+          ? `تم تحديث عنوان البريد الإلكتروني لحسابك إلى (${res.user.email}) بنجاح.`
+          : `Your account email address was successfully updated to (${res.user.email}).`,
+        meta: {
+          email: res.user.email,
+          oldEmail: currentEmail,
+        },
+      }, authUser.id);
+      if (activeAccount?.id && activeAccount.id !== authUser.id) {
+        notificationService.addNotification({
+          type: 'SECURITY_EMAIL_CHANGED',
+          title: isArabic ? '✉️ تم تغيير البريد الإلكتروني' : '✉️ Email Address Changed',
+          message: isArabic
+            ? `تم تحديث عنوان البريد الإلكتروني لحسابك إلى (${res.user.email}) بنجاح.`
+            : `Your account email address was successfully updated to (${res.user.email}).`,
+          meta: {
+            email: res.user.email,
+            oldEmail: currentEmail,
+          },
+        }, activeAccount.id);
+      }
       setIsEditingEmail(false);
       setEmailOtpSent(false);
       setNewEmailInput('');
@@ -668,8 +906,22 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (!authUser) return;
     setPasswordError(null);
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setPasswordError(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تغيير كلمة المرور اتصالاً نشطاً بالشبكة لتحديث أمان الحساب بالسيرفر.'
+          : 'No internet connection (4G or Wi-Fi). Changing password requires an active connection.'
+      );
+      return;
+    }
+
     if (!oldPasswordInput || !newPasswordInput || !confirmPasswordInput) {
       setPasswordError(isArabic ? 'يرجى ملء جميع الحقول المطلوبة' : 'Fill all fields');
+      return;
+    }
+
+    if (!isPasswordChangeBotVerified) {
+      setPasswordError(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot');
       return;
     }
 
@@ -678,8 +930,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    if (newPasswordInput.length < 6) {
-      setPasswordError(isArabic ? 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' : 'Password must be 6+ chars');
+    const passCheck = validatePasswordClient(newPasswordInput, authUser?.username, authUser?.email);
+    if (!passCheck.valid) {
+      setPasswordError(passCheck.message || (isArabic ? 'كلمة المرور غير صالحة' : 'Invalid password'));
       return;
     }
 
@@ -689,10 +942,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     setPasswordLoading(true);
+    const targetUserId = activeAccount?.id || authUser.id;
+    const targetEmail = activeAccount?.email || authUser.email;
+    const targetUsername = activeAccount?.username || authUser.username;
+
     const res = await apiService.changePasswordDirect({
-      userId: authUser.id,
-      email: authUser.email,
-      username: authUser.username,
+      userId: targetUserId,
+      email: targetEmail,
+      username: targetUsername,
       oldPassword: oldPasswordInput,
       newPassword: newPasswordInput,
       confirmPassword: confirmPasswordInput,
@@ -700,11 +957,34 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setPasswordLoading(false);
 
     if (res.success) {
+      try {
+        const creds = JSON.parse(localStorage.getItem('fairshare_user_credentials_v1') || '{}');
+        if (targetEmail) creds[targetEmail.toLowerCase()] = newPasswordInput;
+        if (targetUsername) creds[targetUsername.toLowerCase()] = newPasswordInput;
+        if (targetUserId) creds[targetUserId] = newPasswordInput;
+        localStorage.setItem('fairshare_user_credentials_v1', JSON.stringify(creds));
+      } catch {}
+      notificationService.addNotification({
+        type: 'SECURITY_PASSWORD_CHANGED',
+        title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
+        message: isArabic
+          ? 'تم تغيير كلمة مرور حسابك بنجاح. إذا لم تكن أنت من قام بهذا الإجراء، يرجى مراجعة إعدادات الأمان فوراً.'
+          : 'Your account password was updated successfully. If this was not you, review security settings immediately.',
+      }, targetUserId);
+      if (activeAccount?.id && activeAccount.id !== targetUserId) {
+        notificationService.addNotification({
+          type: 'SECURITY_PASSWORD_CHANGED',
+          title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
+          message: isArabic
+            ? 'تم تغيير كلمة مرور حسابك بنجاح. إذا لم تكن أنت من قام بهذا الإجراء، يرجى مراجعة إعدادات الأمان فوراً.'
+            : 'Your account password was updated successfully. If this was not you, review security settings immediately.',
+        }, activeAccount.id);
+      }
       setIsEditingPassword(false);
       setOldPasswordInput('');
       setNewPasswordInput('');
       setConfirmPasswordInput('');
-      onShowToast(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓' : 'Password changed successfully');
+      onShowToast(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password changed successfully (24-hour financial cool-down active)');
     } else {
       setPasswordError(safeString(res.error) || (isArabic ? 'تعذر تغيير كلمة المرور' : 'Error updating password'));
     }
@@ -712,30 +992,43 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   // Handle Password Change - Method 2 Step 1: Send Reset OTP to registered email
   const handleSendPasswordResetOtp = async () => {
-    if (!authUser || resetOtpCooldown > 0 || getResetCd() > 0 || passwordLoading) return;
+    if ((!authUser && !activeAccount?.id) || resetOtpCooldown > 0 || getResetCd() > 0 || passwordLoading) return;
     setPasswordError(null);
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setPasswordError(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). تتطلب استعادة كلمة المرور اتصالاً نشطاً بالشبكة لإرسال رمز التحقق إلى بريدك.'
+          : 'No internet connection (4G or Wi-Fi). Password reset requires an active connection.'
+      );
+      return;
+    }
+
     setPasswordLoading(true);
+    const targetUserId = activeAccount?.id || authUser?.id || '';
+    const targetEmail = activeAccount?.email || authUser?.email || '';
+    const targetUsername = activeAccount?.username || authUser?.username || '';
 
     const res = await apiService.sendPasswordResetOtp({
-      userId: authUser.id,
-      email: authUser.email,
-      username: authUser.username,
+      userId: targetUserId,
+      email: targetEmail,
+      username: targetUsername,
     });
     setPasswordLoading(false);
 
     if (res.success) {
       setForgotOtpSent(true);
-      CooldownStorage.set('password_reset_' + authUser.id, 60);
-      CooldownStorage.set('password_reset_' + authUser.email, 60);
-      if (authUser.username) CooldownStorage.set('password_reset_' + authUser.username, 60);
+      if (targetUserId) CooldownStorage.set('password_reset_' + targetUserId, 60);
+      if (targetEmail) CooldownStorage.set('password_reset_' + targetEmail, 60);
+      if (targetUsername) CooldownStorage.set('password_reset_' + targetUsername, 60);
       setResetOtpCooldown(60);
       onShowToast(isArabic ? 'تم إرسال رمز الاستعادة إلى بريدك المسجل بنجاح (تفقد الوارد وSpam)' : 'Reset code sent to email');
     } else {
       if ((res as any).remainingSeconds) {
         const rem = Number((res as any).remainingSeconds);
-        CooldownStorage.set('password_reset_' + authUser.id, rem);
-        CooldownStorage.set('password_reset_' + authUser.email, rem);
-        if (authUser.username) CooldownStorage.set('password_reset_' + authUser.username, rem);
+        if (targetUserId) CooldownStorage.set('password_reset_' + targetUserId, rem);
+        if (targetEmail) CooldownStorage.set('password_reset_' + targetEmail, rem);
+        if (targetUsername) CooldownStorage.set('password_reset_' + targetUsername, rem);
         setResetOtpCooldown(rem);
       }
       setPasswordError(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز الاستعادة' : 'Error sending reset OTP'));
@@ -745,8 +1038,17 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Handle Password Change - Method 2 Step 2: Confirm OTP & Set New Password
   const handleResetPasswordWithOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authUser) return;
+    if (!authUser && !activeAccount?.id) return;
     setPasswordError(null);
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setPasswordError(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تعيين كلمة المرور الجديدة اتصالاً نشطاً بالشبكة لتحديث السيرفر.'
+          : 'No internet connection (4G or Wi-Fi). Resetting password requires an active connection.'
+      );
+      return;
+    }
 
     if (!forgotOtpInput.trim() || !newPasswordInput || !confirmPasswordInput) {
       setPasswordError(isArabic ? 'يرجى إدخال رمز التحقق وكلمة المرور الجديدة' : 'Fill all fields');
@@ -758,16 +1060,21 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    if (newPasswordInput.length < 6) {
-      setPasswordError(isArabic ? 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل' : 'Password must be 6+ chars');
+    const targetUserId = activeAccount?.id || authUser?.id || '';
+    const targetEmail = activeAccount?.email || authUser?.email || '';
+    const targetUsername = activeAccount?.username || authUser?.username || '';
+
+    const passCheck = validatePasswordClient(newPasswordInput, targetUsername, targetEmail);
+    if (!passCheck.valid) {
+      setPasswordError(passCheck.message || (isArabic ? 'كلمة المرور غير صالحة' : 'Invalid password'));
       return;
     }
 
     setPasswordLoading(true);
     const res = await apiService.resetPasswordWithOtp({
-      userId: authUser.id,
-      email: authUser.email,
-      username: authUser.username,
+      userId: targetUserId,
+      email: targetEmail,
+      username: targetUsername,
       otp: forgotOtpInput.trim(),
       newPassword: newPasswordInput,
       confirmPassword: confirmPasswordInput,
@@ -775,13 +1082,36 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setPasswordLoading(false);
 
     if (res.success) {
+      try {
+        const creds = JSON.parse(localStorage.getItem('fairshare_user_credentials_v1') || '{}');
+        if (targetEmail) creds[targetEmail.toLowerCase()] = newPasswordInput;
+        if (targetUsername) creds[targetUsername.toLowerCase()] = newPasswordInput;
+        if (targetUserId) creds[targetUserId] = newPasswordInput;
+        localStorage.setItem('fairshare_user_credentials_v1', JSON.stringify(creds));
+      } catch {}
+      notificationService.addNotification({
+        type: 'SECURITY_PASSWORD_CHANGED',
+        title: isArabic ? '🔐 تم تعيين كلمة مرور جديدة' : '🔐 Password Reset Successfully',
+        message: isArabic
+          ? 'تمت إعادة تعيين كلمة مرور حسابك بنجاح عبر رمز التحقق.'
+          : 'Your account password was successfully reset via OTP verification.',
+      }, authUser.id);
+      if (activeAccount?.id && activeAccount.id !== authUser.id) {
+        notificationService.addNotification({
+          type: 'SECURITY_PASSWORD_CHANGED',
+          title: isArabic ? '🔐 تم تعيين كلمة مرور جديدة' : '🔐 Password Reset Successfully',
+          message: isArabic
+            ? 'تمت إعادة تعيين كلمة مرور حسابك بنجاح عبر رمز التحقق.'
+            : 'Your account password was successfully reset via OTP verification.',
+        }, activeAccount.id);
+      }
       setIsEditingPassword(false);
       setForgotOtpSent(false);
       setResetOtpCooldown(0);
       setForgotOtpInput('');
       setNewPasswordInput('');
       setConfirmPasswordInput('');
-      onShowToast(isArabic ? 'تمت استعادة وتعيين كلمة المرور بنجاح ✓' : 'Password reset successfully');
+      onShowToast(isArabic ? 'تمت استعادة وتعيين كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password reset successfully (24-hour financial cool-down active)');
     } else {
       setPasswordError(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));
     }
@@ -794,14 +1124,46 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setNewAccError(null);
     setNewAccFieldErrors({});
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setNewAccError(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب إنشاء حساب في قائمة الحسابات اتصالاً نشطاً بالشبكة لحجز المعرفات والمزامنة بالسيرفر.'
+          : 'No internet connection (4G or Wi-Fi). Creating an account requires an active connection.'
+      );
+      return;
+    }
+
     const cleanName = newAccName.trim();
     const cleanUser = newAccUsername.trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = newAccEmail.trim().toLowerCase();
     const password = newAccPassword.trim();
 
-    if (!cleanName) {
-      setNewAccError(isArabic ? 'يرجى كتابة الاسم الكامل للحساب' : 'Please enter full account name');
+    if (!cleanName || cleanName.length < 2 || cleanName.length > 50) {
+      setNewAccError(isArabic ? 'يجب أن يتراوح اسم الحساب بين حرفين و 50 حرفاً كحد أقصى' : 'Account name must be between 2 and 50 characters');
       return;
+    }
+
+    const cleanPhone = newAccPhone.trim() || undefined;
+    if (cleanPhone) {
+      if (cleanPhone.length > 20) {
+        setNewAccError(isArabic ? 'رقم الهاتف يجب ألا يتجاوز 20 خانة' : 'Phone number cannot exceed 20 characters');
+        return;
+      }
+      const digitsOnly = cleanPhone.replace(/\D/g, '');
+      if (digitsOnly.length < 7 || digitsOnly.length > 15) {
+        setNewAccError(isArabic ? 'رقم الهاتف يجب أن يتضمن بين 7 و 15 رقماً وفق المعايير الدولية' : 'Phone number must contain between 7 and 15 digits');
+        return;
+      }
+    }
+
+    let parsedAge: number | undefined = undefined;
+    if (newAccAge) {
+      const pAge = parseInt(newAccAge, 10);
+      if (isNaN(pAge) || pAge < 8 || pAge > 100) {
+        setNewAccError(isArabic ? 'العمر يجب أن يكون رقماً صحيحاً بين 8 و 100 سنة' : 'Age must be an integer between 8 and 100 years');
+        return;
+      }
+      parsedAge = pAge;
     }
 
     // Username format check
@@ -822,63 +1184,66 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     // Password check
-    const isPassValid = password.length >= 8 && /[a-zA-Z]/.test(password) && /[0-9]/.test(password);
-    if (!isPassValid) {
-      const msg = isArabic
-        ? 'يجب أن تتكون كلمة المرور من 8 خانات على الأقل وتتضمن أحرفاً وأرقاماً'
-        : 'Password must be 8+ characters and contain both letters and numbers';
+    const passCheck = validatePasswordClient(password, cleanUser, cleanEmail);
+    if (!passCheck.valid) {
+      const msg = passCheck.message || (isArabic ? 'كلمة المرور غير صالحة' : 'Invalid password');
       setNewAccFieldErrors({ password: msg });
       setNewAccError(msg);
       return;
     }
 
-    // Check against local accounts list first
+    if (!isNewAccountBotVerified) {
+      setNewAccError(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot');
+      return;
+    }
+
+    // Check against active account, auth user, local accounts list, session and registries first
+    const activeSession = apiService.getCurrentSession();
+    const isUserTakenInActive = Boolean(
+      (activeAccount?.username && activeAccount.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
+      (activeAccount?.name && activeAccount.name.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
+      (authUser?.username && authUser.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
+      (authUser?.name && authUser.name.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
+      (activeSession?.user?.username && activeSession.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser)
+    );
+    const isEmailTakenInActive = Boolean(
+      (activeAccount?.email && areEmailsEqual(activeAccount.email, cleanEmail)) ||
+      (authUser?.email && areEmailsEqual(authUser.email, cleanEmail)) ||
+      (activeSession?.user?.email && areEmailsEqual(activeSession.user.email, cleanEmail))
+    );
+
     const existingAccounts = accounts || [];
     const isUserTakenInAccounts = existingAccounts.some((a) => {
       const aUser = (a.username || '').trim().toLowerCase().replace(/^@+/, '');
-      return Boolean(aUser && aUser === cleanUser);
+      const aName = (a.name || '').trim().toLowerCase().replace(/^@+/, '');
+      return Boolean((aUser && aUser === cleanUser) || (aName && aName === cleanUser));
     });
     const isEmailTakenInAccounts = existingAccounts.some((a) => {
       return Boolean(a.email && areEmailsEqual(a.email, cleanEmail));
     });
 
-    if (isUserTakenInAccounts || isEmailTakenInAccounts) {
-      const msg = isArabic
-        ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
-        : 'Account already exists. Please login instead.';
-      setNewAccFieldErrors({
-        username: isUserTakenInAccounts ? msg : undefined,
-        email: isEmailTakenInAccounts ? msg : undefined,
-      });
-      setNewAccError(msg);
-      return;
-    }
+    const localRecU = findLocalRegisteredUser(cleanUser);
+    const localRecE = findLocalRegisteredUser(cleanEmail);
 
-    // Check against registered users registry in local storage (purging any freed emails from changed accounts)
-    const localReg = getRegisteredUsersList().filter((rec) => {
-      if (!rec?.user) return false;
-      const matchingAcc = existingAccounts.find((a) => a.id === rec.user.id);
-      if (matchingAcc && matchingAcc.email && !areEmailsEqual(matchingAcc.email, rec.user.email)) {
-        return false;
-      }
-      return true;
-    });
-
-    const isUserTakenInLocalReg = localReg.some((rec) => {
+    const allRegUsers = getRegisteredUsersList();
+    const isUserTakenInReg = allRegUsers.some((rec) => {
       const rUser = (rec?.user?.username || '').trim().toLowerCase().replace(/^@+/, '');
       return Boolean(rUser && rUser === cleanUser);
     });
-    const isEmailTakenInLocalReg = localReg.some((rec) => {
+    const isEmailTakenInReg = allRegUsers.some((rec) => {
       return Boolean(rec?.user?.email && areEmailsEqual(rec.user.email, cleanEmail));
     });
 
-    if (isUserTakenInLocalReg || isEmailTakenInLocalReg) {
+    const isUserTaken = Boolean(isUserTakenInActive || isUserTakenInAccounts || isUserTakenInReg || localRecU);
+    const isEmailTaken = Boolean(isEmailTakenInActive || isEmailTakenInAccounts || isEmailTakenInReg || localRecE);
+
+    if (isUserTaken || isEmailTaken) {
       const msg = isArabic
         ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
         : 'Account already exists. Please login instead.';
       setNewAccFieldErrors({
-        username: isUserTakenInLocalReg ? msg : undefined,
-        email: isEmailTakenInLocalReg ? msg : undefined,
+        username: isUserTaken ? msg : undefined,
+        email: isEmailTaken ? msg : undefined,
       });
       setNewAccError(msg);
       return;
@@ -895,17 +1260,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
       if (avail.usernameTaken || avail.emailTaken) {
         setNewAccLoading(false);
-        const userMsg = isArabic
-          ? 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر'
-          : 'This username is already taken, please choose another';
-        const emailMsg = isArabic
-          ? 'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى استخدام بريد آخر'
-          : 'This email is already registered on the server';
+        const existsMsg = isArabic
+          ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+          : 'Account already exists. Please login instead.';
         setNewAccFieldErrors({
-          username: avail.usernameTaken ? userMsg : undefined,
-          email: avail.emailTaken ? emailMsg : undefined,
+          username: avail.usernameTaken ? existsMsg : undefined,
+          email: avail.emailTaken ? existsMsg : undefined,
         });
-        setNewAccError(avail.usernameTaken ? userMsg : emailMsg);
+        setNewAccError(existsMsg);
         return;
       }
 
@@ -915,6 +1277,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         email: cleanEmail,
         password: password,
         name: cleanName,
+        phone: cleanPhone,
+        age: parsedAge,
         avatarColor: newAccColor,
       });
 
@@ -924,10 +1288,15 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         const isExistsConflict =
           rawErr.toLowerCase().includes('already exists') ||
           rawErr.toLowerCase().includes('مسجل') ||
-          rawErr.toLowerCase().includes('موجود');
+          rawErr.toLowerCase().includes('موجود') ||
+          rawErr.toLowerCase().includes('taken');
         const msg = isExistsConflict
           ? (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.')
           : (translateServerMessage(rawErr, lang) || (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.'));
+        setNewAccFieldErrors({
+          username: isExistsConflict ? msg : undefined,
+          email: isExistsConflict ? msg : undefined,
+        });
         setNewAccError(msg);
         return;
       }
@@ -940,6 +1309,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         username: cleanUser,
         email: cleanEmail,
         name: cleanName,
+        phone: cleanPhone,
+        age: parsedAge,
         avatarColor: newAccColor,
         createdAt: new Date().toISOString(),
         emailVerified: false,
@@ -950,6 +1321,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       saveLocalCredential(cleanUser, password, effectiveUser);
       saveLocalCredential(cleanEmail, password, effectiveUser);
       saveLocalCredential(newUserId, password, effectiveUser);
+      if (cleanPhone) saveLocalCredential(cleanPhone, password, effectiveUser);
 
       // 3. Add to accounts list and activate
       onCreateAccount({
@@ -957,6 +1329,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         name: cleanName,
         username: cleanUser,
         email: cleanEmail,
+        phone: cleanPhone,
+        age: parsedAge,
         avatarColor: newAccColor,
         mode: 'OFFLINE',
       });
@@ -971,6 +1345,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setNewAccUsername('');
       setNewAccEmail('');
       setNewAccPassword('');
+      setNewAccPhone('');
+      setNewAccAge('');
       setIsAddingAccount(false);
     } catch (err: any) {
       setNewAccLoading(false);
@@ -1248,6 +1624,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <input
                     type="text"
                     required
+                    maxLength={50}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-semibold"
@@ -1257,10 +1634,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {isArabic ? 'رقم الهاتف' : 'Phone'}
+                      {isArabic ? 'رقم الهاتف (7-15 رقماً)' : 'Phone (7-15 digits)'}
                     </label>
                     <input
                       type="tel"
+                      maxLength={20}
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       placeholder="+961..."
@@ -1270,12 +1648,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {isArabic ? 'العمر' : 'Age'}
+                      {isArabic ? 'العمر (8-100)' : 'Age (8-100)'}
                     </label>
                     <input
                       type="number"
-                      min="5"
-                      max="120"
+                      min="8"
+                      max="100"
                       value={age}
                       onChange={(e) => setAge(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
@@ -1361,7 +1739,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         <h4 className="text-xs font-bold text-slate-900 dark:text-white">
                           {isArabic ? 'البريد الإلكتروني للحساب' : 'Account Email'}
                         </h4>
-                        {(authUser?.id === activeAccount?.id ? authUser?.emailVerified : activeAccount?.mode === 'ONLINE') ? (
+                        {checkAccountVerified(activeAccount) ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 flex items-center gap-1">
                             <CheckCircle2 className="w-3 h-3" />
                             <span>{isArabic ? 'موثق ومؤكد ✓' : 'Verified ✓'}</span>
@@ -1572,13 +1950,20 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           />
                         </div>
 
+                        <AntiBotChallenge
+                          lang={lang}
+                          onVerified={(ok) => setIsEmailChangeBotVerified(ok)}
+                          className="my-1"
+                        />
+
                         <div className="flex items-center gap-2">
                           <button
                             type="submit"
                             disabled={
                               emailLoading ||
                               emailResendCooldown > 0 ||
-                              !newEmailInput.trim()
+                              !newEmailInput.trim() ||
+                              !isEmailChangeBotVerified
                             }
                             className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center justify-center gap-1.5"
                           >
@@ -1849,11 +2234,17 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </div>
                         </div>
 
+                        <AntiBotChallenge
+                          lang={lang}
+                          onVerified={(ok) => setIsPasswordChangeBotVerified(ok)}
+                          className="my-1"
+                        />
+
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             type="submit"
-                            disabled={passwordLoading}
-                            className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs"
+                            disabled={passwordLoading || !isPasswordChangeBotVerified}
+                            className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs cursor-pointer shadow-xs"
                           >
                             {passwordLoading
                               ? (isArabic ? 'جارٍ التحديث...' : 'Updating...')
@@ -2077,13 +2468,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               {/* 1. Full Name */}
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
-                  <span>{isArabic ? 'الاسم الكامل للحساب' : 'Full Account Name'}</span>
+                  <span>{isArabic ? 'الاسم الكامل للحساب (2-50 حرفاً)' : 'Full Account Name (2-50 chars)'}</span>
                   <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
                   <input
                     type="text"
                     required
+                    maxLength={50}
                     value={newAccName}
                     onChange={(e) => setNewAccName(e.target.value)}
                     placeholder={isArabic ? 'مثال: أحمد للتجارة، حساب السفر...' : 'e.g. Ahmad Trading, Travel Account...'}
@@ -2105,6 +2497,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <input
                     type="text"
                     required
+                    maxLength={25}
                     dir="ltr"
                     value={newAccUsername}
                     onChange={(e) => setNewAccUsername(e.target.value.replace(/[^a-zA-Z0-9._]/g, ''))}
@@ -2134,6 +2527,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <input
                     type="email"
                     required
+                    maxLength={128}
                     dir="ltr"
                     value={newAccEmail}
                     onChange={(e) => setNewAccEmail(e.target.value)}
@@ -2154,7 +2548,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               {/* 4. Password */}
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
-                  <span>{isArabic ? 'كلمة المرور (8 خانات على الأقل أحرف وأرقام)' : 'Password (8+ chars letters & numbers)'}</span>
+                  <span>{isArabic ? 'كلمة المرور (8-64 خانة أحرف وأرقام)' : 'Password (8-64 chars letters & numbers)'}</span>
                   <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
@@ -2162,6 +2556,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     type={showNewAccPassword ? 'text' : 'password'}
                     required
                     minLength={8}
+                    maxLength={64}
                     dir="ltr"
                     value={newAccPassword}
                     onChange={(e) => setNewAccPassword(e.target.value)}
@@ -2183,7 +2578,39 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 )}
               </div>
 
-              {/* 5. Avatar Color Selection */}
+              {/* 5. Phone & Age (Optional) */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    {isArabic ? 'الهاتف (اختياري 7-15 رقماً)' : 'Phone (opt 7-15 digits)'}
+                  </label>
+                  <input
+                    type="tel"
+                    maxLength={20}
+                    value={newAccPhone}
+                    onChange={(e) => setNewAccPhone(e.target.value)}
+                    placeholder="+961..."
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono text-left focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    {isArabic ? 'العمر (اختياري 8-100)' : 'Age (opt 8-100)'}
+                  </label>
+                  <input
+                    type="number"
+                    min="8"
+                    max="100"
+                    value={newAccAge}
+                    onChange={(e) => setNewAccAge(e.target.value)}
+                    placeholder="25"
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              {/* 6. Avatar Color Selection */}
               <div className="space-y-1.5 pt-0.5">
                 <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
                   {isArabic ? 'اللون الرمزي للحساب' : 'Account Avatar Color'}
@@ -2204,11 +2631,18 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 </div>
               </div>
 
+              {/* In-App Randomized Anti-Bot Challenge for Sub-Account */}
+              <AntiBotChallenge
+                lang={lang}
+                onVerified={(ok) => setIsNewAccountBotVerified(ok)}
+                className="my-1"
+              />
+
               {/* 6. Action Buttons */}
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="submit"
-                  disabled={newAccLoading}
+                  disabled={newAccLoading || !isNewAccountBotVerified}
                   className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {newAccLoading ? (
@@ -2245,14 +2679,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               .filter((acc): acc is UserAccount => Boolean(acc && acc.id))
               .map((acc) => {
                 const isCurrent = Boolean(activeAccount && acc.id === activeAccount.id);
-                const localRec = findLocalRegisteredUser(acc.id) ||
-                                 (acc.email ? findLocalRegisteredUser(acc.email) : null) ||
-                                 (acc.username ? findLocalRegisteredUser(acc.username) : null);
-                const isAccVerified = Boolean(
-                  acc.emailVerified ||
-                  localRec?.user?.emailVerified ||
-                  (acc.id === authUser?.id && authUser?.emailVerified)
-                );
+                const isAccVerified = checkAccountVerified(acc);
 
                 return (
                   <div
@@ -2343,7 +2770,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     {!isCurrent && accounts.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => onDeleteAccount(acc.id)}
+                        onClick={() => setAccountToDelete(acc)}
                         className="p-1.5 text-slate-400 hover:text-rose-500 transition-colors rounded-lg"
                         title={isArabic ? 'حذف الحساب' : 'Delete Account'}
                       >
@@ -2355,11 +2782,56 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               );
             })}
           </div>
+
+          {/* Account Deletion Confirmation Modal */}
+          {accountToDelete && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+              <div
+                dir={isArabic ? 'rtl' : 'ltr'}
+                className="w-full max-w-sm p-6 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl text-center space-y-4 animate-in fade-in zoom-in-95 duration-150"
+              >
+                <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-500 flex items-center justify-center mx-auto">
+                  <Trash2 className="w-6 h-6" />
+                </div>
+                <div>
+                  <h4 className="text-base font-bold text-slate-900 dark:text-white">
+                    {isArabic ? 'تأكيد حذف الحساب' : 'Confirm Delete Account'}
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                    {isArabic
+                      ? `هل أنت متأكد من حذف الحساب "${accountToDelete.name}"؟ سيتم حذف جميع بيانات وسجلات هذا الحساب.`
+                      : `Are you sure you want to delete "${accountToDelete.name}"? All records for this account will be removed.`}
+                  </p>
+                </div>
+                <div className="flex gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setAccountToDelete(null)}
+                    className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    {isArabic ? 'إلغاء' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = accountToDelete.id;
+                      setAccountToDelete(null);
+                      onDeleteAccount(id);
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm transition-colors"
+                  >
+                    {isArabic ? 'نعم، حذف الحساب' : 'Delete Account'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* SECTION 3: DEVICE SECURITY (Local strictly to phone!) */}
       {activeSection === 'SECURITY' && (
+        <>
         <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <div>
@@ -2538,6 +3010,97 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* Cloudflare Edge Cloud Storage Box */}
+        <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-500 flex items-center justify-center flex-shrink-0">
+                <Cloud className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  {isArabic ? 'السحابة والتخزين الدائم (Cloudflare KV)' : 'Cloudflare Edge Storage'}
+                  {cfStatus?.configured && cfStatus?.verified ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                      {isArabic ? 'نشط' : 'Active'}
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                      {isArabic ? 'بانتظار المفاتيح' : 'Awaiting Keys'}
+                    </span>
+                  )}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isArabic
+                    ? 'تخزين سحابي مشفر وفائق السرعة على شبكة Cloudflare العالمية (KV Edge Storage)'
+                    : 'High-speed persistent storage on Cloudflare global edge network (KV Edge Storage)'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/80 dark:border-slate-800/80 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+              <span>{isArabic ? 'حالة التوكن (Token Status):' : 'Token Status:'}</span>
+              <span className="font-semibold text-slate-900 dark:text-white">
+                {cfStatus?.verified
+                  ? (isArabic ? '✓ نشط ومؤكد (Verified)' : '✓ Verified')
+                  : (cfStatus?.configured ? (isArabic ? 'مضبوط ولكن غير مؤكد' : 'Configured') : (isArabic ? 'غير مضبوط في Vercel' : 'Not Set in Vercel'))}
+              </span>
+            </div>
+
+            {cfStatus?.accountMask && (
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                <span>{isArabic ? 'معرف الحساب (Account ID):' : 'Account ID:'}</span>
+                <span className="font-mono text-slate-900 dark:text-white">{cfStatus.accountMask}</span>
+              </div>
+            )}
+
+            {cfStatus?.mode && (
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                <span>{isArabic ? 'نوع التخزين السحابي:' : 'Storage Engine:'}</span>
+                <span className="font-semibold text-slate-900 dark:text-white">{cfStatus.mode}</span>
+              </div>
+            )}
+
+            {cfStatus?.d1DatabaseMask && (
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                <span>{isArabic ? 'قاعدة D1 SQL:' : 'D1 Database ID:'}</span>
+                <span className="font-mono text-slate-900 dark:text-white">{cfStatus.d1DatabaseMask}</span>
+              </div>
+            )}
+
+            {cfStatus?.kvNamespaceMask && (
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                <span>{isArabic ? 'مساحة KV (Namespace):' : 'KV Namespace:'}</span>
+                <span className="font-mono text-slate-900 dark:text-white">{cfStatus.kvNamespaceMask}</span>
+              </div>
+            )}
+
+            <div className="pt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleTestCloudflare}
+                disabled={isCheckingCf}
+                className="flex-1 py-2 px-3 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isCheckingCf ? 'animate-spin' : ''}`} />
+                {isArabic ? 'فحص الاتصال' : 'Verify'}
+              </button>
+              <button
+                type="button"
+                onClick={handleSyncCloudflare}
+                disabled={isSyncingCf}
+                className="flex-1 py-2 px-3 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 shadow-sm"
+              >
+                <Database className={`w-3.5 h-3.5 ${isSyncingCf ? 'animate-spin' : ''}`} />
+                {isArabic ? 'مزامنة السجلات' : 'Sync to Cloud'}
+              </button>
+            </div>
+          </div>
+        </div>
+        </>
       )}
 
       {/* Logout Confirmation Modal */}

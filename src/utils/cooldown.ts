@@ -56,4 +56,45 @@ export const CooldownStorage = {
       if (k) this.clear(k);
     }
   },
+
+  // Anti-Spam: 7 failed attempts threshold & 15-minute cooldown (900 seconds)
+  getFailedUsernameAttempts(identifier = 'global'): number {
+    try {
+      const val = localStorage.getItem(`fs_fail_user_${identifier}`);
+      return val ? parseInt(val, 10) || 0 : 0;
+    } catch {
+      return 0;
+    }
+  },
+
+  recordFailedUsernameAttempt(identifier = 'global'): number {
+    try {
+      const current = this.getFailedUsernameAttempts(identifier);
+      const next = current + 1;
+      localStorage.setItem(`fs_fail_user_${identifier}`, String(next));
+      if (next >= 7) {
+        // Enforce 15-minute cooldown (15 * 60 = 900 seconds)
+        this.set(`anti_spam_${identifier}`, 15 * 60);
+      }
+      return next;
+    } catch {
+      return 1;
+    }
+  },
+
+  resetFailedUsernameAttempts(identifier = 'global'): void {
+    try {
+      localStorage.removeItem(`fs_fail_user_${identifier}`);
+      this.clear(`anti_spam_${identifier}`);
+    } catch {}
+  },
+
+  isAntiSpamCooldownActive(identifier = 'global'): boolean {
+    return this.get(`anti_spam_${identifier}`) > 0;
+  },
+
+  getAntiSpamCooldownRemaining(identifier = 'global'): number {
+    return this.get(`anti_spam_${identifier}`);
+  },
 };
+

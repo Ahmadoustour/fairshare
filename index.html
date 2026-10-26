@@ -3,92 +3,62 @@
   <head>
     <script>
       (function() {
-        const _origConsoleError = console.error;
-        const _origConsoleWarn = console.warn;
-        function isViteError(str) {
-          if (!str) return false;
-          const s = String(str);
-          return (
-            s.includes('[vite]') ||
-            s.includes('@vite/client') ||
-            s.includes('vite-plugin-pwa') ||
-            s.includes('WebSocket') ||
-            s.includes('createWebSocketModuleRunnerTransport') ||
-            s.includes('Script error') ||
-            s === 'Script error.'
-          );
+        // AI Studio Environment: HMR is disabled, stub WebSocket with clean ES6 class to prevent connection failures
+        if (typeof window !== 'undefined') {
+          class DummyWebSocket extends EventTarget {
+            constructor(url, protocols) {
+              super();
+              this.url = String(url || '');
+              this.protocol = Array.isArray(protocols) ? (protocols[0] || '') : String(protocols || '');
+              this.readyState = 3; // CLOSED
+              this.bufferedAmount = 0;
+              this.extensions = '';
+              this.binaryType = 'blob';
+              this.onopen = null;
+              this.onclose = null;
+              this.onerror = null;
+              this.onmessage = null;
+            }
+            send() {}
+            close() {}
+          }
+          DummyWebSocket.CONNECTING = 0;
+          DummyWebSocket.OPEN = 1;
+          DummyWebSocket.CLOSING = 2;
+          DummyWebSocket.CLOSED = 3;
+          window.WebSocket = DummyWebSocket;
+
+          // Suppress cross-origin/HMR "Script error." in iframe without breaking standard event dispatch
+          window.addEventListener('error', function(e) {
+            const msg = String(e?.message || '');
+            if (!msg || msg === 'Script error.' || msg.includes('Script error') || msg.includes('WebSocket') || (!e?.filename && !e?.lineno)) {
+              if (e && e.stopImmediatePropagation) e.stopImmediatePropagation();
+              if (e && e.preventDefault) e.preventDefault();
+              return true;
+            }
+          }, true);
+
+          window.addEventListener('unhandledrejection', function(e) {
+            const reason = String(e?.reason?.message || e?.reason || '');
+            if (reason === 'Script error.' || reason.includes('Script error') || reason.includes('WebSocket')) {
+              if (e && e.stopImmediatePropagation) e.stopImmediatePropagation();
+              if (e && e.preventDefault) e.preventDefault();
+              return true;
+            }
+          }, true);
+
+          const _origOnError = window.onerror;
+          window.onerror = function(msg, url, lineNo, colNo, error) {
+            const s = String(msg || '');
+            if (s === 'Script error.' || s.includes('Script error') || (!url && !lineNo)) {
+              return true;
+            }
+            if (typeof _origOnError === 'function') {
+              return _origOnError(msg, url, lineNo, colNo, error);
+            }
+            return false;
+          };
         }
-
-        function isIgnorable(arg) {
-          if (!arg) return false;
-          if (typeof arg === 'string') return isViteError(arg);
-          if (arg instanceof Error) {
-            return isViteError(arg.message) || isViteError(arg.stack);
-          }
-          if (typeof arg === 'object') {
-            return (
-              isViteError(arg.message) ||
-              isViteError(arg.filename) ||
-              isViteError(arg.reason) ||
-              isViteError(arg.error)
-            );
-          }
-          return false;
-        }
-
-        console.error = function (...args) {
-          if (args.some(isIgnorable)) return;
-          _origConsoleError.apply(console, args);
-        };
-        console.warn = function (...args) {
-          if (args.some(isIgnorable)) return;
-          _origConsoleWarn.apply(console, args);
-        };
-
-        window.onerror = function(msg, url, lineNo, columnNo, error) {
-          const s = String(msg || '');
-          if (
-            isIgnorable(msg) ||
-            isIgnorable(url) ||
-            isIgnorable(error) ||
-            s === 'Script error.' ||
-            s.includes('Script error') ||
-            (!url && !lineNo)
-          ) {
-            return true;
-          }
-          return true;
-        };
-
-        window.addEventListener('error', function(event) {
-          const msg = String(event.message || '');
-          if (
-            isIgnorable(event.message) ||
-            isIgnorable(event.filename) ||
-            isIgnorable(event.error) ||
-            msg === 'Script error.' ||
-            msg.includes('Script error') ||
-            (!event.filename && !event.lineno)
-          ) {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            return true;
-          }
-        }, true);
-
-        window.addEventListener('unhandledrejection', function(event) {
-          const reason = String(event.reason?.message || event.reason || '');
-          if (
-            isIgnorable(event.reason) ||
-            reason === 'Script error.' ||
-            reason.includes('Script error') ||
-            reason.includes('WebSocket')
-          ) {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            return true;
-          }
-        }, true);
       })();
     </script>
     <meta charset="UTF-8" />

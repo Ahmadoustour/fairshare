@@ -9,7 +9,16 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "NODE_ENV=test node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit",
+    "test:live": "node scripts/test-live-bot.js",
+    "test:live:51": "TEST_TARGET_URL=https://fairshare-coral-delta.vercel.app NODE_ENV=test node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit",
+    "test:live:all": "TEST_TARGET_URL=https://fairshare-coral-delta.vercel.app NODE_ENV=test node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit",
+    "test:live:heal": "node scripts/test-live-bot.js --heal",
+    "heal": "node scripts/ai-healer.js",
+    "heal:live": "node scripts/ai-healer.js --live",
+    "heal:all": "node scripts/ai-healer.js --all",
+    "map:sync": "node scripts/sync-project-map.js"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -17,7 +26,6 @@
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
-    "firebase": "^12.19.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "nodemailer": "^10.0.15",
@@ -26,15 +34,27 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@swc/core": "^1.6.0",
+    "@swc/jest": "^0.2.36",
     "@types/express": "^4.17.21",
+    "@types/jest": "^29.5.12",
     "@types/node": "^22.14.0",
-    "@types/nodemailer": "^8.0.2",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
+    "@types/nodemailer": "^6.4.15",
+    "@types/react": "^19.0.1",
+    "@types/react-dom": "^19.0.1",
+    "@types/supertest": "^6.0.2",
     "autoprefixer": "^10.4.21",
+    "jest": "^29.7.0",
+    "supertest": "^7.0.0",
     "tailwindcss": "^4.3.3",
-    "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
+    "ts-jest": "^29.2.5",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.4",
     "vite-plugin-pwa": "^2.0.0"
+  },
+  "overrides": {
+    "vite-plugin-pwa": {
+      "vite": "$vite"
+    }
   }
 }

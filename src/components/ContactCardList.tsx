@@ -10,24 +10,34 @@ import {
   Search,
   User,
   Edit2,
+  Clock,
 } from 'lucide-react';
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency, getPaymentMethodPhrase } from '../utils/currencyRates';
+import { getRemainingTimeText } from '../services/notificationService';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { SettleConfirmModal } from './SettleConfirmModal';
 import { EditContactModal } from './EditContactModal';
+import { ArchiveRoomModal } from './ArchiveRoomModal';
+import { Archive } from 'lucide-react';
+import { formatLocalDate } from '../utils/dateUtils';
+import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
 
 interface ContactCardListProps {
   contacts: Contact[];
   transactions: Transaction[];
   currencyCode: CurrencyCode;
   lang: Language;
-  onQuickSettle: (contact: Contact, netBalance: NetBalance) => void;
+  onQuickSettle: (contact: Contact, netBalance: NetBalance, customAmount?: number) => void;
   onShareWhatsApp: (contact: Contact, netBalance: NetBalance) => void;
   onAddNewContact: () => void;
   onOpenQuickInputForContact: (contactName: string, defaultSign: '+' | '-') => void;
   onUpdateContact: (updatedContact: Contact) => void;
+  onArchiveContact?: (id: string) => void;
+  onRestoreContact?: (id: string) => void;
+  onDeleteContact?: (id: string) => void;
   hideBalances?: boolean;
+  activeSyncMode?: 'OFFLINE' | 'ONLINE';
 }
 
 export const ContactCardList: React.FC<ContactCardListProps> = ({
@@ -40,7 +50,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   onAddNewContact,
   onOpenQuickInputForContact,
   onUpdateContact,
+  onArchiveContact,
+  onRestoreContact,
+  onDeleteContact,
   hideBalances = false,
+  activeSyncMode = 'OFFLINE',
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -59,6 +73,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
   // Edit contact modal
   const [contactToEdit, setContactToEdit] = useState<Contact | null>(null);
+  const [isArchiveRoomOpen, setIsArchiveRoomOpen] = useState(false);
+
+  const activeContacts = useMemo(() => contacts.filter((c) => !c.isArchived), [contacts]);
+  const archivedContacts = useMemo(() => contacts.filter((c) => c.isArchived), [contacts]);
 
   const toggleExpand = (contactId: string) => {
     setExpandedContactId((prev) => (prev === contactId ? null : contactId));
@@ -66,15 +84,15 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
   // Filter contacts based on search query
   const filteredContacts = useMemo(() => {
-    if (!contactSearchQuery.trim()) return contacts;
+    if (!contactSearchQuery.trim()) return activeContacts;
     const q = contactSearchQuery.toLowerCase().trim();
-    return contacts.filter(
+    return activeContacts.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         c.notes?.toLowerCase().includes(q) ||
         c.phone?.includes(q)
     );
-  }, [contacts, contactSearchQuery]);
+  }, [activeContacts, contactSearchQuery]);
 
   const contactsWithBalances = useMemo(() => {
     return filteredContacts
@@ -135,21 +153,37 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
   return (
     <div className="space-y-3.5">
-      {/* Header with Title and Add Contact */}
+      {/* Header with Title, Archive Room and Add Contact */}
       <div className="flex items-center justify-between px-1">
         <div>
           <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-            {t.contactsTitle} ({contacts.length})
+            {t.contactsTitle} ({activeContacts.length})
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-zinc-400">{t.contactsSubtitle}</p>
         </div>
-        <button
-          onClick={onAddNewContact}
-          className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-800 dark:hover:bg-zinc-750 text-xs font-semibold dark:text-zinc-200 border border-slate-900 dark:border-zinc-700/80 flex items-center gap-1.5 transition-colors flex-shrink-0 shadow-xs"
-        >
-          <Plus className="w-3.5 h-3.5 text-emerald-400 stroke-[2.2]" />
-          <span>{t.newContact}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {(activeSyncMode === 'ONLINE' || archivedContacts.length > 0) && (
+            <button
+              type="button"
+              onClick={() => setIsArchiveRoomOpen(true)}
+              className="px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
+              title={isArabic ? 'فتح غرفة الأرشيف المالي' : 'Open Financial Archive Room'}
+            >
+              <Archive className="w-3.5 h-3.5 stroke-[2.2]" />
+              <span>{isArabic ? 'غرفة الأرشيف' : 'Archive'}</span>
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-500/25 font-mono font-bold">
+                {archivedContacts.length}
+              </span>
+            </button>
+          )}
+          <button
+            onClick={onAddNewContact}
+            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-800 dark:hover:bg-zinc-750 text-xs font-semibold dark:text-zinc-200 border border-slate-900 dark:border-zinc-700/80 flex items-center gap-1.5 transition-colors flex-shrink-0 shadow-xs"
+          >
+            <Plus className="w-3.5 h-3.5 text-emerald-400 stroke-[2.2]" />
+            <span>{t.newContact}</span>
+          </button>
+        </div>
       </div>
 
       {/* SEARCH BAR FOR CONTACTS */}
@@ -316,14 +350,47 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           <span>{isArabic ? 'واتساب' : 'WhatsApp'}</span>
                         </button>
 
-                        {!isSettled && (
-                          <button
-                            onClick={() => setSettleTarget({ contact, netBalance: net })}
-                            className="py-1 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold border border-slate-900 dark:border-zinc-200 text-xs flex items-center gap-1 transition-colors shadow-xs"
-                          >
-                            <CheckCircle className="w-3 h-3 stroke-[2.5]" />
-                            <span>{t.settleBtn}</span>
-                          </button>
+                        {!isSettled ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              onClick={() => setSettleTarget({ contact, netBalance: net })}
+                              className="py-1 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold border border-slate-900 dark:border-zinc-200 text-xs flex items-center gap-1 transition-colors shadow-xs"
+                            >
+                              <CheckCircle className="w-3 h-3 stroke-[2.5]" />
+                              <span>{t.settleBtn}</span>
+                            </button>
+
+                            {/* In OFFLINE mode: User has freedom to archive even if not settled */}
+                            {activeSyncMode !== 'ONLINE' && onArchiveContact && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onArchiveContact(contact.id);
+                                }}
+                                className="py-1 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-zinc-850 dark:hover:bg-zinc-800 dark:text-zinc-300 border border-slate-200 dark:border-zinc-750 text-xs font-medium flex items-center gap-1 transition-colors shadow-xs cursor-pointer"
+                                title={isArabic ? 'نقل الحساب إلى غرفة الأرشيف' : 'Move to Archive Room'}
+                              >
+                                <Archive className="w-3 h-3 stroke-[2.2]" />
+                                <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          onArchiveContact && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onArchiveContact(contact.id);
+                              }}
+                              className="py-1 px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-400 border border-amber-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95"
+                              title={isArabic ? 'نقل الحساب المسوى إلى غرفة الأرشيف' : 'Move settled contact to Archive Room'}
+                            >
+                              <Archive className="w-3 h-3 stroke-[2.2]" />
+                              <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
+                            </button>
+                          )
                         )}
                       </div>
                     </div>
@@ -358,21 +425,58 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                     >
                                       {getPaymentMethodPhrase(isCredit, tx.originalCurrency || 'USD', isArabic)}
                                     </span>
-                                    <span className="text-[10px] text-slate-500 dark:text-zinc-500">
-                                      {new Date(tx.date).toLocaleDateString(isArabic ? 'ar-SA' : 'en-US')} • {translatedCat}
+                                    <span className="text-[10px] text-slate-500 dark:text-zinc-500 font-medium">
+                                      {formatLocalDate(tx.date, isArabic)} • {(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [translatedCat]).map((r) => translateCategory(r, lang)).join(', ')}
                                     </span>
+                                    {tx.settlementRateType && (
+                                      <span
+                                        className={`inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded border ${
+                                          tx.settlementRateType === 'FIXED_AT_CREATION'
+                                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                            : 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/30'
+                                        }`}
+                                      >
+                                        <span>{tx.settlementRateType === 'FIXED_AT_CREATION' ? '🔒' : '📈'}</span>
+                                        <span>
+                                          {tx.settlementRateType === 'FIXED_AT_CREATION'
+                                            ? (isArabic ? 'سعر مثبت' : 'Fixed Rate')
+                                            : (isArabic ? 'سعر عائم' : 'Floating Rate')}
+                                        </span>
+                                      </span>
+                                    )}
+                                    {tx.dueDate && !tx.settled && tx.signedAmount !== 0 && (() => {
+                                      const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
+                                      return (
+                                        <span className={`inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border ${dueInfo.badgeColor}`}>
+                                          <Clock className="w-2.5 h-2.5" />
+                                          <span>{dueInfo.text}</span>
+                                        </span>
+                                      );
+                                    })()}
                                   </div>
                                 </div>
-                                <span
-                                  className={`font-mono font-bold text-xs tabular-nums ${
-                                    isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                                  }`}
-                                >
-                                  {isCredit ? '+' : '-'}
-                                  {tx.originalAmount && tx.originalCurrency
-                                    ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
-                                    : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}
-                                </span>
+                                <div className="flex items-center gap-1.5 flex-shrink-0">
+                                  <a
+                                    href={generateTransactionWhatsAppUrl(tx, contact.name, isArabic)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                    title={isArabic ? 'مشاركة المعاملة عبر واتساب' : 'Share via WhatsApp'}
+                                    className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors rounded hover:bg-slate-100 dark:hover:bg-zinc-800"
+                                  >
+                                    <Share2 className="w-3.5 h-3.5" />
+                                  </a>
+                                  <span
+                                    className={`font-mono font-bold text-xs tabular-nums ${
+                                      isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {isCredit ? '+' : '-'}
+                                    {tx.originalAmount && tx.originalCurrency
+                                      ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
+                                      : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}
+                                  </span>
+                                </div>
                               </div>
                             );
                           })}
@@ -395,9 +499,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         currencyCode={currencyCode}
         lang={lang}
         onClose={() => setSettleTarget(null)}
-        onConfirm={() => {
+        onConfirm={(customAmount) => {
           if (settleTarget) {
-            onQuickSettle(settleTarget.contact, settleTarget.netBalance);
+            onQuickSettle(settleTarget.contact, settleTarget.netBalance, customAmount);
             setSettleTarget(null);
           }
         }}
@@ -412,7 +516,30 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           onUpdateContact(updated);
           setContactToEdit(null);
         }}
+        onArchiveContact={(id) => {
+          onArchiveContact?.(id);
+          setContactToEdit(null);
+        }}
+        onDeleteContact={(id) => {
+          onDeleteContact?.(id);
+          setContactToEdit(null);
+        }}
         lang={lang}
+        activeSyncMode={activeSyncMode}
+      />
+
+      {/* Archive Room Modal */}
+      <ArchiveRoomModal
+        isOpen={isArchiveRoomOpen}
+        onClose={() => setIsArchiveRoomOpen(false)}
+        archivedContacts={archivedContacts}
+        transactions={transactions}
+        currencyCode={currencyCode}
+        lang={lang}
+        onRestoreContact={(id) => {
+          onRestoreContact?.(id);
+        }}
+        activeSyncMode={activeSyncMode}
       />
     </div>
   );

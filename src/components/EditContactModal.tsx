@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, User, Phone, FileText, Check, Palette } from 'lucide-react';
+import { X, User, Phone, FileText, Check, Palette, Archive, Trash2 } from 'lucide-react';
 import { Contact } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
 
@@ -8,7 +8,10 @@ interface EditContactModalProps {
   contact: Contact | null;
   onClose: () => void;
   onSaveContact: (updatedContact: Contact) => void;
+  onArchiveContact?: (contactId: string) => void;
+  onDeleteContact?: (contactId: string) => void;
   lang: Language;
+  activeSyncMode?: 'OFFLINE' | 'ONLINE';
 }
 
 const AVATAR_COLORS = [
@@ -27,7 +30,10 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   contact,
   onClose,
   onSaveContact,
+  onArchiveContact,
+  onDeleteContact,
   lang,
+  activeSyncMode = 'OFFLINE',
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -36,6 +42,8 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   const [phone, setPhone] = useState(contact?.phone || '');
   const [notes, setNotes] = useState(contact?.notes || '');
   const [selectedColor, setSelectedColor] = useState(contact?.avatarColor || 'bg-emerald-600');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const isOnline = activeSyncMode === 'ONLINE';
 
   useEffect(() => {
     if (contact) {
@@ -161,6 +169,64 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                 className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-emerald-500 font-medium`}
               />
             </div>
+          </div>
+
+          {/* Archive Room Section (Contact deletion is permanently removed) */}
+          <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 space-y-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (isOnline && Math.abs(contact.netBalanceUSD || 0) > 0.01) {
+                  setDeleteError(
+                    isArabic
+                      ? `⚠️ في وضع الأونلاين: لا يمكن أرشفة جهة اتصال لها أو عليها ديون قائمة (${contact.netBalanceUSD > 0 ? `مدين لك: ${contact.netBalanceUSD}` : `أنت مدين له: ${Math.abs(contact.netBalanceUSD)}`} USD). يجب تصفية وسداد الرصيد بالكامل ليصبح 0.00 أولاً.`
+                      : `⚠️ In Online mode: Cannot archive contact with active debt balance (${contact.netBalanceUSD} USD). Balance must be fully settled (0.00) first.`
+                  );
+                  return;
+                }
+                onArchiveContact?.(contact.id);
+                onClose();
+              }}
+              className={`w-full py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-xs ${
+                isOnline && Math.abs(contact.netBalanceUSD || 0) > 0.01
+                  ? 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-zinc-850 dark:text-zinc-400 dark:border-zinc-800 cursor-pointer'
+                  : 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 cursor-pointer active:scale-[0.99]'
+              }`}
+            >
+              <Archive className="w-4 h-4 stroke-[2.2]" />
+              <span>{isArabic ? 'نقل إلى غرفة الأرشيف (حفظ السجل)' : 'Move to Archive Room'}</span>
+            </button>
+
+            {/* In OFFLINE mode only: Full freedom to delete contact directly */}
+            {!isOnline && onDeleteContact && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteContact(contact.id);
+                  onClose();
+                }}
+                className="w-full py-2 px-3 rounded-xl border border-rose-200 dark:border-rose-900/40 bg-rose-50/50 hover:bg-rose-50 text-rose-600 dark:bg-rose-950/20 dark:hover:bg-rose-950/30 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isArabic ? 'حذف جهة الاتصال نهائياً (أوفلاين)' : 'Permanently Delete Contact (Offline)'}</span>
+              </button>
+            )}
+
+            <p className="text-[10px] text-slate-500 dark:text-zinc-500 text-center mt-1">
+              {isOnline
+                ? (isArabic
+                    ? '🔒 في وضع الأونلاين: الحذف النهائي معطل تماماً ولا يوجد خيار للحذف. تُتاح أرشفة السجل فقط بعد تصفية كافة الديون (الرصيد 0.00) لحماية الحقوق المشتركة.'
+                    : '🔒 In Online mode: Deletion is permanently disabled with no delete option. Archiving is allowed only when balance is 0.00.')
+                : (isArabic
+                    ? '📁 في وضع الأوفلاين: لديك حرية تامة بين الأرشفة لحفظ السجل أو الحذف المباشر.'
+                    : '📁 In Offline mode: You have full freedom to archive or delete directly.')}
+            </p>
+
+            {deleteError && (
+              <p className="mt-2 text-xs text-rose-500 font-semibold text-center leading-relaxed animate-in fade-in">
+                {deleteError}
+              </p>
+            )}
           </div>
 
           {/* Buttons */}

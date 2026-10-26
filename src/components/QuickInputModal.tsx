@@ -13,16 +13,20 @@ import {
   Receipt,
   ArrowDownLeft,
   ArrowUpRight,
+  Calendar,
+  Clock,
+  AlertTriangle,
 } from 'lucide-react';
-import { Contact, Transaction, ExpenseCategory, CurrencyCode, FlowType, AppSyncMode } from '../types';
+import { Contact, Transaction, CurrencyCode, FlowType, AppSyncMode } from '../types';
 import {
   parseSignedAmount,
   interpretTransaction,
   calculateNetBalance,
 } from '../utils/smartParser';
-import { CURRENCY_CONFIG, convertToBase, formatCurrencyValue, getExchangeRateFromUSD } from '../utils/currencyRates';
+import { CURRENCY_CONFIG, convertToBase, getExchangeRateFromUSD, isRateStale, getStaleRatesWarning } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { apiService } from '../services/apiService';
+import { CooldownStorage } from '../utils/cooldown';
 
 interface QuickInputModalProps {
   isOpen: boolean;
@@ -57,17 +61,20 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   const [entryMode, setEntryMode] = useState<'DEBT' | 'DIRECT'>(initialContactName ? 'DEBT' : 'DEBT');
   const [contactInput, setContactInput] = useState(initialContactName);
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
-  const [targetUsername, setTargetUsername] = useState('');
-  const [onlineSearchResults, setOnlineSearchResults] = useState<{ id: string; username: string; name: string; avatarColor?: string }[]>([]);
-  const [isSearchingUsers, setIsSearchingUsers] = useState(false);
   const [amountSign, setAmountSign] = useState<'+' | '-'>(initialSign);
   const [rawAmountValue, setRawAmountValue] = useState('');
   const [txCurrency, setTxCurrency] = useState<CurrencyCode>(currencyCode);
-  
-  // Category state
-  const [selectedCategoryKey, setSelectedCategoryKey] = useState<string>('General');
+
+  // Multi-Category & Multi-Tags state (Point 11)
+  const [selectedCategoryKeys, setSelectedCategoryKeys] = useState<string[]>(['General']);
   const [customCategoryText, setCustomCategoryText] = useState('');
-  
+
+  // Settlement rate policy (Point 6): Fixed date rate vs floating settlement rate
+  const [settlementRateType, setSettlementRateType] = useState<'FIXED_AT_CREATION' | 'FLOATING_MARKET_RATE'>('FIXED_AT_CREATION');
+
+  // Debt Due Date & Time state (optional for debts only)
+  const [debtDueDate, setDebtDueDate] = useState<string>('');
+
   const [note, setNote] = useState('');
   const [showDropdown, setShowDropdown] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -89,8 +96,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     { key: 'Other', name: t.catOther, icon: '🏷️' },
   ];
 
+  const [hasDraftLoaded, setHasDraftLoaded] = useState(false);
+
   useEffect(() => {
     if (isOpen) {
+      const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
+      let draftFound = false;
+
       if (initialContactName) {
         setEntryMode('DEBT');
         setContactInput(initialContactName);
@@ -98,41 +110,110 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           (c) => c.name.toLowerCase() === initialContactName.toLowerCase()
         );
         setSelectedContact(match || null);
+        setAmountSign(initialSign);
+        setRawAmountValue('');
+        setTxCurrency(currencyCode);
+        setNote('');
+        setSelectedCategoryKeys(['General']);
+        setCustomCategoryText('');
+        setDebtDueDate('');
+        setSettlementRateType('FIXED_AT_CREATION');
       } else {
-        setContactInput('');
-        setSelectedContact(null);
+        // Point 10: Attempt to recover draft if available
+        try {
+          const savedDraft = typeof window !== 'undefined' ? localStorage.getItem(draftKey) : null;
+          if (savedDraft) {
+            const parsed = JSON.parse(savedDraft);
+            if (parsed && (parsed.contactInput || parsed.rawAmountValue || parsed.note)) {
+              setEntryMode(parsed.entryMode || 'DEBT');
+              setContactInput(parsed.contactInput || '');
+              setAmountSign(parsed.amountSign || initialSign);
+              setRawAmountValue(parsed.rawAmountValue || '');
+              setTxCurrency(parsed.txCurrency || currencyCode);
+              setNote(parsed.note || '');
+              if (Array.isArray(parsed.selectedCategoryKeys) && parsed.selectedCategoryKeys.length > 0) {
+                setSelectedCategoryKeys(parsed.selectedCategoryKeys);
+              }
+              setCustomCategoryText(parsed.customCategoryText || '');
+              setDebtDueDate(parsed.debtDueDate || '');
+              setSettlementRateType(parsed.settlementRateType || 'FIXED_AT_CREATION');
+              draftFound = true;
+            }
+          }
+        } catch {}
+
+        if (!draftFound) {
+          setContactInput('');
+          setSelectedContact(null);
+          setAmountSign(initialSign);
+          setRawAmountValue('');
+          setTxCurrency(currencyCode);
+          setNote('');
+          setSelectedCategoryKeys(['General']);
+          setCustomCategoryText('');
+          setDebtDueDate('');
+          setSettlementRateType('FIXED_AT_CREATION');
+        }
       }
-      setAmountSign(initialSign);
-      setRawAmountValue('');
-      setTxCurrency(currencyCode);
-      setNote('');
-      setSelectedCategoryKey('General');
-      setCustomCategoryText('');
+
+      setHasDraftLoaded(draftFound);
       setIsSubmitting(false);
       setDuplicateWarning(null);
     }
-  }, [isOpen, initialContactName, initialSign, contacts, currencyCode]);
+  }, [isOpen, initialContactName, initialSign, contacts, currencyCode, activeSyncMode]);
 
+  // Point 10: Auto-Save Draft on input change
   useEffect(() => {
-    if (activeSyncMode !== 'ONLINE' || entryMode !== 'DEBT') {
-      setOnlineSearchResults([]);
-      return;
+    if (!isOpen) return;
+    const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
+    if (rawAmountValue.trim() || contactInput.trim() || note.trim()) {
+      try {
+        localStorage.setItem(
+          draftKey,
+          JSON.stringify({
+            entryMode,
+            contactInput,
+            rawAmountValue,
+            amountSign,
+            txCurrency,
+            note,
+            selectedCategoryKeys,
+            customCategoryText,
+            debtDueDate,
+            settlementRateType,
+            savedAt: Date.now(),
+          })
+        );
+      } catch {}
     }
-    const cleanQ = contactInput.trim().replace(/^@/, '');
-    if (!cleanQ || cleanQ.length < 1) {
-      setOnlineSearchResults([]);
-      return;
-    }
+  }, [
+    isOpen,
+    entryMode,
+    contactInput,
+    rawAmountValue,
+    amountSign,
+    txCurrency,
+    note,
+    selectedCategoryKeys,
+    customCategoryText,
+    debtDueDate,
+    settlementRateType,
+    activeSyncMode,
+  ]);
 
-    const timer = setTimeout(async () => {
-      setIsSearchingUsers(true);
-      const results = await apiService.searchUsers(cleanQ);
-      setOnlineSearchResults(results);
-      setIsSearchingUsers(false);
-    }, 200);
-
-    return () => clearTimeout(timer);
-  }, [contactInput, activeSyncMode, entryMode]);
+  const clearDraft = () => {
+    const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
+    try {
+      localStorage.removeItem(draftKey);
+    } catch {}
+    setContactInput('');
+    setSelectedContact(null);
+    setRawAmountValue('');
+    setNote('');
+    setCustomCategoryText('');
+    setDebtDueDate('');
+    setHasDraftLoaded(false);
+  };
 
   const filteredContacts = useMemo(() => {
     if (!contactInput.trim()) return contacts;
@@ -154,14 +235,21 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
   };
 
-  // The actual category string to save
-  const finalCategory = useMemo(() => {
-    if (selectedCategoryKey === 'Other') {
-      return customCategoryText.trim() || t.catOther;
-    }
-    const found = categories.find((c) => c.key === selectedCategoryKey);
-    return found ? found.name : selectedCategoryKey;
-  }, [selectedCategoryKey, customCategoryText, categories, t.catOther]);
+  // The actual category strings to save (Multi-Tags support - Point 11)
+  const computedReasons = useMemo(() => {
+    const list: string[] = [];
+    selectedCategoryKeys.forEach((k) => {
+      if (k === 'Other') {
+        if (customCategoryText.trim()) list.push(customCategoryText.trim());
+      } else {
+        const found = categories.find((c) => c.key === k);
+        list.push(found ? found.name : k);
+      }
+    });
+    return list.length > 0 ? list : ['General'];
+  }, [selectedCategoryKeys, customCategoryText, categories]);
+
+  const finalCategory = computedReasons[0] || 'General';
 
   // Current active FlowType
   const currentFlowType: FlowType = useMemo(() => {
@@ -171,29 +259,41 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     return amountSign === '+' ? 'THEY_GAVE_YOU' : 'YOU_PAID_THEM';
   }, [entryMode, amountSign]);
 
+  // Point 8: Strict Numeric Parsing helper supporting comma and decimal accurately
+  const parseAmountInput = (val: string): number => {
+    if (!val) return 0;
+    let clean = val.replace(/[،,]/g, '.').replace(/[^0-9.-]/g, '');
+    const dotParts = clean.split('.');
+    if (dotParts.length > 2) {
+      clean = dotParts[0] + '.' + dotParts.slice(1).join('');
+    }
+    const n = parseFloat(clean);
+    return isNaN(n) ? 0 : n;
+  };
+
   // Convert entered amount in transaction's selected currency to base USD for unified accounting
   const signedAmountUSD = useMemo(() => {
-    const num = parseFloat(rawAmountValue.replace(/[^0-9.]/g, ''));
-    if (isNaN(num) || num <= 0) return 0;
-    const signedTargetVal = amountSign === '-' ? -num : num;
+    const num = parseAmountInput(rawAmountValue);
+    if (num <= 0) return 0;
+    const signedTargetVal = amountSign === '-' ? -Math.abs(num) : num;
     return convertToBase(signedTargetVal, txCurrency);
   }, [rawAmountValue, amountSign, txCurrency]);
 
   // Live interpretation preview
   const smartInterpretation = useMemo(() => {
-    if (signedAmountUSD === 0) return null;
+    if (rawAmountValue.trim() === '') return null;
     const defaultName = entryMode === 'DIRECT'
       ? (amountSign === '+' ? (isArabic ? 'عوائد نقدية' : 'Income') : (isArabic ? 'مصاريف' : 'Expense'))
       : (isArabic ? 'الشخص' : 'Person');
     const name = contactInput.trim() || defaultName;
     return interpretTransaction(name, signedAmountUSD, currencyCode, isArabic, currentFlowType);
-  }, [contactInput, signedAmountUSD, currencyCode, isArabic, currentFlowType, entryMode, amountSign]);
+  }, [contactInput, signedAmountUSD, currencyCode, isArabic, currentFlowType, entryMode, amountSign, rawAmountValue]);
 
   // Projected Net Balance for Debt mode
   const projectedNet = useMemo(() => {
     if (entryMode !== 'DEBT') return null;
     const name = contactInput.trim();
-    if (!name || signedAmountUSD === 0) return null;
+    if (!name || rawAmountValue.trim() === '') return null;
 
     const contactId = selectedContact?.id || name.toLowerCase().replace(/\s+/g, '-');
     const existingForContact = transactions.filter(
@@ -208,6 +308,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       contactName: name,
       signedAmount: signedAmountUSD,
       category: finalCategory,
+      reasons: computedReasons,
       date: new Date().toISOString(),
       flowType: currentFlowType,
     };
@@ -224,11 +325,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       current: currentNet,
       updated: newNet,
     };
-  }, [entryMode, contactInput, signedAmountUSD, selectedContact, transactions, finalCategory, currencyCode, isArabic, currentFlowType]);
+  }, [entryMode, contactInput, signedAmountUSD, selectedContact, transactions, finalCategory, computedReasons, currencyCode, isArabic, currentFlowType, rawAmountValue]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (signedAmountUSD === 0 || isSubmitting) return;
+    if (rawAmountValue.trim() === '' || parseAmountInput(rawAmountValue) <= 0 || isSubmitting) return;
 
     const isDirect = entryMode === 'DIRECT';
     const fallbackDirectName = amountSign === '+'
@@ -237,6 +338,20 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const name = contactInput.trim() || (isDirect ? fallbackDirectName : '');
 
     if (!isDirect && !name) return;
+
+    const identifierKey = activeSyncMode === 'ONLINE' ? 'online' : 'global';
+
+    // Point 3: Anti-Spam Cooldown check (15-minute freeze)
+    if (activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && CooldownStorage.isAntiSpamCooldownActive(identifierKey)) {
+      const remSeconds = CooldownStorage.getAntiSpamCooldownRemaining(identifierKey);
+      const remMin = Math.max(1, Math.ceil(remSeconds / 60));
+      setDuplicateWarning(
+        isArabic
+          ? `⚠️ تم حظر إرسال المعاملات مؤقتاً لمدة 15 دقيقة بسبب تكرار إدخال معرفات غير مسجلة (الوقت المتبقي: ${remMin} دقيقة).`
+          : `⚠️ Anti-spam protection: 15-minute temporary cooldown active due to repeated unknown user inputs (${remMin}m remaining).`
+      );
+      return;
+    }
 
     const now = Date.now();
     if (now - lastSubmitTimeRef.current < 2000) {
@@ -262,10 +377,94 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       }
     }
 
-    const parsedAmountVal = parseFloat(rawAmountValue.replace(/[^0-9.]/g, ''));
-    const finalTargetUser = activeSyncMode === 'ONLINE'
-      ? (targetUsername || contactInput.trim().replace(/^@/, ''))
+    const parsedAmountVal = parseAmountInput(rawAmountValue);
+    if (parsedAmountVal <= 0) {
+      setDuplicateWarning(isArabic ? 'يجب أن يكون المبلغ أكبر من الصفر' : 'Amount must be greater than zero');
+      setIsSubmitting(false);
+      return;
+    }
+    const finalTargetUser = activeSyncMode === 'ONLINE' && !isDirect
+      ? contactInput.trim().replace(/^@/, '')
       : undefined;
+
+    // Point 11: 24-Hour Debt Rule per person
+    if (!isDirect && entryMode === 'DEBT') {
+      const nowMs = Date.now();
+      const contactIdentifier = name.trim().toLowerCase();
+      const recentDebt = transactions.find((t) => {
+        if (t.isDirectCashflow || t.settled || t.status === 'REJECTED') return false;
+        const matchesContact =
+          (contactId && t.contactId && t.contactId === contactId) ||
+          (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
+          (finalTargetUser && t.targetUsername && t.targetUsername.toLowerCase() === finalTargetUser.toLowerCase());
+        if (!matchesContact) return false;
+        const txTime = new Date(t.date).getTime();
+        return !isNaN(txTime) && (nowMs - txTime < 24 * 60 * 60 * 1000);
+      });
+
+      if (recentDebt) {
+        setDuplicateWarning(
+          isArabic
+            ? `⚠️ قاعدة الـ 24 ساعة: يوجد دين مالي نشط تم إنشاؤه مع هذا الشخص خلال آخر 24 ساعة (#${recentDebt.id.slice(-6)}). يرجى تعديل الدين القائم أو تسجيل دفعة سداد بدلاً من تكرار القيود.`
+            : `⚠️ 24-Hour Rule: An active debt was already created with this person in the last 24h (#${recentDebt.id.slice(-6)}). Please modify the existing debt or record a payment.`
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
+      // Max 3 Rejections Shield: if 3 consecutive requests to this person were rejected within 24h, temporarily block sender
+      const recentRejectedCount = transactions.filter((t) => {
+        if (t.isDirectCashflow || t.status !== 'REJECTED') return false;
+        const matchesContact =
+          (contactId && t.contactId && t.contactId === contactId) ||
+          (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
+          (finalTargetUser && t.targetUsername && t.targetUsername.toLowerCase() === finalTargetUser.toLowerCase());
+        if (!matchesContact) return false;
+        const txTime = new Date(t.date).getTime();
+        return !isNaN(txTime) && (nowMs - txTime < 24 * 60 * 60 * 1000);
+      }).length;
+
+      if (recentRejectedCount >= 3) {
+        setDuplicateWarning(
+          isArabic
+            ? `⚠️ حظر الإرسال المؤقت: تم رفض 3 طلبات سابقة لهذا الشخص خلال 24 ساعة. يُرجى التنسيق المباشر معه أولاً لتفادي الإزعاج.`
+            : `⚠️ Temporary block: 3 previous requests were rejected by this person in 24h. Please coordinate directly with them to prevent spam.`
+        );
+        setIsSubmitting(false);
+        return;
+      }
+    }
+
+    // Point 3: Server Username Verification AFTER clicking submit
+    if (activeSyncMode === 'ONLINE' && !isDirect && finalTargetUser) {
+      try {
+        const avail = await apiService.checkAvailability({ username: finalTargetUser });
+        if (!avail.usernameTaken) {
+          // Username not found on server
+          const attempts = CooldownStorage.recordFailedUsernameAttempt(identifierKey);
+          if (attempts >= 7) {
+            setDuplicateWarning(
+              isArabic
+                ? `⚠️ المعرف @${finalTargetUser} غير مسجل بالسيرفر. تم فرض حظر مؤقت لمدة 15 دقيقة بعد 7 محاولات فاشلة لحماية النظام.`
+                : `⚠️ User @${finalTargetUser} is not registered. 15-minute cooldown enforced after 7 failed attempts.`
+            );
+          } else {
+            setDuplicateWarning(
+              isArabic
+                ? `⚠️ المعرف @${finalTargetUser} غير مسجل في السيرفر نهائياً. يرجى التأكد من كتابة المعرف بشكل صحيح (محاولة ${attempts} من 7).`
+                : `⚠️ User @${finalTargetUser} does not exist on server. Please verify the handle (Failed attempt ${attempts} of 7).`
+            );
+          }
+          setIsSubmitting(false);
+          return;
+        } else {
+          // Success: reset counter
+          CooldownStorage.resetFailedUsernameAttempts(identifierKey);
+        }
+      } catch (err) {
+        console.warn('[User verification check error]', err);
+      }
+    }
 
     const displayContactName = activeSyncMode === 'ONLINE' && !isDirect && finalTargetUser
       ? `@${finalTargetUser}`
@@ -280,18 +479,28 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         originalAmount: parsedAmountVal,
         originalCurrency: txCurrency,
         category: finalCategory,
+        reasons: computedReasons,
+        settlementRateType: entryMode === 'DEBT' ? settlementRateType : undefined,
+        dueDate: entryMode === 'DEBT' && debtDueDate ? new Date(debtDueDate).toISOString() : undefined,
         note: note.trim() || undefined,
         date: new Date().toISOString(),
         flowType: currentFlowType,
         isDirectCashflow: isDirect,
         mode: activeSyncMode,
-        status: activeSyncMode === 'ONLINE' ? 'PENDING_APPROVAL' : 'CONFIRMED',
+        status: activeSyncMode === 'ONLINE' && !isDirect ? 'PENDING_APPROVAL' : 'CONFIRMED',
         isImmutable: false,
       },
       newContactName
     );
 
+    // Point 10: Clear draft on successful submit
+    const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
+    try {
+      localStorage.removeItem(draftKey);
+    } catch {}
+
     onClose();
+    setIsSubmitting(false);
   };
 
   if (!isOpen) return null;
@@ -327,6 +536,20 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-4">
+          {/* Point 10: Restored Draft Banner */}
+          {hasDraftLoaded && (
+            <div className="flex items-center justify-between text-xs px-3.5 py-2 rounded-xl bg-amber-500/10 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+              <span>{isArabic ? '📝 تم استعادة مسودة غير مكتملة' : '📝 Incomplete draft restored'}</span>
+              <button
+                type="button"
+                onClick={clearDraft}
+                className="underline font-semibold hover:text-amber-900 dark:hover:text-amber-200 transition-colors"
+              >
+                {isArabic ? 'مسح المسودة' : 'Clear draft'}
+              </button>
+            </div>
+          )}
+
           {/* Segmented Mode Selector: Person Debt vs Direct Cashflow (Requirement 4) */}
           <div className="p-1 rounded-xl bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 grid grid-cols-2 gap-1">
             <button
@@ -386,14 +609,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 value={contactInput}
                 onChange={(e) => {
                   setContactInput(e.target.value);
-                  if (entryMode === 'DEBT') {
+                  if (entryMode === 'DEBT' && activeSyncMode === 'OFFLINE') {
                     setSelectedContact(null);
                     setShowDropdown(true);
                   }
                   setDuplicateWarning(null);
                 }}
                 onFocus={() => {
-                  if (entryMode === 'DEBT') setShowDropdown(true);
+                  if (entryMode === 'DEBT' && activeSyncMode === 'OFFLINE') setShowDropdown(true);
                 }}
                 placeholder={
                   entryMode === 'DEBT'
@@ -407,7 +630,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 }`}
                 required={entryMode === 'DEBT'}
               />
-              {entryMode === 'DEBT' && (
+              {entryMode === 'DEBT' && activeSyncMode === 'OFFLINE' && (
                 <button
                   type="button"
                   onClick={() => setShowDropdown(!showDropdown)}
@@ -418,76 +641,42 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               )}
             </div>
 
-            {/* Dropdown suggestions: Server users in ONLINE mode vs local contacts in OFFLINE mode */}
-            {entryMode === 'DEBT' && showDropdown && (
+            {/* In ONLINE mode: Anti-Spam protection notice explaining manual username entry */}
+            {activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && (
+              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold">🛡️</span>
+                <span>
+                  {isArabic
+                    ? 'يتم إدخال المعرف بدقة (@username) — تم إلغاء القوائم المنسدلة لحماية الخصوصية ومنع إرسال المعاملات العشوائية. سيتم التحقق من الحساب فور النقر على حفظ.'
+                    : 'Enter exact @username — user suggestions are disabled to prevent spam. Account is verified upon submitting.'}
+                </span>
+              </div>
+            )}
+
+            {/* Dropdown suggestions: ONLY for local offline contacts in OFFLINE mode */}
+            {entryMode === 'DEBT' && activeSyncMode === 'OFFLINE' && showDropdown && filteredContacts.length > 0 && (
               <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-700/80 rounded-xl shadow-xl z-20 max-h-48 overflow-y-auto backdrop-blur-md">
-                {activeSyncMode === 'ONLINE' && onlineSearchResults.length > 0 ? (
-                  <div>
-                    <div className="px-3 py-1.5 text-[10px] font-bold text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-zinc-800">
-                      {isArabic ? 'المستخدمون المسجلون بالسيرفر' : 'Server Users Found'}
-                    </div>
-                    {onlineSearchResults.map((u) => (
-                      <button
-                        key={u.id}
-                        type="button"
-                        onClick={() => {
-                          setTargetUsername(u.username);
-                          setContactInput(`@${u.username}`);
-                          setSelectedContact(null);
-                          setShowDropdown(false);
-                        }}
-                        className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
+                {filteredContacts.map((contact) => (
+                  <button
+                    key={contact.id}
+                    type="button"
+                    onClick={() => {
+                      setContactInput(contact.name);
+                      setSelectedContact(contact);
+                      setShowDropdown(false);
+                    }}
+                    className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div
+                        className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-850 border border-slate-200 dark:border-zinc-750"
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div
-                            className={`w-7 h-7 rounded-lg bg-gradient-to-br ${
-                              u.avatarColor || 'from-emerald-500 to-teal-600'
-                            } flex items-center justify-center text-xs font-bold text-white shadow-xs flex-shrink-0`}
-                          >
-                            {u.name.charAt(0).toUpperCase()}
-                          </div>
-                          <div className="min-w-0">
-                            <span className="text-xs font-bold font-mono text-emerald-600 dark:text-emerald-400 block truncate">
-                              @{u.username}
-                            </span>
-                            <span className="text-[11px] text-slate-500 dark:text-zinc-400 block truncate">
-                              {u.name}
-                            </span>
-                          </div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                ) : filteredContacts.length > 0 ? (
-                  <div>
-                    {activeSyncMode === 'ONLINE' && (
-                      <div className="px-3 py-1.5 text-[10px] font-bold text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-zinc-800">
-                        {isArabic ? 'جهات الاتصال السابقة' : 'Saved Contacts'}
+                        {contact.name.charAt(0).toUpperCase()}
                       </div>
-                    )}
-                    {filteredContacts.map((contact) => (
-                      <button
-                        key={contact.id}
-                        type="button"
-                        onClick={() => {
-                          setContactInput(contact.name);
-                          setSelectedContact(contact);
-                          setShowDropdown(false);
-                        }}
-                        className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <div
-                            className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-850 border border-slate-200 dark:border-zinc-750"
-                          >
-                            {contact.name.charAt(0).toUpperCase()}
-                          </div>
-                          <span className="text-sm font-medium text-slate-800 dark:text-zinc-200">{contact.name}</span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
+                      <span className="text-sm font-medium text-slate-800 dark:text-zinc-200">{contact.name}</span>
+                    </div>
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -603,6 +792,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               </div>
             )}
 
+            {/* Stale Exchange Rates Drift Warning Badge (Requirement 3) */}
+            {txCurrency !== 'USD' && isRateStale() && (
+              <div className="mt-2 p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] flex items-center gap-1.5 leading-tight">
+                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 text-amber-500" />
+                <span className="font-medium">{getStaleRatesWarning(isArabic)}</span>
+              </div>
+            )}
+
             {/* Quick preset chips */}
             <div className="flex items-center gap-2 mt-2 overflow-x-auto pb-1">
               {(txCurrency === 'LBP'
@@ -677,20 +874,35 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
           )}
 
-          {/* Category Selector with "Other" */}
+          {/* Multi-Category Selector with Multi-Tags (Point 11) */}
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5 flex items-center gap-1.5">
-              <Tag className="w-3.5 h-3.5" /> {t.category}
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 flex items-center gap-1.5">
+                <Tag className="w-3.5 h-3.5" />
+                <span>{isArabic ? 'الأسباب والوسوم (تعدد الأسباب)' : 'Tags & Categories'}</span>
+              </label>
+              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md">
+                {selectedCategoryKeys.length} {isArabic ? 'أسباب مختارة' : 'selected'}
+              </span>
+            </div>
+
             <div className="grid grid-cols-3 gap-2">
               {categories.map((cat) => {
-                const isSelected = selectedCategoryKey === cat.key;
+                const isSelected = selectedCategoryKeys.includes(cat.key);
                 return (
                   <button
                     key={cat.key}
                     type="button"
-                    onClick={() => setSelectedCategoryKey(cat.key)}
-                    className={`p-2 rounded-xl text-xs font-medium flex items-center gap-2 border transition-all text-left truncate ${
+                    onClick={() => {
+                      if (isSelected) {
+                        if (selectedCategoryKeys.length > 1) {
+                          setSelectedCategoryKeys(selectedCategoryKeys.filter((k) => k !== cat.key));
+                        }
+                      } else {
+                        setSelectedCategoryKeys([...selectedCategoryKeys, cat.key]);
+                      }
+                    }}
+                    className={`p-2 rounded-xl text-xs font-medium flex items-center gap-2 border transition-all text-left truncate cursor-pointer ${
                       isSelected
                         ? 'bg-slate-900 text-white border-slate-900 dark:bg-zinc-800 dark:border-zinc-700 dark:text-white shadow-xs'
                         : 'bg-slate-100/70 dark:bg-zinc-900/60 border-slate-200 dark:border-zinc-800/80 text-slate-700 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-850'
@@ -704,7 +916,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
 
             {/* Custom Category Input if "Other" is selected */}
-            {selectedCategoryKey === 'Other' && (
+            {selectedCategoryKeys.includes('Other') && (
               <div className="mt-2.5 p-3 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-750 space-y-1.5 animate-in fade-in-50 duration-150">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
                   <PenTool className="w-3.5 h-3.5" />
@@ -721,6 +933,127 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* Multi-Currency Settlement Rate Option (Point 6) */}
+          {entryMode === 'DEBT' && (
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-2">
+              <label className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
+                <span>⚖️ {isArabic ? 'اتفاقية تسوية العملة عند السداد' : 'Currency Settlement Agreement'}</span>
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSettlementRateType('FIXED_AT_CREATION')}
+                  className={`p-2.5 rounded-xl border text-xs font-bold transition-all text-right flex flex-col gap-1 cursor-pointer ${
+                    settlementRateType === 'FIXED_AT_CREATION'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/40 shadow-xs'
+                      : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'
+                  }`}
+                >
+                  <span className="flex items-center gap-1">🔒 {isArabic ? 'تثبيت المقابل بسعر اليوم' : 'Fixed Date Rate'}</span>
+                  <span className="text-[10px] font-normal opacity-85 leading-tight">
+                    {isArabic ? 'يُسدد الدين مستقبلاً بنفس القيمة المحددة اليوم دون تأثر بالتقلبات' : 'Settled at exact equivalent locked today'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettlementRateType('FLOATING_MARKET_RATE')}
+                  className={`p-2.5 rounded-xl border text-xs font-bold transition-all text-right flex flex-col gap-1 cursor-pointer ${
+                    settlementRateType === 'FLOATING_MARKET_RATE'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/40 shadow-xs'
+                      : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'
+                  }`}
+                >
+                  <span className="flex items-center gap-1">📈 {isArabic ? 'سعر الصرف وقت السداد الفعلي' : 'Floating Market Rate'}</span>
+                  <span className="text-[10px] font-normal opacity-85 leading-tight">
+                    {isArabic ? 'يُسدد بالقيمة المقابلة حسب سعر السوق الحي يوم السداد الفعلي' : 'Settled at live market rate on payment day'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Optional Debt Deadline / Due Date (ONLY for Debts) */}
+          {entryMode === 'DEBT' && (
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-amber-500" />
+                  <span>{isArabic ? 'أجل / مهلة سداد الدين (اختياري)' : 'Debt Due Date & Time (Optional)'}</span>
+                </label>
+                {debtDueDate && (
+                  <button
+                    type="button"
+                    onClick={() => setDebtDueDate('')}
+                    className="text-[11px] text-rose-500 hover:underline font-medium cursor-pointer"
+                  >
+                    {isArabic ? 'إلغاء الموعد' : 'Clear'}
+                  </button>
+                )}
+              </div>
+
+              {/* Preset Chips */}
+              <div className="grid grid-cols-4 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDebtDueDate('')}
+                  className={`py-1.5 px-2 rounded-xl text-xs font-semibold border transition-all text-center cursor-pointer ${
+                    !debtDueDate
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                      : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-800'
+                  }`}
+                >
+                  {isArabic ? 'بدون أجل' : 'No Deadline'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = new Date(Date.now() + 3 * 24 * 3600 * 1000);
+                    const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+                    setDebtDueDate(iso);
+                  }}
+                  className="py-1.5 px-2 rounded-xl text-xs font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                >
+                  {isArabic ? '+3 أيام' : '+3 Days'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+                    const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+                    setDebtDueDate(iso);
+                  }}
+                  className="py-1.5 px-2 rounded-xl text-xs font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                >
+                  {isArabic ? '+أسبوع' : '+1 Week'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = new Date(Date.now() + 30 * 24 * 3600 * 1000);
+                    const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+                    setDebtDueDate(iso);
+                  }}
+                  className="py-1.5 px-2 rounded-xl text-xs font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                >
+                  {isArabic ? '+شهر' : '+1 Month'}
+                </button>
+              </div>
+
+              {/* DateTime Picker */}
+              <input
+                type="datetime-local"
+                value={debtDueDate}
+                onChange={(e) => setDebtDueDate(e.target.value)}
+                className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-amber-500 font-mono"
+              />
+              <p className="text-[10px] text-slate-500 dark:text-zinc-500">
+                {isArabic
+                  ? 'إذا تم تحديد موعد، سيظل على المعاملة عداد بالوقت المتبقي مع إمكانية التمديد وإرسال التنبيهات.'
+                  : 'If a deadline is set, remaining time will show on the transaction card with extension and reminder options.'}
+              </p>
+            </div>
+          )}
 
           {/* Note */}
           <div>
@@ -740,9 +1073,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           <div className="pt-2 pb-2">
             <button
               type="submit"
-              disabled={(entryMode === 'DEBT' && !contactInput.trim()) || signedAmountUSD === 0 || isSubmitting}
+              disabled={(entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) <= 0 || isSubmitting}
               className={`w-full py-3.5 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${
-                (entryMode === 'DEBT' && !contactInput.trim()) || signedAmountUSD === 0 || isSubmitting
+                (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) <= 0 || isSubmitting
                   ? 'bg-slate-200 dark:bg-zinc-900 text-slate-400 dark:text-zinc-600 cursor-not-allowed border border-slate-300 dark:border-zinc-800'
                   : amountSign === '+'
                   ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md active:scale-[0.99]'
@@ -751,8 +1084,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             >
               <Check className="w-4 h-4 stroke-[3]" />
               <span>
-                {t.recordEntry} ({amountSign}
-                {rawAmountValue || '0'} {currentSymbol})
+                {isSubmitting
+                  ? (isArabic ? 'جاري التحقق وتسجيل المعاملة...' : 'Verifying and recording...')
+                  : `${t.recordEntry} (${amountSign}${rawAmountValue || '0'} ${currentSymbol})`}
               </span>
             </button>
           </div>

@@ -25,17 +25,26 @@ import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, translateServerMessage } from '../utils/translations';
 import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
+import { AntiBotChallenge } from './AntiBotChallenge';
 
 interface AuthScreenProps {
-  onSuccess: (user: AuthUser) => void;
+  onSuccess: (user: AuthUser, isNewRegistration?: boolean) => void;
   lang: Language;
   onLanguageChange?: (lang: Language) => void;
+  initialMode?: 'LOGIN' | 'REGISTER' | 'VERIFY_OTP' | 'FORGOT_PASSWORD';
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLanguageChange }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLanguageChange, initialMode }) => {
   const isArabic = lang === 'ar';
   const containerRef = useRef<HTMLDivElement>(null);
-  const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_OTP' | 'FORGOT_PASSWORD'>('LOGIN');
+  const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_OTP' | 'FORGOT_PASSWORD'>(initialMode || 'LOGIN');
+  const [faxNumber, setFaxNumber] = useState('');
+
+  useEffect(() => {
+    if (initialMode) {
+      setAuthMode(initialMode);
+    }
+  }, [initialMode]);
 
   // Form Fields
   const [identifier, setIdentifier] = useState('');
@@ -90,12 +99,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   const [registerFieldErrors, setRegisterFieldErrors] = useState<{
     username?: string;
     email?: string;
+    password?: string;
   }>({});
 
   // UI state
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [isRegBotVerified, setIsRegBotVerified] = useState(false);
+  const [isLoginBotVerified, setIsLoginBotVerified] = useState(false);
+  const [isForgotBotVerified, setIsForgotBotVerified] = useState(false);
 
   // Validation Helpers
   const isValidEmailFormat = (val: string): boolean => {
@@ -157,11 +170,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     return { valid: true, message: null };
   };
 
-  // Live Password Criteria
+  // Live Password Criteria & Diversity
   const passHasMinLength = password.length >= 8;
-  const passHasLetter = /[a-zA-Z]/.test(password);
+  const passHasLower = /[a-z]/.test(password);
+  const passHasUpper = /[A-Z]/.test(password);
   const passHasNumber = /[0-9]/.test(password);
-  const isPasswordValid = passHasMinLength && passHasLetter && passHasNumber;
+  const passHasSymbol = /[^a-zA-Z0-9]/.test(password);
+  const passClassCount = (passHasLower ? 1 : 0) + (passHasUpper ? 1 : 0) + (passHasNumber ? 1 : 0) + (passHasSymbol ? 1 : 0);
+  const passHas3Types = passClassCount >= 3;
+
+  const uClean = username.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const eClean = email.includes('@') ? email.split('@')[0].trim().toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  const passLower = password.toLowerCase();
+  const containsUsername = Boolean(uClean.length >= 3 && passLower.includes(uClean));
+  const containsEmail = Boolean(eClean.length >= 3 && passLower.includes(eClean));
+  const passNoUserOrEmail = !containsUsername && !containsEmail;
+
+  const isPasswordValid = passHasMinLength && passHas3Types && passNoUserOrEmail;
 
 
   // Timer for resend cooldown
@@ -196,14 +221,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
   const handleSendForgotOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const cleanId = forgotIdentifier.trim().toLowerCase().replace(/^@+/, '');
-    if (!cleanId) {
-      setErrorMessage(isArabic ? 'يرجى إدخال اسم المستخدم أو البريد الإلكتروني' : 'Enter username or email');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setErrorMessage(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). تتطلب استعادة كلمة المرور اتصالاً نشطاً بالشبكة لإرسال رمز التحقق إلى بريدك.'
+          : 'No internet connection (4G or Wi-Fi). Password reset requires an active connection.'
+      );
+      return;
+    }
+    const cleanEmail = forgotIdentifier.trim().toLowerCase();
+    if (!cleanEmail) {
+      setErrorMessage(isArabic ? 'يرجى إدخال البريد الإلكتروني المسجل' : 'Please enter your registered email');
       return;
     }
 
-    if (forgotCooldown > 0 || getForgotCd(cleanId) > 0) {
-      const wait = Math.max(forgotCooldown, getForgotCd(cleanId));
+    if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+      setErrorMessage(
+        isArabic
+          ? 'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل لحسابك'
+          : 'Password reset requires entering your registered email address'
+      );
+      return;
+    }
+
+    if (forgotCooldown > 0 || getForgotCd(cleanEmail) > 0) {
+      const wait = Math.max(forgotCooldown, getForgotCd(cleanEmail));
       setErrorMessage(
         isArabic
           ? `يرجى الانتظار ${wait} ثانية قبل إعادة طلب رمز جديد`
@@ -218,13 +260,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
     try {
       const res = await apiService.sendPasswordResetOtp({
-        email: cleanId.includes('@') ? cleanId : undefined,
-        username: !cleanId.includes('@') ? cleanId : undefined,
+        email: cleanEmail,
       });
       setLoading(false);
       if (res.success) {
         setForgotStep('ENTER_OTP');
-        CooldownStorage.set('password_reset_' + cleanId, 60);
+        CooldownStorage.set('password_reset_' + cleanEmail, 60);
         setForgotCooldown(60);
         setSuccessNotice(
           isArabic
@@ -234,10 +275,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       } else {
         if ((res as any).remainingSeconds) {
           const rem = Number((res as any).remainingSeconds);
-          CooldownStorage.set('password_reset_' + cleanId, rem);
+          CooldownStorage.set('password_reset_' + cleanEmail, rem);
           setForgotCooldown(rem);
         }
-        setErrorMessage(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Failed to send OTP'));
+        setErrorMessage(safeString(res.error) || (isArabic ? 'البريد الإلكتروني غير مسجل بالسيرفر' : 'Failed to send OTP'));
       }
     } catch (err: any) {
       setLoading(false);
@@ -253,7 +294,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     const cleanOtp = forgotOtp.trim();
     const cleanNew = forgotNewPassword.trim();
     const cleanConfirm = forgotConfirmPassword.trim();
-    const cleanId = forgotIdentifier.trim();
+    const cleanEmail = forgotIdentifier.trim().toLowerCase();
+
+    if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+      setErrorMessage(
+        isArabic
+          ? 'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف)'
+          : 'Password reset requires entering your registered email address only'
+      );
+      return;
+    }
 
     if (!cleanOtp || !cleanNew || !cleanConfirm) {
       setErrorMessage(isArabic ? 'يرجى إدخال رمز التحقق وكلمة المرور الجديدة وتأكيدها' : 'Fill all fields');
@@ -265,16 +315,61 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       return;
     }
 
-    if (cleanNew.length < 6) {
-      setErrorMessage(isArabic ? 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل' : 'Password must be 6+ characters');
+    if (cleanNew.length < 8) {
+      setErrorMessage(isArabic ? 'يجب أن تتكون كلمة المرور من 8 أحرف على الأقل' : 'Password must be 8+ characters');
+      return;
+    }
+    if (cleanNew.length > 64) {
+      setErrorMessage(isArabic ? 'كلمة المرور طويلة جداً (الحد الأقصى 64 خانة)' : 'Password cannot exceed 64 characters');
+      return;
+    }
+    if (!/[a-zA-Z]/.test(cleanNew)) {
+      setErrorMessage(isArabic ? 'يجب أن تحتوي كلمة المرور على حرف إنجليزي واحد على الأقل' : 'Must contain at least one letter');
+      return;
+    }
+    if (!/[0-9]/.test(cleanNew)) {
+      setErrorMessage(isArabic ? 'يجب أن تحتوي كلمة المرور على رقم واحد على الأقل' : 'Must contain at least one number');
+      return;
+    }
+    let fClassCount = 0;
+    if (/[a-z]/.test(cleanNew)) fClassCount++;
+    if (/[A-Z]/.test(cleanNew)) fClassCount++;
+    if (/[0-9]/.test(cleanNew)) fClassCount++;
+    if (/[^a-zA-Z0-9]/.test(cleanNew)) fClassCount++;
+    if (fClassCount < 3) {
+      setErrorMessage(
+        isArabic
+          ? 'يجب أن تحتوي كلمة المرور على 3 أنواع مختلفة على الأقل من: أحرف كبيرة، أحرف صغيرة، أرقام، رموز خاصة'
+          : 'Password must contain at least 3 character types: uppercase, lowercase, numbers, symbols'
+      );
+      return;
+    }
+    if (cleanEmail && cleanEmail.includes('@')) {
+      const localPart = cleanEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (localPart.length >= 3 && cleanNew.toLowerCase().includes(localPart)) {
+        setErrorMessage(isArabic ? 'لا يجوز تضمين البريد الإلكتروني كجزء من كلمة المرور' : 'Cannot include email in password');
+        return;
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setErrorMessage(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تعيين كلمة المرور الجديدة اتصالاً نشطاً بالشبكة لتحديث السيرفر.'
+          : 'No internet connection (4G or Wi-Fi). Resetting password requires an active connection.'
+      );
+      return;
+    }
+
+    if (!isForgotBotVerified) {
+      setErrorMessage(isArabic ? 'تم رفض العملية: يجب إكمال التحقق البشري بنجاح أولاً ومنع نشاط البوت' : 'Operation blocked: Human verification required');
       return;
     }
 
     try {
       setLoading(true);
       const res = await apiService.resetPasswordWithOtp({
-        email: cleanId.includes('@') ? cleanId : undefined,
-        username: !cleanId.includes('@') ? cleanId : undefined,
+        email: cleanEmail,
         otp: cleanOtp,
         newPassword: cleanNew,
         confirmPassword: cleanConfirm,
@@ -283,7 +378,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       if (res.success) {
         // Direct login with new password
         const loginRes = await apiService.login({
-          identifier: cleanId,
+          identifier: cleanEmail,
           password: cleanNew,
         });
         setLoading(false);
@@ -291,9 +386,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           onSuccess(loginRes.user);
         } else {
           setAuthMode('LOGIN');
-          setIdentifier(cleanId);
+          setIdentifier(cleanEmail);
           setPassword(cleanNew);
-          setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ يمكنك الآن تسجيل الدخول' : 'Password reset successfully! Please sign in.');
+          setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password reset successfully! (24-hour security cool-down active).');
         }
       } else {
         setLoading(false);
@@ -309,6 +404,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     e.preventDefault();
     if (loading) return;
     setErrorMessage(null);
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setErrorMessage(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تسجيل الدخول اتصالاً نشطاً بالشبكة للمصادقة مع السيرفر.'
+          : 'No internet connection (4G or Wi-Fi). Logging in requires an active connection.'
+      );
+      return;
+    }
+
+    if (!isLoginBotVerified) {
+      setErrorMessage(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to proceed');
+      return;
+    }
+
     setLoading(true);
 
     const safetyTimer = setTimeout(() => {
@@ -324,6 +434,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       const res = await apiService.login({
         identifier: identifier.trim(),
         password,
+        fax_number: faxNumber,
       });
       clearTimeout(safetyTimer);
       setLoading(false);
@@ -350,9 +461,61 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     setErrorMessage(null);
     setRegisterFieldErrors({});
 
-    if (!name.trim()) {
-      setErrorMessage(isArabic ? 'يرجى كتابة الاسم الكامل' : 'Please enter your full name');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setErrorMessage(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تسجيل حساب جديد اتصالاً نشطاً بالشبكة لحجز المعرفات والمزامنة بالسيرفر.'
+          : 'No internet connection (4G or Wi-Fi). Creating an account requires an active connection.'
+      );
       return;
+    }
+
+    if (!isRegBotVerified) {
+      setErrorMessage(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to proceed');
+      return;
+    }
+
+    const cleanName = name.trim();
+    if (!cleanName || cleanName.length < 2 || cleanName.length > 50) {
+      setErrorMessage(
+        isArabic
+          ? 'يجب أن يتراوح الاسم الكامل بين حرفين و 50 حرفاً كحد أقصى'
+          : 'Name must be between 2 and 50 characters'
+      );
+      return;
+    }
+
+    const cleanPhone = phone.trim();
+    if (cleanPhone) {
+      if (cleanPhone.length > 20) {
+        setErrorMessage(
+          isArabic
+            ? 'رقم الهاتف يجب ألا يتجاوز 20 خانة'
+            : 'Phone number cannot exceed 20 characters'
+        );
+        return;
+      }
+      const digitsOnly = cleanPhone.replace(/\D/g, '');
+      if (digitsOnly.length < 7 || digitsOnly.length > 15) {
+        setErrorMessage(
+          isArabic
+            ? 'رقم الهاتف يجب أن يتضمن بين 7 و 15 رقماً وفق المعايير الدولية'
+            : 'Phone number must contain between 7 and 15 digits'
+        );
+        return;
+      }
+    }
+
+    if (age) {
+      const parsedAge = parseInt(age, 10);
+      if (isNaN(parsedAge) || parsedAge < 8 || parsedAge > 100) {
+        setErrorMessage(
+          isArabic
+            ? 'العمر يجب أن يكون رقماً صحيحاً بين 8 و 100 سنة'
+            : 'Age must be an integer between 8 and 100 years'
+        );
+        return;
+      }
     }
 
     const cleanUser = username.trim().toLowerCase().replace(/^@+/, '');
@@ -373,31 +536,95 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
       return;
     }
 
-    if (!isPasswordValid) {
-      setErrorMessage(
-        isArabic
-          ? 'يجب أن تتكون كلمة المرور من 8 خانات على الأقل وتتضمن أحرفاً وأرقاماً'
-          : 'Password must be at least 8 characters with both letters and numbers'
-      );
+    const disposableDomainPatterns = [
+      'tempmail', 'temp-mail', 'yopmail', 'mailinator', '10minutemail', 'guerrillamail',
+      'sharklasers', 'trashmail', 'dispostable', 'getairmail', 'mytemp.email', 'fakemail',
+      'mohmal', 'throwawaymail', 'crazymailing', 'nada.ltd', 'inboxkitten', 'burnermail'
+    ];
+    const emailDomain = cleanEmail.split('@')[1] || '';
+    if (disposableDomainPatterns.some((pattern) => emailDomain.includes(pattern))) {
+      const msg = isArabic
+        ? 'عذراً، لا يُسمح باستخدام خدمات البريد المؤقت أو الوهمي (مثل tempmail و yopmail و mailinator). يرجى استخدام بريد إلكتروني دائم (مثل Gmail أو Outlook أو بريد مؤسسي).'
+        : 'Disposable or temporary email services are not permitted. Please use a permanent email address.';
+      setRegisterFieldErrors({ email: msg });
+      setErrorMessage(msg);
+      return;
+    }
+
+    if (!passHasMinLength) {
+      const msg = isArabic
+        ? 'يجب أن لا تقل كلمة المرور عن 8 خانات لضمان أمان الحساب'
+        : 'Password must be at least 8 characters';
+      setRegisterFieldErrors({ password: msg });
+      setErrorMessage(msg);
+      return;
+    }
+    if (!passHas3Types) {
+      const msg = isArabic
+        ? 'يجب أن تحتوي كلمة المرور على 3 أنواع مختلفة على الأقل من: أحرف كبيرة، أحرف صغيرة، أرقام، رموز خاصة'
+        : 'Password must contain at least 3 types: uppercase, lowercase, numbers, symbols';
+      setRegisterFieldErrors({ password: msg });
+      setErrorMessage(msg);
+      return;
+    }
+    if (containsUsername) {
+      const msg = isArabic
+        ? 'لا يجوز تضمين اسم المستخدم كجزء من كلمة المرور'
+        : 'Cannot include username in password';
+      setRegisterFieldErrors({ password: msg });
+      setErrorMessage(msg);
+      return;
+    }
+    if (containsEmail) {
+      const msg = isArabic
+        ? 'لا يجوز تضمين البريد الإلكتروني كجزء من كلمة المرور'
+        : 'Cannot include email in password';
+      setRegisterFieldErrors({ password: msg });
+      setErrorMessage(msg);
       return;
     }
 
     try {
       setLoading(true);
 
-      // Check against local known users first
+      // Check against local accounts and registered users first
       const allReg = getRegisteredUsersList();
       const localUserMatch = allReg.find((r) => r?.user?.username && r.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
       const localEmailMatch = allReg.find((r) => r?.user?.email && areEmailsEqual(r.user.email, cleanEmail));
-      if (localUserMatch || localEmailMatch) {
+
+      let accUserMatch = false;
+      let accEmailMatch = false;
+      try {
+        const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
+        if (Array.isArray(localAccounts)) {
+          accUserMatch = localAccounts.some((a: any) => {
+            const u1 = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
+            const n1 = (a?.name || '').trim().toLowerCase().replace(/^@+/, '');
+            return Boolean((u1 && u1 === cleanUser) || (n1 && n1 === cleanUser));
+          });
+          accEmailMatch = localAccounts.some((a: any) => a?.email && areEmailsEqual(a.email, cleanEmail));
+        }
+      } catch {}
+
+      const localRecU = findLocalRegisteredUser(cleanUser);
+      const localRecE = findLocalRegisteredUser(cleanEmail);
+
+      const activeSession = apiService.getCurrentSession();
+      const sessionUserMatch = Boolean(activeSession?.user?.username && activeSession.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
+      const sessionEmailMatch = Boolean(activeSession?.user?.email && areEmailsEqual(activeSession.user.email, cleanEmail));
+
+      const hasUserMatch = Boolean(localUserMatch || accUserMatch || localRecU || sessionUserMatch);
+      const hasEmailMatch = Boolean(localEmailMatch || accEmailMatch || localRecE || sessionEmailMatch);
+
+      if (hasUserMatch || hasEmailMatch) {
         setLoading(false);
         const existsMsg = isArabic
           ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
           : 'Account already exists. Please login instead.';
-        if (localUserMatch) {
+        if (hasUserMatch) {
           setRegisterFieldErrors((prev) => ({ ...prev, username: existsMsg }));
         }
-        if (localEmailMatch) {
+        if (hasEmailMatch) {
           setRegisterFieldErrors((prev) => ({ ...prev, email: existsMsg }));
         }
         setErrorMessage(existsMsg);
@@ -448,12 +675,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         name: name.trim(),
         phone: phone.trim() || undefined,
         age: age ? parseInt(age, 10) : undefined,
+        fax_number: faxNumber,
       });
 
       setLoading(false);
       if (res.success) {
         if (res.user) {
-          onSuccess(res.user);
+          onSuccess(res.user, true);
           return;
         }
         setEmailSent(res.emailSent !== false);
@@ -484,7 +712,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         const rawErr = existsConflict
           ? (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.')
           : (translateServerMessage(res.error, lang) || (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.'));
-        if (originalErr.includes('البريد') || originalErr.includes('email') || originalErr.includes('gmail')) {
+        if (
+          originalErr.includes('كلمة المرور') ||
+          originalErr.includes('password') ||
+          originalErr.includes('تضمين') ||
+          originalErr.includes('خانات') ||
+          originalErr.includes('أنواع مختلفة') ||
+          originalErr.includes('entropy')
+        ) {
+          setRegisterFieldErrors({ password: rawErr });
+        } else if (originalErr.includes('البريد') || originalErr.includes('email') || originalErr.includes('gmail')) {
           setRegisterFieldErrors({ email: rawErr });
         } else if (originalErr.includes('المستخدم') || originalErr.includes('الاسم') || originalErr.includes('username')) {
           setRegisterFieldErrors({ username: rawErr });
@@ -530,7 +767,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
       setLoading(false);
       if (res.success && res.user) {
-        onSuccess(res.user);
+        onSuccess(res.user, true);
       } else {
         setErrorMessage(
           translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid or expired OTP')
@@ -676,6 +913,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
           {authMode === 'LOGIN' && (
             <form onSubmit={handleLogin} className="space-y-3.5">
+              {/* Honeypot Trap Field */}
+              <div style={{ display: 'none', position: 'absolute', left: '-9999px', opacity: 0, height: 0, width: 0 }} aria-hidden="true">
+                <label htmlFor="login_fax_number">Fax Number</label>
+                <input
+                  id="login_fax_number"
+                  type="text"
+                  name="fax_number"
+                  value={faxNumber}
+                  onChange={(e) => setFaxNumber(e.target.value)}
+                  tabIndex={-1}
+                  autoComplete="off"
+                />
+              </div>
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                   {isArabic ? 'اسم المستخدم أو البريد الإلكتروني' : 'Username or Email'}
@@ -725,7 +975,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     onClick={() => {
                       setAuthMode('FORGOT_PASSWORD');
                       setForgotStep('ENTER_EMAIL');
-                      if (identifier) setForgotIdentifier(identifier);
+                      if (identifier && identifier.includes('@') && identifier.includes('.')) {
+                        setForgotIdentifier(identifier.trim());
+                      } else {
+                        setForgotIdentifier('');
+                      }
                       setErrorMessage(null);
                       setSuccessNotice(null);
                     }}
@@ -736,10 +990,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 </div>
               </div>
 
+              {/* In-App Randomized Anti-Bot Challenge for Login */}
+              <AntiBotChallenge
+                lang={lang}
+                onVerified={(ok) => setIsLoginBotVerified(ok)}
+                className="my-1"
+              />
+
               <button
                 type="submit"
-                disabled={loading}
-                className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/25 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2 mt-2"
+                disabled={loading || !identifier.trim() || !password || !isLoginBotVerified}
+                className={`w-full py-3 rounded-2xl font-bold text-xs shadow-md transition-all active:scale-[0.98] flex items-center justify-center gap-2 mt-2 ${
+                  loading || !identifier.trim() || !password || !isLoginBotVerified
+                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed shadow-none'
+                    : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25 cursor-pointer'
+                }`}
               >
                 {loading ? (
                   <span>{isArabic ? 'جارٍ تسجيل الدخول...' : 'Signing in...'}</span>
@@ -764,8 +1029,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {forgotStep === 'ENTER_EMAIL'
-                    ? (isArabic ? 'أدخل اسم المستخدم أو البريد الإلكتروني لاستلام رمز التحقق (OTP):' : 'Enter username or email to receive reset code:')
-                    : (isArabic ? 'أدخل رمز التحقق المرسل لبريدك مع كلمة المرور الجديدة:' : 'Enter code sent to your email and your new password:')}
+                    ? (isArabic ? 'أدخل البريد الإلكتروني المسجل لحسابك لاستلام رمز التحقق:' : 'Enter your registered email address to receive reset code:')
+                    : (isArabic ? 'أدخل رمز التحقق المرسل لبريدك المسجل مع كلمة المرور الجديدة:' : 'Enter code sent to your registered email and your new password:')}
                 </p>
               </div>
 
@@ -773,17 +1038,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 <form onSubmit={handleSendForgotOtp} className="space-y-3">
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {isArabic ? 'اسم المستخدم أو البريد الإلكتروني' : 'Username or Email'}
+                      {isArabic ? 'البريد الإلكتروني المسجل' : 'Registered Email Address'}
                     </label>
                     <div className="relative">
-                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
-                        type="text"
+                        type="email"
                         required
                         value={forgotIdentifier}
                         dir="ltr"
                         onChange={(e) => setForgotIdentifier(e.target.value)}
-                        placeholder={isArabic ? 'user_2026 أو user@example.com' : 'username or email'}
+                        placeholder="user@example.com"
                         className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-mono text-left"
                       />
                     </div>
@@ -892,9 +1157,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     </div>
                   </div>
 
+                  <AntiBotChallenge
+                    lang={lang}
+                    onVerified={(ok) => setIsForgotBotVerified(ok)}
+                    className="my-1"
+                  />
+
                   <button
                     type="submit"
-                    disabled={loading || forgotOtp.trim().length < 6 || !forgotNewPassword || !forgotConfirmPassword}
+                    disabled={loading || forgotOtp.trim().length < 6 || !forgotNewPassword || !forgotConfirmPassword || !isForgotBotVerified}
                     className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-emerald-600/25 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2 mt-2"
                   >
                     {loading ? (
@@ -918,7 +1189,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                       className="text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 cursor-pointer font-semibold"
                     >
                       <ArrowRight className={`w-3.5 h-3.5 ${isArabic ? '' : 'rotate-180'}`} />
-                      <span>{isArabic ? 'تعديل المعرف' : 'Change identifier'}</span>
+                      <span>{isArabic ? 'تعديل البريد' : 'Change email'}</span>
                     </button>
 
                     <button
@@ -946,6 +1217,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
           {authMode === 'REGISTER' && (
             <form onSubmit={handleStartRegister} className="space-y-3">
+              {/* Honeypot Trap Field */}
+              <div style={{ display: 'none', position: 'absolute', left: '-9999px', opacity: 0, height: 0, width: 0 }} aria-hidden="true">
+                <label htmlFor="reg_fax_number">Fax Number</label>
+                <input
+                  id="reg_fax_number"
+                  type="text"
+                  name="fax_number"
+                  value={faxNumber}
+                  onChange={(e) => setFaxNumber(e.target.value)}
+                  tabIndex={-1}
+                  autoComplete="off"
+                />
+              </div>
               {/* Full Name */}
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
@@ -955,6 +1239,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 <input
                   type="text"
                   required
+                  maxLength={50}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder={isArabic ? 'مثال: محمد علي' : 'e.g. Mohammad'}
@@ -973,6 +1258,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   <input
                     type="text"
                     required
+                    maxLength={25}
                     value={username}
                     dir="ltr"
                     onChange={(e) => {
@@ -1015,6 +1301,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   <input
                     type="email"
                     required
+                    maxLength={128}
                     value={email}
                     dir="ltr"
                     onChange={(e) => {
@@ -1058,12 +1345,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     type={showRegisterPassword ? 'text' : 'password'}
                     required
                     minLength={8}
+                    maxLength={64}
                     value={password}
                     dir="ltr"
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (registerFieldErrors.password) {
+                        setRegisterFieldErrors((prev) => ({ ...prev, password: undefined }));
+                      }
+                      if (errorMessage) setErrorMessage(null);
+                    }}
                     placeholder="••••••••"
                     className={`w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono text-left transition-colors ${
-                      password
+                      registerFieldErrors.password
+                        ? 'border-rose-500 dark:border-rose-500 focus:border-rose-500'
+                        : password
                         ? isPasswordValid
                           ? 'border-emerald-500 dark:border-emerald-500 focus:border-emerald-500'
                           : 'border-amber-500/80 dark:border-amber-500/70 focus:border-amber-500'
@@ -1081,6 +1377,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   </button>
                 </div>
 
+                {registerFieldErrors.password && (
+                  <p className="text-[11px] text-rose-500 flex items-center gap-1 mt-1 font-semibold">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{registerFieldErrors.password}</span>
+                  </p>
+                )}
+
                 {/* Password Live Validation Badges */}
                 {password.length > 0 && (
                   <div className="p-2.5 rounded-xl bg-slate-100/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 space-y-1.5 text-[11px] animate-in fade-in duration-150">
@@ -1096,24 +1399,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      {passHasLetter ? (
+                      {passHas3Types ? (
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                       ) : (
                         <span className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 ml-1 mr-1 shrink-0" />
                       )}
-                      <span className={passHasLetter ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-slate-500 dark:text-slate-400'}>
-                        {isArabic ? 'حرف إنجليزي واحد على الأقل (A-Z)' : 'At least 1 letter (a-z)'}
+                      <span className={passHas3Types ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-slate-500 dark:text-slate-400'}>
+                        {isArabic ? '3 أنواع مختلفة على الأقل (أحرف كبيرة، صغيرة، أرقام، رموز)' : 'At least 3 types: uppercase, lowercase, numbers, symbols'}
                       </span>
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      {passHasNumber ? (
+                      {passNoUserOrEmail ? (
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                       ) : (
-                        <span className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 ml-1 mr-1 shrink-0" />
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                       )}
-                      <span className={passHasNumber ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-slate-500 dark:text-slate-400'}>
-                        {isArabic ? 'رقم واحد على الأقل (0-9)' : 'At least 1 number (0-9)'}
+                      <span className={passNoUserOrEmail ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-rose-500 font-semibold'}>
+                        {containsUsername
+                          ? (isArabic ? 'كلمة المرور تحتوي على اسم المستخدم (ممنوع)' : 'Contains username (not allowed)')
+                          : containsEmail
+                          ? (isArabic ? 'كلمة المرور تحتوي على البريد الإلكتروني (ممنوع)' : 'Contains email address (not allowed)')
+                          : (isArabic ? 'عدم تضمين اسم المستخدم أو البريد الإلكتروني' : 'Does not include username or email')}
                       </span>
                     </div>
                   </div>
@@ -1124,10 +1431,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <div className="space-y-1">
                   <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    {isArabic ? 'الهاتف (اختياري)' : 'Phone (opt)'}
+                    {isArabic ? 'الهاتف (اختياري 7-15 رقماً)' : 'Phone (opt 7-15 digits)'}
                   </label>
                   <input
                     type="tel"
+                    maxLength={20}
                     value={phone}
                     dir="ltr"
                     onChange={(e) => setPhone(e.target.value)}
@@ -1138,12 +1446,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
 
                 <div className="space-y-1">
                   <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    {isArabic ? 'العمر (اختياري)' : 'Age (opt)'}
+                    {isArabic ? 'العمر (اختياري 8-100)' : 'Age (opt 8-100)'}
                   </label>
                   <input
                     type="number"
-                    min="5"
-                    max="120"
+                    min="8"
+                    max="100"
                     value={age}
                     onChange={(e) => setAge(e.target.value)}
                     placeholder="25"
@@ -1151,6 +1459,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   />
                 </div>
               </div>
+
+              {/* In-App Randomized Anti-Bot Challenge */}
+              <AntiBotChallenge
+                lang={lang}
+                onVerified={(ok) => setIsRegBotVerified(ok)}
+                className="my-1"
+              />
 
               <button
                 type="submit"
@@ -1161,7 +1476,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   !username.trim() ||
                   username.trim().length < 3 ||
                   !isValidEmailFormat(email) ||
-                  !isPasswordValid
+                  !isPasswordValid ||
+                  !isRegBotVerified
                 }
                 className={`w-full py-3 rounded-2xl font-bold text-xs shadow-md transition-all active:scale-[0.98] flex items-center justify-center gap-2 mt-2 ${
                   loading ||
@@ -1170,7 +1486,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                   !username.trim() ||
                   username.trim().length < 3 ||
                   !isValidEmailFormat(email) ||
-                  !isPasswordValid
+                  !isPasswordValid ||
+                  !isRegBotVerified
                     ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed shadow-none pointer-events-none'
                     : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25 cursor-pointer'
                 }`}

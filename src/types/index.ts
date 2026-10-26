@@ -27,17 +27,32 @@ export interface UserAccount {
 
 export interface Transaction {
   id: string;
+  originalTxId?: string;
   contactId?: string;
   contactName: string;
   signedAmount: number; // Base USD equivalent for accurate math (+: inflow, -: outflow)
   originalAmount?: number; // Exact amount entered by user in original currency
   originalCurrency?: CurrencyCode; // Currency selected for this specific transaction
+  remainingAmount?: number; // Exact remaining debt amount after partial repayments
+  parentDebtId?: string; // If this transaction was generated from a parent debt (e.g. partial reduction or waiver)
+  repaymentHistory?: Array<{
+    repaymentId: string;
+    payerUsername?: string;
+    amount: number;
+    paidAmount?: number;
+    paymentCurrency?: CurrencyCode | string;
+    debtCurrency?: CurrencyCode | string;
+    exchangeRate?: number;
+    date: string;
+    note?: string;
+  }>;
   category: ExpenseCategory;
   note?: string;
   date: string; // ISO string
   groupId?: string;
   settled?: boolean;
   flowType?: FlowType;
+  type?: 'GIVE' | 'TAKE' | 'CREDIT' | 'DEBIT' | 'EXPENSE' | 'INCOME' | string;
   isDirectCashflow?: boolean; // true for INCOME and EXPENSE (affects wallet cash, NOT debt!)
   mode?: AppSyncMode; // 'OFFLINE' or 'ONLINE'
   status?: TxApprovalStatus; // 'CONFIRMED' | 'PENDING_APPROVAL' | 'REJECTED'
@@ -47,6 +62,100 @@ export interface Transaction {
   targetUsername?: string;
   isImmutable?: boolean; // In online mode, confirmed transactions cannot be deleted!
   rejectionReason?: string;
+  dueDate?: string; // Optional due date & time ISO string (for debts only)
+  dueDateReminderSent?: boolean;
+  settlementRateType?: 'FIXED_AT_CREATION' | 'FLOATING_MARKET_RATE'; // Fixed rate at creation vs Floating market rate on payment
+  reasons?: string[]; // Multiple categories / reasons for this transaction
+  isArchived?: boolean; // Archived transaction
+  archivedAt?: string;
+  extensionHistory?: Array<{
+    extendedBy: string;
+    previousDueDate?: string;
+    newDueDate: string;
+    extendedAt: string;
+    reason?: string;
+    status?: 'ACCEPTED' | 'REJECTED';
+  }>;
+  lastExtensionStatus?: 'ACCEPTED' | 'REJECTED';
+  lastExtensionRejectedBy?: string;
+  lastExtensionRejectedAt?: string;
+  pendingExtension?: {
+    requestedBy: string;
+    requestedByRole: 'DEBTOR' | 'CREDITOR';
+    newDueDate: string;
+    reason?: string;
+    status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
+    requestedAt: string;
+  };
+  pendingAmountModification?: {
+    requestedBy: string;
+    requestedByRole: 'DEBTOR' | 'CREDITOR';
+    previousAmount: number;
+    newAmount: number;
+    deltaAmount: number; // positive = debt increase, negative = debt decrease
+    currency: CurrencyCode;
+    newNote?: string;
+    newReasons?: string[];
+    newDueDate?: string;
+    reason?: string;
+    status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
+    requestedAt: string;
+  };
+  amountModificationHistory?: Array<{
+    modifiedBy: string;
+    modifiedByRole?: 'DEBTOR' | 'CREDITOR';
+    previousAmount: number;
+    newAmount: number;
+    deltaAmount: number;
+    currency: CurrencyCode;
+    modifiedAt: string;
+    reason?: string;
+    status: 'APPLIED_DIRECTLY' | 'ACCEPTED' | 'REJECTED';
+  }>;
+}
+
+export type NotificationType =
+  | 'DEBT_DUE_SOON'
+  | 'DEBT_EXPIRED'
+  | 'DEBT_REMINDER_RECEIVED'
+  | 'DEBT_EXTENSION_REQUESTED'
+  | 'DEBT_EXTENSION_ACCEPTED'
+  | 'DEBT_EXTENSION_REJECTED'
+  | 'DEBT_EXTENDED'
+  | 'DEBT_MODIFICATION_REQUESTED'
+  | 'DEBT_MODIFICATION_ACCEPTED'
+  | 'DEBT_MODIFICATION_REJECTED'
+  | 'SECURITY_EMAIL_CHANGED'
+  | 'SECURITY_PASSWORD_CHANGED'
+  | 'SECURITY_LOGIN_DETECTED'
+  | 'ACCOUNT_CREATED'
+  | 'ACCOUNT_SWITCHED'
+  | 'TRANSACTION_PENDING'
+  | 'TRANSACTION_CONFIRMED'
+  | 'TRANSACTION_REJECTED'
+  | 'TRANSACTION_SETTLED';
+
+export interface AppNotification {
+  id: string;
+  type: NotificationType;
+  title: string;
+  message: string;
+  createdAt: string;
+  read: boolean;
+  accountId?: string;
+  transactionId?: string;
+  meta?: {
+    amount?: number;
+    currency?: string;
+    contactName?: string;
+    counterUsername?: string;
+    dueDate?: string;
+    requestedDueDate?: string;
+    extensionReason?: string;
+    loginTime?: string;
+    email?: string;
+    oldEmail?: string;
+  };
 }
 
 export type ExpenseCategory =
@@ -68,7 +177,10 @@ export interface Contact {
   phone?: string;
   avatarColor?: string;
   notes?: string;
+  note?: string;
   createdAt: string;
+  isArchived?: boolean;
+  archivedAt?: string;
   netBalanceUSD: number;   // Independent persistent balance
   totalGivenUSD: number;   // Total cash received from this person
   totalPaidUSD: number;    // Total cash paid to this person
@@ -127,7 +239,8 @@ export type CurrencyCode =
   | 'TRY'
   | 'INR'
   | 'CAD'
-  | 'AUD';
+  | 'AUD'
+  | 'IQD';
 export type Language = 'ar' | 'en';
 
 export interface CurrencyConfig {

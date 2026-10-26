@@ -1,8 +1,16 @@
-import React from 'react';
-import { CheckCircle2, ShieldCheck, ArrowRightLeft } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { CheckCircle2, ShieldCheck, ArrowRightLeft, AlertTriangle } from 'lucide-react';
 import { Contact, NetBalance, CurrencyCode, Transaction } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
-import { formatCurrencyValue } from '../utils/currencyRates';
+import { formatRawInCurrency, convertFromBase, convertBetweenCurrencies, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning } from '../utils/currencyRates';
+import { parseSignedAmount } from '../utils/smartParser';
+
+export interface RepaymentPaymentMeta {
+  paidAmount: number;
+  paymentCurrency: CurrencyCode;
+  debtCurrency: CurrencyCode;
+  exchangeRate: number;
+}
 
 interface SettleConfirmModalProps {
   isOpen: boolean;
@@ -12,7 +20,7 @@ interface SettleConfirmModalProps {
   currencyCode: CurrencyCode;
   lang: Language;
   onClose: () => void;
-  onConfirm: () => void;
+  onConfirm: (customAmount?: number, paymentMeta?: RepaymentPaymentMeta) => void;
 }
 
 export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
@@ -32,21 +40,60 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const targetName = transaction?.contactName || contact?.name || '';
   const isSingleTx = !!transaction;
 
-  // For single transaction: signedAmount < 0 means current user paid them -> current user is CREDITOR
-  // signedAmount > 0 means they paid current user -> current user is DEBTOR
   const isYouOwe = isSingleTx
     ? (transaction.signedAmount > 0)
     : (netBalance?.status === 'YOU_OWE');
 
-  const rawAmount = isSingleTx
-    ? Math.abs(transaction.originalAmount || transaction.signedAmount)
-    : Math.abs(netBalance?.netAmount || 0);
+  const debtCurrency: CurrencyCode = transaction?.originalCurrency || currencyCode;
 
-  const formattedAmount = formatCurrencyValue(
-    rawAmount,
-    transaction?.originalCurrency || currencyCode,
-    isArabic
-  );
+  const rawAmount = isSingleTx
+    ? (transaction.remainingAmount !== undefined
+        ? transaction.remainingAmount
+        : Math.abs(transaction.originalAmount || transaction.signedAmount))
+    : (() => {
+        const converted = convertFromBase(Math.abs(netBalance?.netAmount || 0), debtCurrency);
+        return ['LBP', 'IQD'].includes(debtCurrency)
+          ? Math.round(converted)
+          : Math.round(converted * 100) / 100;
+      })();
+
+  const [paymentCurrency, setPaymentCurrency] = useState<CurrencyCode>(debtCurrency);
+  const [paymentAmountInput, setPaymentAmountInput] = useState<string>(String(rawAmount));
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    setPaymentAmountInput(String(rawAmount));
+    setPaymentCurrency(debtCurrency);
+    setIsSubmitting(false);
+  }, [rawAmount, debtCurrency, isOpen]);
+
+  const parsedPay = parseSignedAmount(paymentAmountInput);
+  const validPayAmt = parsedPay.isValid && parsedPay.amount > 0 ? parsedPay.amount : 0;
+
+  // Real-time currency conversion from payment currency into debt currency equivalent
+  const enteredInDebtCurrency = paymentCurrency === debtCurrency
+    ? validPayAmt
+    : ['LBP', 'IQD'].includes(debtCurrency)
+      ? Math.round(convertBetweenCurrencies(validPayAmt, paymentCurrency, debtCurrency))
+      : Math.round(convertBetweenCurrencies(validPayAmt, paymentCurrency, debtCurrency) * 100) / 100;
+
+  const EPSILON = ['LBP', 'IQD'].includes(debtCurrency) ? 1 : 0.005;
+  const isOver = enteredInDebtCurrency - rawAmount > EPSILON;
+  const isPartial = enteredInDebtCurrency > 0 && rawAmount - enteredInDebtCurrency > EPSILON;
+  const isExact = validPayAmt > 0 && !isOver && !isPartial;
+
+  const remainingInDebt = isPartial ? Math.max(0, Math.round((rawAmount - enteredInDebtCurrency) * 100) / 100) : 0;
+  const excessInDebt = isOver ? Math.round((enteredInDebtCurrency - rawAmount) * 100) / 100 : 0;
+  const excessInPay = isOver
+    ? Math.round(convertBetweenCurrencies(excessInDebt, debtCurrency, paymentCurrency) * 100) / 100
+    : 0;
+
+  const formattedRawAmount = formatRawInCurrency(rawAmount, debtCurrency, isArabic);
+  const formattedEnteredPay = formatRawInCurrency(validPayAmt, paymentCurrency, isArabic);
+  const formattedEnteredInDebt = formatRawInCurrency(enteredInDebtCurrency, debtCurrency, isArabic);
+  const formattedRemaining = formatRawInCurrency(remainingInDebt, debtCurrency, isArabic);
+  const formattedExcessInPay = formatRawInCurrency(excessInPay, paymentCurrency, isArabic);
+  const formattedExcessInDebt = formatRawInCurrency(excessInDebt, debtCurrency, isArabic);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-in fade-in-50 duration-150">
@@ -69,53 +116,132 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
             {isArabic
               ? isSingleTx
-                ? `تأكيد تسوية المعاملة مع ${targetName}`
-                : `تأكيد تصفية الحساب بالكامل مع ${targetName}`
+                ? `تسوية المعاملة مع ${targetName}`
+                : `تصفية الحساب مع ${targetName}`
               : isSingleTx
-              ? `Confirm Debt Settlement with ${targetName}`
-              : `Confirm Full Settlement with ${targetName}`}
+              ? `Debt Settlement with ${targetName}`
+              : `Account Settlement with ${targetName}`}
           </h3>
           <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
             {isArabic ? (
               isYouOwe ? (
                 <span>
-                  أنت مدين لـ <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong> بمبلغ (<strong className="font-mono text-emerald-600 dark:text-emerald-400">{formattedAmount}</strong>).
+                  إجمالي المبلغ المستحق لـ <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong> هو (<strong className="font-mono text-emerald-600 dark:text-emerald-400">{formattedRawAmount}</strong>).
                   <br />
-                  هل قمت بالدفع وتريد إرسال <strong>طلب تأكيد استلام السداد</strong> إلى الدائن؟
-                  في وضع الأونلاين يلزم <strong>موافقة الدائن وتأكيده</strong> لاستلام المال قبل تصفير هذا الدين منعاً للادعاء غير المؤكد.
+                  يمكنك سداد المبلغ كاملاً أو إدخال دفعة جزئية بأي عملة أدناه.
                 </span>
               ) : (
                 <span>
-                  أنت صاحب الحق (<strong>الدائن</strong>) ولديك (<strong className="font-mono text-emerald-600 dark:text-emerald-400">{formattedAmount}</strong>) على <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong>.
+                  أنت صاحب الحق (<strong>الدائن</strong>) ولديك (<strong className="font-mono text-emerald-600 dark:text-emerald-400">{formattedRawAmount}</strong>) على <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong>.
                   <br />
-                  هل استلمت المال بالفعل وتريد إبراء ذمته وتسوية الدين؟
-                  <strong> سيتم إغلاق الدين وتصفيره فوراً </strong> دون انتظار موافقة الطرف الآخر لأنك أنت المستلم وصاحب الحق.
+                  حدد المبلغ المستلم لتسجيله وتحديث الحساب فوراً.
                 </span>
               )
             ) : (
-              isYouOwe ? (
-                <span>
-                  You owe <strong>{targetName}</strong> ({formattedAmount}).
-                  <br />
-                  Confirm sending settlement payment claim to the creditor? In online mode, the creditor must confirm receiving the money before this debt is cleared.
-                </span>
-              ) : (
-                <span>
-                  You are the <strong>creditor</strong> owed ({formattedAmount}) by <strong>{targetName}</strong>.
-                  <br />
-                  Confirm you received the funds? The balance will be settled immediately to 0.00 without requiring debtor confirmation since you are the recipient.
-                </span>
-              )
+              <span>
+                Total amount owed: <strong>{formattedRawAmount}</strong> with <strong>{targetName}</strong>.
+              </span>
             )}
           </p>
 
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 mt-2">
-            <span className="text-[11px] text-slate-500 dark:text-zinc-400 block mb-0.5">
-              {isArabic ? 'المبلغ المراد تسويته:' : 'Settlement Amount:'}
-            </span>
-            <span className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
-              {formattedAmount}
-            </span>
+          {/* Amount Input & Currency Picker */}
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 mt-2 space-y-2 text-right" dir={isArabic ? 'rtl' : 'ltr'}>
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+              <span>{isArabic ? 'مبلغ وعملة السداد:' : 'Payment Amount & Currency:'}</span>
+              {paymentCurrency !== debtCurrency && (
+                <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                  {isArabic ? `عملة أصل الدين: ${debtCurrency}` : `Base debt: ${debtCurrency}`}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min="0.01"
+                step="any"
+                value={paymentAmountInput}
+                onChange={(e) => setPaymentAmountInput(e.target.value)}
+                className="w-full px-3 py-2 text-center text-lg font-bold font-mono bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+              />
+              <select
+                value={paymentCurrency}
+                onChange={(e) => setPaymentCurrency(e.target.value as CurrencyCode)}
+                className="font-mono font-bold text-xs text-slate-800 dark:text-zinc-200 px-2.5 py-2.5 bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 border border-slate-300 dark:border-zinc-700 rounded-xl cursor-pointer focus:outline-none transition-colors"
+                title={isArabic ? 'اختر عملة السداد' : 'Choose payment currency'}
+              >
+                {Object.keys(CURRENCY_CONFIG).map((cur) => (
+                  <option key={cur} value={cur}>
+                    {cur}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Status Feedback / Warnings */}
+            {transaction?.settlementRateType && (
+              <div className="p-2 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 border border-slate-200 dark:border-zinc-700">
+                {transaction.settlementRateType === 'FIXED_AT_CREATION' ? (
+                  <span>🔒 {isArabic ? 'اتفاق السداد: مثبت بسعر تاريخ الإنشاء' : 'Settlement: Fixed at creation date rate'}</span>
+                ) : (
+                  <span>📈 {isArabic ? 'اتفاق السداد: سعر الصرف الحي وقت السداد الفعلي' : 'Settlement: Floating market rate upon payment'}</span>
+                )}
+              </div>
+            )}
+
+            {/* Prominent Overpayment Alert */}
+            {isOver && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border-2 border-rose-500/40 text-rose-800 dark:text-rose-300 text-xs font-semibold space-y-2 text-right animate-in fade-in-50 duration-200">
+                <div className="flex items-center gap-2 text-rose-700 dark:text-rose-400 font-bold text-xs">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                  <span>{isArabic ? 'تنبيه ورفض: المبلغ المدخل أكبر من قيمة الدين المتبقي!' : 'Warning: Amount exceeds remaining debt!'}</span>
+                </div>
+                <div className="space-y-1 bg-rose-500/5 dark:bg-rose-950/20 p-2 rounded-lg border border-rose-500/20 text-[11px] leading-relaxed">
+                  <div className="flex justify-between items-center">
+                    <span className="opacity-80">{isArabic ? 'أصل الدين المتبقي:' : 'Remaining Debt:'}</span>
+                    <strong className="font-mono text-emerald-700 dark:text-emerald-400">{formattedRawAmount}</strong>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="opacity-80">{isArabic ? 'المبلغ المراد دفعه:' : 'Entered Payment:'}</span>
+                    <strong className="font-mono text-rose-700 dark:text-rose-300">
+                      {formattedEnteredPay}
+                      {paymentCurrency !== debtCurrency && ` (${formattedEnteredInDebt})`}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between items-center pt-1 border-t border-rose-500/20 font-bold">
+                    <span className="text-rose-900 dark:text-rose-200">{isArabic ? 'قيمة الزيادة المرفوضة:' : 'Excess Amount (Blocked):'}</span>
+                    <strong className="font-mono text-rose-600 dark:text-rose-400">
+                      +{formattedExcessInPay}
+                      {paymentCurrency !== debtCurrency && ` (يعادل +${formattedExcessInDebt})`}
+                    </strong>
+                  </div>
+                </div>
+                <p className="text-[10px] text-rose-700/90 dark:text-rose-300/80 leading-normal">
+                  {isArabic
+                    ? '⛔ غير مسموح بسداد مبلغ يتجاوز قيمة الدين. تم تعطيل زر التأكيد، يرجى تعديل المبلغ ليكون مساوياً للدين أو أقل منه للسداد الجزئي.'
+                    : '⛔ Overpayment is not allowed. The confirmation button is disabled; adjust the payment to equal or be less than the remaining debt.'}
+                </p>
+              </div>
+            )}
+
+            {isPartial && (
+              <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-medium text-center">
+                <span>⚡ {isArabic ? `سداد جزئي: سيتبقى (${formattedRemaining}) مع بقاء موعد الاستحقاق الأصلي سارياً` : `Partial: (${formattedRemaining}) remains with original due date active`}</span>
+              </div>
+            )}
+
+            {isExact && (
+              <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium text-center">
+                <span>✓ {isArabic ? 'سداد وتصفية كامل الدين 100%' : 'Full 100% debt clearance'}</span>
+              </div>
+            )}
+
+            {/* Stale Exchange Rates Drift Warning Badge (Requirement 3) */}
+            {isRateStale() && (paymentCurrency !== debtCurrency || debtCurrency !== 'USD') && (
+              <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] flex items-center gap-1.5 leading-tight">
+                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 text-amber-500" />
+                <span className="font-medium">{getStaleRatesWarning(isArabic)}</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -124,27 +250,56 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-750 text-slate-700 dark:text-zinc-300 font-semibold text-xs border border-slate-200 dark:border-zinc-700/60 transition-colors cursor-pointer"
+            disabled={isSubmitting}
+            className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-750 text-slate-700 dark:text-zinc-300 font-semibold text-xs border border-slate-200 dark:border-zinc-700/60 transition-colors cursor-pointer disabled:opacity-50"
           >
             {t.cancel}
           </button>
           <button
             type="button"
+            disabled={isSubmitting || validPayAmt <= 0 || isOver}
             onClick={() => {
-              onConfirm();
-              onClose();
+              if (isSubmitting || validPayAmt <= 0 || isOver) return;
+              setIsSubmitting(true);
+              try {
+                const settledInDebt = isExact ? rawAmount : enteredInDebtCurrency;
+                const computedRate =
+                  paymentCurrency === debtCurrency || validPayAmt <= 0
+                    ? 1
+                    : Math.round((settledInDebt / validPayAmt) * 1000000) / 1000000;
+                // Pass the debt-currency equivalent amount and cross-currency payment metadata
+                onConfirm(settledInDebt, {
+                  paidAmount: validPayAmt,
+                  paymentCurrency,
+                  debtCurrency,
+                  exchangeRate: computedRate,
+                });
+                onClose();
+              } finally {
+                setIsSubmitting(false);
+              }
             }}
-            className="py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold text-xs border border-slate-900 dark:border-zinc-200 transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95"
+            className="py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold text-xs border border-slate-900 dark:border-zinc-200 transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
             <span>
-              {isArabic
-                ? isYouOwe
+              {isSubmitting
+                ? (isArabic ? 'جاري التنفيذ...' : 'Processing...')
+                : isArabic
+                ? isOver
+                  ? 'المبلغ يتجاوز الدين (مرفوض)'
+                  : isPartial
+                  ? 'تسجيل الدفعة الجزئية'
+                  : isYouOwe
                   ? 'إرسال طلب السداد للدائن'
                   : 'تأكيد الاستلام وإغلاق الدين'
+                : isOver
+                ? 'Exceeds Debt (Blocked)'
+                : isPartial
+                ? 'Save Partial Payment'
                 : isYouOwe
                 ? 'Send Settle Request'
-                : 'Confirm Receipt & Settle'}
+                : 'Confirm & Settle'}
             </span>
           </button>
         </div>

@@ -140,11 +140,49 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
     currencyInSentenceEn: 'in Australian Dollar',
     rateFromUSD: 1.52,
   },
+  IQD: {
+    code: 'IQD',
+    symbol: 'IQD',
+    symbolAr: 'د.ع',
+    symbolEn: 'IQD',
+    nameEn: 'Iraqi Dinar',
+    nameAr: 'دينار عراقي',
+    currencyInSentenceAr: 'بالدينار العراقي',
+    currencyInSentenceEn: 'in Iraqi Dinar',
+    rateFromUSD: 1310.0,
+  },
 };
 
 const LIVE_RATES_KEY = 'fairshare_live_rates';
+const RATES_UPDATED_AT_KEY = 'fairshare_rates_last_updated_v1';
+const MANUAL_RATES_KEY = 'fairshare_manual_rates_v1';
 
-// In-memory runtime cache of rates
+export const STALE_RATES_WARNING_AR = 'أسعار الصرف غير محدثة بسبب انقطاع الاتصال - يرجى المراجعة يدوياً أو تشغيل الواي فاي أو 4G';
+export const STALE_RATES_WARNING_EN = 'Exchange rates are outdated due to connection loss - please review manually or turn on Wi-Fi or 4G';
+
+// In-memory runtime cache of rates & timestamps
+let lastRatesUpdatedTimestamp: number | null = (() => {
+  try {
+    const raw = localStorage.getItem(RATES_UPDATED_AT_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (!isNaN(parsed) && parsed > 0) return parsed;
+    }
+  } catch {}
+  return null;
+})();
+
+let manualRates: Record<string, number> = (() => {
+  try {
+    const raw = localStorage.getItem(MANUAL_RATES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+})();
+
 let dynamicRates: Record<string, number> = (() => {
   try {
     const cached = localStorage.getItem(LIVE_RATES_KEY);
@@ -161,9 +199,77 @@ let dynamicRates: Record<string, number> = (() => {
 })();
 
 /**
+ * Returns the timestamp when exchange rates were last updated, or null if never/offline.
+ */
+export function getLastRatesUpdatedTimestamp(): number | null {
+  return lastRatesUpdatedTimestamp;
+}
+
+/**
+ * Sets or mocks the rates updated timestamp (useful for testing and manual sync).
+ */
+export function setRatesUpdatedTimestamp(ts: number | null): void {
+  lastRatesUpdatedTimestamp = ts;
+  try {
+    if (ts !== null) {
+      localStorage.setItem(RATES_UPDATED_AT_KEY, String(ts));
+    } else {
+      localStorage.removeItem(RATES_UPDATED_AT_KEY);
+    }
+  } catch {}
+}
+
+/**
+ * Checks if the exchange rates are stale (e.g. older than maxAgeHours, default 24h).
+ */
+export function isRateStale(maxAgeHours: number = 24): boolean {
+  if (lastRatesUpdatedTimestamp === null) {
+    return true;
+  }
+  const ageMs = Date.now() - lastRatesUpdatedTimestamp;
+  return ageMs > maxAgeHours * 60 * 60 * 1000;
+}
+
+/**
+ * Returns the exact standardized warning message when exchange rates are outdated.
+ */
+export function getStaleRatesWarning(isArabic: boolean = false): string {
+  return isArabic ? STALE_RATES_WARNING_AR : STALE_RATES_WARNING_EN;
+}
+
+/**
+ * Sets a custom manual exchange rate to prevent financial disputes during internet outages.
+ */
+export function setCustomManualRate(currency: CurrencyCode, rateFromUSD: number): void {
+  if (rateFromUSD > 0) {
+    manualRates[currency] = rateFromUSD;
+    try {
+      localStorage.setItem(MANUAL_RATES_KEY, JSON.stringify(manualRates));
+    } catch {}
+  }
+}
+
+/**
+ * Gets currently configured custom manual exchange rates.
+ */
+export function getCustomManualRates(): Record<string, number> {
+  return { ...manualRates };
+}
+
+/**
+ * Resets custom manual exchange rates back to default.
+ */
+export function resetCustomManualRates(): void {
+  manualRates = {};
+  try {
+    localStorage.removeItem(MANUAL_RATES_KEY);
+  } catch {}
+}
+
+/**
  * Fetch latest free real exchange rates from open web endpoint (no auth/keys required)
  */
-export async function syncRealExchangeRates(): Promise<{ success: boolean; date?: string }> {
+export async function syncRealExchangeRates(): Promise<{ success: boolean; date?: string; timestamp?: number }> {
   try {
     const res = await fetch('https://open.er-api.com/v6/latest/USD');
     if (!res.ok) throw new Error('Failed to fetch open rates');
@@ -174,8 +280,13 @@ export async function syncRealExchangeRates(): Promise<{ success: boolean; date?
         newRates.LBP = 89500;
       }
       dynamicRates = newRates;
-      localStorage.setItem(LIVE_RATES_KEY, JSON.stringify(newRates));
-      return { success: true, date: data.time_last_update_utc };
+      const now = Date.now();
+      lastRatesUpdatedTimestamp = now;
+      try {
+        localStorage.setItem(LIVE_RATES_KEY, JSON.stringify(newRates));
+        localStorage.setItem(RATES_UPDATED_AT_KEY, String(now));
+      } catch {}
+      return { success: true, date: data.time_last_update_utc, timestamp: now };
     }
   } catch {
     // Offline or network error - use robust defaults
@@ -188,6 +299,9 @@ export async function syncRealExchangeRates(): Promise<{ success: boolean; date?
  */
 export function getExchangeRateFromUSD(code: CurrencyCode): number {
   if (code === 'USD') return 1.0;
+  if (manualRates[code] && manualRates[code] > 0) {
+    return manualRates[code];
+  }
   if (dynamicRates[code] && dynamicRates[code] > 0) {
     if (code === 'LBP' && dynamicRates[code] < 15000) {
       return 89500;
@@ -223,8 +337,11 @@ export function convertBetweenCurrencies(
   toCurrency: CurrencyCode
 ): number {
   if (fromCurrency === toCurrency) return amount;
-  const inUSD = convertToBase(amount, fromCurrency);
-  return convertFromBase(inUSD, toCurrency);
+  const rateFrom = getExchangeRateFromUSD(fromCurrency);
+  const rateTo = getExchangeRateFromUSD(toCurrency);
+  if (rateFrom <= 0 || rateTo <= 0) return amount;
+  const inTarget = (amount / rateFrom) * rateTo;
+  return Math.round(inTarget * 100) / 100;
 }
 
 /**
@@ -239,7 +356,7 @@ export function formatCurrencyValue(
   const symbol = isArabic ? meta.symbolAr : meta.symbolEn;
   const converted = convertFromBase(amountInUSD, currencyCode);
 
-  const hasDecimals = currencyCode !== 'LBP' && converted % 1 !== 0;
+  const hasDecimals = currencyCode !== 'LBP' && currencyCode !== 'IQD' && converted % 1 !== 0;
   const formattedNumber = Math.abs(converted).toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
     minimumFractionDigits: hasDecimals ? 2 : 0,
     maximumFractionDigits: 2,
@@ -263,7 +380,7 @@ export function formatRawInCurrency(
 ): string {
   const meta = CURRENCY_CONFIG[currencyCode] || CURRENCY_CONFIG.USD;
   const symbol = isArabic ? meta.symbolAr : meta.symbolEn;
-  const hasDecimals = currencyCode !== 'LBP' && amount % 1 !== 0;
+  const hasDecimals = currencyCode !== 'LBP' && currencyCode !== 'IQD' && amount % 1 !== 0;
   const formattedNumber = Math.abs(amount).toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
     minimumFractionDigits: hasDecimals ? 2 : 0,
     maximumFractionDigits: 2,

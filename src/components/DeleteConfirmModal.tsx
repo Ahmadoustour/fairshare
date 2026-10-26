@@ -8,6 +8,9 @@ interface DeleteConfirmModalProps {
   onConfirm: () => void;
   lang: Language;
   itemTitle?: string;
+  customTitle?: string;
+  customMessage?: string;
+  confirmBtnText?: string;
 }
 
 export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
@@ -16,7 +19,11 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   onConfirm,
   lang,
   itemTitle,
+  customTitle,
+  customMessage,
+  confirmBtnText,
 }) => {
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
   if (!isOpen) return null;
   const t = TRANSLATIONS[lang];
 
@@ -28,9 +35,11 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
         </div>
 
         <div className="text-center space-y-1.5">
-          <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100">{t.deleteConfirmTitle}</h3>
+          <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100">
+            {customTitle || t.deleteConfirmTitle}
+          </h3>
           <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
-            {t.deleteConfirmMessage}
+            {customMessage || t.deleteConfirmMessage}
           </p>
           {itemTitle && (
             <p className="text-xs font-mono font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/30 py-1.5 px-3 rounded-lg mt-2 truncate">
@@ -42,21 +51,29 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
         <div className="grid grid-cols-2 gap-2.5 pt-2">
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-750 text-slate-700 dark:text-zinc-300 font-semibold text-xs transition-colors border border-slate-200 dark:border-zinc-700/60"
+            className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-750 text-slate-700 dark:text-zinc-300 font-semibold text-xs transition-colors border border-slate-200 dark:border-zinc-700/60 disabled:opacity-50"
           >
             {t.cancel}
           </button>
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={() => {
-              onConfirm();
-              onClose();
+              if (isSubmitting) return;
+              setIsSubmitting(true);
+              try {
+                onConfirm();
+                onClose();
+              } finally {
+                setIsSubmitting(false);
+              }
             }}
-            className="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5"
+            className="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>{t.confirmDelete}</span>
+            <span>{isSubmitting ? (lang === 'ar' ? 'جاري الحذف...' : 'Deleting...') : (confirmBtnText || t.confirmDelete)}</span>
           </button>
         </div>
       </div>

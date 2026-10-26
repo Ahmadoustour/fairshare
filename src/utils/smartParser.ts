@@ -11,9 +11,9 @@
  */
 
 import { NetBalance, SmartInterpretation, Transaction, SimplifiedDebt, Contact, CurrencyCode, FlowType } from '../types';
-import { CURRENCY_CONFIG, convertFromBase, formatCurrencyValue } from './currencyRates';
+import { CURRENCY_CONFIG, convertFromBase, formatCurrencyValue, formatRawInCurrency } from './currencyRates';
 
-export { CURRENCY_CONFIG, formatCurrencyValue };
+export { CURRENCY_CONFIG, formatCurrencyValue, formatRawInCurrency };
 
 /**
  * Parses raw input string into a signed floating point amount.
@@ -35,19 +35,75 @@ export function parseSignedAmount(rawInput: string | number): {
     return { amount: 0, isValid: false, errorMessage: 'Please enter an amount' };
   }
 
-  let isNegative = false;
-  let cleanStr = trimmed;
+  // Strip RTL directional overrides and hidden control characters first before sign detection
+  let cleanStr = trimmed.replace(/[\u200E\u200F\u202A-\u202E\uFEFF]/g, '').trim();
 
-  if (trimmed.startsWith('-')) {
+  let isNegative = false;
+
+  if (cleanStr.startsWith('-')) {
     isNegative = true;
-    cleanStr = trimmed.substring(1);
-  } else if (trimmed.startsWith('+')) {
+    cleanStr = cleanStr.substring(1);
+  } else if (cleanStr.startsWith('+')) {
     isNegative = false;
-    cleanStr = trimmed.substring(1);
+    cleanStr = cleanStr.substring(1);
   }
 
-  // Remove currency symbols, Arabic numbers/letters, commas, spaces
-  cleanStr = cleanStr.replace(/[$€£₹,\s]/g, '').replace(/[^\d.]/g, '');
+  // Normalize Arabic-Indic digits (٠-٩ and Persian ۰-۹)
+  const arabicIndicDigits: Record<string, string> = {
+    '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+    '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+    '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4',
+    '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9',
+  };
+  cleanStr = cleanStr.replace(/[٠-٩۰-۹]/g, (d) => arabicIndicDigits[d] || d);
+
+  // Strip RTL directional overrides and hidden control characters
+  cleanStr = cleanStr.replace(/[\u200E\u200F\u202A-\u202E]/g, '');
+
+  // Remove currency symbols, spaces, letters
+  cleanStr = cleanStr.replace(/[$€£₹₺دإرسجمLLBPUSD\s]/gi, '').trim();
+
+  // Support leading dot or comma (.75 or ,75 -> 0.75)
+  if (cleanStr.startsWith('.') || cleanStr.startsWith(',') || cleanStr.startsWith('،')) {
+    cleanStr = '0' + cleanStr;
+  }
+  // Support trailing dot or comma (100. or 100, -> 100)
+  if (cleanStr.endsWith('.') || cleanStr.endsWith(',') || cleanStr.endsWith('،')) {
+    cleanStr = cleanStr.slice(0, -1);
+  }
+
+  // Smart separator detection: support thousands commas (e.g. 1,000) and decimal commas (e.g. 50,5 or 25,50 or 50،75)
+  const hasComma = cleanStr.includes(',') || cleanStr.includes('،');
+  const hasDot = cleanStr.includes('.');
+
+  if (hasComma && hasDot) {
+    const lastComma = Math.max(cleanStr.lastIndexOf(','), cleanStr.lastIndexOf('،'));
+    const lastDot = cleanStr.lastIndexOf('.');
+    if (lastComma > lastDot) {
+      // European format: 1.000,50 -> dot is thousands, comma is decimal
+      cleanStr = cleanStr.replace(/\./g, '').replace(/[،,]/g, '.');
+    } else {
+      // Standard format: 1,000.50 -> comma is thousands, dot is decimal
+      cleanStr = cleanStr.replace(/[،,]/g, '');
+    }
+  } else if (hasComma) {
+    // Only comma/Arabic comma exists
+    // If it matches standard thousands grouping (e.g. 1,000 or 1,000,000 or 25,000)
+    if (/^\d{1,3}(?:[،,]\d{3})+$/.test(cleanStr)) {
+      cleanStr = cleanStr.replace(/[،,]/g, '');
+    } else {
+      // Decimal comma (e.g. 50,5 or 25,50 or 50،75)
+      cleanStr = cleanStr.replace(/[،,]/g, '.');
+    }
+  }
+
+  // If multiple dots exist (e.g. accidental double dot 10..5), keep only first as decimal
+  const dotParts = cleanStr.split('.');
+  if (dotParts.length > 2) {
+    cleanStr = dotParts[0] + '.' + dotParts.slice(1).join('');
+  }
+
+  cleanStr = cleanStr.replace(/[^\d.]/g, '');
 
   const parsedVal = parseFloat(cleanStr);
   if (isNaN(parsedVal) || parsedVal <= 0) {
@@ -166,7 +222,12 @@ export function calculateNetBalance(
   isArabic: boolean = false
 ): NetBalance {
   const contactTxs = transactions.filter(
-    (t) => t.contactId === contactId || t.contactName.toLowerCase() === contactName.toLowerCase()
+    (t) =>
+      (t.contactId === contactId || t.contactName.toLowerCase() === contactName.toLowerCase()) &&
+      !t.isDirectCashflow &&
+      t.flowType !== 'INCOME' &&
+      t.flowType !== 'EXPENSE' &&
+      t.status !== 'REJECTED'
   );
 
   let totalGivenToYou = 0;
@@ -183,6 +244,9 @@ export function calculateNetBalance(
   });
 
   netSum = Math.round(netSum * 100) / 100;
+  if (Object.is(netSum, -0) || Math.abs(netSum) < 0.000001) {
+    netSum = 0;
+  }
   const formattedAbs = formatCurrencyValue(netSum, currencyCode, isArabic);
 
   let status: 'YOU_OWE' | 'OWES_YOU' | 'SETTLED' = 'SETTLED';
@@ -367,8 +431,19 @@ export function generateWhatsAppSummary(
   currencyCode: CurrencyCode = 'USD',
   isArabic: boolean = false
 ): string {
+  // Sanitize contact name against script tags and RTL overrides
+  const safeContactName = String(contact?.name || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/[\u202A-\u202E\u2066-\u2069]/g, '')
+    .trim() || (isArabic ? 'جهة اتصال' : 'Contact');
+
   const contactTxs = transactions.filter(
-    (t) => t.contactId === contact.id || t.contactName.toLowerCase() === contact.name.toLowerCase()
+    (t) =>
+      (t.contactId === contact.id || t.contactName.toLowerCase() === contact.name.toLowerCase()) &&
+      !t.isDirectCashflow &&
+      t.flowType !== 'INCOME' &&
+      t.flowType !== 'EXPENSE' &&
+      t.status !== 'REJECTED'
   );
 
   let statusEmoji = '🤝';
@@ -389,8 +464,8 @@ export function generateWhatsAppSummary(
   const dateLocale = isArabic ? 'ar-SA' : 'en-US';
 
   let text = isArabic
-    ? `*تقرير الحساب والمصاريف من FairShare (${contact.name})*\n`
-    : `*FairShare Ledger Summary for ${contact.name}*\n`;
+    ? `*تقرير الحساب والمصاريف من FairShare (${safeContactName})*\n`
+    : `*FairShare Ledger Summary for ${safeContactName}*\n`;
 
   text += `📅 ${isArabic ? 'التاريخ:' : 'Date:'} ${new Date().toLocaleDateString(dateLocale, { month: 'short', day: 'numeric', year: 'numeric' })}\n`;
   text += `━━━━━━━━━━━━━━━━━━━━━\n`;
@@ -399,17 +474,101 @@ export function generateWhatsAppSummary(
   text += `• ${isArabic ? 'إجمالي ما دفعته لك:' : 'Total Paid:'} ${formatCurrencyValue(netBalance.totalPaidByYou, currencyCode, isArabic)}\n`;
   text += `• ${isArabic ? 'عدد العمليات:' : 'Entries:'} ${netBalance.transactionCount}\n\n`;
 
-  if (contactTxs.length > 0) {
-    text += `*${isArabic ? 'آخر المعاملات:' : 'Recent Activity:'}*\n`;
-    contactTxs.slice(0, 5).forEach((tx) => {
-      const interp = interpretTransaction(contact.name, tx.signedAmount, currencyCode, isArabic);
-      const dateStr = new Date(tx.date).toLocaleDateString(dateLocale, { month: 'numeric', day: 'numeric' });
-      text += `▫️ ${dateStr}: ${interp.humanReadablePhrase} ${tx.note ? `("${tx.note}")` : ''}\n`;
-    });
-  }
-
+  // Single Clean Net Balance Summary (No bulk transaction dump)
   text += `━━━━━━━━━━━━━━━━━━━━━\n`;
   text += `_${isArabic ? 'تم الإنشاء بواسطة FairShare' : 'Sent via FairShare Expense Tracker'}_`;
 
   return text;
+}
+
+/**
+ * Generates a clean, polite, single-transaction WhatsApp message and link
+ * Symmetrically applied across all 4 interaction origins (WAY 1 - WAY 4)
+ */
+export function generateTransactionWhatsAppMessage(
+  tx: Transaction,
+  contactName?: string,
+  isArabic: boolean = false
+): string {
+  const safeContact = String(contactName || tx.contactName || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/[\u202A-\u202E\u2066-\u2069]/g, '')
+    .trim() || (isArabic ? 'جهة اتصال' : 'Contact');
+
+  const cur = tx.originalCurrency || 'USD';
+  const amount = Number(tx.originalAmount ?? Math.abs(tx.signedAmount ?? 0));
+  const formattedVal = formatRawInCurrency(amount, cur, isArabic);
+
+  const isGive = (tx as any).type === 'GIVE' || tx.flowType === 'YOU_PAID_THEM' || ((tx as any).type !== 'TAKE' && (tx.signedAmount ?? 0) < 0);
+  const isDirectCash = Boolean(tx.isDirectCashflow);
+
+  let typePhrase = '';
+  let emoji = '📄';
+
+  if (isDirectCash) {
+    emoji = '💵';
+    typePhrase = isArabic ? 'دفعة نقدية مسجلة' : 'Recorded Cashflow';
+  } else if (isGive) {
+    emoji = '🟢';
+    typePhrase = isArabic ? `دين لك (مستحق على ${safeContact})` : `Credit to you (Owed by ${safeContact})`;
+  } else {
+    emoji = '🔴';
+    typePhrase = isArabic ? `دين عليك (مستحق لـ ${safeContact})` : `Debit owed by you (To ${safeContact})`;
+  }
+
+  const dateLocale = isArabic ? 'ar-SA' : 'en-US';
+  const txDate = tx.date ? new Date(tx.date).toLocaleDateString(dateLocale, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+  const cleanNote = tx.note
+    ? String(tx.note).replace(/<[^>]+>/g, '').replace(/[\u202A-\u202E\u2066-\u2069]/g, '').trim()
+    : '';
+
+  let msg = isArabic
+    ? `*تفاصيل المعاملة المالية عبر FairShare*\n`
+    : `*FairShare Transaction Details*\n`;
+
+  msg += `━━━━━━━━━━━━━━━━━━━━━\n`;
+  msg += `👤 *${isArabic ? 'الطرف الآخر:' : 'Counterparty:'}* ${safeContact}\n`;
+  msg += `${emoji} *${isArabic ? 'النوع:' : 'Type:'}* ${typePhrase}\n`;
+  msg += `💰 *${isArabic ? 'المبلغ:' : 'Amount:'}* ${formattedVal}\n`;
+
+  if (typeof tx.remainingAmount === 'number' && tx.remainingAmount < amount) {
+    const formattedRemaining = formatRawInCurrency(tx.remainingAmount, cur, isArabic);
+    msg += `📉 *${isArabic ? 'المتبقي:' : 'Remaining:'}* ${formattedRemaining}\n`;
+  }
+
+  if (txDate) {
+    msg += `📅 *${isArabic ? 'التاريخ:' : 'Date:'}* ${txDate}\n`;
+  }
+
+  if (tx.dueDate) {
+    const dueFormatted = new Date(tx.dueDate).toLocaleDateString(dateLocale, { month: 'short', day: 'numeric', year: 'numeric' });
+    msg += `⏰ *${isArabic ? 'موعد الاستحقاق:' : 'Due Date:'}* ${dueFormatted}\n`;
+  }
+
+  if (cleanNote) {
+    msg += `📝 *${isArabic ? 'الملاحظة:' : 'Note:'}* ${cleanNote}\n`;
+  }
+
+  if (tx.settled) {
+    msg += `✅ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'متسوية بالكامل' : 'Settled'}\n`;
+  } else if (tx.status === 'PENDING_APPROVAL') {
+    msg += `⏳ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'قيد الموافقة' : 'Pending Approval'}\n`;
+  }
+
+  msg += `━━━━━━━━━━━━━━━━━━━━━\n`;
+  msg += `_${isArabic ? 'تطبيق FairShare الذكي لإدارة المصاريف والديون' : 'FairShare Expense & Debt Tracker'}_`;
+
+  return msg;
+}
+
+/**
+ * Generates a direct WhatsApp URL for a single transaction
+ */
+export function generateTransactionWhatsAppUrl(
+  tx: Transaction,
+  contactName?: string,
+  isArabic: boolean = false
+): string {
+  const msg = generateTransactionWhatsAppMessage(tx, contactName, isArabic);
+  return `https://wa.me/?text=${encodeURIComponent(msg)}`;
 }

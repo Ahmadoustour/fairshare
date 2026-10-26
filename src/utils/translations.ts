@@ -37,6 +37,8 @@ export const TRANSLATIONS = {
     refreshRates: 'تحديث السعر الحي',
     ratesUpdated: 'تم تحديث أسعار العملات الحية بنجاح!',
     ratesOffline: 'أنت في وضع عدم الاتصال، يتم استخدام أحدث أسعار محفوظة.',
+    ratesOutdatedWarning: 'أسعار الصرف غير محدثة بسبب انقطاع الاتصال - يرجى المراجعة يدوياً أو تشغيل الواي فاي أو 4G',
+    payloadTooLargeError: 'حجم البيانات يتجاوز الحد الأقصى المسموح به للإرسال (الحد الأقصى 5 ميجابايت)',
     txCurrencyLabel: 'عملة الحركة:',
 
     overallNetTitle: 'صافي الديون المعلقة مع الناس',
@@ -176,6 +178,8 @@ export const TRANSLATIONS = {
     refreshRates: 'Sync Live Rates',
     ratesUpdated: 'Live exchange rates synced successfully!',
     ratesOffline: 'Offline mode: using latest saved exchange rates.',
+    ratesOutdatedWarning: 'Exchange rates are outdated due to connection loss - please review manually or turn on Wi-Fi or 4G',
+    payloadTooLargeError: 'Payload exceeds the maximum allowed transmission size (limit: 5MB)',
     txCurrencyLabel: 'Transaction Currency:',
 
     overallNetTitle: 'Total Outstanding Net Debts',
@@ -348,6 +352,8 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
   const isAr = lang === 'ar';
 
   const toEnMap: Record<string, string> = {
+    'البريد الإلكتروني غير مسجل بالسيرفر ولم يتم العثور عليه. يرجى التأكد من البريد أو إنشاء حساب جديد.': 'This email is not registered on the server. Please check your email or create a new account.',
+    'البريد الإلكتروني غير مسجل بالسيرفر ولم يتم العثور عليه': 'This email is not registered on the server.',
     'البريد الإلكتروني مسجل مسبقاً، يرجى تسجيل الدخول مباشرة': 'This email is already registered, please sign in directly.',
     'البريد الإلكتروني هذا مسجل مسبقاً في السيرفر، يرجى تسجيل الدخول أو استخدام بريد آخر': 'This email is already registered, please sign in or use another email.',
     'البريد الإلكتروني هذا مسجل مسبقاً، يرجى تسجيل الدخول أو استخدام بريد آخر': 'This email is already registered, please sign in or use another email.',
@@ -356,6 +362,18 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
     'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم آخر': 'This username is already taken, please choose another username.',
     'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر أو تسجيل الدخول': 'This username is already taken, please choose another or sign in.',
     'اسم المستخدم مسجل مسبقاً': 'Username is already taken.',
+    'اسم المستخدم يجب أن يكون بين 3 و 25 حرفاً': 'Username must be between 3 and 25 characters.',
+    'البريد الإلكتروني يجب أن يكون بين 6 و 128 حرفاً': 'Email must be between 6 and 128 characters.',
+    'يجب أن يتكون الاسم من حرفين على الأقل ولا يزيد عن 50 حرفاً': 'Name must be between 2 and 50 characters.',
+    'يجب أن يكون العمر بين 8 و 100 سنة': 'Age must be between 8 and 100 years.',
+    'رقم الهاتف يجب أن يتكون من 7 إلى 15 رقماً': 'Phone number must be between 7 and 15 digits.',
+    'رقم الهاتف طويل جداً (الحد الأقصى 20 حرفاً)': 'Phone number is too long (maximum 20 characters).',
+    'لا يمكن استخدام خدمات البريد المؤقت أو الوهمي': 'Disposable or temporary email services are not allowed.',
+    'لا يمكن استخدام بريد إلكتروني مؤقت أو وهمي': 'Disposable or temporary email services are not allowed.',
+    'لا يمكن إعادة استخدام آخر 3 كلمات مرور سابقة للحساب لأسباب أمنية': 'Cannot reuse any of the last 3 previous passwords for security.',
+    'يجب أن لا تقل كلمة المرور عن 8 خانات ولا تزيد عن 64 خانة': 'Password must be between 8 and 64 characters.',
+    'يجب أن تحتوي كلمة المرور على 3 أصناف على الأقل من: حروف كبيرة، حروف صغيرة، أرقام، رموز خاصة': 'Password must include at least 3 types: uppercase, lowercase, numbers, or symbols.',
+    'لا يمكن أن تحتوي كلمة المرور على اسم المستخدم أو جزء من بريدك الإلكتروني': 'Password cannot contain your username or email.',
     'بيانات الدخول غير صحيحة': 'Invalid login credentials.',
     'اسم المستخدم أو كلمة المرور غير صحيحة، أو تعذر الاتصال بالسيرفر': 'Incorrect username or password, or could not reach server.',
     'كلمة المرور غير صحيحة': 'Incorrect password.',
@@ -411,10 +429,13 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
   if (!isAr) {
     if (toEnMap[trimmed]) return toEnMap[trimmed];
     // Dynamic matching
+    if (trimmed.includes('غير مسجل') || trimmed.includes('لم يتم العثور عليه') || trimmed.includes('غير مسجل بالسيرفر')) {
+      return 'This email is not registered on the server. Please check your email or create a new account.';
+    }
     if (trimmed.includes('الحساب مسجل') || trimmed.includes('الحساب موجود')) {
       return 'Account already exists. Please login instead.';
     }
-    if (trimmed.includes('البريد') && (trimmed.includes('مسجل') || trimmed.includes('مسبقاً') || trimmed.includes('مسبقا') || trimmed.includes('موجود'))) {
+    if (trimmed.includes('البريد') && (trimmed.includes('مسجل مسبقاً') || trimmed.includes('مسجل مسبقا') || (trimmed.includes('مسجل') && !trimmed.includes('غير')) || trimmed.includes('موجود'))) {
       return 'This email is already registered, please sign in directly.';
     }
     if ((trimmed.includes('اسم المستخدم') || trimmed.includes('المستخدم')) && (trimmed.includes('مسجل') || trimmed.includes('مسبقاً') || trimmed.includes('مسبقا') || trimmed.includes('موجود'))) {
@@ -441,6 +462,9 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
     if (trimmed.includes('تم إرسال رمز التحقق')) {
       return 'Verification code sent (check Inbox & Spam).';
     }
+    if (trimmed.toLowerCase().includes('caller does not have permission') || trimmed.toLowerCase().includes('permission denied')) {
+      return 'Permission denied: Please ensure you are viewing inside AI Studio or logged in with the authorized Google account.';
+    }
     return trimmed;
   } else {
     if (toArMap[trimmed]) return toArMap[trimmed];
@@ -449,12 +473,12 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
       lower.includes('account already exists') ||
       lower.includes('already exists') ||
       lower.includes('account exists') ||
-      lower.includes('user already exists')
+      lower.includes('user already exists') ||
+      lower.includes('email-already-in-use') ||
+      (lower.includes('email') && lower.includes('exists')) ||
+      (lower.includes('email') && (lower.includes('registered') || lower.includes('taken') || lower.includes('in use')))
     ) {
       return 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.';
-    }
-    if (lower.includes('email') && (lower.includes('registered') || lower.includes('taken') || lower.includes('in use') || lower.includes('exists'))) {
-      return 'البريد الإلكتروني مسجل مسبقاً، يرجى تسجيل الدخول مباشرة';
     }
     if (lower.includes('username') && (lower.includes('taken') || lower.includes('exists') || lower.includes('registered'))) {
       return 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر';
@@ -467,6 +491,9 @@ export function translateServerMessage(msg: string | undefined | null, lang: Lan
     }
     if (lower.includes('invalid credential') || lower.includes('wrong password') || lower.includes('incorrect password')) {
       return 'بيانات الدخول غير صحيحة';
+    }
+    if (lower.includes('caller does not have permission') || lower.includes('permission denied') || lower.includes('permission-denied')) {
+      return 'ليس لديك صلاحية وصول كافية (إذا كنت تفتح الرابط مباشرة من المتصفح، يرجى فتحه من داخل AI Studio أو التأكد من تسجيل الدخول بحساب Google المصرح له).';
     }
     if (lower.includes('network') || lower.includes('failed to fetch') || lower.includes('connection')) {
       return 'تعذر الاتصال بالسيرفر، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً';

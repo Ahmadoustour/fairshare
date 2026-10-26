@@ -20,6 +20,7 @@ interface PendingOnlineBannerProps {
   currencyCode: CurrencyCode;
   lang: Language;
   onVerifyTransaction: (tx: Transaction, action: 'CONFIRM' | 'REJECT') => void;
+  onRespondDebtModification?: (tx: Transaction, action: 'ACCEPT' | 'REJECT' | 'CANCEL') => void;
 }
 
 export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
@@ -28,6 +29,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
   currencyCode,
   lang,
   onVerifyTransaction,
+  onRespondDebtModification,
 }) => {
   const isArabic = lang === 'ar';
   const myUsername = authUser?.username?.toLowerCase().trim();
@@ -47,6 +49,14 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
     return false;
   });
 
+  // Filter incoming pending debt amount modifications (waiting for current user's approval)
+  const incomingModifications = transactions.filter((tx) => {
+    if (tx.mode !== 'ONLINE' || tx.settled || tx.isDirectCashflow) return false;
+    if (tx.pendingAmountModification?.status !== 'PENDING') return false;
+    const reqBy = (tx.pendingAmountModification.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
+    return Boolean(myUsername && reqBy && reqBy !== myUsername);
+  });
+
   // Filter outgoing pending transactions (initiated by current user, waiting for other party)
   const outgoingPending = transactions.filter((tx) => {
     if (tx.mode !== 'ONLINE' || tx.status !== 'PENDING_APPROVAL') return false;
@@ -59,7 +69,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
     return false;
   });
 
-  if (incomingPending.length === 0 && outgoingPending.length === 0) {
+  if (incomingPending.length === 0 && incomingModifications.length === 0 && outgoingPending.length === 0) {
     return null;
   }
 
@@ -147,8 +157,73 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
         );
       })}
 
+      {/* 1B. INCOMING DEBT AMOUNT MODIFICATION REQUESTS */}
+      {incomingModifications.map((tx) => {
+        const pm = tx.pendingAmountModification!;
+        const requester = (pm.requestedBy || tx.contactName || '').replace(/^@+/, '');
+        const isIncrease = pm.deltaAmount > 0;
+
+        return (
+          <div
+            key={`mod-${tx.id}`}
+            className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-blue-500/15 via-blue-500/10 to-emerald-500/10 border-2 border-blue-500/40 shadow-lg relative overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center gap-2">
+                <span className="relative flex h-3 w-3">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-3 w-3 bg-blue-500" />
+                </span>
+                <span className="text-xs font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
+                  <BellRing className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  {isArabic
+                    ? `طلب ${isIncrease ? 'زيادة' : 'تعديل'} مبلغ دين قائم`
+                    : 'Incoming Debt Amount Modification'}
+                </span>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-800 dark:text-blue-200 font-bold border border-blue-500/30">
+                {isArabic ? 'بانتظار موافقتك' : 'Action Required'}
+              </span>
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-white/80 dark:bg-[#121622]/90 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3 mb-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  {isArabic ? `من المستخدم: @${requester}` : `From: @${requester}`}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  {pm.reason || (isArabic ? 'طلب تعديل مبلغ الدين القائم' : 'Debt modification request')}
+                </p>
+              </div>
+              <div className="px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/30 flex-shrink-0">
+                {pm.previousAmount} ← {pm.newAmount} {pm.currency}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onRespondDebtModification?.(tx, 'ACCEPT')}
+                className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isArabic ? 'موافقة واعتماد التعديل' : 'Approve Change'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onRespondDebtModification?.(tx, 'REJECT')}
+                className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer"
+              >
+                <XCircle className="w-4 h-4" />
+                <span>{isArabic ? 'رفض' : 'Reject'}</span>
+              </button>
+            </div>
+          </div>
+        );
+      })}
+
       {/* 2. OUTGOING REQUESTS (Discreet pending notification for the initiator) */}
-      {outgoingPending.length > 0 && incomingPending.length === 0 && (
+      {outgoingPending.length > 0 && incomingPending.length === 0 && incomingModifications.length === 0 && (
         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 animate-pulse flex-shrink-0" />

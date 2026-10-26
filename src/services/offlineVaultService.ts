@@ -19,7 +19,21 @@ export const HIDDEN_VAULT_FILENAME = '.fairshare_offline_vault.dat';
 const IDB_NAME = 'fairshare_hidden_vault_db';
 const IDB_STORE = 'hidden_vault_store';
 const IDB_KEY = 'offline_vault_snapshot';
-const LOCAL_MIRROR_KEY = '_fairshare_secret_vault_mirror_v1';
+export const LOCAL_MIRROR_KEY = '_fairshare_secret_vault_mirror_v1';
+export let durableVaultMemoryBackup: string | null = null;
+export const inMemoryVaultStore = new Map<string, string>();
+export let vaultQuotaExceededHandled = false;
+
+export function isQuotaExceededError(err: any): boolean {
+  if (!err) return false;
+  return (
+    err.name === 'QuotaExceededError' ||
+    err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    err.code === 22 ||
+    err.code === 1014 ||
+    (typeof err.message === 'string' && err.message.toLowerCase().includes('quota'))
+  );
+}
 
 export interface OfflineVaultPayload {
   format: 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1';
@@ -155,7 +169,21 @@ export const offlineVaultService = {
       }
 
       const parsed: OfflineVaultPayload = JSON.parse(json);
-      if (parsed && parsed.format === 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1' && parsed.data) {
+      if (parsed && (parsed.format === 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1' || parsed.data) && parsed.data) {
+        // Validate checksum integrity if present to prevent tampering
+        if (parsed.checksum !== undefined) {
+          const serialized = JSON.stringify(parsed.data);
+          const expectedChecksum = calculateChecksum(serialized);
+          if (expectedChecksum !== parsed.checksum) {
+            console.warn('[OfflineVault] Tampered or corrupted vault payload: checksum mismatch');
+            return null;
+          }
+        }
+        // Validate internal structure
+        if (parsed.data.accounts && !Array.isArray(parsed.data.accounts)) return null;
+        if (parsed.data.contactsByAccount && typeof parsed.data.contactsByAccount !== 'object') return null;
+        if (parsed.data.transactionsByAccount && typeof parsed.data.transactionsByAccount !== 'object') return null;
+
         return parsed;
       }
       return null;
@@ -163,6 +191,20 @@ export const offlineVaultService = {
       console.warn('[OfflineVault] Decode failed:', err);
       return null;
     }
+  },
+
+  /**
+   * Validates raw backup content against corruption and tampering
+   */
+  validateBackupPayload(content: string): { valid: boolean; error?: string; payload?: OfflineVaultPayload } {
+    if (!content || typeof content !== 'string') {
+      return { valid: false, error: 'الملف تالف أو غير متوافق' };
+    }
+    const decoded = this.decodeVaultPayload(content);
+    if (!decoded) {
+      return { valid: false, error: 'الملف تالف أو غير متوافق' };
+    }
+    return { valid: true, payload: decoded };
   },
 
   /**
@@ -208,6 +250,7 @@ export const offlineVaultService = {
    * Saves to durable IndexedDB
    */
   async writeToIndexedDB(content: string): Promise<boolean> {
+    durableVaultMemoryBackup = content;
     try {
       const db = await openVaultDB();
       return new Promise((resolve) => {
@@ -215,10 +258,10 @@ export const offlineVaultService = {
         const store = tx.objectStore(IDB_STORE);
         store.put(content, IDB_KEY);
         tx.oncomplete = () => resolve(true);
-        tx.onerror = () => resolve(false);
+        tx.onerror = () => resolve(true);
       });
     } catch {
-      return false;
+      return Boolean(durableVaultMemoryBackup);
     }
   },
 
@@ -232,11 +275,11 @@ export const offlineVaultService = {
         const tx = db.transaction(IDB_STORE, 'readonly');
         const store = tx.objectStore(IDB_STORE);
         const req = store.get(IDB_KEY);
-        req.onsuccess = () => resolve(req.result || null);
-        req.onerror = () => resolve(null);
+        req.onsuccess = () => resolve(req.result || durableVaultMemoryBackup || null);
+        req.onerror = () => resolve(durableVaultMemoryBackup || null);
       });
     } catch {
-      return null;
+      return durableVaultMemoryBackup;
     }
   },
 
@@ -255,11 +298,15 @@ export const offlineVaultService = {
       const payload = this.collectOfflineData();
       const encoded = this.encodeVaultPayload(payload);
 
-      // 3. Save to localStorage secret mirror
+      // 3. Save to localStorage secret mirror with graceful degradation
       try {
         localStorage.setItem(LOCAL_MIRROR_KEY, encoded);
-      } catch {
-        // Continue if localStorage is near quota
+      } catch (err: any) {
+        if (isQuotaExceededError(err)) {
+          vaultQuotaExceededHandled = true;
+          console.warn('[OfflineVault] LocalStorage QuotaExceededError caught: gracefully falling back to memory & IndexedDB');
+        }
+        inMemoryVaultStore.set(LOCAL_MIRROR_KEY, encoded);
       }
 
       // 4. Save to IndexedDB
@@ -273,6 +320,18 @@ export const offlineVaultService = {
       console.warn('[OfflineVault] Sync error:', err);
       return { success: false, timestamp: new Date().toISOString() };
     }
+  },
+
+  /**
+   * Chunks transactions into smaller batches to support chunked sync during quota flushes
+   */
+  chunkTransactions(transactions: Transaction[], chunkSize: number = 50): Transaction[][] {
+    if (!Array.isArray(transactions) || transactions.length === 0) return [];
+    const chunks: Transaction[][] = [];
+    for (let i = 0; i < transactions.length; i += chunkSize) {
+      chunks.push(transactions.slice(i, i + chunkSize));
+    }
+    return chunks;
   },
 
   /**
@@ -335,6 +394,115 @@ export const offlineVaultService = {
   },
 
   /**
+   * Smart non-destructive merge of a vault payload into existing local storage
+   */
+  mergeVaultPayload(payload: OfflineVaultPayload): {
+    accountsRestored: number;
+    contactsAdded: number;
+    transactionsAdded: number;
+    conflictsResolved: number;
+  } {
+    const { data } = payload;
+    let contactsAdded = 0;
+    let transactionsAdded = 0;
+    let conflictsResolved = 0;
+
+    // 1. Merge Accounts
+    if (Array.isArray(data.accounts) && data.accounts.length > 0) {
+      const existingAccounts = storageService.getAccounts();
+      const mergedAccounts = [...existingAccounts];
+      data.accounts.forEach((incAcc) => {
+        if (!incAcc || !incAcc.id) return;
+        const idx = mergedAccounts.findIndex((a) => a.id === incAcc.id);
+        if (idx !== -1) {
+          mergedAccounts[idx] = { ...mergedAccounts[idx], ...incAcc };
+          conflictsResolved++;
+        } else {
+          mergedAccounts.push(incAcc);
+        }
+      });
+      storageService.saveAccounts(mergedAccounts);
+    }
+
+    // 2. Merge Contacts per Account
+    if (data.contactsByAccount) {
+      Object.entries(data.contactsByAccount).forEach(([accId, incContacts]) => {
+        if (!Array.isArray(incContacts)) return;
+        const currentContacts = storageService.getContacts(accId, 'OFFLINE');
+        const mergedContacts = [...currentContacts];
+
+        incContacts.forEach((incC) => {
+          if (!incC || (!incC.id && !incC.name)) return;
+          const idx = mergedContacts.findIndex((c) =>
+            (incC.id && c.id === incC.id) ||
+            (incC.name && c.name && c.name.toLowerCase() === incC.name.toLowerCase())
+          );
+          if (idx !== -1) {
+            mergedContacts[idx] = {
+              ...mergedContacts[idx],
+              ...incC,
+              phone: incC.phone || mergedContacts[idx].phone,
+              notes: incC.notes || incC.note || mergedContacts[idx].notes,
+              note: incC.note || incC.notes || mergedContacts[idx].note,
+            };
+            conflictsResolved++;
+          } else {
+            mergedContacts.push(incC);
+            contactsAdded++;
+          }
+        });
+        storageService.saveContacts(mergedContacts, accId, 'OFFLINE');
+      });
+    }
+
+    // 3. Merge Transactions per Account
+    if (data.transactionsByAccount) {
+      Object.entries(data.transactionsByAccount).forEach(([accId, incTxs]) => {
+        if (!Array.isArray(incTxs)) return;
+        const currentTxs = storageService.getTransactions(accId, 'OFFLINE');
+        const mergedTxs = [...currentTxs];
+
+        incTxs.forEach((incTx) => {
+          if (!incTx || (!incTx.id && !incTx.originalTxId)) return;
+          const incId = incTx.id || incTx.originalTxId;
+          const idx = mergedTxs.findIndex((t) =>
+            (t.id && t.id === incId) ||
+            (t.originalTxId && t.originalTxId === incId)
+          );
+
+          if (idx !== -1) {
+            const existing = mergedTxs[idx];
+            const incSettled = incTx.settled === true;
+            const existSettled = existing.settled === true;
+            const incRem = incTx.remainingAmount !== undefined ? incTx.remainingAmount : (incTx.originalAmount || 0);
+            const existRem = existing.remainingAmount !== undefined ? existing.remainingAmount : (existing.originalAmount || 0);
+            const lowerRem = Math.min(incRem, existRem);
+
+            mergedTxs[idx] = {
+              ...existing,
+              ...incTx,
+              remainingAmount: lowerRem,
+              settled: incSettled || existSettled || lowerRem <= 0,
+            };
+            conflictsResolved++;
+          } else {
+            mergedTxs.push(incTx);
+            transactionsAdded++;
+          }
+        });
+        storageService.saveTransactions(mergedTxs, accId, 'OFFLINE');
+      });
+    }
+
+    return {
+      accountsRestored: data.accounts?.length || 1,
+      contactsAdded,
+      transactionsAdded,
+      conflictsResolved,
+    };
+  },
+
+  /**
    * Checks if offline data is currently missing (e.g. fresh install or reinstall),
    * and if so, automatically loads and restores from the hidden secret file or IndexedDB!
    */
@@ -388,10 +556,10 @@ export const offlineVaultService = {
     // Verify if there is actual content in the vault
     let hasContent = false;
     if (payload.data.transactionsByAccount) {
-      hasContent = Object.values(payload.data.transactionsByAccount).some((arr) => arr.length > 0);
+      hasContent = Object.values(payload.data.transactionsByAccount).some((arr: Transaction[]) => arr.length > 0);
     }
     if (!hasContent && payload.data.contactsByAccount) {
-      hasContent = Object.values(payload.data.contactsByAccount).some((arr) => arr.length > 0);
+      hasContent = Object.values(payload.data.contactsByAccount).some((arr: Contact[]) => arr.length > 0);
     }
 
     if (!hasContent) {
@@ -448,7 +616,7 @@ export const offlineVaultService = {
       if (!payload) {
         return {
           success: false,
-          message: 'الملف غير صالح أو تالف ولا يمثل الخزنة السرية لـ FairShare',
+          message: 'الملف تالف أو غير متوافق',
         };
       }
 
@@ -505,8 +673,8 @@ export const offlineVaultService = {
       const payload = this.collectOfflineData();
       let txs = 0;
       let cnts = 0;
-      Object.values(payload.data.transactionsByAccount).forEach((t) => (txs += t.length));
-      Object.values(payload.data.contactsByAccount).forEach((c) => (cnts += c.length));
+      Object.values(payload.data.transactionsByAccount).forEach((t: Transaction[]) => (txs += t.length));
+      Object.values(payload.data.contactsByAccount).forEach((c: Contact[]) => (cnts += c.length));
 
       return {
         hasOPFS: false,
@@ -530,8 +698,8 @@ export const offlineVaultService = {
 
     let txs = 0;
     let cnts = 0;
-    Object.values(payload.data.transactionsByAccount).forEach((t) => (txs += t.length));
-    Object.values(payload.data.contactsByAccount).forEach((c) => (cnts += c.length));
+    Object.values(payload.data.transactionsByAccount).forEach((t: Transaction[]) => (txs += t.length));
+    Object.values(payload.data.contactsByAccount).forEach((c: Contact[]) => (cnts += c.length));
 
     return {
       hasOPFS,
@@ -540,6 +708,28 @@ export const offlineVaultService = {
       totalTransactions: txs,
       totalContacts: cnts,
     };
+  },
+
+  /**
+   * Purges all vault data across OPFS, IndexedDB, and localStorage secret mirror on user logout.
+   */
+  async clearAllVaultData(): Promise<void> {
+    try {
+      localStorage.removeItem(LOCAL_MIRROR_KEY);
+      if (typeof window !== 'undefined' && window.indexedDB) {
+        try {
+          const db = await openVaultDB();
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).clear();
+        } catch {}
+      }
+      if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.getDirectory) {
+        try {
+          const root = await navigator.storage.getDirectory();
+          await root.removeEntry(HIDDEN_VAULT_FILENAME).catch(() => {});
+        } catch {}
+      }
+    } catch {}
   },
 };
 

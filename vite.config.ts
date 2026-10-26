@@ -5,27 +5,9 @@ import { fileURLToPath } from 'url';
 import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), ['FIREBASE_']);
-  const firebaseApiKey = env.FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '';
-  const firebaseAuthDomain = env.FIREBASE_AUTH_DOMAIN || process.env.FIREBASE_AUTH_DOMAIN || '';
-  const firebaseProjectId = env.FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '';
-  const firebaseStorageBucket = env.FIREBASE_STORAGE_BUCKET || process.env.FIREBASE_STORAGE_BUCKET || '';
-  const firebaseMessagingSenderId = env.FIREBASE_MESSAGING_SENDER_ID || process.env.FIREBASE_MESSAGING_SENDER_ID || '';
-  const firebaseAppId = env.FIREBASE_APP_ID || process.env.FIREBASE_APP_ID || '';
-  const firebaseMeasurementId = env.FIREBASE_MEASUREMENT_ID || process.env.FIREBASE_MEASUREMENT_ID || '';
-
+export default defineConfig(() => {
   return {
-    envPrefix: ['FIREBASE_', 'VITE_'],
-    define: {
-      'import.meta.env.FIREBASE_API_KEY': JSON.stringify(firebaseApiKey),
-      'import.meta.env.FIREBASE_AUTH_DOMAIN': JSON.stringify(firebaseAuthDomain),
-      'import.meta.env.FIREBASE_PROJECT_ID': JSON.stringify(firebaseProjectId),
-      'import.meta.env.FIREBASE_STORAGE_BUCKET': JSON.stringify(firebaseStorageBucket),
-      'import.meta.env.FIREBASE_MESSAGING_SENDER_ID': JSON.stringify(firebaseMessagingSenderId),
-      'import.meta.env.FIREBASE_APP_ID': JSON.stringify(firebaseAppId),
-      'import.meta.env.FIREBASE_MEASUREMENT_ID': JSON.stringify(firebaseMeasurementId),
-    },
+    envPrefix: ['VITE_'],
     plugins: [
       react(),
       tailwindcss(),

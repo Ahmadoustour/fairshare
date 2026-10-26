@@ -3,7 +3,7 @@
  * Full Cross-Platform Implementation: Exact Wallet Cash, Contact Search, Custom Category, Accurate Localization
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Contact, Transaction, Group, CurrencyCode, NetBalance, Language, UserAccount, AppSyncMode } from './types';
 import { storageService, AppSettings, SecurityConfig } from './services/storageService';
 import { offlineVaultService } from './services/offlineVaultService';
@@ -12,6 +12,7 @@ import {
   formatCurrencyValue,
   syncRealExchangeRates,
   convertFromBase,
+  convertToBase,
   convertBetweenCurrencies,
 } from './utils/currencyRates';
 import { TRANSLATIONS, formatAccountName, translateServerMessage } from './utils/translations';
@@ -25,13 +26,19 @@ import { NewContactModal } from './components/NewContactModal';
 import { PWAInstallBanner } from './components/PWAInstallButton';
 import { SecurityLockScreen } from './components/SecurityLockScreen';
 import { VerificationConfirmModal } from './components/VerificationConfirmModal';
-import { SettleConfirmModal } from './components/SettleConfirmModal';
+import { SettleConfirmModal, RepaymentPaymentMeta } from './components/SettleConfirmModal';
 import { AccountSecurityView } from './components/AccountSecurityView';
 import { AuthScreen } from './components/AuthScreen';
 import { PendingOnlineBanner } from './components/PendingOnlineBanner';
+import { DebtExtensionModal } from './components/DebtExtensionModal';
+import { DebtReductionModal } from './components/DebtReductionModal';
+import { ProfessionalReminderModal } from './components/ProfessionalReminderModal';
+import { NotificationCenterModal } from './components/NotificationCenterModal';
+import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
 import { areEmailsEqual } from './utils/canonicalEmail';
-import { CheckCircle2, AlertCircle } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
+import { AppNotification } from './types';
 
 export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => {
@@ -56,10 +63,18 @@ export default function App() {
         createdAt: session.user.createdAt || new Date().toISOString(),
         mode: session.user.emailVerified ? 'ONLINE' : 'OFFLINE',
         isCurrent: true,
+        emailVerified: Boolean(session.user.emailVerified),
       };
     }
     const saved = storageService.getActiveAccount();
-    if (saved && saved.id !== 'acc_main') return saved;
+    if (saved && saved.id !== 'acc_main') {
+      const isVerified = Boolean(saved.emailVerified && saved.email?.trim());
+      return {
+        ...saved,
+        mode: isVerified ? saved.mode : 'OFFLINE',
+        emailVerified: isVerified,
+      };
+    }
     return {
       id: 'acc_current',
       name: 'حسابي',
@@ -68,6 +83,7 @@ export default function App() {
       createdAt: new Date().toISOString(),
       mode: 'OFFLINE',
       isCurrent: true,
+      emailVerified: false,
     };
   });
   const [verificationModalState, setVerificationModalState] = useState<{
@@ -97,7 +113,7 @@ export default function App() {
     },
   });
 
-  // Default initial screen is strictly 'CONTACTS' (الأشخاص والأرصدة) as requested!
+  // Default initial screen is strictly 'CONTACTS' (الأشخاص والأرصدة)
   const [activeTab, setActiveTab] = useState<MainTab>('CONTACTS');
   const [autoOpenVerifyEmail, setAutoOpenVerifyEmail] = useState(false);
   const [isQuickInputOpen, setIsQuickInputOpen] = useState(false);
@@ -112,13 +128,179 @@ export default function App() {
     sign: '+',
   });
 
+  const [authInitialMode, setAuthInitialMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
+
+  // Network Connectivity state: 4G / Wi-Fi detection
+  const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(() => {
+    return typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true;
+  });
+
+  // Notifications and Debt Action Modal states
+  const [isNotificationCenterOpen, setIsNotificationCenterOpen] = useState(false);
+  const [notifications, setNotifications] = useState<AppNotification[]>(() =>
+    notificationService.getNotifications(activeAccount?.id)
+  );
+  const [deepLinkedTxId, setDeepLinkedTxId] = useState<string | null>(null);
+  const [debtExtensionModalTx, setDebtExtensionModalTx] = useState<Transaction | null>(null);
+  const [reminderModalTx, setReminderModalTx] = useState<Transaction | null>(null);
+  const [debtReductionModalTx, setDebtReductionModalTx] = useState<Transaction | null>(null);
+
+  // Sync notifications whenever active account changes or notifications event triggers
+  useEffect(() => {
+    if (activeAccount?.id) {
+      setNotifications(notificationService.getNotifications(activeAccount.id));
+    }
+  }, [activeAccount?.id]);
+
+  useEffect(() => {
+    const handleNotifs = () => {
+      if (activeAccount?.id) {
+        setNotifications(notificationService.getNotifications(activeAccount.id));
+      }
+    };
+    window.addEventListener('fairshare_notifications_updated', handleNotifs);
+    return () => window.removeEventListener('fairshare_notifications_updated', handleNotifs);
+  }, [activeAccount?.id]);
+
+  // Periodic Debt Deadline Scan (Online & Offline) to alert creditors & debtors
+  useEffect(() => {
+    if (!activeAccount?.id) return;
+    notificationService.checkDebtDeadlines(
+      transactions,
+      activeAccount.id,
+      authUser?.username,
+      settings.language === 'ar'
+    );
+    setNotifications(notificationService.getNotifications(activeAccount.id));
+
+    const deadlineTimer = setInterval(() => {
+      notificationService.checkDebtDeadlines(
+        transactions,
+        activeAccount.id,
+        authUser?.username,
+        settings.language === 'ar'
+      );
+      setNotifications(notificationService.getNotifications(activeAccount.id));
+    }, 25000);
+
+    return () => clearInterval(deadlineTimer);
+  }, [transactions, activeAccount?.id, authUser?.username, settings.language]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsNetworkOnline(true);
+      showToast(settings.language === 'ar' ? '✓ تم استعادة الاتصال بالإنترنت (4G / Wi-Fi)' : '✓ Internet connection restored');
+    };
+    const handleOffline = () => {
+      setIsNetworkOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [settings.language]);
+
+  // Point 4: App Visibility Auto-Lock (document.visibilitychange & window.blur)
+  useEffect(() => {
+    if (!settings.security?.isEnabled) return;
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (typeof window !== 'undefined' && (window as any).__FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__) {
+          return;
+        }
+        setIsLocked(true);
+      }
+    };
+
+    const handleBlur = () => {
+      if (typeof window !== 'undefined' && (window as any).__FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__) {
+        return;
+      }
+      setIsLocked(true);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, [settings.security?.isEnabled]);
+
+  // Point 5: Cross-Tab Storage Sync (window 'storage' event)
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (!e.key || e.key.startsWith('fairshare_')) {
+        const curAcc = storageService.getActiveAccount() || activeAccount;
+        if (!curAcc) return;
+        const freshContacts = storageService.getContacts(curAcc.id, curAcc.mode);
+        const freshTxs = storageService.getTransactions(curAcc.id, curAcc.mode);
+        const freshCash = storageService.getWalletCash(curAcc.id, curAcc.mode);
+        const freshSettings = storageService.getSettings();
+        const freshAccounts = storageService.getAccounts();
+
+        setContacts(freshContacts);
+        setTransactions(freshTxs);
+        setAccounts(freshAccounts);
+        setSettings((prev) => ({
+          ...prev,
+          ...freshSettings,
+          currentWalletCashUSD: freshCash,
+        }));
+        setNotifications(notificationService.getNotifications(curAcc.id));
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [activeAccount?.id, activeAccount?.mode]);
+
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const showToast = (msg: string) => {
-    const translated = translateServerMessage(msg, settings.language);
-    setToastMessage(translated || msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    if (toastTimeoutRef.current) {
+      clearTimeout(toastTimeoutRef.current);
+    }
+    const cleaned = (msg || '')
+      .replace(/\s*\(متاح بالسيرفر\)/gi, '')
+      .replace(/\s*\(متاح\)/gi, '')
+      .replace(/\s*\(Available on server\)/gi, '')
+      .replace(/\s*\(Available\)/gi, '')
+      .trim();
+    const translated = translateServerMessage(cleaned, settings.language);
+    setToastMessage(translated || cleaned);
+    toastTimeoutRef.current = setTimeout(() => {
+      setToastMessage(null);
+      toastTimeoutRef.current = null;
+    }, 3500);
   };
+
+  useEffect(() => {
+    if (!authUser) return;
+    const interval = setInterval(() => {
+      apiService.validateSession().then((valRes) => {
+        if (valRes && valRes.sessionRevoked) {
+          apiService.clearSession();
+          setAuthUser(null);
+          setAuthInitialMode('LOGIN');
+          showToast(valRes.error || (settings.language === 'ar' ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً' : 'Password changed, please sign in again'));
+        }
+      }).catch(() => {});
+    }, 60000);
+    return () => clearInterval(interval);
+  }, [authUser, settings.language]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimeoutRef.current) {
+        clearTimeout(toastTimeoutRef.current);
+      }
+    };
+  }, []);
 
   // Load persisted state on mount and sync free real exchange rates
   useEffect(() => {
@@ -155,16 +337,35 @@ export default function App() {
       }
     }).catch(() => {});
 
-    let loadedAccounts = storageService.getAccounts().filter(
+    let loadedAccounts: UserAccount[] = storageService.getAccounts().filter(
       (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
-    );
+    ).map((a) => {
+      const hasValidEmail = Boolean(a.email && a.email.trim());
+      const isVerified = hasValidEmail && Boolean(a.emailVerified);
+      return {
+        ...a,
+        mode: isVerified ? a.mode : 'OFFLINE',
+        emailVerified: isVerified,
+      };
+    });
+
     let loadedActiveAccount = storageService.getActiveAccount();
+    if (loadedActiveAccount) {
+      const hasValidEmail = Boolean(loadedActiveAccount.email && loadedActiveAccount.email.trim());
+      const isVerified = hasValidEmail && Boolean(loadedActiveAccount.emailVerified);
+      loadedActiveAccount = {
+        ...loadedActiveAccount,
+        mode: isVerified ? loadedActiveAccount.mode : 'OFFLINE',
+        emailVerified: isVerified,
+      };
+    }
+
     if (authUser) {
-      // If user is authenticated, ensure any placeholder dummy accounts are completely eliminated
       loadedAccounts = loadedAccounts.filter(
         (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
       );
       const userAccIndex = loadedAccounts.findIndex((a) => a.id === authUser.id);
+      const isAuthVerified = Boolean(authUser.emailVerified && authUser.email?.trim());
       if (userAccIndex === -1) {
         const userAcc: UserAccount = {
           id: authUser.id,
@@ -175,10 +376,10 @@ export default function App() {
           age: authUser.age,
           avatarColor: authUser.avatarColor || 'from-emerald-500 to-teal-600',
           createdAt: authUser.createdAt || new Date().toISOString(),
-          mode: authUser.emailVerified ? 'ONLINE' : 'OFFLINE',
+          mode: isAuthVerified ? 'ONLINE' : 'OFFLINE',
           isCurrent: true,
+          emailVerified: isAuthVerified,
         };
-        // Ensure only valid user profiles are kept on mount, eliminating any second dummy accounts
         const validProfiles = loadedAccounts.filter((a) => a && (a.username || a.email));
         loadedAccounts = validProfiles.length === 0 ? [userAcc] : [userAcc, ...validProfiles];
         loadedActiveAccount = userAcc;
@@ -191,6 +392,8 @@ export default function App() {
           phone: authUser.phone || loadedAccounts[userAccIndex].phone,
           age: authUser.age ?? loadedAccounts[userAccIndex].age,
           avatarColor: authUser.avatarColor || loadedAccounts[userAccIndex].avatarColor,
+          mode: isAuthVerified ? loadedAccounts[userAccIndex].mode : 'OFFLINE',
+          emailVerified: isAuthVerified,
         };
         loadedActiveAccount = loadedAccounts[userAccIndex];
       }
@@ -200,6 +403,30 @@ export default function App() {
       storageService.setActiveAccount(activeId);
       loadedAccounts = finalAccounts;
     }
+
+    // Deduplicate profiles to ensure clean account lists without glitches
+    const seenIdsMount = new Set<string>();
+    const seenUsersMount = new Set<string>();
+    const seenEmailsMount = new Set<string>();
+    const dedupedAccounts: UserAccount[] = [];
+
+    for (const a of loadedAccounts) {
+      if (!a || !a.id) continue;
+      const cleanU = (a.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const cleanE = (a.email || '').trim().toLowerCase();
+
+      if (seenIdsMount.has(a.id)) continue;
+      if (cleanU && seenUsersMount.has(cleanU)) continue;
+      if (cleanE && seenEmailsMount.has(cleanE)) continue;
+
+      seenIdsMount.add(a.id);
+      if (cleanU) seenUsersMount.add(cleanU);
+      if (cleanE) seenEmailsMount.add(cleanE);
+      dedupedAccounts.push(a);
+    }
+    loadedAccounts = dedupedAccounts;
+    storageService.saveAccounts(loadedAccounts);
+
     setAccounts(loadedAccounts);
     if (loadedActiveAccount) {
       setActiveAccount(loadedActiveAccount);
@@ -211,8 +438,9 @@ export default function App() {
       phone: authUser?.phone || '',
       avatarColor: authUser?.avatarColor || 'from-emerald-500 to-teal-600',
       createdAt: new Date().toISOString(),
-      mode: 'ONLINE',
+      mode: authUser?.emailVerified ? 'ONLINE' : 'OFFLINE',
       isCurrent: true,
+      emailVerified: Boolean(authUser?.emailVerified),
     };
 
     const loadedSettings = storageService.getSettings();
@@ -231,18 +459,52 @@ export default function App() {
       setIsLocked(true);
     }
 
-    // Ensure hidden vault is synced with current data
     offlineVaultService.syncToVault().catch(() => {});
-
-    // Sync real market rates from free open web endpoint (no api key required)
     syncRealExchangeRates().catch(() => {});
 
-    // Sync fresh user state from Firestore / Server (e.g. emailVerified, preferredCurrency, walletCash)
+    // Sync fresh user state from Server (emailVerified, currency, walletCash)
     apiService.refreshSessionUser().then((fresh) => {
       if (fresh) {
+        const isFreshVerified = Boolean(fresh.emailVerified && fresh.email?.trim());
         setAuthUser(fresh);
+        setActiveAccount((prev) => {
+          if (prev.id === fresh.id) {
+            const nextMode = isFreshVerified ? prev.mode : 'OFFLINE';
+            const updated = {
+              ...prev,
+              email: fresh.email,
+              name: fresh.name || fresh.username,
+              username: fresh.username || prev.username,
+              emailVerified: isFreshVerified,
+              mode: nextMode,
+            };
+            storageService.updateAccount(prev.id, updated);
+            return updated;
+          }
+          return prev;
+        });
+        setAccounts((prevAccounts) => {
+          const nextAccounts = prevAccounts.map((a) => {
+            if (a.id === fresh.id) {
+              return {
+                ...a,
+                email: fresh.email,
+                name: fresh.name || fresh.username,
+                username: fresh.username || a.username,
+                emailVerified: isFreshVerified,
+                mode: isFreshVerified ? a.mode : 'OFFLINE',
+              };
+            }
+            return {
+              ...a,
+              mode: a.emailVerified ? a.mode : 'OFFLINE',
+            };
+          });
+          storageService.saveAccounts(nextAccounts);
+          return nextAccounts;
+        });
         if (typeof fresh.walletCash === 'number') {
-          storageService.saveWalletCash(fresh.walletCash, currentAcc.id, currentAcc.mode);
+          storageService.saveWalletCash(fresh.walletCash, fresh.id, isFreshVerified ? currentAcc.mode : 'OFFLINE');
           setSettings((prev) => ({ ...prev, currentWalletCashUSD: fresh.walletCash ?? 0 }));
         }
         if (fresh.preferredCurrency) {
@@ -260,7 +522,6 @@ export default function App() {
       }
     }).catch(() => {});
 
-    // Also pull latest records and wallet cash from server if authenticated
     if (authUser) {
       apiService.restoreLedger({
         userId: authUser.id,
@@ -284,24 +545,43 @@ export default function App() {
           }
         }
       }).catch(() => {});
+
+      apiService.validateSession().then((valRes) => {
+        if (valRes && valRes.sessionRevoked) {
+          apiService.clearSession();
+          setAuthUser(null);
+          setAuthInitialMode('LOGIN');
+          showToast(valRes.error || (loadedSettings.language === 'ar' ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً' : 'Password changed, please sign in again'));
+        }
+      }).catch(() => {});
     }
   }, []);
 
-  // Enforce: Prevent using ONLINE mode if user email is not verified
+  // Enforce: Prevent using ONLINE mode if active account or user email is not verified
   useEffect(() => {
-    if (activeAccount?.mode === 'ONLINE' && (!authUser || !authUser.emailVerified)) {
-      const downgraded = storageService.updateAccount(activeAccount.id, { mode: 'OFFLINE' });
+    const isAccountFullyVerified = Boolean(
+      activeAccount?.email &&
+      activeAccount.email.trim() &&
+      activeAccount.emailVerified &&
+      (activeAccount.id === authUser?.id ? authUser?.emailVerified : true)
+    );
+    if (activeAccount?.mode === 'ONLINE' && !isAccountFullyVerified) {
+      const downgraded = storageService.updateAccount(activeAccount.id, { mode: 'OFFLINE', emailVerified: false });
       if (downgraded) {
         setActiveAccount(downgraded);
         setAccounts(storageService.getAccounts());
         loadAccountLedger(downgraded);
       }
     }
-  }, [authUser?.emailVerified, activeAccount?.id, activeAccount?.mode]);
+  }, [authUser?.emailVerified, authUser?.id, activeAccount?.id, activeAccount?.mode, activeAccount?.emailVerified, activeAccount?.email]);
 
   // Helper to dynamically switch and isolate ledgers per account and per mode
   const loadAccountLedger = (acc: UserAccount | null | undefined) => {
     if (!acc || !acc.id) return;
+    // Zero State Bleed: Clear screen immediately to prevent any residual bleed from previous account
+    setContacts([]);
+    setTransactions([]);
+
     const accContacts = storageService.getContacts(acc.id, acc.mode);
     const accTxs = storageService.getTransactions(acc.id, acc.mode);
     const accCash = storageService.getWalletCash(acc.id, acc.mode);
@@ -312,6 +592,8 @@ export default function App() {
       ...prev,
       currentWalletCashUSD: accCash,
     }));
+    // Zero State Bleed: Load notifications specifically for switched account
+    setNotifications(notificationService.getNotifications(acc.id));
 
     if (authUser) {
       apiService.restoreLedger({
@@ -355,16 +637,16 @@ export default function App() {
 
   // Background sync for online mode to receive transactions and status updates in real time
   useEffect(() => {
-    if (activeAccount.mode !== 'ONLINE' || !authUser) return;
+    if (activeAccount.mode !== 'ONLINE' || !authUser || !authUser.emailVerified || !isNetworkOnline) return;
 
     const interval = setInterval(async () => {
+      if (!isNetworkOnline) return;
       const res = await apiService.restoreLedger({
         userId: authUser.id,
         accountId: activeAccount.id,
         mode: 'ONLINE',
       });
       if (res.success) {
-        // Real-time synchronization of wallet cash balance across browsers
         if (typeof res.walletCash === 'number' && res.walletCash !== settings.currentWalletCashUSD) {
           storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
           setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash! }));
@@ -377,23 +659,198 @@ export default function App() {
             const match = transactions.find((otx) => otx.id === ntx.id);
             return match && match.status !== ntx.status;
           });
+          const extChanged = newTxs.some((ntx) => {
+            const match = transactions.find((otx) => otx.id === ntx.id);
+            return (
+              match &&
+              (ntx.dueDate !== match.dueDate ||
+                JSON.stringify(ntx.pendingExtension) !== JSON.stringify(match.pendingExtension) ||
+                (ntx.extensionHistory?.length || 0) !== (match.extensionHistory?.length || 0))
+            );
+          });
+          const repaymentOrContentChanged = newTxs.some((ntx) => {
+            const match = transactions.find((otx) => otx.id === ntx.id);
+            return (
+              match &&
+              (Boolean(ntx.settled) !== Boolean(match.settled) ||
+                ntx.remainingAmount !== match.remainingAmount ||
+                (ntx.repaymentHistory?.length || 0) !== (match.repaymentHistory?.length || 0) ||
+                ntx.originalAmount !== match.originalAmount ||
+                ntx.originalCurrency !== match.originalCurrency ||
+                ntx.signedAmount !== match.signedAmount ||
+                ntx.contactName !== match.contactName ||
+                ntx.flowType !== match.flowType ||
+                ntx.note !== match.note ||
+                JSON.stringify(ntx.pendingAmountModification) !== JSON.stringify(match.pendingAmountModification) ||
+                (ntx.amountModificationHistory?.length || 0) !== (match.amountModificationHistory?.length || 0) ||
+                JSON.stringify(ntx.reasons || []) !== JSON.stringify(match.reasons || []))
+            );
+          });
 
-          if (lengthChanged || statusChanged) {
-            // If a pending transaction just got confirmed or rejected by the other party, notify the user!
+          if (lengthChanged || statusChanged || extChanged || repaymentOrContentChanged) {
             newTxs.forEach((ntx) => {
               const match = transactions.find((otx) => otx.id === ntx.id);
+
+              // 1. Transaction Confirmed
               if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'CONFIRMED') {
+                notificationService.addNotification({
+                  type: 'TRANSACTION_CONFIRMED',
+                  title: isArabic ? '✓ تم تأكيد واعتماد المعاملة' : '✓ Transaction Confirmed',
+                  message: isArabic
+                    ? `قام الطرف الآخر بتأكيد واعتماد المعاملة (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}) رسمياً.`
+                    : `Transaction (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}) was confirmed by counterparty.`,
+                  transactionId: ntx.id,
+                  meta: {
+                    amount: Math.abs(ntx.originalAmount || ntx.signedAmount),
+                    currency: ntx.originalCurrency || 'USD',
+                    contactName: ntx.contactName,
+                  },
+                }, activeAccount.id);
                 showToast(
                   settings.language === 'ar'
                     ? `✓ تم تأكيد واعتماد المعاملة المالية رسمياً من الطرف الآخر (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'})!`
                     : `✓ Transaction confirmed by counterparty!`
                 );
-              } else if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'REJECTED') {
+              }
+
+              // 2. Transaction Rejected
+              else if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'REJECTED') {
+                notificationService.addNotification({
+                  type: 'TRANSACTION_REJECTED',
+                  title: isArabic ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
+                  message: isArabic
+                    ? `قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`
+                    : `Transaction rejected by counterparty${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`,
+                  transactionId: ntx.id,
+                  meta: {
+                    contactName: ntx.contactName,
+                  },
+                }, activeAccount.id);
                 showToast(
                   settings.language === 'ar'
                     ? `✕ قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
                     : `✕ Transaction rejected by counterparty`
                 );
+              }
+
+              // 3. New Pending Transaction from counterparty
+              else if (!match && ntx.status === 'PENDING_APPROVAL') {
+                notificationService.addNotification({
+                  type: 'TRANSACTION_PENDING',
+                  title: isArabic ? '📋 معاملة مالية جديدة بانتظار موافقتك' : '📋 New Transaction Pending Approval',
+                  message: isArabic
+                    ? `أرسل لك ${ntx.senderUsername ? `@${ntx.senderUsername}` : ntx.contactName} معاملة جديدة بمبلغ (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}).`
+                    : `New transaction from ${ntx.senderUsername || ntx.contactName} for (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}).`,
+                  transactionId: ntx.id,
+                  meta: {
+                    amount: Math.abs(ntx.originalAmount || ntx.signedAmount),
+                    currency: ntx.originalCurrency || 'USD',
+                    contactName: ntx.contactName,
+                  },
+                }, activeAccount.id);
+              }
+
+              // 4. Incoming Debt Extension Request from debtor
+              if (
+                ntx.pendingExtension?.status === 'PENDING' &&
+                (!match?.pendingExtension || match.pendingExtension.status !== 'PENDING') &&
+                ntx.pendingExtension.requestedBy.toLowerCase() !== activeAccount.name.toLowerCase()
+              ) {
+                notificationService.addNotification({
+                  type: 'DEBT_EXTENSION_REQUESTED',
+                  title: isArabic ? '⏳ طلب تمديد مهلة دين من الطرف الآخر' : '⏳ Debt Extension Requested',
+                  message: isArabic
+                    ? `أرسل الطرف الآخر طلب تمديد لسداد الدين حتى تاريخ ${new Date(ntx.pendingExtension.newDueDate).toLocaleDateString('ar-SA')}.${ntx.pendingExtension.reason ? ` الملاحظة: "${ntx.pendingExtension.reason}"` : ''}`
+                    : `Counterparty requested debt extension until ${new Date(ntx.pendingExtension.newDueDate).toLocaleDateString()}.`,
+                  transactionId: ntx.id,
+                  meta: {
+                    requestedDueDate: ntx.pendingExtension.newDueDate,
+                    contactName: ntx.contactName,
+                  },
+                }, activeAccount.id);
+              }
+
+              // 5. Debt Extension Accepted / Directly Extended / Rejected
+              const newHistLen = Array.isArray(ntx.extensionHistory) ? ntx.extensionHistory.length : 0;
+              const oldHistLen = Array.isArray(match?.extensionHistory) ? match.extensionHistory.length : 0;
+              if (newHistLen > oldHistLen) {
+                const latest = ntx.extensionHistory![newHistLen - 1];
+                if (latest.status === 'REJECTED') {
+                  notificationService.addNotification({
+                    type: 'DEBT_EXTENSION_REJECTED',
+                    title: isArabic ? '✕ تم رفض طلب تمديد المهلة' : '✕ Extension Request Rejected',
+                    message: isArabic
+                      ? `تم رفض طلب تمديد مهلة الدين من قبل الطرف الآخر.${latest.reason ? ` السبب: "${latest.reason}"` : ''}`
+                      : `Debt extension request was rejected by counterparty.`,
+                    transactionId: ntx.id,
+                    meta: { contactName: ntx.contactName },
+                  }, activeAccount.id);
+                } else if (latest.extendedBy.toLowerCase() !== activeAccount.name.toLowerCase()) {
+                  notificationService.addNotification({
+                    type: 'DEBT_EXTENDED',
+                    title: isArabic ? '📅 تم تمديد مهلة الدين لك' : '📅 Debt Extended For You',
+                    message: isArabic
+                      ? `قام الدائن (${latest.extendedBy}) بتمديد مهلة سداد الدين لمعاملة ${ntx.contactName} حتى تاريخ ${new Date(latest.newDueDate).toLocaleDateString('ar-SA')}.`
+                      : `Debt due date extended by (${latest.extendedBy}) until ${new Date(latest.newDueDate).toLocaleDateString()}.`,
+                    transactionId: ntx.id,
+                    meta: {
+                      dueDate: latest.newDueDate,
+                      contactName: ntx.contactName,
+                    },
+                  }, activeAccount.id);
+                }
+              }
+
+              // 6. Partial or Full Repayment synced from counterparty
+              const newRepLen = Array.isArray(ntx.repaymentHistory) ? ntx.repaymentHistory.length : 0;
+              const oldRepLen = Array.isArray(match?.repaymentHistory) ? match.repaymentHistory.length : 0;
+              if (match && newRepLen > oldRepLen) {
+                const latestRep = ntx.repaymentHistory![newRepLen - 1];
+                const payerClean = String(latestRep.payerUsername || '').replace(/^@/, '').toLowerCase();
+                const selfClean = String(authUser.username || activeAccount.name || '').replace(/^@/, '').toLowerCase();
+                if (payerClean && payerClean !== selfClean) {
+                  notificationService.addNotification({
+                    type: 'TRANSACTION_SETTLED',
+                    title: ntx.settled
+                      ? (isArabic ? '🤝 تم سداد وتصفية الدين بالكامل' : '🤝 Debt Settled in Full')
+                      : (isArabic ? '⚡ تم تسجيل دفعة سداد جزئية' : '⚡ Partial Repayment Recorded'),
+                    message: ntx.settled
+                      ? (isArabic
+                          ? `تم سداد وتصفية كامل الدين مع ${ntx.contactName} (${latestRep.amount} ${ntx.originalCurrency || 'USD'}) ✓`
+                          : `Debt with ${ntx.contactName} settled in full (${latestRep.amount} ${ntx.originalCurrency || 'USD'}) ✓`)
+                      : (isArabic
+                          ? `تم تسجيل دفعة جزئية بقيمة (${latestRep.amount} ${ntx.originalCurrency || 'USD'}) لمعاملة ${ntx.contactName}. المتبقي: ${ntx.remainingAmount ?? 0} ${ntx.originalCurrency || 'USD'}`
+                          : `Partial payment of (${latestRep.amount} ${ntx.originalCurrency || 'USD'}) recorded for ${ntx.contactName}. Remaining: ${ntx.remainingAmount ?? 0} ${ntx.originalCurrency || 'USD'}`),
+                    transactionId: ntx.id,
+                    meta: {
+                      amount: latestRep.amount,
+                      currency: ntx.originalCurrency || 'USD',
+                      contactName: ntx.contactName,
+                    },
+                  }, activeAccount.id);
+                }
+              }
+
+              // 7. Incoming Debt Amount Modification Request from counterparty
+              if (
+                ntx.pendingAmountModification?.status === 'PENDING' &&
+                (!match?.pendingAmountModification || match.pendingAmountModification.status !== 'PENDING') &&
+                ntx.pendingAmountModification.requestedBy.toLowerCase() !== String(authUser.username || activeAccount.name || '').replace(/^@/, '').toLowerCase()
+              ) {
+                const pm = ntx.pendingAmountModification;
+                notificationService.addNotification({
+                  type: 'DEBT_MODIFICATION_REQUESTED',
+                  title: isArabic ? '📋 طلب تعديل مبلغ الدين بانتظار موافقتك' : '📋 Debt Modification Request',
+                  message: isArabic
+                    ? `أرسل @${pm.requestedBy} طلباً لتعديل مبلغ الدين من (${pm.previousAmount} ${pm.currency}) إلى (${pm.newAmount} ${pm.currency}).`
+                    : `@${pm.requestedBy} requested changing debt amount from (${pm.previousAmount} ${pm.currency}) to (${pm.newAmount} ${pm.currency}).`,
+                  transactionId: ntx.id,
+                  meta: {
+                    amount: pm.newAmount,
+                    currency: pm.currency,
+                    contactName: ntx.contactName,
+                  },
+                }, activeAccount.id);
               }
             });
 
@@ -411,14 +868,12 @@ export default function App() {
     return () => clearInterval(interval);
   }, [activeAccount.mode, activeAccount.id, authUser, transactions, settings.language]);
 
-  // Update HTML dir and lang based on selected language
   useEffect(() => {
     const isAr = settings.language === 'ar';
     document.documentElement.dir = isAr ? 'rtl' : 'ltr';
     document.documentElement.lang = isAr ? 'ar' : 'en';
   }, [settings.language]);
 
-  // Update HTML class based on selected theme
   useEffect(() => {
     const currentTheme = settings.theme || 'dark';
     if (currentTheme === 'dark') {
@@ -447,7 +902,6 @@ export default function App() {
   const t = TRANSLATIONS[lang];
   const currencyCode = settings.currency || 'USD';
 
-  // Synchronize ledger (contacts, transactions, wallet cash, currencies) to cloud & server
   const syncCurrentLedger = (
     updatedContacts: Contact[] = contacts,
     updatedTransactions: Transaction[] = transactions,
@@ -469,19 +923,90 @@ export default function App() {
     }
   };
 
-  // Synchronize user accounts list to server & Firestore
   const syncUserAccounts = (updatedAccounts: UserAccount[]) => {
-    if (authUser) {
-      apiService.saveUserAccounts(authUser.id, updatedAccounts).catch(() => {});
-    }
+    const effectiveUserId = authUser?.id || activeAccount.id || 'acc_default';
+    apiService.saveUserAccounts(effectiveUserId, updatedAccounts).catch(() => {});
   };
 
-  // Record a new transaction (updates contact balance if debt, and updates wallet cash directly)
   const handleAddTransaction = (
     txData: Omit<Transaction, 'id'>,
     newContactName?: string
   ) => {
+    const isOnline = activeAccount.mode === 'ONLINE';
     const isDirect = !!txData.isDirectCashflow;
+
+    // Protection 1: Self-Lending Shield (applies to peer debts only, not personal income/expenses)
+    const targetUserClean = !isDirect
+      ? (txData.targetUsername || txData.contactName || '').replace(/^@/, '').trim().toLowerCase()
+      : '';
+    const myUserClean = (authUser?.username || activeAccount.username || '').replace(/^@/, '').trim().toLowerCase();
+    if (isOnline && !isDirect && targetUserClean && myUserClean && targetUserClean === myUserClean) {
+      showToast(isArabic ? '⚠️ لا يمكن تسجيل معاملة دين مع حسابك نفسه' : '⚠️ Cannot create debt transaction with yourself');
+      return;
+    }
+
+    // Protection 2: Zero-Amount Shield
+    const origVal = Number(txData.originalAmount ?? 0);
+    if (origVal <= 0 && Math.abs(Number(txData.signedAmount ?? 0)) <= 0) {
+      showToast(isArabic ? '⚠️ يجب أن يكون مبلغ المعاملة أكبر من الصفر' : '⚠️ Transaction amount must be greater than zero');
+      return;
+    }
+
+    // Protection 0: Mandatory Network Guard for Online Mode
+    if (isOnline && !isNetworkOnline) {
+      showToast(
+        isArabic
+          ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لإرسال المعاملة ومزامنتها'
+          : '⚠️ Online mode requires an active connection (4G or Wi-Fi) to sync transactions'
+      );
+      return;
+    }
+
+    // Protection 3: 24-Hour Rule per Person for Debts (Point 11)
+    if (!isDirect) {
+      const nowMs = Date.now();
+      const contactIdentifier = (txData.contactName || '').trim().toLowerCase();
+      const recentDebt = transactions.find((t) => {
+        if (t.isDirectCashflow || t.settled || t.status === 'REJECTED') return false;
+        const matchesContact =
+          (txData.contactId && t.contactId && t.contactId === txData.contactId) ||
+          (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
+          (targetUserClean && t.targetUsername && t.targetUsername.toLowerCase() === targetUserClean);
+        if (!matchesContact) return false;
+        const txTime = new Date(t.date).getTime();
+        return !isNaN(txTime) && (nowMs - txTime < 24 * 60 * 60 * 1000);
+      });
+
+      if (recentDebt) {
+        showToast(
+          isArabic
+            ? `⚠️ قاعدة الـ 24 ساعة: يوجد دين مالي نشط تم إنشاؤه مع هذا الشخص خلال آخر 24 ساعة (#${recentDebt.id.slice(-6)}). يرجى تعديل الدين القائم أو تسجيل دفعة سداد بدلاً من تكرار القيود.`
+            : `⚠️ 24-Hour Rule: An active debt was already created with this person in the last 24h (#${recentDebt.id.slice(-6)}). Please modify the existing debt or record a payment.`
+        );
+        return;
+      }
+
+      // Max 3 Rejections Shield: if 3 consecutive requests to this person were rejected within 24h, temporarily block sender
+      const recentRejectedCount = transactions.filter((t) => {
+        if (t.isDirectCashflow || t.status !== 'REJECTED') return false;
+        const matchesContact =
+          (txData.contactId && t.contactId && t.contactId === txData.contactId) ||
+          (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
+          (targetUserClean && t.targetUsername && t.targetUsername.toLowerCase() === targetUserClean);
+        if (!matchesContact) return false;
+        const txTime = new Date(t.date).getTime();
+        return !isNaN(txTime) && (nowMs - txTime < 24 * 60 * 60 * 1000);
+      }).length;
+
+      if (recentRejectedCount >= 3) {
+        showToast(
+          isArabic
+            ? `⚠️ حظر الإرسال المؤقت: تم رفض 3 طلبات سابقة لهذا الشخص خلال 24 ساعة. يُرجى التنسيق المباشر معه أولاً لتفادي الإزعاج.`
+            : `⚠️ Temporary block: 3 previous requests were rejected by this person in 24h. Please coordinate directly with them to prevent spam.`
+        );
+        return;
+      }
+    }
     let currentContacts = [...contacts];
 
     if (!isDirect) {
@@ -496,17 +1021,26 @@ export default function App() {
           totalPaidUSD: txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0,
         };
         currentContacts.push(newContact);
-      } else if (txData.contactId) {
+      } else if (txData.contactId || targetUserClean || (txData.contactName && txData.contactName.trim())) {
+        const targetCleanLower = (txData.contactName || '').trim().toLowerCase();
         currentContacts = currentContacts.map((c) => {
-          if (c.id === txData.contactId || c.name.toLowerCase() === txData.contactName.toLowerCase()) {
+          const isMatch =
+            (txData.contactId && c.id === txData.contactId) ||
+            c.name.toLowerCase() === targetCleanLower ||
+            (targetUserClean && c.name.toLowerCase() === `@${targetUserClean}`);
+          if (isMatch) {
             const updatedNet = (c.netBalanceUSD || 0) + txData.signedAmount;
             const updatedGiven = txData.signedAmount > 0 ? (c.totalGivenUSD || 0) + txData.signedAmount : (c.totalGivenUSD || 0);
             const updatedPaid = txData.signedAmount < 0 ? (c.totalPaidUSD || 0) + Math.abs(txData.signedAmount) : (c.totalPaidUSD || 0);
+            const isZeroBalance = Math.abs(updatedNet) < 0.001;
+            const keepArchived = Boolean(c.isArchived) && isZeroBalance;
             return {
               ...c,
               netBalanceUSD: updatedNet,
               totalGivenUSD: updatedGiven,
               totalPaidUSD: updatedPaid,
+              isArchived: keepArchived ? true : false,
+              archivedAt: keepArchived ? c.archivedAt : undefined,
             };
           }
           return c;
@@ -517,23 +1051,20 @@ export default function App() {
       storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
     }
 
-    const isOnline = activeAccount.mode === 'ONLINE';
-
     const newTx: Transaction = {
       ...txData,
       id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       mode: isOnline ? 'ONLINE' : 'OFFLINE',
-      status: isOnline ? 'PENDING_APPROVAL' : 'CONFIRMED',
+      status: isOnline && !isDirect ? 'PENDING_APPROVAL' : 'CONFIRMED',
       initiatedBy: activeAccount.name,
-      isImmutable: false,
+      senderUsername: isOnline && authUser ? authUser.username : txData.senderUsername,
+      isImmutable: isDirect ? false : Boolean(txData.isImmutable),
     };
 
     const updatedTxs = [newTx, ...transactions];
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
-    // Update active wallet cash with the exact cashflow in wallet's currency
-    // Both debt payments/receipts and direct expenses/returns impact wallet cash!
     const walletCurr = settings.walletCurrency || 'USD';
     const cashDelta = convertFromBase(txData.signedAmount, walletCurr);
     const updatedWalletCash = (settings.currentWalletCashUSD ?? 0) + cashDelta;
@@ -544,7 +1075,7 @@ export default function App() {
     syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash);
 
     const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
-    if (isOnline) {
+    if (isOnline && !isDirect) {
       if (authUser) {
         apiService.createOnlineTransaction({
           senderUserId: authUser.id,
@@ -587,49 +1118,139 @@ export default function App() {
     }
   };
 
-  // Delete transaction from history feed (NEVER alters contact balance or wallet cash!)
   const handleDeleteTransaction = (id: string) => {
     const tx = transactions.find((t) => t.id === id);
-    if (tx?.isImmutable || (tx?.mode === 'ONLINE' && tx?.status === 'CONFIRMED')) {
+    if (!tx) return;
+
+    const isDirect = Boolean(
+      tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
+    );
+
+    // STRICT BILATERAL DEBT DELETION IMMUNITY:
+    // Debts can NEVER be deleted by either Creditor or Debtor (only pending unapproved requests can be canceled/rejected by sender)
+    if (!isDirect) {
+      if (tx.status === 'PENDING_APPROVAL') {
+        handleExecuteVerification(id, 'REJECT', isArabic ? 'ملغاة بواسطة المرسل' : 'Canceled by sender');
+        return;
+      }
       showToast(
         isArabic
-          ? 'عذراً! لا يمكن حذف المعاملات المؤكدة في وضع الأونلاين لحماية النزاهة المالية'
-          : 'Cannot delete verified online transactions'
+          ? '⛔ عذراً! معاملات الديون محصنة ومستحيلة الحذف لكلا الطرفين لحماية الحقوق والنزاهة المالية'
+          : '⛔ Debt transactions are strictly non-deletable for both parties to protect financial integrity'
       );
       return;
     }
+
+    // Direct Cashflow (Income / Expense): Deletable in BOTH Online & Offline modes
+    if (activeAccount.mode === 'ONLINE' && !isNetworkOnline) {
+      showToast(
+        isArabic
+          ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لحذف المعاملة ومزامنتها'
+          : '⚠️ Online mode requires an active connection (4G or Wi-Fi) to delete and sync transactions'
+      );
+      return;
+    }
+
+    // Reverse the exact Wallet Cash impact of this Income / Expense
+    const walletCurr = settings.walletCurrency || 'USD';
+    const oldCashDelta =
+      tx.originalCurrency === walletCurr && tx.originalAmount !== undefined
+        ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
+        : convertFromBase(tx.signedAmount, walletCurr);
+    const rawNextCash = (settings.currentWalletCashUSD ?? 0) - oldCashDelta;
+    const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
+      ? Math.round(rawNextCash)
+      : Math.round(rawNextCash * 100) / 100;
+    const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+
     const updated = transactions.filter((t) => t.id !== id);
     setTransactions(updated);
+    setSettings(updatedSettings);
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contacts, updated);
-    // contacts & wallet cash remain 100% UNTOUCHED!
-    showToast(t.txDeletedSuccess);
+    storageService.saveSettings(updatedSettings);
+    storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, updated, updatedWalletCash, updatedSettings);
+
+    if (authUser) {
+      apiService
+        .deleteDirectTransaction({
+          userId: authUser.id,
+          accountId: activeAccount.id,
+          username: authUser.username,
+          transactionId: id,
+          walletCash: updatedWalletCash,
+        })
+        .catch(() => {});
+      apiService
+        .syncWalletCash({
+          userId: authUser.id,
+          walletCash: updatedWalletCash,
+          currency: updatedSettings.currency,
+          walletCurrency: updatedSettings.walletCurrency,
+          secondaryCurrency: updatedSettings.secondaryCurrency,
+        })
+        .catch(() => {});
+    }
+
+    // Clean up any notifications linked to this deleted transaction
+    const oldNotifs = notificationService.getNotifications(activeAccount.id);
+    oldNotifs.forEach((n) => {
+      if (n.transactionId === id) {
+        notificationService.deleteNotification(n.id, activeAccount.id);
+      }
+    });
+
+    showToast(
+      isArabic
+        ? '✓ تم حذف معاملة العوائد/المصاريف وتعديل رصيد الكاش بنجاح'
+        : t.txDeletedSuccess
+    );
   };
 
-  // Quick Settle from Contacts page
-  const handleQuickSettle = (contact: Contact, netBalance: NetBalance) => {
-    if (Math.abs(netBalance.netAmount) <= 0.01) return;
+  const handleQuickSettle = (contact: Contact, netBalance: NetBalance, customAmount?: number) => {
+    const absNetUSD = Math.abs(netBalance.netAmount);
+    if (absNetUSD <= 0.01) return;
 
-    const balancingSignedAmount = -netBalance.netAmount;
+    const displayCurr: CurrencyCode = settings.currency || 'USD';
+    const rawMaxInDisplay = convertFromBase(absNetUSD, displayCurr);
+    const maxInDisplay = ['LBP', 'IQD'].includes(displayCurr)
+      ? Math.round(rawMaxInDisplay)
+      : Math.round(rawMaxInDisplay * 100) / 100;
+
+    const enteredInDisplay = customAmount !== undefined && customAmount > 0 ? Number(customAmount) : maxInDisplay;
+    const epsilon = ['LBP', 'IQD'].includes(displayCurr) ? 1 : 0.005;
+
+    // Strict Overpayment Guard: Reject payment exceeding remaining net debt
+    if (enteredInDisplay - maxInDisplay > epsilon) {
+      showToast(isArabic ? '⛔ خطأ: لا يمكن سداد مبلغ أكبر من الدين المتبقي!' : '⛔ Error: Cannot pay more than remaining debt!');
+      return;
+    }
+
+    const isPartial = maxInDisplay - enteredInDisplay > epsilon;
+    const settleAmountInDisplay = isPartial ? enteredInDisplay : maxInDisplay;
+    const settleAmountUSD = isPartial
+      ? Math.round(convertBetweenCurrencies(settleAmountInDisplay, displayCurr, 'USD') * 100) / 100
+      : absNetUSD;
+
+    const balancingSignedAmount = netBalance.netAmount > 0 ? -settleAmountUSD : settleAmountUSD;
     const isOnline = activeAccount.mode === 'ONLINE';
-    const isCreditor = netBalance.status === 'OWES_YOU'; // The contact owes money to user (user is the creditor)
-    const isDebtor = netBalance.status === 'YOU_OWE'; // User owes money to contact (user is the debtor)
+    const isCreditor = netBalance.status === 'OWES_YOU';
+    const isDebtor = netBalance.status === 'YOU_OWE';
 
-    // CASE 1: In Online mode AND current user is DEBTOR (أنت مديون للطرف الآخر)
-    // Debtor CANNOT unilaterally erase their debt without creditor's approval!
-    // Must send a settlement request with PENDING_APPROVAL!
     if (isOnline && isDebtor) {
       const settlementTx: Transaction = {
         id: `tx-settle-${Date.now()}`,
         contactId: contact.id,
         contactName: contact.name,
         signedAmount: balancingSignedAmount,
-        originalAmount: Math.abs(balancingSignedAmount),
-        originalCurrency: settings.currency || 'USD',
+        originalAmount: settleAmountInDisplay,
+        originalCurrency: displayCurr,
         category: 'Loan & Repayment',
-        note: isArabic ? 'طلب تأكيد سداد وتصفية كامل الدين' : 'Full debt settlement claim',
+        note: isArabic
+          ? (isPartial ? `طلب تأكيد سداد دفعة جزئية (${settleAmountInDisplay} ${displayCurr})` : 'طلب تأكيد سداد وتصفية كامل الدين')
+          : (isPartial ? `Partial debt settlement claim (${settleAmountInDisplay} ${displayCurr})` : 'Full debt settlement claim'),
         date: new Date().toISOString(),
-        settled: true,
+        settled: !isPartial,
         flowType: 'YOU_PAID_THEM',
         mode: 'ONLINE',
         status: 'PENDING_APPROVAL',
@@ -656,20 +1277,20 @@ export default function App() {
 
       showToast(
         isArabic
-          ? `تم إرسال طلب سداد وتصفية الحساب إلى الدائن (${contact.name}) وبانتظار تأكيد استلامه للمبلغ`
+          ? `تم إرسال طلب سداد إلى الدائن (${contact.name}) وبانتظار تأكيد استلامه للمبلغ`
           : `Settlement request sent to creditor - awaiting approval`
       );
       return;
     }
 
-    // CASE 2: Current user is CREDITOR (or in OFFLINE mode)
-    // The creditor received their money and confirms settlement directly!
-    // Balance is immediately cleared to 0.00!
     const updatedContacts = contacts.map((c) => {
       if (c.id === contact.id || c.name.toLowerCase() === contact.name.toLowerCase()) {
+        const nextNetUSD = isPartial
+          ? Math.round(((c.netBalanceUSD || 0) + balancingSignedAmount) * 100) / 100
+          : 0;
         return {
           ...c,
-          netBalanceUSD: 0,
+          netBalanceUSD: Math.abs(nextNetUSD) <= 0.01 ? 0 : nextNetUSD,
           totalPaidUSD: balancingSignedAmount < 0 ? (c.totalPaidUSD || 0) + Math.abs(balancingSignedAmount) : (c.totalPaidUSD || 0),
           totalGivenUSD: balancingSignedAmount > 0 ? (c.totalGivenUSD || 0) + balancingSignedAmount : (c.totalGivenUSD || 0),
         };
@@ -680,8 +1301,9 @@ export default function App() {
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
-    // Update wallet cash with received payment
-    const updatedWalletCash = (settings.currentWalletCashUSD ?? 0) + balancingSignedAmount;
+    const walletCurr = settings.walletCurrency || 'USD';
+    const deltaInWallet = convertBetweenCurrencies(balancingSignedAmount, 'USD', walletCurr);
+    const updatedWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + deltaInWallet) * 100) / 100;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     setSettings(updatedSettings);
     storageService.saveSettings(updatedSettings);
@@ -692,12 +1314,20 @@ export default function App() {
       contactId: contact.id,
       contactName: contact.name,
       signedAmount: balancingSignedAmount,
-      originalAmount: Math.abs(balancingSignedAmount),
-      originalCurrency: settings.currency || 'USD',
+      originalAmount: settleAmountInDisplay,
+      originalCurrency: displayCurr,
       category: 'Loan & Repayment',
       note: isArabic
-        ? (isCreditor ? 'تأكيد استلام كامل المبلغ وتصفية الدين بواسطة الدائن ✓' : 'تسديد وتصفية كامل الحساب')
-        : (isCreditor ? 'Full payment received and settled by creditor ✓' : 'Full settlement payment'),
+        ? (isPartial
+            ? `دفعة سداد جزئية (${settleAmountInDisplay} ${displayCurr})`
+            : isCreditor
+              ? 'تأكيد استلام كامل المبلغ وتصفية الدين بواسطة الدائن ✓'
+              : 'تسديد وتصفية كامل الحساب')
+        : (isPartial
+            ? `Partial settlement payment (${settleAmountInDisplay} ${displayCurr})`
+            : isCreditor
+              ? 'Full payment received and settled by creditor ✓'
+              : 'Full settlement payment'),
       date: new Date().toISOString(),
       settled: true,
       flowType: balancingSignedAmount > 0 ? 'THEY_GAVE_YOU' : 'YOU_PAID_THEM',
@@ -724,86 +1354,97 @@ export default function App() {
       });
     }
 
+    notificationService.addNotification({
+      type: 'TRANSACTION_SETTLED',
+      title: isArabic ? (isPartial ? '⚡ تم تسجيل دفعة سداد جزئية' : '🤝 تم تسوية وتصفية الحساب') : (isPartial ? '⚡ Partial Payment Recorded' : '🤝 Debt Settled'),
+      message: isArabic
+        ? (isPartial
+            ? `تم تسجيل دفعة جزئية بقيمة ${settleAmountInDisplay} ${displayCurr} مع ${contact.name} بنجاح ✓`
+            : `تمت تسوية وتصفية الحساب مع ${contact.name} بنجاح. الرصيد 0.00 ✓`)
+        : (isPartial
+            ? `Partial payment of ${settleAmountInDisplay} ${displayCurr} recorded with ${contact.name} ✓`
+            : `Settlement completed with ${contact.name}! Balance is now 0.00 ✓`),
+      meta: {
+        contactName: contact.name,
+      },
+    }, activeAccount.id);
+
+    if (!isPartial) {
+      // Clean up overdue and extension request alerts for this settled contact
+      const oldNotifs = notificationService.getNotifications(activeAccount.id);
+      oldNotifs.forEach((n) => {
+        if (
+          (n.meta?.contactName?.toLowerCase() === contact.name.toLowerCase() ||
+           n.message?.includes(contact.name)) &&
+          (n.type === 'DEBT_DUE_SOON' || n.type === 'DEBT_EXPIRED' || n.type === 'DEBT_EXTENSION_REQUESTED')
+        ) {
+          notificationService.deleteNotification(n.id, activeAccount.id);
+        }
+      });
+    }
+
     showToast(
       isArabic
-        ? `تم تأكيد استلام المبلغ وتصفية الحساب مع ${contact.name}! الرصيد 0.00 ✓`
-        : `Settled up with ${contact.name}! Balance is now 0.00`
+        ? (isPartial
+            ? `✓ تم تسجيل الدفعة الجزئية (${settleAmountInDisplay} ${displayCurr}) مع ${contact.name}`
+            : `تم تأكيد استلام المبلغ وتصفية الحساب مع ${contact.name}! الرصيد 0.00 ✓`)
+        : (isPartial
+            ? `✓ Partial payment (${settleAmountInDisplay} ${displayCurr}) recorded with ${contact.name}`
+            : `Settled up with ${contact.name}! Balance is now 0.00`)
     );
   };
 
-  // Prompt confirmation before settling an individual debt transaction
   const handlePromptSettleSingleTransaction = (tx: Transaction) => {
     if (tx.isDirectCashflow || tx.settled || tx.signedAmount === 0) return;
     setSingleTxToSettle(tx);
   };
 
-  // Execute settling an individual debt transaction after confirmation
-  const handleExecuteSettleSingleTransaction = (tx: Transaction) => {
+  const handleExecuteSettleSingleTransaction = (
+    tx: Transaction,
+    customAmount?: number,
+    paymentMeta?: RepaymentPaymentMeta
+  ) => {
     if (tx.isDirectCashflow || tx.settled || tx.signedAmount === 0) return;
 
     const isOnline = activeAccount.mode === 'ONLINE';
-    const isCreditor = tx.signedAmount < 0; // Negative signedAmount: You paid them -> they owe you -> YOU are CREDITOR
-    const isDebtor = tx.signedAmount > 0; // Positive signedAmount: They gave you -> you owe them -> YOU are DEBTOR
+    const isCreditor = tx.signedAmount < 0;
+    const isDebtor = tx.signedAmount > 0;
 
     const targetContact = contacts.find(
       (c) => c.id === tx.contactId || c.name.toLowerCase() === tx.contactName.toLowerCase()
     );
 
-    // CASE 1: Online and DEBTOR -> send settlement request to creditor
-    if (isOnline && isDebtor) {
-      const settlementTx: Transaction = {
-        id: `tx-settle-single-${Date.now()}`,
-        contactId: tx.contactId,
-        contactName: tx.contactName,
-        signedAmount: -tx.signedAmount,
-        originalAmount: tx.originalAmount || Math.abs(tx.signedAmount),
-        originalCurrency: tx.originalCurrency || settings.currency || 'USD',
-        category: 'Loan & Repayment',
-        note: isArabic ? `طلب تأكيد سداد المعاملة #${tx.id.slice(-6)}` : `Settlement payment claim for tx #${tx.id.slice(-6)}`,
-        date: new Date().toISOString(),
-        settled: true,
-        flowType: 'YOU_PAID_THEM',
-        mode: 'ONLINE',
-        status: 'PENDING_APPROVAL',
-        initiatedBy: activeAccount.name,
-        targetUsername: tx.contactName.replace(/^@/, ''),
-        senderUsername: authUser?.username,
-        isImmutable: false,
-      };
+    const origAmount = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
+    const currentRemaining = tx.remainingAmount !== undefined ? tx.remainingAmount : origAmount;
+    const rawPayAmt = customAmount !== undefined && customAmount > 0 ? Number(customAmount) : currentRemaining;
+    const txCurr = tx.originalCurrency || settings.currency || 'USD';
+    const txEpsilon = ['LBP', 'IQD'].includes(txCurr) ? 1 : 0.005;
 
-      const updatedTxs = [settlementTx, ...transactions];
-      setTransactions(updatedTxs);
-      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-      syncCurrentLedger(contacts, updatedTxs);
-
-      if (authUser) {
-        apiService.createOnlineTransaction({
-          senderUserId: authUser.id,
-          senderUsername: authUser.username,
-          senderName: activeAccount.name,
-          targetUsername: tx.contactName.replace(/^@/, ''),
-          transaction: settlementTx,
-        });
-      }
-
-      showToast(
-        isArabic
-          ? `تم إرسال إشعار سداد المعاملة إلى الدائن (${tx.contactName}) وبانتظار تأكيد استلامه`
-          : `Settlement request sent to creditor - awaiting receipt confirmation`
-      );
+    // Strict Overpayment Guard: Reject payment exceeding remaining debt
+    if (rawPayAmt - currentRemaining > txEpsilon) {
+      showToast(isArabic ? '⛔ خطأ: لا يمكن سداد مبلغ أكبر من الدين المتبقي!' : '⛔ Error: Cannot pay more than remaining debt!');
       return;
     }
 
-    // CASE 2: CREDITOR (or Offline mode) -> direct settlement confirmation
-    const balancingDelta = -tx.signedAmount;
-    let updatedContacts = [...contacts];
+    const isPartial = currentRemaining - rawPayAmt > txEpsilon;
+    const payAmt = isPartial ? rawPayAmt : currentRemaining;
+    const newRemaining = isPartial ? Math.max(0, Math.round((currentRemaining - payAmt) * 100) / 100) : 0;
 
+    const actualRepayDelta = isDebtor ? -payAmt : payAmt;
+    const walletCurr = settings.walletCurrency || 'USD';
+    // Point 6: Multi-Currency Settlement Rate Option (Fixed Date Rate vs Floating Market Rate)
+    const repayDeltaInUSD = (tx.settlementRateType === 'FIXED_AT_CREATION' && origAmount > 0)
+      ? (isDebtor ? -1 : 1) * Math.abs(tx.signedAmount) * (payAmt / origAmount)
+      : convertBetweenCurrencies(actualRepayDelta, txCurr, 'USD');
+    const repayDeltaInWallet = convertBetweenCurrencies(actualRepayDelta, txCurr, walletCurr);
+
+    let updatedContacts = [...contacts];
     if (targetContact) {
       updatedContacts = contacts.map((c) => {
         if (c.id === targetContact.id || c.name.toLowerCase() === targetContact.name.toLowerCase()) {
-          const updatedNet = (c.netBalanceUSD || 0) + balancingDelta;
-          const updatedPaid = balancingDelta < 0 ? (c.totalPaidUSD || 0) + Math.abs(balancingDelta) : (c.totalPaidUSD || 0);
-          const updatedGiven = balancingDelta > 0 ? (c.totalGivenUSD || 0) + balancingDelta : (c.totalGivenUSD || 0);
+          const updatedNet = (c.netBalanceUSD || 0) + repayDeltaInUSD;
+          const updatedPaid = repayDeltaInUSD < 0 ? (c.totalPaidUSD || 0) + Math.abs(repayDeltaInUSD) : (c.totalPaidUSD || 0);
+          const updatedGiven = repayDeltaInUSD > 0 ? (c.totalGivenUSD || 0) + repayDeltaInUSD : (c.totalGivenUSD || 0);
           return {
             ...c,
             netBalanceUSD: updatedNet,
@@ -817,64 +1458,99 @@ export default function App() {
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
     }
 
-    // Update wallet cash
-    const updatedWalletCash = (settings.currentWalletCashUSD ?? 0) + balancingDelta;
+    const updatedWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + repayDeltaInWallet) * 100) / 100;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     setSettings(updatedSettings);
     storageService.saveSettings(updatedSettings);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
 
-    // Mark current transaction as settled
-    const updatedTxs = transactions.map((t) =>
-      t.id === tx.id ? { ...t, settled: true } : t
-    );
+    const isCrossCurrency =
+      Boolean(paymentMeta) &&
+      paymentMeta!.paymentCurrency !== txCurr &&
+      paymentMeta!.paidAmount > 0 &&
+      paymentMeta!.exchangeRate > 0;
 
-    // Record confirmation entry
-    const settlementTx: Transaction = {
-      id: `tx-settle-single-${Date.now()}`,
-      contactId: tx.contactId,
-      contactName: tx.contactName,
-      signedAmount: balancingDelta,
-      originalAmount: tx.originalAmount || Math.abs(balancingDelta),
-      originalCurrency: tx.originalCurrency || settings.currency || 'USD',
-      category: 'Loan & Repayment',
-      note: isArabic
-        ? `تأكيد استلام وسداد المعاملة #${tx.id.slice(-6)} بواسطة الدائن ✓`
-        : `Confirmed receipt & settled for tx #${tx.id.slice(-6)} ✓`,
+    const repaymentRecord = {
+      repaymentId: `rep_${Date.now()}`,
+      payerUsername: isDebtor ? activeAccount.name : tx.contactName,
+      amount: payAmt,
+      paidAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
+      paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
+      debtCurrency: txCurr,
+      exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : 1,
       date: new Date().toISOString(),
-      settled: true,
-      flowType: balancingDelta > 0 ? 'THEY_GAVE_YOU' : 'YOU_PAID_THEM',
-      mode: isOnline ? 'ONLINE' : 'OFFLINE',
-      status: 'CONFIRMED',
-      confirmedBy: activeAccount.name,
-      targetUsername: tx.contactName.replace(/^@/, ''),
-      senderUsername: authUser?.username,
-      isImmutable: isOnline,
+      note: isPartial
+        ? isCrossCurrency
+          ? `سداد جزئي بقيمة ${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} (يعادل ${payAmt} ${txCurr})`
+          : `سداد جزئي بقيمة ${payAmt} ${txCurr}`
+        : isCrossCurrency
+        ? `سداد وتصفية كامل الدين (${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} = ${payAmt} ${txCurr})`
+        : 'سداد وتصفية كامل الدين',
     };
 
-    const finalTxs = [settlementTx, ...updatedTxs];
-    setTransactions(finalTxs);
-    storageService.saveTransactions(finalTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContacts, finalTxs, updatedWalletCash, updatedSettings);
+    let updatedTxs = transactions.map((t) => {
+      if (t.id === tx.id) {
+        const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
+        history.push(repaymentRecord);
+        const updatedT: Transaction = {
+          ...t,
+          originalAmount: origAmount,
+          remainingAmount: newRemaining,
+          repaymentHistory: history,
+          settled: newRemaining <= 0,
+        };
+        if (newRemaining <= 0) {
+          delete updatedT.pendingExtension;
+        }
+        return updatedT;
+      }
+      return t;
+    });
+
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
 
     if (isOnline && authUser) {
-      apiService.createOnlineTransaction({
-        senderUserId: authUser.id,
-        senderUsername: authUser.username,
-        senderName: activeAccount.name,
-        targetUsername: tx.contactName.replace(/^@/, ''),
-        transaction: settlementTx,
+      apiService.partialRepayDebt({
+        debtTransactionId: tx.id,
+        payerUsername: isDebtor ? authUser.username : tx.contactName.replace(/^@/, ''),
+        recipientUsername: isDebtor ? tx.contactName.replace(/^@/, '') : authUser.username,
+        paymentAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
+        currency: txCurr,
+        paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
+        exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : undefined,
+        note: repaymentRecord.note,
+      }).catch(() => {});
+    }
+
+    if (newRemaining <= 0) {
+      const oldNotifs = notificationService.getNotifications(activeAccount.id);
+      oldNotifs.forEach((n) => {
+        if (
+          n.transactionId === tx.id &&
+          (n.type === 'DEBT_DUE_SOON' || n.type === 'DEBT_EXPIRED' || n.type === 'DEBT_EXTENSION_REQUESTED')
+        ) {
+          notificationService.deleteNotification(n.id, activeAccount.id);
+        }
       });
     }
 
-    showToast(
-      isArabic
-        ? `✓ تم تأكيد استلام المبلغ وتسوية المعاملة بنجاح وتحديث الرصيد!`
-        : `Payment received and transaction settled successfully!`
-    );
+    if (isPartial) {
+      showToast(
+        isArabic
+          ? `✓ تم تسجيل الدفعة الجزئية (${payAmt}). المتبقي (${newRemaining}) وأجل السداد سارٍ حتى ${tx.dueDate ? new Date(tx.dueDate).toLocaleDateString('ar-SA') : 'اكتمال السداد'}`
+          : `✓ Partial payment (${payAmt}) recorded. (${newRemaining}) remaining.`
+      );
+    } else {
+      showToast(
+        isArabic
+          ? `✓ تم تأكيد استلام المبلغ وتسوية المعاملة #${tx.id.slice(-6)} بنجاح!`
+          : `✓ Payment received and transaction settled successfully!`
+      );
+    }
   };
 
-  // WhatsApp share
   const handleShareWhatsApp = (contact: Contact, netBalance: NetBalance) => {
     const text = generateWhatsAppSummary(contact, transactions, netBalance, currencyCode, isArabic);
     if (navigator.clipboard) {
@@ -887,7 +1563,6 @@ export default function App() {
     }
   };
 
-  // Reset data
   const handleResetData = () => {
     const fresh = storageService.resetToDefault();
     setContacts(fresh.contacts);
@@ -903,26 +1578,41 @@ export default function App() {
     showToast(t.resetSuccess);
   };
 
-  // Currency change - Requirement 1: The cash number must NEVER change when changing currency!
   const handleCurrencyChange = (code: CurrencyCode) => {
     const oldCurr = settings.currency || 'USD';
+    const oldWalletCurr = settings.walletCurrency || 'USD';
+    const currentCash = settings.currentWalletCashUSD ?? 0;
+    const convertedCash = convertBetweenCurrencies(currentCash, oldWalletCurr, code);
+    const roundedCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(code) ? Math.round(convertedCash) : Math.round(convertedCash * 100) / 100;
+
     const newSettings: AppSettings = {
       ...settings,
       currency: code,
       walletCurrency: code,
-      // currentWalletCashUSD remains exactly untouched!
+      currentWalletCashUSD: roundedCash,
       secondaryCurrency:
         settings.secondaryCurrency === code ? oldCurr : settings.secondaryCurrency,
     };
     setSettings(newSettings);
     storageService.saveSettings(newSettings);
-    syncCurrentLedger(contacts, transactions, settings.currentWalletCashUSD ?? 0, newSettings);
+    storageService.saveWalletCash(roundedCash, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, transactions, roundedCash, newSettings);
+
+    if (authUser) {
+      apiService.syncWalletCash({
+        userId: authUser.id,
+        walletCash: roundedCash,
+        currency: newSettings.currency,
+        walletCurrency: newSettings.walletCurrency,
+        secondaryCurrency: newSettings.secondaryCurrency,
+      });
+    }
+
     showToast(
       isArabic ? `تم تحويل العملة إلى ${code}` : `Currency changed to ${code}`
     );
   };
 
-  // Language change
   const handleLanguageChange = (newLang: Language) => {
     const newSettings = { ...settings, language: newLang };
     setSettings(newSettings);
@@ -930,7 +1620,6 @@ export default function App() {
     showToast(newLang === 'ar' ? 'تم تحويل اللغة إلى العربية' : 'Switched to English');
   };
 
-  // Update physical wallet balance and currency directly (NEVER altered when switching app view currency!)
   const handleUpdateWalletCash = (newCash: number, newCurrency?: CurrencyCode) => {
     const newSettings: AppSettings = {
       ...settings,
@@ -953,24 +1642,44 @@ export default function App() {
     showToast(t.walletUpdated);
   };
 
+  // Point 1: Wallet Cash Currency Conversion (accurate numerical conversion)
   const handleWalletCurrencyChange = (newCurr: CurrencyCode) => {
     const oldCurr = settings.walletCurrency || 'USD';
     if (oldCurr === newCurr) return;
 
-    // Requirement 1: The cash number must NEVER change when changing currency!
+    const currentCash = settings.currentWalletCashUSD ?? 0;
+    const convertedCash = convertBetweenCurrencies(currentCash, oldCurr, newCurr);
+    const roundedCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(newCurr) ? Math.round(convertedCash) : Math.round(convertedCash * 100) / 100;
+
     const newSettings: AppSettings = {
       ...settings,
       walletCurrency: newCurr,
-      // currentWalletCashUSD remains exactly untouched!
+      currentWalletCashUSD: roundedCash,
       secondaryCurrency:
         settings.secondaryCurrency === newCurr ? oldCurr : settings.secondaryCurrency,
     };
     setSettings(newSettings);
     storageService.saveSettings(newSettings);
-    syncCurrentLedger(contacts, transactions, settings.currentWalletCashUSD ?? 0, newSettings);
+    storageService.saveWalletCash(roundedCash, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, transactions, roundedCash, newSettings);
+
+    if (authUser) {
+      apiService.syncWalletCash({
+        userId: authUser.id,
+        walletCash: roundedCash,
+        currency: newSettings.currency,
+        walletCurrency: newSettings.walletCurrency,
+        secondaryCurrency: newSettings.secondaryCurrency,
+      });
+    }
+
+    showToast(
+      isArabic
+        ? `تم تحويل رصيد كاش المحفظة إلى ${newCurr} (${roundedCash.toLocaleString(isArabic ? 'ar-SA' : 'en-US')})`
+        : `Wallet cash converted to ${newCurr} (${roundedCash.toLocaleString()})`
+    );
   };
 
-  // Update secondary comparison currency
   const handleSecondaryCurrencyChange = (newSec: CurrencyCode) => {
     const newSettings = { ...settings, secondaryCurrency: newSec };
     setSettings(newSettings);
@@ -978,7 +1687,6 @@ export default function App() {
     syncCurrentLedger(contacts, transactions, settings.currentWalletCashUSD ?? 0, newSettings);
   };
 
-  // Update Contact Details (name, phone, color, notes)
   const handleUpdateContact = (updatedContact: Contact) => {
     const updatedContacts = contacts.map((c) =>
       c.id === updatedContact.id ? updatedContact : c
@@ -986,7 +1694,6 @@ export default function App() {
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
-    // If name changed, update transaction references
     const updatedTxs = transactions.map((tx) =>
       tx.contactId === updatedContact.id
         ? { ...tx, contactName: updatedContact.name }
@@ -997,6 +1704,721 @@ export default function App() {
     syncCurrentLedger(updatedContacts, updatedTxs);
 
     showToast(t.contactUpdated);
+  };
+
+  // Point 9: Archive Room Handlers (Moving contact & all its transactions to archive room)
+  const handleArchiveContact = (contactId: string) => {
+    const targetContact = contacts.find((c) => c.id === contactId);
+    if (!targetContact) return;
+
+    // Strict Guard: In ONLINE mode, no contact with debt (either owing money or owed money, or having unsettled debt transactions) can ever be archived!
+    const isOnline = activeAccount.mode === 'ONLINE';
+    if (isOnline) {
+      const hasUnsettledDebt = transactions.some(
+        (tx) =>
+          (tx.contactId === contactId || tx.contactName.toLowerCase() === targetContact.name.toLowerCase()) &&
+          !tx.settled &&
+          !tx.isDirectCashflow &&
+          tx.signedAmount !== 0 &&
+          tx.status !== 'REJECTED'
+      );
+
+      if (Math.abs(targetContact.netBalanceUSD || 0) > 0.01 || hasUnsettledDebt) {
+        showToast(
+          isArabic
+            ? `⚠️ في وضع الأونلاين: لا يمكن أرشفة "${targetContact.name}" لوجود ديون قائمة (له أو عليه). يجب تصفية وسداد الرصيد بالكامل (0.00) أولاً.`
+            : `⚠️ In Online mode: Cannot archive "${targetContact.name}" with active debts. Balance must be fully settled (0.00) first.`
+        );
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedContacts = contacts.map((c) =>
+      c.id === contactId ? { ...c, isArchived: true, archivedAt: nowIso } : c
+    );
+    setContacts(updatedContacts);
+    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
+    // Also mark its transactions as archived
+    const updatedTxs = transactions.map((tx) =>
+      tx.contactId === contactId || tx.contactName.toLowerCase() === targetContact.name.toLowerCase()
+        ? { ...tx, isArchived: true, archivedAt: nowIso }
+        : tx
+    );
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, updatedTxs);
+
+    // Clean up any stale debt and reminder notifications for this archived contact
+    const oldNotifs = notificationService.getNotifications(activeAccount.id);
+    oldNotifs.forEach((n) => {
+      if (
+        (n.meta?.contactName?.toLowerCase() === targetContact.name.toLowerCase() ||
+         n.message?.includes(targetContact.name)) &&
+        (n.type === 'DEBT_DUE_SOON' || n.type === 'DEBT_EXPIRED' || n.type === 'DEBT_EXTENSION_REQUESTED' || n.type === 'DEBT_REMINDER_RECEIVED')
+      ) {
+        notificationService.deleteNotification(n.id, activeAccount.id);
+      }
+    });
+
+    showToast(
+      isArabic
+        ? `✓ تم نقل "${targetContact.name}" ومعاملاتها إلى غرفة الأرشيف بنجاح`
+        : `✓ Moved "${targetContact.name}" and transactions to Archive Room`
+    );
+  };
+
+  const handleRestoreContact = (contactId: string) => {
+    const targetContact = contacts.find((c) => c.id === contactId);
+    if (!targetContact) return;
+
+    const updatedContacts = contacts.map((c) =>
+      c.id === contactId ? { ...c, isArchived: false, archivedAt: undefined } : c
+    );
+    setContacts(updatedContacts);
+    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
+    // Also restore its transactions
+    const updatedTxs = transactions.map((tx) =>
+      tx.contactId === contactId || tx.contactName.toLowerCase() === targetContact.name.toLowerCase()
+        ? { ...tx, isArchived: false, archivedAt: undefined }
+        : tx
+    );
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, updatedTxs);
+
+    showToast(
+      isArabic
+        ? `✓ تم استعادة "${targetContact.name}" من الأرشيف إلى الشاشة الرئيسية بنجاح`
+        : `✓ Restored "${targetContact.name}" from Archive to main list`
+    );
+  };
+
+  const handleDeleteContact = (contactId: string) => {
+    if (activeAccount.mode === 'ONLINE') {
+      showToast(
+        isArabic
+          ? 'عذراً! لا يمكن حذف جهات الاتصال في وضع الأونلاين لحماية النزاهة المالية (استخدم الأرشفة)'
+          : 'Cannot delete contacts in Online mode'
+      );
+      return;
+    }
+    const updatedContacts = contacts.filter((c) => c.id !== contactId);
+    setContacts(updatedContacts);
+    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+    const updatedTxs = transactions.filter((t) => t.contactId !== contactId);
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, updatedTxs);
+    showToast(isArabic ? 'تم حذف جهة الاتصال بنجاح' : 'Contact deleted successfully');
+  };
+
+  const handleEditPendingTransaction = async (
+    tx: Transaction,
+    updates: {
+      newAmount?: number;
+      newCurrency?: CurrencyCode;
+      newNote?: string;
+      newDueDate?: string;
+      newReasons?: string[];
+      newContactName?: string;
+      newFlowType?: 'INCOME' | 'EXPENSE';
+    }
+  ) => {
+    const isDirect = Boolean(
+      tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
+    );
+
+    if (isDirect) {
+      if (activeAccount.mode === 'ONLINE' && !isNetworkOnline) {
+        showToast(
+          isArabic
+            ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لتعديل المعاملة ومزامنتها'
+            : '⚠️ Online mode requires an active connection (4G or Wi-Fi) to edit and sync transactions'
+        );
+        return;
+      }
+
+      const nextFlowType: 'INCOME' | 'EXPENSE' =
+        updates.newFlowType ||
+        (tx.flowType === 'INCOME'
+          ? 'INCOME'
+          : tx.flowType === 'EXPENSE'
+          ? 'EXPENSE'
+          : (tx.signedAmount || 0) >= 0
+          ? 'INCOME'
+          : 'EXPENSE');
+
+      const targetCurrency = (updates.newCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
+      const newAmt = updates.newAmount !== undefined ? updates.newAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
+      if (isNaN(newAmt) || newAmt <= 0) {
+        showToast(isArabic ? '⚠️ يجب أن يكون المبلغ أكبر من الصفر' : '⚠️ Amount must be greater than zero');
+        return;
+      }
+
+      const baseUsd = convertToBase(newAmt, targetCurrency);
+      const nextSignedAmount = nextFlowType === 'EXPENSE' ? -Math.abs(baseUsd) : Math.abs(baseUsd);
+      const defaultDirectLabel =
+        nextFlowType === 'INCOME'
+          ? (isArabic ? 'عوائد نقدية' : 'Cash Income')
+          : (isArabic ? 'مصاريف نقدية' : 'Cash Expense');
+      const nextContactName =
+        updates.newContactName !== undefined
+          ? (updates.newContactName.trim() || defaultDirectLabel)
+          : tx.contactName;
+      const updatedReasons =
+        Array.isArray(updates.newReasons) && updates.newReasons.length > 0
+          ? updates.newReasons
+          : tx.reasons;
+      const nextCategory = updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : tx.category;
+      const nextNote = updates.newNote !== undefined ? (updates.newNote.trim() || undefined) : tx.note;
+
+      // Recalculate Wallet Cash accurately (reverse old delta + apply new delta)
+      const walletCurr = settings.walletCurrency || 'USD';
+      const oldCashDelta =
+        tx.originalCurrency === walletCurr && tx.originalAmount !== undefined
+          ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
+          : convertFromBase(tx.signedAmount, walletCurr);
+      const newCashDelta =
+        targetCurrency === walletCurr
+          ? (nextFlowType === 'EXPENSE' ? -Math.abs(newAmt) : Math.abs(newAmt))
+          : convertFromBase(nextSignedAmount, walletCurr);
+      const rawNextCash = (settings.currentWalletCashUSD ?? 0) - oldCashDelta + newCashDelta;
+      const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
+        ? Math.round(rawNextCash)
+        : Math.round(rawNextCash * 100) / 100;
+      const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+
+      const updatedTxs = transactions.map((t) => {
+        if (t.id === tx.id) {
+          return {
+            ...t,
+            contactName: nextContactName,
+            flowType: nextFlowType,
+            isDirectCashflow: true,
+            isImmutable: false,
+            originalAmount: newAmt,
+            signedAmount: nextSignedAmount,
+            originalCurrency: targetCurrency,
+            note: nextNote,
+            reasons: updatedReasons,
+            category: nextCategory,
+          };
+        }
+        return t;
+      });
+
+      setTransactions(updatedTxs);
+      setSettings(updatedSettings);
+      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+      storageService.saveSettings(updatedSettings);
+      storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+      syncCurrentLedger(contacts, updatedTxs, updatedWalletCash, updatedSettings);
+
+      if (authUser) {
+        apiService
+          .editDirectTransaction({
+            userId: authUser.id,
+            accountId: activeAccount.id,
+            username: authUser.username,
+            transactionId: tx.id,
+            updates: {
+              contactName: nextContactName,
+              flowType: nextFlowType,
+              originalAmount: newAmt,
+              signedAmount: nextSignedAmount,
+              originalCurrency: targetCurrency,
+              note: nextNote || '',
+              reasons: updatedReasons,
+              category: nextCategory,
+            },
+            walletCash: updatedWalletCash,
+          })
+          .catch(() => {});
+        apiService
+          .syncWalletCash({
+            userId: authUser.id,
+            walletCash: updatedWalletCash,
+            currency: updatedSettings.currency,
+            walletCurrency: updatedSettings.walletCurrency,
+            secondaryCurrency: updatedSettings.secondaryCurrency,
+          })
+          .catch(() => {});
+      }
+
+      showToast(
+        isArabic
+          ? '✓ تم تعديل معاملة العوائد/المصاريف وتحديث رصيد الكاش بنجاح'
+          : '✓ Income/Expense updated and wallet cash recalculated'
+      );
+      return;
+    }
+
+    // CASE 2: CONFIRMED DEBT MODIFICATION (Smart Asymmetric Bilateral Rules)
+    if (tx.status !== 'PENDING_APPROVAL') {
+      if (tx.settled || tx.status === 'REJECTED') {
+        showToast(
+          isArabic
+            ? 'لا يمكن تعديل معاملة دين مسددة بالكامل أو مرفوضة'
+            : 'Cannot modify a settled or rejected debt'
+        );
+        return;
+      }
+
+      if (tx.pendingAmountModification?.status === 'PENDING') {
+        showToast(
+          isArabic
+            ? '⏳ يوجد طلب تعديل مبلغ قيد الانتظار بالفعل لهذه المعاملة، يرجى البت فيه أولاً'
+            : '⏳ A pending amount modification request already exists for this debt'
+        );
+        return;
+      }
+
+      if (activeAccount.mode === 'ONLINE' && !isNetworkOnline) {
+        showToast(
+          isArabic
+            ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت لتعديل الدين ومزامنته مع الطرف الآخر'
+            : '⚠️ Online mode requires an active internet connection to sync debt modifications'
+        );
+        return;
+      }
+
+      const txCurr = (tx.originalCurrency || updates.newCurrency || settings.currency || 'USD') as CurrencyCode;
+      const isZeroDec = ['LBP', 'IRR', 'JPY', 'IQD'].includes(txCurr);
+      const currentOrig = Number(tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
+      const currentEffective =
+        tx.remainingAmount !== undefined ? Number(tx.remainingAmount) : currentOrig;
+      const rawTargetAmt = updates.newAmount !== undefined ? Number(updates.newAmount) : currentEffective;
+      if (isNaN(rawTargetAmt) || rawTargetAmt <= 0) {
+        showToast(isArabic ? '⚠️ يجب أن يكون المبلغ الجديد أكبر من الصفر' : '⚠️ New amount must be greater than zero');
+        return;
+      }
+      const normalizedNew = isZeroDec ? Math.round(rawTargetAmt) : Math.round(rawTargetAmt * 100) / 100;
+      const deltaAmt = isZeroDec
+        ? Math.round(normalizedNew - currentEffective)
+        : Math.round((normalizedNew - currentEffective) * 100) / 100;
+
+      // Role check: signedAmount < 0 means user paid/lent => CREDITOR; signedAmount > 0 => DEBTOR
+      const isCreditor = (tx.signedAmount || 0) < 0;
+      const metadataOnly = Math.abs(deltaAmt) < 0.001;
+      const isDecrease = deltaAmt < -0.001;
+      const isOfflineMode = activeAccount.mode !== 'ONLINE';
+      const nowIso = new Date().toISOString();
+
+      // Immediate Application when:
+      // 1. Offline mode (local single-party ledger), OR
+      // 2. Online mode AND Creditor is DECREASING the debt (or updating note/tags on same amount) -> No debtor approval needed!
+      if (isOfflineMode || (isCreditor && (isDecrease || metadataOnly))) {
+        const alreadyRepaid = Math.max(0, currentOrig - currentEffective);
+        const nextTotalOrig = Math.round((normalizedNew + alreadyRepaid) * 100) / 100;
+        const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
+        const deltaBaseUsdSigned = convertToBase(Math.abs(deltaAmt), txCurr) * (deltaAmt >= 0 ? 1 : -1);
+        const walletCurr = settings.walletCurrency || 'USD';
+        // Adjust wallet cash if amount changed:
+        // Creditor lent more (deltaAmt > 0) => cash decreases (-delta); Creditor reduced debt => forgiveness/adjustment on debt
+        const updatedReasons =
+          Array.isArray(updates.newReasons) && updates.newReasons.length > 0
+            ? updates.newReasons
+            : tx.reasons;
+
+        let updatedContacts = [...contacts];
+        if (Math.abs(deltaBaseUsdSigned) > 0) {
+          updatedContacts = contacts.map((c) => {
+            const isMatch =
+              (tx.contactId && c.id === tx.contactId) ||
+              c.name.toLowerCase().replace(/^@/, '') === tx.contactName.toLowerCase().replace(/^@/, '');
+            if (!isMatch) return c;
+            // If isCreditor: debt increase (delta > 0) makes netBalanceUSD more negative (-delta); debt decrease (delta < 0) makes netBalanceUSD less negative (-delta = +|delta|)
+            const netAdjustment = isCreditor ? -deltaBaseUsdSigned : deltaBaseUsdSigned;
+            return {
+              ...c,
+              netBalanceUSD: Math.round(((c.netBalanceUSD || 0) + netAdjustment) * 100) / 100,
+              totalPaidUSD:
+                isCreditor && deltaBaseUsdSigned > 0
+                  ? Math.round(((c.totalPaidUSD || 0) + deltaBaseUsdSigned) * 100) / 100
+                  : c.totalPaidUSD,
+              totalGivenUSD:
+                !isCreditor && deltaBaseUsdSigned > 0
+                  ? Math.round(((c.totalGivenUSD || 0) + deltaBaseUsdSigned) * 100) / 100
+                  : c.totalGivenUSD,
+            };
+          });
+          setContacts(updatedContacts);
+          storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+        }
+
+        // In Offline mode, if debt amount changed, also keep wallet cash coherent with physical cash movement if increase
+        let updatedWalletCash = settings.currentWalletCashUSD ?? 0;
+        if (isOfflineMode && Math.abs(deltaAmt) > 0.001) {
+          const walletDelta = convertBetweenCurrencies(Math.abs(deltaAmt), txCurr, walletCurr);
+          // Creditor gave more (+deltaAmt) -> cash goes down; Debtor received more (+deltaAmt) -> cash goes up
+          const signedCashShift = isCreditor
+            ? (deltaAmt > 0 ? -walletDelta : walletDelta)
+            : (deltaAmt > 0 ? walletDelta : -walletDelta);
+          updatedWalletCash = isZeroDec
+            ? Math.round(updatedWalletCash + signedCashShift)
+            : Math.round((updatedWalletCash + signedCashShift) * 100) / 100;
+          const nextSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+          setSettings(nextSettings);
+          storageService.saveSettings(nextSettings);
+          storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+        }
+
+        const updatedTxs = transactions.map((t) => {
+          if (t.id !== tx.id) return t;
+          const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+          if (!metadataOnly) {
+            modHist.push({
+              modifiedBy: authUser?.username || activeAccount.name,
+              modifiedByRole: isCreditor ? 'CREDITOR' : 'DEBTOR',
+              previousAmount: currentEffective,
+              newAmount: normalizedNew,
+              deltaAmount: deltaAmt,
+              currency: txCurr,
+              modifiedAt: nowIso,
+              reason: updates.newNote,
+              status: 'APPLIED_DIRECTLY',
+            });
+          }
+          const nextT: Transaction = {
+            ...t,
+            originalAmount: isDecrease && alreadyRepaid === 0 ? normalizedNew : nextTotalOrig,
+            remainingAmount: normalizedNew,
+            signedAmount: isCreditor ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
+            note: updates.newNote !== undefined ? updates.newNote : t.note,
+            dueDate: updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate,
+            reasons: updatedReasons,
+            category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
+            amountModificationHistory: modHist,
+          };
+          delete nextT.pendingAmountModification;
+          return nextT;
+        });
+
+        setTransactions(updatedTxs);
+        storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+        syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash);
+
+        if (activeAccount.mode === 'ONLINE' && authUser) {
+          const counterparty = (tx.targetUsername || tx.senderUsername || tx.contactName || '').replace(/^@/, '');
+          apiService
+            .modifyConfirmedDebt({
+              transactionId: tx.id,
+              actorUsername: authUser.username,
+              counterpartyUsername: counterparty,
+              actionType: 'PROPOSE_OR_APPLY',
+              newAmount: normalizedNew,
+              currency: txCurr,
+              newNote: updates.newNote,
+              newReasons: updates.newReasons,
+              newDueDate: updates.newDueDate,
+              reason: updates.newNote,
+            })
+            .catch(() => {});
+        }
+
+        showToast(
+          isDecrease && !isOfflineMode
+            ? isArabic
+              ? `✓ تم تخفيض الدين فوراً إلى (${normalizedNew} ${txCurr}) دون الحاجة لموافقة المدين`
+              : `✓ Debt immediately reduced to (${normalizedNew} ${txCurr}) without requiring debtor approval`
+            : isArabic
+            ? `✓ تم تحديث مبلغ وتفاصيل الدين إلى (${normalizedNew} ${txCurr}) بنجاح`
+            : `✓ Debt updated to (${normalizedNew} ${txCurr}) successfully`
+        );
+        return;
+      }
+
+      // ONLINE BILATERAL REQUEST:
+      // Triggered when Debt is INCREASED (newAmount > previous) OR when DEBTOR proposes a decrease!
+      if (metadataOnly && !isCreditor) {
+        showToast(
+          isArabic
+            ? '⚠️ لا يمكن للمدين تعديل ملاحظات المعاملة الموثقة دون تغيير المبلغ وطلب موافقة الدائن'
+            : '⚠️ Debtor cannot unilaterally edit confirmed transaction notes without creditor approval'
+        );
+        return;
+      }
+
+      const actorHandle = authUser?.username || activeAccount.name;
+      const pendingModObj: NonNullable<Transaction['pendingAmountModification']> = {
+        requestedBy: actorHandle,
+        requestedByRole: isCreditor ? 'CREDITOR' : 'DEBTOR',
+        previousAmount: currentEffective,
+        newAmount: normalizedNew,
+        deltaAmount: deltaAmt,
+        currency: txCurr,
+        newNote: updates.newNote,
+        newReasons: updates.newReasons,
+        newDueDate: updates.newDueDate,
+        reason: updates.newNote,
+        status: 'PENDING',
+        requestedAt: nowIso,
+      };
+
+      const updatedTxs = transactions.map((t) =>
+        t.id === tx.id ? { ...t, pendingAmountModification: pendingModObj } : t
+      );
+      setTransactions(updatedTxs);
+      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+      syncCurrentLedger(contacts, updatedTxs);
+
+      if (authUser) {
+        const myClean = authUser.username.toLowerCase();
+        const counterparty =
+          tx.senderUsername && tx.senderUsername.toLowerCase() !== myClean
+            ? tx.senderUsername
+            : tx.targetUsername || tx.contactName.replace(/^@/, '');
+        try {
+          const res = await apiService.modifyConfirmedDebt({
+            transactionId: tx.id,
+            actorUsername: authUser.username,
+            counterpartyUsername: counterparty,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: normalizedNew,
+            currency: txCurr,
+            newNote: updates.newNote,
+            newReasons: updates.newReasons,
+            newDueDate: updates.newDueDate,
+            reason: updates.newNote,
+          });
+          if (res.success && res.message) {
+            showToast(res.message);
+            return;
+          }
+        } catch {}
+      }
+
+      showToast(
+        isArabic
+          ? `⏳ تم إرسال طلب تعديل مبلغ الدين (${currentEffective} ← ${normalizedNew} ${txCurr}) للطرف الآخر وبانتظار موافقته`
+          : `⏳ Modification request (${currentEffective} -> ${normalizedNew} ${txCurr}) sent to counterparty for approval`
+      );
+      return;
+    }
+
+    const updatedTxs = transactions.map((t) => {
+      if (t.id === tx.id) {
+        const isNegative = (t.signedAmount || 0) < 0;
+        const targetCurrency = (updates.newCurrency || t.originalCurrency || settings.currency || 'USD') as CurrencyCode;
+        const newAmt = updates.newAmount !== undefined ? updates.newAmount : (t.originalAmount || Math.abs(t.signedAmount));
+        const baseUsd = convertToBase(newAmt, targetCurrency);
+        const updatedReasons =
+          Array.isArray(updates.newReasons) && updates.newReasons.length > 0
+            ? updates.newReasons
+            : t.reasons;
+        return {
+          ...t,
+          originalAmount: newAmt,
+          signedAmount: isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd),
+          originalCurrency: targetCurrency,
+          note: updates.newNote !== undefined ? updates.newNote : t.note,
+          dueDate: updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate,
+          reasons: updatedReasons,
+          category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
+          remainingAmount: t.remainingAmount !== undefined ? newAmt : undefined,
+        };
+      }
+      return t;
+    });
+
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, updatedTxs);
+
+    if (activeAccount.mode === 'ONLINE' && authUser) {
+      try {
+        const res = await apiService.editPendingTransaction({
+          transactionId: tx.id,
+          senderUsername: authUser.username,
+          newAmount: updates.newAmount,
+          newCurrency: updates.newCurrency,
+          newNote: updates.newNote,
+          newDueDate: updates.newDueDate,
+          newReasons: updates.newReasons,
+        });
+        if (res.success && res.message) {
+          showToast(res.message);
+        }
+      } catch {}
+    } else {
+      showToast(settings.language === 'ar' ? 'تم تعديل المعاملة المعلقة بنجاح ✓' : 'Pending transaction updated successfully');
+    }
+  };
+
+  const handleRespondDebtModification = async (
+    tx: Transaction,
+    action: 'ACCEPT' | 'REJECT' | 'CANCEL'
+  ) => {
+    const pendingMod = tx.pendingAmountModification;
+    if (!pendingMod || pendingMod.status !== 'PENDING') return;
+
+    if (activeAccount.mode === 'ONLINE' && !isNetworkOnline) {
+      showToast(
+        isArabic
+          ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت للرد على طلب تعديل الدين'
+          : '⚠️ Online mode requires an active internet connection'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const isCreditor = (tx.signedAmount || 0) < 0;
+    const txCurr = (pendingMod.currency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
+
+    if (action === 'ACCEPT') {
+      const approvedNewAmt = Number(pendingMod.newAmount);
+      const prevAmt = Number(pendingMod.previousAmount);
+      const modDelta = Number(pendingMod.deltaAmount);
+      const currentOrig = Number(tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
+      const currentEffective =
+        tx.remainingAmount !== undefined ? Number(tx.remainingAmount) : currentOrig;
+      const alreadyRepaid = Math.max(0, currentOrig - currentEffective);
+      const nextTotalOrig = Math.round((approvedNewAmt + alreadyRepaid) * 100) / 100;
+      const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
+      const deltaBaseUsdSigned = convertToBase(Math.abs(modDelta), txCurr) * (modDelta >= 0 ? 1 : -1);
+
+      let updatedContacts = [...contacts];
+      if (Math.abs(deltaBaseUsdSigned) > 0) {
+        updatedContacts = contacts.map((c) => {
+          const isMatch =
+            (tx.contactId && c.id === tx.contactId) ||
+            c.name.toLowerCase().replace(/^@/, '') === tx.contactName.toLowerCase().replace(/^@/, '');
+          if (!isMatch) return c;
+          const netAdjustment = isCreditor ? -deltaBaseUsdSigned : deltaBaseUsdSigned;
+          return {
+            ...c,
+            netBalanceUSD: Math.round(((c.netBalanceUSD || 0) + netAdjustment) * 100) / 100,
+            totalPaidUSD:
+              isCreditor && deltaBaseUsdSigned > 0
+                ? Math.round(((c.totalPaidUSD || 0) + deltaBaseUsdSigned) * 100) / 100
+                : c.totalPaidUSD,
+            totalGivenUSD:
+              !isCreditor && deltaBaseUsdSigned > 0
+                ? Math.round(((c.totalGivenUSD || 0) + deltaBaseUsdSigned) * 100) / 100
+                : c.totalGivenUSD,
+          };
+        });
+        setContacts(updatedContacts);
+        storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+      }
+
+      const updatedTxs = transactions.map((t) => {
+        if (t.id !== tx.id) return t;
+        const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+        modHist.push({
+          modifiedBy: pendingMod.requestedBy,
+          modifiedByRole: pendingMod.requestedByRole,
+          previousAmount: prevAmt,
+          newAmount: approvedNewAmt,
+          deltaAmount: modDelta,
+          currency: txCurr,
+          modifiedAt: nowIso,
+          reason: pendingMod.reason,
+          status: 'ACCEPTED',
+        });
+        const nextT: Transaction = {
+          ...t,
+          originalAmount: nextTotalOrig,
+          remainingAmount: approvedNewAmt,
+          signedAmount: isCreditor ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
+          note: pendingMod.newNote !== undefined ? pendingMod.newNote : t.note,
+          reasons:
+            Array.isArray(pendingMod.newReasons) && pendingMod.newReasons.length > 0
+              ? pendingMod.newReasons
+              : t.reasons,
+          category:
+            Array.isArray(pendingMod.newReasons) && pendingMod.newReasons.length > 0
+              ? pendingMod.newReasons[0]
+              : t.category,
+          dueDate: pendingMod.newDueDate || t.dueDate,
+          amountModificationHistory: modHist,
+        };
+        delete nextT.pendingAmountModification;
+        return nextT;
+      });
+
+      setTransactions(updatedTxs);
+      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+      syncCurrentLedger(updatedContacts, updatedTxs);
+
+      if (activeAccount.mode === 'ONLINE' && authUser) {
+        apiService
+          .modifyConfirmedDebt({
+            transactionId: tx.id,
+            actorUsername: authUser.username,
+            counterpartyUsername: pendingMod.requestedBy,
+            actionType: 'ACCEPT',
+          })
+          .catch(() => {});
+      }
+
+      notificationService.addNotification({
+        type: 'DEBT_MODIFICATION_ACCEPTED',
+        title: isArabic ? '✓ تمت الموافقة على تعديل مبلغ الدين' : '✓ Debt Modification Approved',
+        message: isArabic
+          ? `وافقت على تعديل مبلغ الدين مع ${tx.contactName} من (${prevAmt} ${txCurr}) إلى (${approvedNewAmt} ${txCurr}).`
+          : `Approved modifying debt with ${tx.contactName} from (${prevAmt} ${txCurr}) to (${approvedNewAmt} ${txCurr}).`,
+        transactionId: tx.id,
+        meta: { amount: approvedNewAmt, currency: txCurr, contactName: tx.contactName },
+      }, activeAccount.id);
+
+      showToast(
+        isArabic
+          ? `✓ تم قبول واعتماد المبلغ الجديد للدين (${approvedNewAmt} ${txCurr})`
+          : `✓ Debt modification approved (${approvedNewAmt} ${txCurr})`
+      );
+      return;
+    }
+
+    // REJECT or CANCEL
+    const updatedTxs = transactions.map((t) => {
+      if (t.id !== tx.id) return t;
+      const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+      modHist.push({
+        modifiedBy: pendingMod.requestedBy,
+        modifiedByRole: pendingMod.requestedByRole,
+        previousAmount: pendingMod.previousAmount,
+        newAmount: pendingMod.newAmount,
+        deltaAmount: pendingMod.deltaAmount,
+        currency: txCurr,
+        modifiedAt: nowIso,
+        reason:
+          action === 'CANCEL'
+            ? (isArabic ? 'تم إلغاء الطلب من المرسل' : 'Cancelled by requester')
+            : (isArabic ? 'تم رفض التعديل وبقي المبلغ الأصلي دون تغيير' : 'Modification rejected'),
+        status: 'REJECTED',
+      });
+      const nextT: Transaction = {
+        ...t,
+        amountModificationHistory: modHist,
+      };
+      delete nextT.pendingAmountModification;
+      return nextT;
+    });
+
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, updatedTxs);
+
+    if (activeAccount.mode === 'ONLINE' && authUser) {
+      apiService
+        .modifyConfirmedDebt({
+          transactionId: tx.id,
+          actorUsername: authUser.username,
+          counterpartyUsername: pendingMod.requestedBy,
+          actionType: action,
+        })
+        .catch(() => {});
+    }
+
+    showToast(
+      action === 'CANCEL'
+        ? (isArabic ? 'تم إلغاء طلب تعديل الدين وبقي المبلغ السابق دون تغيير' : 'Modification request cancelled')
+        : (isArabic ? 'تم رفض طلب التعديل وبقي مبلغ الدين السابق سارياً كما هو' : 'Modification rejected; original debt preserved')
+    );
   };
 
   const handleOpenQuickInputForContact = (contactName: string, defaultSign: '+' | '-') => {
@@ -1096,7 +2518,6 @@ export default function App() {
       }
     });
 
-    // If confirming, update contact balance immediately
     if (actionType === 'CONFIRM' && targetTx) {
       updatedContacts = updatedContacts.map((c) => {
         if (
@@ -1139,6 +2560,64 @@ export default function App() {
       }
     }
 
+    if (actionType === 'REJECT') {
+      notificationService.addNotification({
+        type: 'TRANSACTION_REJECTED',
+        title: isArabic ? '✕ قمت برفض المعاملة المالية' : '✕ You Rejected Transaction',
+        message: isArabic
+          ? `قمت برفض المعاملة المالية مع ${targetTx?.contactName || ''}${reason ? `: "${reason}"` : ''}.`
+          : `You rejected transaction with ${targetTx?.contactName || ''}${reason ? `: "${reason}"` : ''}.`,
+        transactionId: txId,
+        meta: { contactName: targetTx?.contactName },
+      }, activeAccount.id);
+
+      const senderUser = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+      const counterAccount = accounts.find((a) => a.name.toLowerCase() === senderUser || a.id.toLowerCase() === senderUser);
+      if (counterAccount && counterAccount.id !== activeAccount.id) {
+        notificationService.addNotification({
+          type: 'TRANSACTION_REJECTED',
+          title: isArabic ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
+          message: isArabic
+            ? `قام ${activeAccount.name} برفض المعاملة المالية${reason ? `: "${reason}"` : ''}.`
+            : `Transaction was rejected by ${activeAccount.name}${reason ? `: "${reason}"` : ''}.`,
+          transactionId: txId,
+          meta: { contactName: activeAccount.name },
+        }, counterAccount.id);
+      }
+    } else if (actionType === 'CONFIRM') {
+      notificationService.addNotification({
+        type: 'TRANSACTION_CONFIRMED',
+        title: isArabic ? '✓ قمت بتأكيد واعتماد المعاملة' : '✓ You Confirmed Transaction',
+        message: isArabic
+          ? `قمت بتأكيد واعتماد المعاملة المالية مع ${targetTx?.contactName || ''} رسمياً.`
+          : `You confirmed transaction with ${targetTx?.contactName || ''}.`,
+        transactionId: txId,
+        meta: { contactName: targetTx?.contactName },
+      }, activeAccount.id);
+
+      const senderUser = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+      const counterAccount = accounts.find((a) => a.name.toLowerCase() === senderUser || a.id.toLowerCase() === senderUser);
+      if (counterAccount && counterAccount.id !== activeAccount.id) {
+        notificationService.addNotification({
+          type: 'TRANSACTION_CONFIRMED',
+          title: isArabic ? '✓ تم تأكيد واعتماد المعاملة' : '✓ Transaction Confirmed',
+          message: isArabic
+            ? `قام ${activeAccount.name} بتأكيد واعتماد المعاملة المالية معك رسمياً.`
+            : `Transaction was confirmed by ${activeAccount.name}.`,
+          transactionId: txId,
+          meta: { contactName: activeAccount.name },
+        }, counterAccount.id);
+      }
+    }
+
+    // Clean up incoming pending verification notifications for this resolved transaction
+    const oldPendingNotifs = notificationService.getNotifications(activeAccount.id);
+    oldPendingNotifs.forEach((n) => {
+      if (n.transactionId === txId && n.type === 'TRANSACTION_PENDING') {
+        notificationService.deleteNotification(n.id, activeAccount.id);
+      }
+    });
+
     showToast(
       actionType === 'CONFIRM'
         ? (isArabic
@@ -1148,15 +2627,538 @@ export default function App() {
     );
   };
 
+  // Debt Due Date Extension & Professional Reminder Handlers
+  const handleExtendDebtDirect = (txId: string, newDueDate: string, reason?: string) => {
+    const targetTx = transactions.find((t) => t.id === txId);
+    const updatedTxs = transactions.map((t) => {
+      if (t.id === txId) {
+        const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
+        history.push({
+          extendedBy: activeAccount.name,
+          previousDueDate: t.dueDate,
+          newDueDate,
+          extendedAt: new Date().toISOString(),
+          reason,
+        });
+        const updated: Transaction = {
+          ...t,
+          dueDate: newDueDate,
+          extensionHistory: history,
+        };
+        delete updated.pendingExtension;
+        return updated;
+      }
+      return t;
+    });
+
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, updatedTxs);
+
+    if (activeAccount.mode === 'ONLINE' && authUser) {
+      const counterparty = targetTx?.targetUsername || targetTx?.contactName?.replace(/^@/, '');
+      apiService.extendDebtOnline({
+        transactionId: txId,
+        requestedBy: authUser.username,
+        newDueDate,
+        actionType: 'DIRECT_EXTEND',
+        reason,
+        counterpartyUsername: counterparty,
+      }).catch(() => {});
+    }
+
+    // 1. Notification for active user (the one who decided to extend)
+    notificationService.addNotification({
+      type: 'DEBT_EXTENDED',
+      title: isArabic ? '📅 لقد قمت بتمديد مهلة الدين' : '📅 You Extended Debt Due Date',
+      message: isArabic
+        ? `قمت بتمديد مهلة سداد الدين لمعاملة ${targetTx?.contactName || ''} بنجاح حتى تاريخ ${new Date(newDueDate).toLocaleDateString('ar-SA')}.`
+        : `You extended debt due date for ${targetTx?.contactName || ''} until ${new Date(newDueDate).toLocaleDateString()}.`,
+      transactionId: txId,
+      meta: {
+        dueDate: newDueDate,
+        contactName: targetTx?.contactName,
+      },
+    }, activeAccount.id);
+
+    // 2. Notification for counterparty (the debtor) if in account list
+    const counterparty = (targetTx?.targetUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+    const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
+    if (counterAccount && counterAccount.id !== activeAccount.id) {
+      notificationService.addNotification({
+        type: 'DEBT_EXTENDED',
+        title: isArabic ? '📅 تم تمديد مهلة الدين لك' : '📅 Debt Extended For You',
+        message: isArabic
+          ? `قام الدائن (${activeAccount.name}) بتمديد مهلة سداد الدين لمعاملتك حتى تاريخ ${new Date(newDueDate).toLocaleDateString('ar-SA')}.`
+          : `Debt due date was extended for you by (${activeAccount.name}) until ${new Date(newDueDate).toLocaleDateString()}.`,
+        transactionId: txId,
+        meta: {
+          dueDate: newDueDate,
+          contactName: activeAccount.name,
+        },
+      }, counterAccount.id);
+    }
+
+    showToast(isArabic ? '✓ تم تمديد مهلة الدين مباشرة بنجاح' : 'Debt extended successfully');
+  };
+
+  const handleRequestDebtExtension = (txId: string, newDueDate: string, reason?: string) => {
+    const targetTx = transactions.find((t) => t.id === txId);
+    const updatedTxs = transactions.map((t) => {
+      if (t.id === txId) {
+        return {
+          ...t,
+          pendingExtension: {
+            requestedBy: activeAccount.name,
+            requestedByRole: 'DEBTOR' as const,
+            newDueDate,
+            reason,
+            status: 'PENDING' as const,
+            requestedAt: new Date().toISOString(),
+          },
+        };
+      }
+      return t;
+    });
+
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, updatedTxs);
+
+    if (activeAccount.mode === 'ONLINE' && authUser) {
+      const counterparty = targetTx?.senderUsername || targetTx?.contactName?.replace(/^@/, '');
+      apiService.extendDebtOnline({
+        transactionId: txId,
+        requestedBy: authUser.username,
+        newDueDate,
+        actionType: 'REQUEST',
+        reason,
+        counterpartyUsername: counterparty,
+      }).catch(() => {});
+    }
+
+    // 1. Notification for debtor (who requested)
+    notificationService.addNotification({
+      type: 'DEBT_EXTENSION_REQUESTED',
+      title: isArabic ? '⏳ تم إرسال طلب تمديد المهلة' : '⏳ Debt Extension Requested',
+      message: isArabic
+        ? `تم إرسال طلبك لتمديد سداد الدين إلى الدائن (${targetTx?.contactName || ''}) وبانتظار موافقته.`
+        : `Extension request sent to creditor (${targetTx?.contactName || ''}) awaiting approval.`,
+      transactionId: txId,
+      meta: {
+        requestedDueDate: newDueDate,
+        contactName: targetTx?.contactName,
+      },
+    }, activeAccount.id);
+
+    // 2. Notification for creditor (if in account list)
+    const counterparty = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+    const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
+    if (counterAccount && counterAccount.id !== activeAccount.id) {
+      notificationService.addNotification({
+        type: 'DEBT_EXTENSION_REQUESTED',
+        title: isArabic ? '⏳ طلب تمديد مهلة دين من الطرف الآخر' : '⏳ Debt Extension Requested',
+        message: isArabic
+          ? `أرسل المدين (${activeAccount.name}) طلباً لتمديد مهلة سداد الدين حتى تاريخ ${new Date(newDueDate).toLocaleDateString('ar-SA')}.${reason ? ` الملاحظة: "${reason}"` : ''}`
+          : `Debt extension requested by ${activeAccount.name} until ${new Date(newDueDate).toLocaleDateString()}.`,
+        transactionId: txId,
+        meta: {
+          requestedDueDate: newDueDate,
+          contactName: activeAccount.name,
+        },
+      }, counterAccount.id);
+    }
+
+    showToast(
+      isArabic
+        ? 'تم إرسال طلب تمديد المهلة إلى الدائن وبانتظار موافقته'
+        : 'Extension request sent to creditor - awaiting approval'
+    );
+  };
+
+  const handleAcceptDebtExtension = (txId: string) => {
+    const targetTx = transactions.find((t) => t.id === txId);
+    const newDue = targetTx?.pendingExtension?.newDueDate || new Date(Date.now() + 7 * 86400000).toISOString();
+    const updatedTxs = transactions.map((t) => {
+      if (t.id === txId) {
+        const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
+        history.push({
+          extendedBy: activeAccount.name,
+          previousDueDate: t.dueDate,
+          newDueDate: newDue,
+          extendedAt: new Date().toISOString(),
+          reason: t.pendingExtension?.reason,
+        });
+        const updated: Transaction = {
+          ...t,
+          dueDate: newDue,
+          extensionHistory: history,
+        };
+        delete updated.pendingExtension;
+        return updated;
+      }
+      return t;
+    });
+
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, updatedTxs);
+
+    if (activeAccount.mode === 'ONLINE' && authUser) {
+      const counterparty = targetTx?.pendingExtension?.requestedBy || targetTx?.contactName?.replace(/^@/, '');
+      apiService.extendDebtOnline({
+        transactionId: txId,
+        requestedBy: authUser.username,
+        newDueDate: newDue,
+        actionType: 'ACCEPT',
+        counterpartyUsername: counterparty,
+      }).catch(() => {});
+    }
+
+    // 1. Notification for creditor
+    notificationService.addNotification({
+      type: 'DEBT_EXTENSION_ACCEPTED',
+      title: isArabic ? '✓ لقد وافقت على تمديد مهلة الدين' : '✓ You Approved Debt Extension',
+      message: isArabic
+        ? `وافقت على تمديد مهلة سداد الدين لـ ${targetTx?.contactName || ''} حتى تاريخ ${new Date(newDue).toLocaleDateString('ar-SA')}.`
+        : `You approved debt extension for ${targetTx?.contactName || ''} until ${new Date(newDue).toLocaleDateString()}.`,
+      transactionId: txId,
+      meta: {
+        dueDate: newDue,
+        contactName: targetTx?.contactName,
+      },
+    }, activeAccount.id);
+
+    // 2. Notification for debtor (if in account list)
+    const counterparty = (targetTx?.pendingExtension?.requestedBy || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+    const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
+    if (counterAccount && counterAccount.id !== activeAccount.id) {
+      notificationService.addNotification({
+        type: 'DEBT_EXTENSION_ACCEPTED',
+        title: isArabic ? '✓ تمت الموافقة على طلب تمديد مهلة الدين' : '✓ Debt Extension Approved',
+        message: isArabic
+          ? `وافق الدائن (${activeAccount.name}) على طلب تمديد مهلة سداد الدين حتى تاريخ ${new Date(newDue).toLocaleDateString('ar-SA')}.`
+          : `Creditor (${activeAccount.name}) approved your debt extension until ${new Date(newDue).toLocaleDateString()}.`,
+        transactionId: txId,
+        meta: {
+          dueDate: newDue,
+          contactName: activeAccount.name,
+        },
+      }, counterAccount.id);
+    }
+
+    showToast(isArabic ? '✓ تمت الموافقة على تمديد المهلة بنجاح' : 'Debt extension approved');
+  };
+
+  const handleRejectDebtExtension = (txId: string) => {
+    const targetTx = transactions.find((t) => t.id === txId);
+    const updatedTxs = transactions.map((t) => {
+      if (t.id === txId) {
+        const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
+        history.push({
+          extendedBy: activeAccount.name,
+          previousDueDate: t.dueDate,
+          newDueDate: t.pendingExtension?.newDueDate || '',
+          extendedAt: new Date().toISOString(),
+          reason: '[مرفوض] تم رفض طلب التمديد',
+          status: 'REJECTED',
+        });
+        const updated: Transaction = {
+          ...t,
+          extensionHistory: history,
+        };
+        delete updated.pendingExtension;
+        return updated;
+      }
+      return t;
+    });
+
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, updatedTxs);
+
+    if (activeAccount.mode === 'ONLINE' && authUser) {
+      const counterparty = targetTx?.pendingExtension?.requestedBy || targetTx?.contactName?.replace(/^@/, '');
+      apiService.extendDebtOnline({
+        transactionId: txId,
+        requestedBy: authUser.username,
+        newDueDate: '',
+        actionType: 'REJECT',
+        counterpartyUsername: counterparty,
+      }).catch(() => {});
+    }
+
+    // 1. Notification for creditor
+    notificationService.addNotification({
+      type: 'DEBT_EXTENSION_REJECTED',
+      title: isArabic ? '✕ قمت برفض طلب تمديد المهلة' : '✕ You Rejected Extension Request',
+      message: isArabic
+        ? `قمت برفض طلب تمديد مهلة الدين الخاص بـ ${targetTx?.contactName || ''}.`
+        : `You rejected debt extension request for ${targetTx?.contactName || ''}.`,
+      transactionId: txId,
+    }, activeAccount.id);
+
+    // 2. Notification for debtor (if in account list)
+    const counterparty = (targetTx?.pendingExtension?.requestedBy || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+    const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
+    if (counterAccount && counterAccount.id !== activeAccount.id) {
+      notificationService.addNotification({
+        type: 'DEBT_EXTENSION_REJECTED',
+        title: isArabic ? '✕ تم رفض طلب تمديد المهلة' : '✕ Debt Extension Rejected',
+        message: isArabic
+          ? `قام الدائن (${activeAccount.name}) برفض طلب تمديد مهلة الدين.`
+          : `Creditor (${activeAccount.name}) rejected your debt extension request.`,
+        transactionId: txId,
+      }, counterAccount.id);
+    }
+
+    showToast(isArabic ? 'تم رفض طلب التمديد' : 'Extension request rejected');
+  };
+
+  const handleSendOnlineReminder = (tx: Transaction, customMessage: string) => {
+    const effectiveAmt =
+      tx.remainingAmount !== undefined
+        ? tx.remainingAmount
+        : Math.abs(tx.originalAmount || tx.signedAmount);
+    if (authUser) {
+      const counterparty = tx.targetUsername || tx.contactName.replace(/^@/, '');
+      apiService.sendDebtReminderOnline({
+        transactionId: tx.id,
+        senderUsername: authUser.username,
+        targetUsername: counterparty,
+        amount: effectiveAmt,
+        currency: tx.originalCurrency || settings.currency,
+        customMessage,
+      }).then((res) => {
+        if (res.success && res.message) {
+          showToast(res.message);
+        }
+      }).catch(() => {});
+    }
+
+    handleRecordReminderSent(tx.id);
+  };
+
+  const handleRecordReminderSent = (txId: string) => {
+    const targetTx = transactions.find((t) => t.id === txId);
+    const updatedTxs = transactions.map((t) =>
+      t.id === txId ? { ...t, dueDateReminderSent: true } : t
+    );
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+
+    const effectiveAmt = targetTx
+      ? targetTx.remainingAmount !== undefined
+        ? targetTx.remainingAmount
+        : Math.abs(targetTx.originalAmount || targetTx.signedAmount || 0)
+      : 0;
+
+    notificationService.addNotification({
+      type: 'DEBT_REMINDER_RECEIVED',
+      title: isArabic ? '🔔 تم إرسال تنبيه احترافي بالسداد' : '🔔 Reminder Notice Sent',
+      message: isArabic
+        ? `تم إرسال تنبيه احترافي بلطف إلى ${targetTx?.contactName || ''} بخصوص سداد الدين المستحق.`
+        : `A polite payment reminder notice was sent to ${targetTx?.contactName || ''}.`,
+      transactionId: txId,
+      meta: {
+        contactName: targetTx?.contactName,
+        amount: effectiveAmt,
+        currency: targetTx?.originalCurrency || settings.currency,
+      },
+    }, activeAccount.id);
+
+    showToast(isArabic ? '✓ تم تسجيل إرسال التنبيه' : 'Reminder recorded');
+  };
+
+  // Point 10: Creditor Debt Reduction & Full Waiver (Unilateral Creditor Action)
+  const handleConfirmDebtReduction = (
+    tx: Transaction,
+    action: 'FULL_WAIVER' | 'PARTIAL_REDUCTION',
+    reductionAmount?: number,
+    reason?: string
+  ) => {
+    const isOnline = activeAccount.mode === 'ONLINE';
+    const activeCurrency = tx.originalCurrency || settings.currency || 'USD';
+    const rawOrig = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
+    const waiveAmt = action === 'FULL_WAIVER' ? rawOrig : (reductionAmount || 0);
+
+    const newRemaining = Math.max(0, Math.round((rawOrig - waiveAmt) * 100) / 100);
+    const isFull = action === 'FULL_WAIVER' || newRemaining <= 0;
+    const deltaUSD = convertBetweenCurrencies(waiveAmt, activeCurrency, 'USD');
+
+    let updatedContacts = [...contacts];
+    const targetContact = contacts.find(
+      (c) => c.id === tx.contactId || c.name.toLowerCase() === tx.contactName.toLowerCase()
+    );
+
+    if (targetContact) {
+      updatedContacts = contacts.map((c) => {
+        if (c.id === targetContact.id || c.name.toLowerCase() === targetContact.name.toLowerCase()) {
+          const updatedNet = (c.netBalanceUSD || 0) + deltaUSD;
+          const updatedPaid = (c.totalPaidUSD || 0) + Math.abs(deltaUSD);
+          return {
+            ...c,
+            netBalanceUSD: updatedNet,
+            totalPaidUSD: updatedPaid,
+          };
+        }
+        return c;
+      });
+      setContacts(updatedContacts);
+      storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+    }
+
+    const waiverNotice = isFull
+      ? (isArabic ? `[إبراء ذمة وتنازل كامل من الدائن${reason ? `: ${reason}` : ''}]` : `[Full Debt Waiver by Creditor${reason ? `: ${reason}` : ''}]`)
+      : (isArabic ? `[تخفيض دين بقيمة ${waiveAmt} ${activeCurrency} من الدائن${reason ? `: ${reason}` : ''}]` : `[Debt reduction of ${waiveAmt} ${activeCurrency} by Creditor${reason ? `: ${reason}` : ''}]`);
+
+    // 1. Update the original debt transaction
+    let updatedTxs = transactions.map((t) => {
+      if (t.id === tx.id) {
+        return {
+          ...t,
+          remainingAmount: newRemaining,
+          settled: isFull,
+          note: (t.note ? t.note + ' • ' : '') + waiverNotice,
+          isImmutable: true,
+        };
+      }
+      return t;
+    });
+
+    // 2. Add balancing waiver entry to balance the ledger
+    const waiverTx: Transaction = {
+      id: `tx-waiver-${Date.now()}`,
+      parentDebtId: tx.id,
+      contactId: tx.contactId,
+      contactName: tx.contactName,
+      signedAmount: deltaUSD,
+      originalAmount: waiveAmt,
+      originalCurrency: activeCurrency,
+      remainingAmount: 0,
+      category: 'Loan & Repayment',
+      note: waiverNotice,
+      date: new Date().toISOString(),
+      settled: true,
+      flowType: 'THEY_GAVE_YOU',
+      mode: isOnline ? 'ONLINE' : 'OFFLINE',
+      status: 'CONFIRMED',
+      confirmedBy: activeAccount.name,
+      targetUsername: tx.contactName.replace(/^@/, ''),
+      senderUsername: authUser?.username,
+      isImmutable: true,
+    };
+
+    updatedTxs = [waiverTx, ...updatedTxs];
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, updatedTxs);
+
+    if (isOnline && authUser) {
+      const counterparty = tx.targetUsername || tx.contactName.replace(/^@/, '');
+      apiService.partialRepayDebt({
+        debtTransactionId: tx.id,
+        payerUsername: authUser.username,
+        recipientUsername: counterparty,
+        paymentAmount: waiveAmt,
+        currency: activeCurrency,
+        note: waiverNotice,
+      }).catch(() => {});
+    }
+
+    notificationService.addNotification({
+      type: 'TRANSACTION_SETTLED',
+      title: isFull
+        ? (isArabic ? '🤝 إبراء ذمة وتنازل كامل عن الدين' : '🤝 Full Debt Waiver')
+        : (isArabic ? '📉 تم تخفيض جزء من الدين' : '📉 Debt Reduction Applied'),
+      message: isFull
+        ? (isArabic
+            ? `قمت بإبراء ذمة ${tx.contactName} والتنازل عن كامل الدين (${rawOrig} ${activeCurrency}). تم إغلاق المعاملة بنجاح ✓`
+            : `You waived full remaining debt (${rawOrig} ${activeCurrency}) for ${tx.contactName}.`)
+        : (isArabic
+            ? `قمت بتخفيض (${waiveAmt} ${activeCurrency}) من دين ${tx.contactName}. المتبقي: (${newRemaining} ${activeCurrency}).`
+            : `You reduced (${waiveAmt} ${activeCurrency}) from ${tx.contactName}'s debt. Remaining: (${newRemaining} ${activeCurrency}).`),
+      transactionId: tx.id,
+      meta: {
+        contactName: tx.contactName,
+        amount: waiveAmt,
+      },
+    }, activeAccount.id);
+
+    showToast(
+      isFull
+        ? (isArabic ? '✓ تم التنازل الكامل وإبراء ذمة المدين وتحديث السجلات فوراً' : '✓ Full waiver applied and records updated')
+        : (isArabic ? `✓ تم تخفيض الدين بمقدار ${waiveAmt} ${activeCurrency} بنجاح` : `✓ Debt reduced by ${waiveAmt} ${activeCurrency}`)
+    );
+  };
+
   const handleUpdateAccount = (id: string, updates: Partial<UserAccount>) => {
-    const target = storageService.getAccounts().find((a) => a.id === id);
-    const matchedUser = findLocalRegisteredUser(id) ||
-                        (target?.email ? findLocalRegisteredUser(target.email) : null) ||
-                        (target?.username ? findLocalRegisteredUser(target.username) : null);
-    const isTargetVerified = Boolean(target?.emailVerified || matchedUser?.user?.emailVerified);
+    const existingAccounts = storageService.getAccounts();
+    const target = existingAccounts.find((a) => a.id === id);
+
+    // Validate uniqueness of username and email against other accounts and local registry
+    if (updates.username) {
+      const cleanU = updates.username.trim().toLowerCase().replace(/^@+/, '');
+      const duplicateU = existingAccounts.some(
+        (a) => a.id !== id && (a.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanU
+      ) || (authUser && authUser.id !== id && (authUser.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanU);
+      const localMatchedU = findLocalRegisteredUser(cleanU);
+      if (duplicateU || (localMatchedU && localMatchedU.user?.id && localMatchedU.user.id !== id)) {
+        showToast(
+          isArabic
+            ? 'اسم المستخدم مستخدم بالفعل في حساب آخر'
+            : 'Username already taken by another account'
+        );
+        return;
+      }
+    }
+
+    if (updates.email) {
+      const cleanE = updates.email.trim().toLowerCase();
+      const duplicateE = existingAccounts.some(
+        (a) => a.id !== id && (a.email || '').trim().toLowerCase() === cleanE
+      ) || (authUser && authUser.id !== id && (authUser.email || '').trim().toLowerCase() === cleanE);
+      const localMatchedE = findLocalRegisteredUser(cleanE);
+      if (duplicateE || (localMatchedE && localMatchedE.user?.id && localMatchedE.user.id !== id)) {
+        showToast(
+          isArabic
+            ? 'البريد الإلكتروني مسجل مسبقاً في حساب آخر'
+            : 'Email already taken by another account'
+        );
+        return;
+      }
+    }
+
+    const isEmailChanged = Boolean(
+      updates.email &&
+      ((target?.email && !areEmailsEqual(updates.email, target.email)) || (!target?.email && updates.email))
+    );
+    let finalUpdates = { ...updates };
+
+    if (isEmailChanged) {
+      if (target?.email && updates.email) {
+        freeEmailFromLocalRegistries(target.email, updates.email, id);
+      }
+      finalUpdates.emailVerified = updates.emailVerified ? true : false;
+      if (!finalUpdates.emailVerified) {
+        finalUpdates.mode = 'OFFLINE';
+      }
+    }
+
+    const targetEmail = finalUpdates.email || target?.email;
+    const hasEmail = Boolean(targetEmail && targetEmail.trim());
+    const matchedUser = hasEmail && targetEmail
+      ? (findLocalRegisteredUser(id) || findLocalRegisteredUser(targetEmail))
+      : null;
+
+    const isTargetVerified = hasEmail && (isEmailChanged
+      ? Boolean(finalUpdates.emailVerified)
+      : (target?.id === authUser?.id
+          ? Boolean(authUser?.emailVerified)
+          : Boolean(finalUpdates.emailVerified ?? (target?.emailVerified || matchedUser?.user?.emailVerified))));
 
     // Prevent switching to ONLINE if this specific account has not verified its email
-    if (updates.mode === 'ONLINE' && !isTargetVerified) {
+    if (finalUpdates.mode === 'ONLINE' && !isTargetVerified) {
       showToast(
         isArabic
           ? '⚠️ غير مسموح بتفعيل وضع الأونلاين لهذا الحساب قبل توثيق بريد الجيميل الخاص به.'
@@ -1165,16 +3167,41 @@ export default function App() {
       return;
     }
 
-    if (updates.email && target?.email && !areEmailsEqual(updates.email, target.email)) {
-      freeEmailFromLocalRegistries(target.email, updates.email, id);
+    if (!isTargetVerified) {
+      finalUpdates.mode = 'OFFLINE';
+      finalUpdates.emailVerified = false;
     }
 
-    const updated = storageService.updateAccount(id, updates);
+    const updated = storageService.updateAccount(id, finalUpdates);
     setActiveAccount(updated);
     const updatedAccountsList = storageService.getAccounts();
     setAccounts(updatedAccountsList);
     syncUserAccounts(updatedAccountsList);
     loadAccountLedger(updated);
+
+    if (authUser && authUser.id === id) {
+      const updatedAuth: AuthUser = {
+        ...authUser,
+        name: updated.name,
+        username: updated.username || authUser.username,
+        email: updated.email || authUser.email,
+        phone: updated.phone ?? authUser.phone,
+        age: updated.age ?? authUser.age,
+        avatarColor: updated.avatarColor || authUser.avatarColor,
+        emailVerified: Boolean(updated.emailVerified),
+      };
+      setAuthUser(updatedAuth);
+      apiService.saveSession(updatedAuth, `tok_${id}_${Date.now()}`);
+      apiService.updateProfile({
+        userId: authUser.id,
+        name: updatedAuth.name,
+        username: updatedAuth.username,
+        email: updatedAuth.email,
+        phone: updatedAuth.phone,
+        age: updatedAuth.age,
+      }).catch(() => {});
+    }
+
     showToast(
       isArabic
         ? `تم تحديث بروفايل "${updated.name}" (${updated.mode === 'ONLINE' ? 'أونلاين' : 'أوفلاين'}) بنجاح!`
@@ -1186,15 +3213,18 @@ export default function App() {
     let target = storageService.getAccounts().find((a) => a.id === id);
     if (!target) return;
 
-    // Dynamically evaluate target account verification
-    const matchedUser = findLocalRegisteredUser(target.id) ||
-                        (target.email ? findLocalRegisteredUser(target.email) : null) ||
-                        (target.username ? findLocalRegisteredUser(target.username) : null);
-    const isTargetVerified = Boolean(target.emailVerified || matchedUser?.user?.emailVerified);
+    const hasEmail = Boolean(target.email && target.email.trim());
+    const matchedUser = hasEmail
+      ? (findLocalRegisteredUser(target.id) || findLocalRegisteredUser(target.email!))
+      : null;
+    const isTargetVerified = hasEmail && Boolean(
+      target.id === authUser?.id
+        ? authUser?.emailVerified
+        : (target.emailVerified || matchedUser?.user?.emailVerified)
+    );
 
-    // If target account is unverified, enforce OFFLINE mode so online features are restricted
     if (!isTargetVerified && target.mode === 'ONLINE') {
-      target = storageService.updateAccount(target.id, { mode: 'OFFLINE' });
+      target = storageService.updateAccount(target.id, { mode: 'OFFLINE', emailVerified: false }) || target;
       showToast(
         isArabic
           ? '⚠️ هذا الحساب غير موثق؛ تم تفعيل وضع الأوفلاين وتقييد الميزات السحابية حتى توثيق الجيميل.'
@@ -1202,12 +3232,16 @@ export default function App() {
       );
     }
 
-    const switched = storageService.setActiveAccount(id);
-    setActiveAccount(switched);
-    setAccounts(storageService.getAccounts());
-    loadAccountLedger(switched);
+    const switched = storageService.setActiveAccount(id) || target;
+    const safeMode = isTargetVerified ? switched.mode : 'OFFLINE';
+    const finalSwitched = switched.mode !== safeMode
+      ? (storageService.updateAccount(switched.id, { mode: 'OFFLINE', emailVerified: isTargetVerified }) || switched)
+      : switched;
 
-    // Update active authUser session so header and profile match the active account!
+    setActiveAccount(finalSwitched);
+    setAccounts(storageService.getAccounts());
+    loadAccountLedger(finalSwitched);
+
     if (matchedUser && matchedUser.user) {
       const updatedUser: AuthUser = {
         ...matchedUser.user,
@@ -1215,61 +3249,128 @@ export default function App() {
       };
       setAuthUser(updatedUser);
       apiService.saveSession(updatedUser, `tok_${updatedUser.id}_${Date.now()}`);
-    } else if (switched.username || switched.email) {
+    } else if (finalSwitched.username || finalSwitched.email) {
       const newAuth: AuthUser = {
-        id: switched.id,
-        username: switched.username || switched.name,
-        email: switched.email || '',
-        name: switched.name,
-        avatarColor: switched.avatarColor,
-        createdAt: switched.createdAt,
+        id: finalSwitched.id,
+        username: finalSwitched.username || finalSwitched.name,
+        email: finalSwitched.email || '',
+        name: finalSwitched.name,
+        avatarColor: finalSwitched.avatarColor,
+        createdAt: finalSwitched.createdAt,
         emailVerified: isTargetVerified,
       };
       setAuthUser(newAuth);
-      apiService.saveSession(newAuth, `tok_${switched.id}_${Date.now()}`);
+      apiService.saveSession(newAuth, `tok_${finalSwitched.id}_${Date.now()}`);
     }
+
+    notificationService.addNotification({
+      type: 'ACCOUNT_SWITCHED',
+      title: isArabic ? '🔄 تم تبديل الحساب النشط' : '🔄 Account Switched',
+      message: isArabic
+        ? `تم التبديل إلى بروفايل "${finalSwitched.name}" (${finalSwitched.mode === 'ONLINE' ? 'أونلاين' : 'أوفلاين'}).`
+        : `Switched active profile to "${finalSwitched.name}" (${finalSwitched.mode === 'ONLINE' ? 'Online' : 'Offline'}).`,
+    }, finalSwitched.id);
 
     showToast(
       isArabic
-        ? `تم التبديل إلى: ${switched.name} (${switched.mode === 'ONLINE' ? 'أونلاين' : 'أوفلاين'})`
-        : `Switched to ${switched.name} (${switched.mode === 'ONLINE' ? 'Online' : 'Offline'})`
+        ? `تم التبديل إلى: ${finalSwitched.name} (${finalSwitched.mode === 'ONLINE' ? 'أونلاين' : 'أوفلاين'})`
+        : `Switched to ${finalSwitched.name} (${finalSwitched.mode === 'ONLINE' ? 'Online' : 'Offline'})`
     );
   };
 
-  const handleCreateAccount = (data: Partial<UserAccount> & { name: string; avatarColor: string; mode?: AppSyncMode }) => {
-    // New sub-accounts start in OFFLINE mode until email verification is complete
-    const created = storageService.createAccount({ ...data, mode: 'OFFLINE' });
+  const handleCreateAccount = async (data: Partial<UserAccount> & { name: string; avatarColor: string; mode?: AppSyncMode }) => {
+    const existingAccounts = storageService.getAccounts();
+    const cleanUsername = (data.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanEmail = (data.email || '').trim().toLowerCase();
+
+    if (cleanUsername) {
+      const duplicateUsername = existingAccounts.some(
+        (a) => {
+          const u = (a.username || '').trim().toLowerCase().replace(/^@+/, '');
+          const n = (a.name || '').trim().toLowerCase().replace(/^@+/, '');
+          return Boolean((u && u === cleanUsername) || (n && n === cleanUsername));
+        }
+      ) || (authUser && (
+        (authUser.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUsername ||
+        (authUser.name || '').trim().toLowerCase().replace(/^@+/, '') === cleanUsername
+      ));
+      const localMatchedU = findLocalRegisteredUser(cleanUsername);
+      if (duplicateUsername || localMatchedU) {
+        showToast(
+          isArabic
+            ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+            : 'Account already exists. Please login instead.'
+        );
+        return;
+      }
+    }
+
+    if (cleanEmail) {
+      const duplicateEmail = existingAccounts.some(
+        (a) => a.email && areEmailsEqual(a.email, cleanEmail)
+      ) || (authUser && authUser.email && areEmailsEqual(authUser.email, cleanEmail));
+      const localMatchedE = findLocalRegisteredUser(cleanEmail);
+      if (duplicateEmail || localMatchedE) {
+        showToast(
+          isArabic
+            ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+            : 'Account already exists. Please login instead.'
+        );
+        return;
+      }
+    }
+
+    // Check availability on server to prevent cross-browser/cross-account duplication
+    if (cleanUsername || cleanEmail) {
+      try {
+        const avail = await apiService.checkAvailability({
+          username: cleanUsername || undefined,
+          email: cleanEmail || undefined,
+          excludeUserId: data.id,
+        });
+        if (avail.usernameTaken || avail.emailTaken) {
+          showToast(
+            isArabic
+              ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+              : 'Account already exists. Please login instead.'
+          );
+          return;
+        }
+      } catch (err) {
+        console.warn('[CreateAccount Availability Check]', err);
+      }
+    }
+
+    const created = storageService.createAccount({ ...data, mode: 'OFFLINE', emailVerified: false });
     setActiveAccount(created);
     const newAccountsList = storageService.getAccounts();
     setAccounts(newAccountsList);
     syncUserAccounts(newAccountsList);
     loadAccountLedger(created);
 
-    // If account has registered user credentials or username/email, activate session
     if (data.username || data.email || created.username || created.email) {
-      const matchedUser =
-        findLocalRegisteredUser(created.id) ||
-        findLocalRegisteredUser(data.username || created.username || '') ||
-        findLocalRegisteredUser(data.email || created.email || '');
-      if (matchedUser && matchedUser.user) {
-        setAuthUser(matchedUser.user);
-        apiService.saveSession(matchedUser.user, `tok_${matchedUser.user.id}_${Date.now()}`);
-      } else {
-        const newAuth: AuthUser = {
-          id: created.id,
-          username: created.username || data.username || created.name,
-          email: created.email || data.email || '',
-          name: created.name,
-          phone: created.phone || data.phone || '',
-          age: created.age || data.age,
-          avatarColor: created.avatarColor,
-          createdAt: created.createdAt,
-          emailVerified: Boolean(created.mode === 'ONLINE'),
-        };
-        setAuthUser(newAuth);
-        apiService.saveSession(newAuth, `tok_${created.id}_${Date.now()}`);
-      }
+      const newAuth: AuthUser = {
+        id: created.id,
+        username: created.username || data.username || created.name,
+        email: created.email || data.email || '',
+        name: created.name,
+        phone: created.phone || data.phone || '',
+        age: created.age || data.age,
+        avatarColor: created.avatarColor,
+        createdAt: created.createdAt,
+        emailVerified: false,
+      };
+      setAuthUser(newAuth);
+      apiService.saveSession(newAuth, `tok_${created.id}_${Date.now()}`);
     }
+
+    notificationService.addNotification({
+      type: 'ACCOUNT_CREATED',
+      title: isArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
+      message: isArabic
+        ? `مرحباً بك! تم إنشاء حسابك الجديد "${created.name}" بنجاح في تطبيق FairShare.`
+        : `Welcome! Your new account "${created.name}" was successfully created in FairShare.`,
+    }, created.id);
 
     showToast(
       isArabic
@@ -1279,25 +3380,49 @@ export default function App() {
   };
 
   const handleDeleteAccount = (id: string) => {
+    const targetToDelete = accounts.find((a) => a.id === id);
+    if (targetToDelete?.email) {
+      freeEmailFromLocalRegistries(targetToDelete.email, undefined, id);
+      removeLocalCredential(targetToDelete.email);
+    }
+    if (targetToDelete?.username) {
+      removeLocalCredential(targetToDelete.username);
+    }
     const nextActive = storageService.deleteAccount(id);
     setActiveAccount(nextActive);
     const updatedAccountsList = storageService.getAccounts();
     setAccounts(updatedAccountsList);
     syncUserAccounts(updatedAccountsList);
     loadAccountLedger(nextActive);
+
+    if (authUser && authUser.id === id && nextActive && (nextActive.username || nextActive.email)) {
+      const nextAuth: AuthUser = {
+        id: nextActive.id,
+        username: nextActive.username || nextActive.name,
+        email: nextActive.email || '',
+        name: nextActive.name,
+        phone: nextActive.phone || '',
+        age: nextActive.age,
+        avatarColor: nextActive.avatarColor,
+        createdAt: nextActive.createdAt,
+        emailVerified: Boolean(nextActive.emailVerified),
+      };
+      setAuthUser(nextAuth);
+      apiService.saveSession(nextAuth, `tok_${nextActive.id}_${Date.now()}`);
+    }
+
     showToast(isArabic ? 'تم حذف الحساب' : 'Account deleted');
   };
 
-  const handleAuthSuccess = async (user: AuthUser) => {
+  const handleAuthSuccess = async (user: AuthUser, isNewRegistration: boolean = false) => {
     setAuthUser(user);
 
-    // Completely clear prior ledger state in React so no balances from prior account bleed into this one!
     setContacts([]);
     setTransactions([]);
     const initialCash = typeof user.walletCash === 'number' ? user.walletCash : 0;
     setSettings((prev) => ({ ...prev, currentWalletCashUSD: initialCash }));
 
-    // Target account for this user
+    const isAuthVerified = Boolean(user.emailVerified && user.email?.trim());
     const targetAcc: UserAccount = {
       id: user.id,
       name: user.name || user.username,
@@ -1307,16 +3432,11 @@ export default function App() {
       age: user.age,
       avatarColor: user.avatarColor || 'from-emerald-500 to-teal-600',
       createdAt: user.createdAt || new Date().toISOString(),
-      mode: user.emailVerified ? 'ONLINE' : 'OFFLINE',
+      mode: isAuthVerified ? 'ONLINE' : 'OFFLINE',
       isCurrent: true,
+      emailVerified: isAuthVerified,
     };
 
-    // Clean out any dummy placeholder accounts ('acc_current', 'acc_main', or 'حسابي' placeholders)
-    const existingAccounts = storageService.getAccounts().filter(
-      (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
-    );
-
-    // 1. Try restoring all user accounts (profiles) list from Cloud / Server
     let restoredAccounts: UserAccount[] = [];
     try {
       const cloudAccounts = await apiService.getUserAccounts(user.id);
@@ -1327,25 +3447,48 @@ export default function App() {
       }
     } catch {}
 
-    // When a user signs up or logs in fresh:
-    // If they already have saved profiles in cloud, restore them; otherwise create ONLY this one account!
-    // NEVER leave a second dummy account or duplicate account!
     let finalAccounts: UserAccount[];
     if (restoredAccounts.length > 0) {
       const exists = restoredAccounts.find((a) => a.id === targetAcc.id);
       finalAccounts = exists
-        ? restoredAccounts.map((a) => ({ ...a, isCurrent: a.id === targetAcc.id }))
+        ? restoredAccounts.map((a) => (a.id === targetAcc.id ? { ...a, ...targetAcc, isCurrent: true } : { ...a, isCurrent: false }))
         : [targetAcc, ...restoredAccounts.map((a) => ({ ...a, isCurrent: false }))];
     } else {
       finalAccounts = [targetAcc];
     }
 
-    storageService.saveAccounts(finalAccounts);
-    setAccounts(finalAccounts);
+    const seenIds = new Set<string>();
+    const seenUsers = new Set<string>();
+    const seenEmails = new Set<string>();
+    const uniqueAccounts: UserAccount[] = [];
+
+    for (const a of finalAccounts) {
+      if (!a || !a.id) continue;
+      const isTarget = a.id === targetAcc.id;
+      const isVerified = isTarget ? isAuthVerified : Boolean(a.emailVerified && a.email?.trim());
+      const cleanU = (a.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const cleanE = (a.email || '').trim().toLowerCase();
+
+      if (seenIds.has(a.id)) continue;
+      if (cleanU && seenUsers.has(cleanU)) continue;
+      if (cleanE && seenEmails.has(cleanE)) continue;
+
+      seenIds.add(a.id);
+      if (cleanU) seenUsers.add(cleanU);
+      if (cleanE) seenEmails.add(cleanE);
+      uniqueAccounts.push({
+        ...a,
+        mode: isVerified ? a.mode : 'OFFLINE',
+        emailVerified: isVerified,
+      });
+    }
+
+    storageService.saveAccounts(uniqueAccounts);
+    setAccounts(uniqueAccounts);
     storageService.setActiveAccount(targetAcc.id);
     setActiveAccount(targetAcc);
+    syncUserAccounts(uniqueAccounts);
 
-    // Load THIS specific user's local ledger
     const localContacts = storageService.getContacts(targetAcc.id, targetAcc.mode);
     const localTxs = storageService.getTransactions(targetAcc.id, targetAcc.mode);
     const localCash = storageService.getWalletCash(targetAcc.id, targetAcc.mode);
@@ -1359,7 +3502,6 @@ export default function App() {
       setSettings((prev) => ({ ...prev, currentWalletCashUSD: localCash }));
     }
 
-    // 2. Try restoring ledger from server / Firestore if exists
     const restored = await apiService.restoreLedger({
       userId: user.id,
       accountId: targetAcc.id,
@@ -1378,7 +3520,6 @@ export default function App() {
         storageService.saveWalletCash(restored.walletCash, targetAcc.id, targetAcc.mode);
         setSettings((prev) => ({ ...prev, currentWalletCashUSD: restored.walletCash ?? 0 }));
       }
-      // Restore user's selected currency and wallet currency (never resets automatically!)
       if (restored.currency || restored.walletCurrency || restored.secondaryCurrency || user.preferredCurrency) {
         const chosenCurrency = (restored.currency || user.preferredCurrency || settings.currency || 'USD') as CurrencyCode;
         const chosenWalletCurrency = (restored.walletCurrency || user.walletCurrency || chosenCurrency) as CurrencyCode;
@@ -1401,7 +3542,6 @@ export default function App() {
           : `Welcome back ${user.name}! Your balance, records, and currency were restored successfully.`
       );
     } else {
-      // If user has a preferred currency saved in profile, restore it directly
       if (user.preferredCurrency) {
         const chosenCurrency = user.preferredCurrency as CurrencyCode;
         setSettings((prev) => {
@@ -1416,23 +3556,95 @@ export default function App() {
       }
       showToast(isArabic ? `مرحباً بك يا ${user.name}! تم الدخول بنجاح` : `Welcome ${user.name}!`);
     }
+
+    if (isNewRegistration) {
+      notificationService.addNotification({
+        type: 'ACCOUNT_CREATED',
+        title: isArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
+        message: isArabic
+          ? `مرحباً بك! تم تسجيل حسابك الجديد "${user.name || user.username}" بنجاح في تطبيق FairShare.`
+          : `Welcome! Your new account "${user.name || user.username}" was registered successfully in FairShare.`,
+      }, user.id);
+    }
+
+    notificationService.addNotification({
+      type: 'SECURITY_LOGIN_DETECTED',
+      title: isArabic ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
+      message: isArabic
+        ? `تم تسجيل الدخول بنجاح إلى حساب "${user.name || user.username}" في تطبيق FairShare.`
+        : `Signed in to account "${user.name || user.username}" successfully.`,
+      meta: {
+        loginTime: new Date().toISOString(),
+      },
+    }, user.id);
   };
 
+  // Point 2: Comprehensive Online Vault Purge on Logout
   const handleLogout = () => {
+    // 1. Purge online vault keys for the online account
+    if (activeAccount?.mode === 'ONLINE' || authUser) {
+      if (activeAccount?.id) {
+        storageService.purgeOnlineVault(activeAccount.id);
+      }
+      if (authUser?.id && authUser.id !== activeAccount?.id) {
+        storageService.purgeOnlineVault(authUser.id);
+      }
+    }
+
+    // 2. Clear auth session token
     apiService.clearSession();
     setAuthUser(null);
-    setContacts([]);
-    setTransactions([]);
-    setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
-    localStorage.removeItem('fairshare_active_account_id_v1');
-    localStorage.removeItem('fairshare_user_accounts_v1');
-    setAccounts([]);
-    showToast(isArabic ? 'تم تسجيل الخروج بنجاح' : 'Logged out successfully');
+
+    // 3. Keep and preserve all independent OFFLINE accounts
+    const allAccounts = storageService.getAccounts();
+    const remainingOfflineAccounts = allAccounts.filter(
+      (a) => a && a.mode === 'OFFLINE' && a.id !== authUser?.id
+    );
+
+    if (remainingOfflineAccounts.length > 0) {
+      const firstOffline = { ...remainingOfflineAccounts[0], isCurrent: true };
+      const updatedAccounts = remainingOfflineAccounts.map((a, i) => ({ ...a, isCurrent: i === 0 }));
+      storageService.saveAccounts(updatedAccounts);
+      storageService.setActiveAccount(firstOffline.id);
+      setAccounts(updatedAccounts);
+      setActiveAccount(firstOffline);
+      loadAccountLedger(firstOffline);
+    } else {
+      const guestAccount: UserAccount = {
+        id: 'acc_current',
+        name: 'حسابي',
+        phone: '',
+        avatarColor: 'from-emerald-500 to-teal-600',
+        createdAt: new Date().toISOString(),
+        mode: 'OFFLINE',
+        isCurrent: true,
+        emailVerified: false,
+      };
+      storageService.saveAccounts([guestAccount]);
+      storageService.setActiveAccount(guestAccount.id);
+      setAccounts([guestAccount]);
+      setActiveAccount(guestAccount);
+      setContacts([]);
+      setTransactions([]);
+      setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
+    }
+
+    showToast(isArabic ? 'تم تسجيل الخروج وتطهير الخزنة الأونلاين بنجاح ✓' : 'Logged out and online vault purged successfully');
   };
 
   const incomingPendingCount = transactions.filter((tx) => {
-    if (tx.mode !== 'ONLINE' || tx.status !== 'PENDING_APPROVAL') return false;
+    if (tx.mode !== 'ONLINE') return false;
     const myU = authUser?.username?.toLowerCase().trim();
+    if (
+      !tx.settled &&
+      !tx.isDirectCashflow &&
+      tx.pendingAmountModification?.status === 'PENDING' &&
+      myU &&
+      tx.pendingAmountModification.requestedBy.toLowerCase().replace(/^@+/, '') !== myU
+    ) {
+      return true;
+    }
+    if (tx.status !== 'PENDING_APPROVAL') return false;
     if (myU && tx.targetUsername && tx.targetUsername.toLowerCase() === myU) return true;
     if (myU && tx.senderUsername && tx.senderUsername.toLowerCase() !== myU) return true;
     if (tx.note && tx.note.includes('[من @')) return true;
@@ -1452,6 +3664,7 @@ export default function App() {
         )}
 
         <AuthScreen
+          initialMode={authInitialMode}
           onSuccess={handleAuthSuccess}
           lang={lang}
           onLanguageChange={(newLang) => {
@@ -1466,7 +3679,6 @@ export default function App() {
 
   return (
     <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
-
       {/* Toast Notification Banner */}
       {toastMessage && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2 duration-200 w-11/12 max-w-sm pointer-events-none">
@@ -1477,9 +3689,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Container - Optimized for Mobile Screen Fitting */}
+      {/* Main Container */}
       <div className="w-full max-w-md mx-auto px-3.5 pt-3 pb-28 sm:py-5 flex flex-col gap-4 sm:gap-5">
-        {/* Header with Exact Wallet Cash and Net Debts strictly shown only on CONTACTS page */}
+        {/* Header with Exact Wallet Cash and Net Debts */}
         <Header
           currentCurrency={currencyCode}
           onCurrencyChange={handleCurrencyChange}
@@ -1499,9 +3711,11 @@ export default function App() {
           hideBalances={!!settings.security?.hideBalances}
           onToggleHideBalances={handleToggleHideBalances}
           showBalanceCards={activeTab === 'CONTACTS'}
+          unreadNotificationsCount={notifications.filter((n) => !n.read).length}
+          onOpenNotifications={() => setIsNotificationCenterOpen(true)}
         />
 
-        {/* Unverified Account Warning Banner with Direct Action */}
+        {/* Unverified Account Warning Banner */}
         {authUser && !authUser.emailVerified && (
           <div className="p-3 sm:p-3.5 rounded-2xl bg-amber-500/10 border-2 border-amber-500/30 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 flex items-center justify-between gap-3 shadow-xs animate-in fade-in">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -1530,20 +3744,51 @@ export default function App() {
           </div>
         )}
 
+        {/* 4G / Wi-Fi Network Required Warning for Online Mode */}
+        {activeAccount.mode === 'ONLINE' && !isNetworkOnline && (
+          <div className="p-3 sm:p-3.5 rounded-2xl bg-rose-500/10 border-2 border-rose-500/30 dark:bg-rose-500/15 text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3 shadow-xs animate-in fade-in">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="p-2 rounded-xl bg-rose-500/20 text-rose-600 dark:text-rose-400 flex-shrink-0">
+                <WifiOff className="w-4 h-4" />
+              </span>
+              <div className="min-w-0 text-xs">
+                <p className="font-bold truncate">
+                  {isArabic ? 'لا يوجد اتصال بالإنترنت (4G / Wi-Fi)' : 'No Internet Connection (4G / Wi-Fi)'}
+                </p>
+                <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80">
+                  {isArabic
+                    ? 'وضع الأونلاين يتطلب اتصالاً نشطاً. المزامنة متوقفة مؤقتاً، أو يمكنك التبديل للأوفلاين.'
+                    : 'Online mode requires an active connection. Sync paused, or switch to Offline mode.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('ACCOUNT_SECURITY');
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 active:scale-95 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-all shadow-xs flex-shrink-0"
+            >
+              {isArabic ? 'التبديل للأوفلاين' : 'Go Offline'}
+            </button>
+          </div>
+        )}
+
         {/* Smart In-App Direct Notification Banner for Online Approvals */}
-        {activeAccount.mode === 'ONLINE' && (
+        {activeAccount.mode === 'ONLINE' && authUser && authUser.emailVerified && isNetworkOnline && (
           <PendingOnlineBanner
             transactions={transactions}
             authUser={authUser}
             currencyCode={currencyCode}
             lang={lang}
             onVerifyTransaction={handleOpenVerifyModal}
+            onRespondDebtModification={handleRespondDebtModification}
           />
         )}
 
-        {/* View Switcher: 3 Unified Clean Screens */}
+        {/* View Switcher: 3 Unified Screens */}
         <main className="space-y-4">
-          {/* TAB 1: Contacts & Balances (Default Screen upon opening!) */}
+          {/* TAB 1: Contacts & Balances */}
           {activeTab === 'CONTACTS' && (
             <ContactCardList
               contacts={contacts}
@@ -1555,11 +3800,15 @@ export default function App() {
               onAddNewContact={() => setIsNewContactOpen(true)}
               onOpenQuickInputForContact={handleOpenQuickInputForContact}
               onUpdateContact={handleUpdateContact}
+              onArchiveContact={handleArchiveContact}
+              onRestoreContact={handleRestoreContact}
+              onDeleteContact={handleDeleteContact}
+              activeSyncMode={activeAccount.mode}
               hideBalances={!!settings.security?.hideBalances}
             />
           )}
 
-          {/* TAB 2: Unified Activity Feed / Records (Without duplicate balance cards!) */}
+          {/* TAB 2: Activity Feed */}
           {activeTab === 'FEED' && (
             <UnifiedExpensesAndGroups
               transactions={transactions}
@@ -1570,14 +3819,68 @@ export default function App() {
               onVerifyTransaction={handleOpenVerifyModal}
               onSettleSingleTransaction={handlePromptSettleSingleTransaction}
               currentUsername={authUser?.username}
+              onOpenExtendModal={(tx) => setDebtExtensionModalTx(tx)}
+              onOpenReminderModal={(tx) => setReminderModalTx(tx)}
+              onOpenDebtReductionModal={(tx) => setDebtReductionModalTx(tx)}
+              onAcceptExtension={handleAcceptDebtExtension}
+              onRejectExtension={handleRejectDebtExtension}
+              activeSyncMode={activeAccount.mode}
+              highlightedTxId={deepLinkedTxId}
+              onEditPendingTransaction={handleEditPendingTransaction}
+              onRespondDebtModification={handleRespondDebtModification}
             />
           )}
 
-          {/* TAB 3: Dedicated Account & Security Screen (Moved to bottom bar) */}
+          {/* TAB 3: Dedicated Account & Security Screen */}
           {activeTab === 'ACCOUNT_SECURITY' && (
             <AccountSecurityView
               authUser={authUser}
-              onUpdateAuthUser={(u) => setAuthUser(u)}
+              onUpdateAuthUser={(u) => {
+                const isVerified = Boolean(u.emailVerified && u.email?.trim());
+                const cleanU: AuthUser = {
+                  ...u,
+                  emailVerified: isVerified,
+                };
+                setAuthUser(cleanU);
+                setActiveAccount((prev) => {
+                  if (prev.id === cleanU.id) {
+                    const nextMode = isVerified ? prev.mode : 'OFFLINE';
+                    const updated: UserAccount = {
+                      ...prev,
+                      name: cleanU.name || cleanU.username,
+                      username: cleanU.username,
+                      email: cleanU.email,
+                      emailVerified: isVerified,
+                      mode: nextMode,
+                    };
+                    storageService.updateAccount(prev.id, updated);
+                    return updated;
+                  }
+                  return prev;
+                });
+                setAccounts((prevAccounts) => {
+                  const nextAccounts = prevAccounts.map((a) => {
+                    if (a.id === cleanU.id) {
+                      return {
+                        ...a,
+                        name: cleanU.name || cleanU.username,
+                        username: cleanU.username,
+                        email: cleanU.email,
+                        emailVerified: isVerified,
+                        mode: isVerified ? a.mode : 'OFFLINE',
+                      };
+                    } else {
+                      return {
+                        ...a,
+                        mode: a.emailVerified ? a.mode : 'OFFLINE',
+                      };
+                    }
+                  });
+                  storageService.saveAccounts(nextAccounts);
+                  syncUserAccounts(nextAccounts);
+                  return nextAccounts;
+                });
+              }}
               accounts={accounts}
               activeAccount={activeAccount}
               onUpdateAccount={handleUpdateAccount}
@@ -1611,7 +3914,7 @@ export default function App() {
       {/* Floating PWA Install Banner */}
       <PWAInstallBanner lang={lang} />
 
-      {/* Mobile Bottom Tab Bar (3 Unified Tabs + Floating Quick Input) */}
+      {/* Mobile Bottom Tab Bar */}
       <BottomTabBar
         activeTab={activeTab}
         onTabChange={(tab) => setActiveTab(tab)}
@@ -1623,7 +3926,7 @@ export default function App() {
         pendingCount={incomingPendingCount}
       />
 
-      {/* Quick Input Bottom Sheet with 'Other' Category support */}
+      {/* Quick Input Bottom Sheet */}
       <QuickInputModal
         isOpen={isQuickInputOpen}
         onClose={() => setIsQuickInputOpen(false)}
@@ -1642,17 +3945,28 @@ export default function App() {
         isOpen={isNewContactOpen}
         onClose={() => setIsNewContactOpen(false)}
         onAddContact={(newContact) => {
+          if (activeAccount.mode === 'ONLINE' && !isNetworkOnline) {
+            showToast(
+              isArabic
+                ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لإضافة جهات الاتصال'
+                : '⚠️ Online mode requires an active connection (4G or Wi-Fi) to add contacts'
+            );
+            return;
+          }
           const updated = [...contacts, newContact];
           setContacts(updated);
           storageService.saveContacts(updated, activeAccount.id, activeAccount.mode);
+          syncCurrentLedger(updated, transactions, settings.currentWalletCashUSD);
           showToast(
             isArabic ? `تمت إضافة ${newContact.name}` : `Added ${newContact.name}`
           );
         }}
         lang={lang}
+        contacts={contacts}
+        activeSyncMode={activeAccount.mode}
       />
 
-      {/* Device Lock Screen when locked */}
+      {/* Device Lock Screen */}
       {isLocked && settings.security?.isEnabled && (
         <SecurityLockScreen
           security={settings.security}
@@ -1682,12 +3996,79 @@ export default function App() {
         currencyCode={currencyCode}
         lang={lang}
         onClose={() => setSingleTxToSettle(null)}
-        onConfirm={() => {
+        onConfirm={(customAmt, paymentMeta) => {
           if (singleTxToSettle) {
-            handleExecuteSettleSingleTransaction(singleTxToSettle);
+            handleExecuteSettleSingleTransaction(singleTxToSettle, customAmt, paymentMeta);
             setSingleTxToSettle(null);
           }
         }}
+      />
+
+      {/* In-App Notification Center Modal */}
+      <NotificationCenterModal
+        isOpen={isNotificationCenterOpen}
+        onClose={() => setIsNotificationCenterOpen(false)}
+        notifications={notifications}
+        onRefreshNotifications={() => {
+          setNotifications(notificationService.getNotifications(activeAccount.id));
+        }}
+        lang={lang}
+        accountId={activeAccount.id}
+        onAcceptExtension={(txId) => {
+          handleAcceptDebtExtension(txId);
+          setIsNotificationCenterOpen(false);
+        }}
+        onRejectExtension={(txId) => {
+          handleRejectDebtExtension(txId);
+          setIsNotificationCenterOpen(false);
+        }}
+        onOpenReminderModal={(txId) => {
+          const tx = transactions.find((t) => t.id === txId);
+          if (tx) {
+            setReminderModalTx(tx);
+            setIsNotificationCenterOpen(false);
+          }
+        }}
+        onOpenTransactionDetails={(txId) => {
+          setDeepLinkedTxId(txId);
+          setIsNotificationCenterOpen(false);
+          setActiveTab('FEED');
+        }}
+      />
+
+      {/* Debt Extension Modal (Creditor direct vs Debtor request) */}
+      <DebtExtensionModal
+        isOpen={!!debtExtensionModalTx}
+        onClose={() => setDebtExtensionModalTx(null)}
+        transaction={debtExtensionModalTx}
+        currencyCode={currencyCode}
+        lang={lang}
+        onExtendDirect={handleExtendDebtDirect}
+        onRequestExtension={handleRequestDebtExtension}
+        isOnlineMode={activeAccount.mode === 'ONLINE'}
+        currentUsername={authUser?.username}
+      />
+
+      {/* Debt Reduction / Forgiveness Modal (Point 10: Unilateral Creditor Action) */}
+      <DebtReductionModal
+        isOpen={!!debtReductionModalTx}
+        onClose={() => setDebtReductionModalTx(null)}
+        transaction={debtReductionModalTx}
+        currencyCode={currencyCode}
+        lang={lang}
+        onConfirmReduction={handleConfirmDebtReduction}
+      />
+
+      {/* Professional Reminder Modal (Formal, Friendly, Brief Tone with WhatsApp & Online Sync) */}
+      <ProfessionalReminderModal
+        isOpen={!!reminderModalTx}
+        onClose={() => setReminderModalTx(null)}
+        transaction={reminderModalTx}
+        currencyCode={currencyCode}
+        lang={lang}
+        onSendOnlineReminder={handleSendOnlineReminder}
+        onRecordReminderSent={handleRecordReminderSent}
+        isOnlineMode={activeAccount.mode === 'ONLINE'}
       />
     </div>
   );

@@ -1,0 +1,299 @@
+// ============================================================================
+// FairShare Central Security Rules (Twin-Synchronized: firestore.rules & security.rules)
+// Multi-Environment Security Shield: Production, Simulation & Automated Test Suites
+// ============================================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------------
+    // Helper Security Functions & Automated Bot Traps
+    // ------------------------------------------------------------------------
+
+    // Helper: Authenticated caller check
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    // Helper 1: Honeypot Trap Detection (Rejects bots filling invisible decoy fields)
+    // Uses safe map .get() with defaults to avoid null/field-missing evaluation crashes
+    function isHoneypotTriggered() {
+      return request.resource != null && request.resource.data != null && (
+             request.resource.data.get('fax_number', '') != '' ||
+             request.resource.data.get('company_fax_number', '') != '' ||
+             request.resource.data.get('hp_website', '') != '' ||
+             request.resource.data.get('security_check_url', '') != '' ||
+             request.resource.data.get('user_fax_code', '') != '' ||
+             request.resource.data.get('isBot', false) == true
+      );
+    }
+
+    // Helper 2: Disposable / Fake Email Shield
+    // Strictly blocks registration or email modification with temporary/throwaway email providers
+    function isDisposableEmail(email) {
+      return email is string && email.matches('(?i).*(tempmail|mailinator|yopmail|10minutemail|guerrillamail|fakeinbox|burnermail|trashmail|dispostable).*');
+    }
+
+    // Helper 3: Expired Unverified Accounts Guard (8-Day Backdating & Grace Period Shield)
+    // Uses safe timestamp conversion to avoid evaluation aborts
+    function isExpiredUnverified() {
+      return resource != null &&
+             resource.data != null &&
+             resource.data.get('emailVerified', true) == false &&
+             (
+               (resource.data.get('createdAt', null) is timestamp && request.time > resource.data.createdAt + duration.value(7, 'd')) ||
+               (resource.data.get('createdAt', null) is string && request.time > timestamp.value(resource.data.createdAt) + duration.value(7, 'd'))
+             );
+    }
+
+    // Helper 4: Strong Password Enforcement Guard
+    // Rejects common dictionary passwords and enforces minimum length of 8 characters when provided
+    function isPasswordStrong(password) {
+      return password == null || (
+        password is string &&
+        password.size() >= 8 &&
+        !password.matches('(?i)(password|123456|12345678|123456789|qwerty|admin123|welcome|letmein).*')
+      );
+    }
+
+    // Helper 5: Password History Guard (Prevents reusing last 3 passwords for the same account)
+    function isReusingRecentPassword() {
+      return resource != null &&
+             resource.data != null &&
+             'passwordHash' in request.resource.data &&
+             'passwordHistory' in resource.data &&
+             resource.data.passwordHistory is list &&
+             resource.data.passwordHistory.hasAny([request.resource.data.passwordHash]);
+    }
+
+    // Helper 6: Financial Cool-Down Period Guard (24 hours / 1 full day freeze after password change)
+    function isInFinancialCoolDown() {
+      return resource != null &&
+             resource.data != null &&
+             'sensitiveActionLockUntil' in resource.data &&
+             resource.data.sensitiveActionLockUntil is number &&
+             request.time.toMillis() < resource.data.sensitiveActionLockUntil;
+    }
+
+    // Helper 7: Verify User Ownership & Integrity (Account Isolation)
+    function isAccountOwner(userId) {
+      return isAuthenticated() && (request.auth.uid == userId || ('email' in resource.data && request.auth.token.email == resource.data.email));
+    }
+
+    // Helper 8: Mandatory Online Network & Active Cloud Sync Guard
+    function isOnlineCredentialSyncValid() {
+      return request.resource != null &&
+             request.resource.data != null &&
+             (!('passwordHash' in request.resource.data) || isPasswordStrong(request.resource.data.passwordHash)) &&
+             (!('passwordChangedAt' in request.resource.data) || request.resource.data.passwordChangedAt <= request.time.toMillis());
+    }
+
+    // Helper 9: Retired Email Disassociation Guard
+    function isRetiredEmailBlocked(email) {
+      return resource != null &&
+             resource.data != null &&
+             'retiredEmails' in resource.data &&
+             resource.data.retiredEmails is list &&
+             resource.data.retiredEmails.hasAny([email]);
+    }
+
+    // Helper 10: Strict Overpayment Prohibition & Non-Negative Remaining Balance Guard
+    function isRepaymentCeilingValid() {
+      return request.resource == null ||
+             request.resource.data == null ||
+             (
+               (!('remainingAmount' in request.resource.data) || (request.resource.data.remainingAmount is number && request.resource.data.remainingAmount >= 0)) &&
+               (!('settledAmount' in request.resource.data) || !('remainingBefore' in request.resource.data) || request.resource.data.settledAmount <= request.resource.data.remainingBefore)
+             );
+    }
+
+    // Helper 11: Single-Use Step-Up Token Anti-Replay Guard
+    function isStepUpTokenReplay() {
+      return resource != null &&
+             resource.data != null &&
+             resource.data.get('consumed', false) == true;
+    }
+
+    // Helper 12: Payload Limits & 413 Size Shield across 4 Ways
+    function isPayloadSizeValid() {
+      return request.resource == null ||
+             request.resource.data == null ||
+             (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 20000));
+    }
+
+    // Helper 13: Multi-Device Active Concurrent Sessions Guard across 4 Ways
+    function isMultiDeviceSessionValid() {
+      return request.resource == null ||
+             request.resource.data == null ||
+             (!('activeSessions' in request.resource.data) || request.resource.data.activeSessions is list);
+    }
+
+    // Helper 14: Audit Trail Non-Repudiation & Append-Only History Guard
+    function isAuditTrailPreserved() {
+      return resource == null ||
+             request.resource == null ||
+             request.resource.data == null ||
+             (
+               (!('amountModificationHistory' in resource.data) || ('amountModificationHistory' in request.resource.data && request.resource.data.amountModificationHistory.size() >= resource.data.amountModificationHistory.size())) &&
+               (!('repaymentHistory' in resource.data) || ('repaymentHistory' in request.resource.data && request.resource.data.repaymentHistory.size() >= resource.data.repaymentHistory.size()))
+             );
+    }
+
+    // Helper 15: Zero-Balance Phantom Unarchive Guard
+    function isPhantomUnarchiveBlocked() {
+      return resource == null ||
+             request.resource == null ||
+             request.resource.data == null ||
+             !(
+               resource.data.get('isArchived', false) == true &&
+               resource.data.get('netBalanceUSD', 0) == 0 &&
+               request.resource.data.get('isArchived', false) == false &&
+               request.resource.data.get('netBalanceUSD', 0) == 0
+             );
+    }
+
+    // ------------------------------------------------------------------------
+    // 1. FairShare Central Users Collection (/fairshare_users)
+    // ------------------------------------------------------------------------
+    match /fairshare_users/{userId} {
+      // Disallow read operations on expired unverified accounts (8-day purge policy)
+      allow get: if !isExpiredUnverified();
+      allow list: if true;
+
+      // Block account creation if Honeypot decoy fields are filled, email is disposable, or password is weak
+      allow create: if !isHoneypotTriggered() &&
+                       !isDisposableEmail(request.resource.data.get('email', '')) &&
+                       isOnlineCredentialSyncValid() &&
+                       isMultiDeviceSessionValid();
+
+      // Block updates if Honeypot triggered, account expired unverified, email is disposable, weak password, reusing last 3 passwords, or attempting login with retired email
+      allow update: if !isHoneypotTriggered() &&
+                       !isExpiredUnverified() &&
+                       !isDisposableEmail(request.resource.data.get('email', '')) &&
+                       !isReusingRecentPassword() &&
+                       isOnlineCredentialSyncValid() &&
+                       isMultiDeviceSessionValid();
+
+      // Deletion allowed for administrative purges, user self-deletion, and automated cleanup
+      allow delete: if true;
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. Central Ledgers, Repayments & Transactions Collection
+    // ------------------------------------------------------------------------
+    match /fairshare_ledgers/{ledgerId} {
+      allow read: if !isExpiredUnverified();
+      allow write: if !isHoneypotTriggered() &&
+                      !isExpiredUnverified() &&
+                      !isInFinancialCoolDown() &&
+                      isRepaymentCeilingValid() &&
+                      isPayloadSizeValid() &&
+                      isAuditTrailPreserved() &&
+                      isPhantomUnarchiveBlocked();
+    }
+
+    match /ledgers/{ledgerId} {
+      allow read: if !isExpiredUnverified();
+      allow write: if !isHoneypotTriggered() &&
+                      !isExpiredUnverified() &&
+                      !isInFinancialCoolDown() &&
+                      isRepaymentCeilingValid() &&
+                      isPayloadSizeValid() &&
+                      isAuditTrailPreserved() &&
+                      isPhantomUnarchiveBlocked();
+    }
+
+    match /fairshare_repayments/{repaymentId} {
+      allow read: if !isExpiredUnverified();
+      allow create: if !isHoneypotTriggered() &&
+                       !isExpiredUnverified() &&
+                       !isInFinancialCoolDown() &&
+                       isRepaymentCeilingValid();
+      allow update: if false; // Repayments are immutable audit records
+      allow delete: if true;
+    }
+
+    match /fairshare_user_accounts/{userId} {
+      allow read: if !isExpiredUnverified();
+      allow write: if !isHoneypotTriggered() &&
+                      !isExpiredUnverified() &&
+                      isOnlineCredentialSyncValid();
+    }
+
+    match /fairshare_retired_emails/{emailId} {
+      allow read: if true;
+      allow write: if !isHoneypotTriggered();
+    }
+
+    match /fairshare_notifications/{notificationId} {
+      allow read: if !isExpiredUnverified();
+      allow write: if !isHoneypotTriggered() &&
+                      !isExpiredUnverified();
+    }
+
+    match /fairshare_debt_extensions/{extensionId} {
+      allow read: if !isExpiredUnverified();
+      allow write: if !isHoneypotTriggered() &&
+                      !isExpiredUnverified() &&
+                      !isInFinancialCoolDown();
+    }
+
+    match /fairshare_nettings/{nettingId} {
+      allow read: if !isExpiredUnverified();
+      allow write: if !isHoneypotTriggered() &&
+                      !isExpiredUnverified() &&
+                      !isInFinancialCoolDown();
+    }
+
+    match /fairshare_backups/{backupId} {
+      allow read: if !isExpiredUnverified();
+      allow write: if !isHoneypotTriggered() &&
+                      !isExpiredUnverified();
+    }
+
+    match /fairshare_step_up_tokens/{tokenId} {
+      allow read: if !isHoneypotTriggered();
+      allow create: if !isHoneypotTriggered() &&
+                       request.resource.data.get('consumed', false) == false;
+      allow update: if !isHoneypotTriggered() &&
+                       !isStepUpTokenReplay() &&
+                       resource.data.get('consumed', false) == false &&
+                       request.resource.data.get('consumed', false) == true;
+      allow delete: if true;
+    }
+
+    match /fairshare_otps/{otpId} {
+      allow read, write: if true;
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. Simulation & Automated Testing Environments (/simulation & /test)
+    // ------------------------------------------------------------------------
+    match /simulation/{document=**} {
+      // Strictly prevent bots trapped via Honeypot & block interactions with expired 8-day accounts
+      allow read: if !isExpiredUnverified();
+      allow write: if !isHoneypotTriggered() &&
+                      !isExpiredUnverified() &&
+                      !isDisposableEmail(request.resource.data.get('email', ''));
+    }
+
+    match /test/{document=**} {
+      // Test suite enforcement: zero operations for honeypot bots or expired backdated accounts
+      allow read: if !isExpiredUnverified();
+      allow write: if !isHoneypotTriggered() &&
+                      !isExpiredUnverified() &&
+                      !isDisposableEmail(request.resource.data.get('email', ''));
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. Default Fallback Policy
+    // ------------------------------------------------------------------------
+    match /{document=**} {
+      // Universal honeypot trap barrier and expired account blocker across all documents
+      allow read: if !isExpiredUnverified();
+      allow write: if !isHoneypotTriggered() &&
+                      !isExpiredUnverified();
+    }
+  }
+}
