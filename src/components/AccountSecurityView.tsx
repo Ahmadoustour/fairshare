@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   User,
   Shield,
@@ -16,6 +16,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Check,
+  X,
   Edit2,
   AtSign,
   Eye,
@@ -258,6 +259,67 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [newAccLoading, setNewAccLoading] = useState(false);
   const [newAccError, setNewAccError] = useState<string | null>(null);
   const [newAccFieldErrors, setNewAccFieldErrors] = useState<{ username?: string; email?: string; password?: string }>({});
+
+  // Live Server Username Availability State for Sub-Accounts
+  const [newAccUsernameStatus, setNewAccUsernameStatus] = useState<'IDLE' | 'CHECKING' | 'AVAILABLE' | 'TAKEN'>('IDLE');
+  const [newAccUsernameMsg, setNewAccUsernameMsg] = useState<string | null>(null);
+  const newAccUsernameDebounceRef = useRef<NodeJS.Timeout | null>(null);
+
+  // 1-second debounce live server verification for new sub-account username
+  useEffect(() => {
+    if (!isAddingAccount) {
+      setNewAccUsernameStatus('IDLE');
+      setNewAccUsernameMsg(null);
+      return;
+    }
+    const clean = newAccUsername.trim().toLowerCase().replace(/^@+/, '');
+
+    if (newAccUsernameDebounceRef.current) {
+      clearTimeout(newAccUsernameDebounceRef.current);
+    }
+
+    if (!clean) {
+      setNewAccUsernameStatus('IDLE');
+      setNewAccUsernameMsg(null);
+      return;
+    }
+
+    if (clean.length < 3) {
+      setNewAccUsernameStatus('IDLE');
+      setNewAccUsernameMsg(null);
+      return;
+    }
+
+    newAccUsernameDebounceRef.current = setTimeout(async () => {
+      setNewAccUsernameStatus('CHECKING');
+      try {
+        const avail = await apiService.checkAvailability({ username: clean });
+        if (avail.usernameTaken) {
+          setNewAccUsernameStatus('TAKEN');
+          const msg = isArabic
+            ? 'اسم المستخدم مستخدم بالفعل، يرجى اختيار اسم آخر'
+            : 'Username is already taken, please choose another';
+          setNewAccUsernameMsg(msg);
+          setNewAccFieldErrors((prev) => ({ ...prev, username: msg }));
+        } else {
+          setNewAccUsernameStatus('AVAILABLE');
+          const msg = isArabic
+            ? 'اسم المستخدم متاح وموثق من السيرفر'
+            : 'Username is available';
+          setNewAccUsernameMsg(msg);
+          setNewAccFieldErrors((prev) => ({ ...prev, username: undefined }));
+        }
+      } catch {
+        setNewAccUsernameStatus('IDLE');
+      }
+    }, 1000);
+
+    return () => {
+      if (newAccUsernameDebounceRef.current) {
+        clearTimeout(newAccUsernameDebounceRef.current);
+      }
+    };
+  }, [newAccUsername, isAddingAccount, isArabic]);
 
   // Format validation helpers
   const isValidEmailFormat = (val: string): boolean => {
@@ -2459,18 +2521,59 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     maxLength={25}
                     dir="ltr"
                     value={newAccUsername}
-                    onChange={(e) => setNewAccUsername(e.target.value.replace(/[^a-zA-Z0-9._]/g, ''))}
+                    onChange={(e) => {
+                      const val = e.target.value.toLowerCase().replace(/[^a-zA-Z0-9._]/g, '');
+                      setNewAccUsername(val);
+                      if (newAccFieldErrors.username) {
+                        setNewAccFieldErrors((prev) => ({ ...prev, username: undefined }));
+                      }
+                      if (newAccError) setNewAccError(null);
+                    }}
                     placeholder="e.g. ahmad_store2"
-                    className={`w-full pl-3 pr-8 py-2 rounded-xl bg-white dark:bg-[#121622] border text-xs font-mono font-semibold text-left focus:outline-none ${
-                      newAccFieldErrors.username
-                        ? 'border-rose-500 text-rose-600'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:border-emerald-500'
+                    className={`w-full pl-3 pr-8 py-2 rounded-xl border text-xs font-mono font-semibold text-left focus:outline-none transition-all ${
+                      newAccUsernameStatus === 'TAKEN' || newAccFieldErrors.username
+                        ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/20 text-rose-900 dark:text-rose-100 focus:border-rose-500'
+                        : newAccUsernameStatus === 'AVAILABLE'
+                        ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-100 focus:border-emerald-500'
+                        : newAccUsernameStatus === 'CHECKING'
+                        ? 'border-indigo-400/80 bg-white dark:bg-[#121622] focus:border-indigo-500'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121622] text-slate-900 dark:text-white focus:border-emerald-500'
                     }`}
                   />
-                  <AtSign className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center pointer-events-none z-10">
+                    {newAccUsernameStatus === 'CHECKING' && (
+                      <Loader2 className="w-3.5 h-3.5 text-indigo-500 animate-spin" />
+                    )}
+                    {newAccUsernameStatus === 'TAKEN' && (
+                      <X className="w-3.5 h-3.5 text-rose-500 stroke-[2.5]" />
+                    )}
+                    {newAccUsernameStatus === 'AVAILABLE' && (
+                      <Check className="w-3.5 h-3.5 text-emerald-500 stroke-[3]" />
+                    )}
+                    {newAccUsernameStatus === 'IDLE' && (
+                      <AtSign className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </div>
                 </div>
-                {newAccFieldErrors.username && (
-                  <p className="text-[10px] text-rose-500 font-medium">{newAccFieldErrors.username}</p>
+
+                {/* Live verification status or error message */}
+                {(newAccUsernameStatus === 'TAKEN' || newAccFieldErrors.username) && (
+                  <p className="text-[10px] text-rose-500 flex items-center gap-1 font-semibold">
+                    <X className="w-3 h-3 flex-shrink-0" />
+                    <span>{newAccUsernameMsg || newAccFieldErrors.username}</span>
+                  </p>
+                )}
+                {newAccUsernameStatus === 'AVAILABLE' && (
+                  <p className="text-[10px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-semibold">
+                    <Check className="w-3 h-3 flex-shrink-0 stroke-[2.5]" />
+                    <span>{newAccUsernameMsg || (isArabic ? 'اسم المستخدم متاح وموثق من السيرفر' : 'Username is available')}</span>
+                  </p>
+                )}
+                {newAccUsernameStatus === 'CHECKING' && (
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1 font-medium">
+                    <Loader2 className="w-3 h-3 animate-spin flex-shrink-0 text-indigo-500" />
+                    <span>{isArabic ? 'جارٍ التحقق من السيرفر مباشرة...' : 'Checking server availability directly...'}</span>
+                  </p>
                 )}
               </div>
 

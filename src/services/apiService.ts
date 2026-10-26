@@ -509,6 +509,8 @@ export const apiService = {
       excludeUserId?: string;
       currentEmail?: string;
       excludeEmail?: string;
+      currentUsername?: string;
+      excludeUsername?: string;
     },
     signal?: AbortSignal
   ): Promise<{ usernameTaken: boolean; emailTaken: boolean; serverVerified: boolean }> {
@@ -520,6 +522,8 @@ export const apiService = {
     const cleanEmail = params.email ? params.email.trim().toLowerCase() : '';
     const cleanUserId = (params.userId || params.excludeUserId || '').trim().toLowerCase();
     const cleanExEmail = (params.excludeEmail || params.currentEmail || '').trim().toLowerCase();
+
+    const cleanExUser = (params.excludeUsername || params.currentUsername || '').trim().toLowerCase().replace(/^@+/, '');
 
     if (!cleanUser && !cleanEmail) {
       return { usernameTaken: false, emailTaken: false, serverVerified: false };
@@ -534,13 +538,14 @@ export const apiService = {
     let localUserTaken = false;
     let localEmailTaken = false;
 
-    if (cleanUser) {
+    if (cleanUser && (!cleanExUser || cleanUser !== cleanExUser)) {
       const allRegUsers = getRegisteredUsersList();
       if (allRegUsers.some((rec) => {
         if (!rec?.user?.username) return false;
         const rUser = rec.user.username.trim().toLowerCase().replace(/^@+/, '');
         const rId = String(rec.user.id || '').trim().toLowerCase();
         if (cleanUserId && rId === cleanUserId) return false;
+        if (cleanExUser && rUser === cleanExUser) return false;
         return rUser === cleanUser;
       })) {
         localUserTaken = true;
@@ -551,6 +556,7 @@ export const apiService = {
           const aUser = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
           const aId = String(a?.id || '').trim().toLowerCase();
           if (cleanUserId && aId === cleanUserId) return false;
+          if (cleanExUser && aUser === cleanExUser) return false;
           return Boolean(aUser && aUser === cleanUser);
         })) {
           localUserTaken = true;
@@ -604,7 +610,7 @@ export const apiService = {
       if (cleanEmail) q.set('email', cleanEmail);
       if (cleanUserId) q.set('userId', cleanUserId);
       if (cleanExEmail) q.set('excludeEmail', cleanExEmail);
-      if (cleanUser) q.set('excludeUsername', cleanUser);
+      if (cleanExUser) q.set('excludeUsername', cleanExUser);
 
       const controller = new AbortController();
       const internalTimeout = setTimeout(() => controller.abort(), 2500);
@@ -628,8 +634,8 @@ export const apiService = {
           excludeUserId: cleanUserId,
           excludeEmail: cleanExEmail,
           currentEmail: cleanExEmail,
-          excludeUsername: cleanUser,
-          currentUsername: cleanUser,
+          excludeUsername: cleanExUser || undefined,
+          currentUsername: cleanExUser || undefined,
         }),
         signal: controller.signal,
       });

@@ -11,6 +11,9 @@ import {
   UserPlus,
   AlertCircle,
   CheckCircle2,
+  Check,
+  X,
+  Loader2,
   Sparkles,
   KeyRound,
   RefreshCw,
@@ -81,6 +84,63 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [age, setAge] = useState('');
+
+  // Live Server Username Availability State
+  const [usernameCheckStatus, setUsernameCheckStatus] = useState<'IDLE' | 'CHECKING' | 'AVAILABLE' | 'TAKEN'>('IDLE');
+  const [usernameCheckMsg, setUsernameCheckMsg] = useState<string | null>(null);
+  const usernameDebounceRef = useRef<NodeJS.Timeout | null>(null);
+
+  // 1-second debounce live server verification for username
+  useEffect(() => {
+    if (authMode !== 'REGISTER') return;
+    const clean = username.trim().toLowerCase().replace(/^@+/, '');
+
+    if (usernameDebounceRef.current) {
+      clearTimeout(usernameDebounceRef.current);
+    }
+
+    if (!clean) {
+      setUsernameCheckStatus('IDLE');
+      setUsernameCheckMsg(null);
+      return;
+    }
+
+    if (clean.length < 3) {
+      setUsernameCheckStatus('IDLE');
+      setUsernameCheckMsg(null);
+      return;
+    }
+
+    usernameDebounceRef.current = setTimeout(async () => {
+      setUsernameCheckStatus('CHECKING');
+      try {
+        const avail = await apiService.checkAvailability({ username: clean });
+        if (avail.usernameTaken) {
+          setUsernameCheckStatus('TAKEN');
+          const msg = isArabic
+            ? 'اسم المستخدم مستخدم بالفعل، يرجى اختيار اسم آخر'
+            : 'Username is already taken, please choose another';
+          setUsernameCheckMsg(msg);
+          setRegisterFieldErrors((prev) => ({ ...prev, username: msg }));
+        } else {
+          setUsernameCheckStatus('AVAILABLE');
+          const msg = isArabic
+            ? 'اسم المستخدم متاح وموثق من السيرفر'
+            : 'Username is available';
+          setUsernameCheckMsg(msg);
+          setRegisterFieldErrors((prev) => ({ ...prev, username: undefined }));
+        }
+      } catch {
+        setUsernameCheckStatus('IDLE');
+      }
+    }, 1000);
+
+    return () => {
+      if (usernameDebounceRef.current) {
+        clearTimeout(usernameDebounceRef.current);
+      }
+    };
+  }, [username, authMode, isArabic]);
 
   // Verification OTP Fields
   const [otpInput, setOtpInput] = useState('');
@@ -1272,22 +1332,49 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                       if (errorMessage) setErrorMessage(null);
                     }}
                     placeholder="user_2026"
-                    className={`w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-colors text-left ${
-                      registerFieldErrors.username
-                        ? 'border-rose-500 dark:border-rose-500 focus:border-rose-500'
-                        : 'border-slate-200 dark:border-slate-800 focus:border-indigo-500 dark:focus:border-indigo-500'
+                    className={`w-full pl-10 pr-10 py-2.5 rounded-xl border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-all text-left ${
+                      usernameCheckStatus === 'TAKEN' || registerFieldErrors.username
+                        ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/20 text-rose-900 dark:text-rose-100 focus:border-rose-500'
+                        : usernameCheckStatus === 'AVAILABLE'
+                        ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-100 focus:border-emerald-500'
+                        : usernameCheckStatus === 'CHECKING'
+                        ? 'border-indigo-400/80 bg-slate-50 dark:bg-[#161B28] focus:border-indigo-500'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#161B28] focus:border-indigo-500 dark:focus:border-indigo-500'
                     }`}
                   />
                   <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center pointer-events-none z-10">
-                    {registerFieldErrors.username && (
+                    {usernameCheckStatus === 'CHECKING' && (
+                      <Loader2 className="w-4 h-4 text-indigo-500 animate-spin" />
+                    )}
+                    {usernameCheckStatus === 'TAKEN' && (
+                      <X className="w-4 h-4 text-rose-500 stroke-[2.5]" />
+                    )}
+                    {usernameCheckStatus === 'AVAILABLE' && (
+                      <Check className="w-4 h-4 text-emerald-500 stroke-[3]" />
+                    )}
+                    {usernameCheckStatus === 'IDLE' && registerFieldErrors.username && (
                       <AlertCircle className="w-4 h-4 text-rose-500" />
                     )}
                   </div>
                 </div>
 
-                {registerFieldErrors.username && (
+                {/* Live verification status or error message */}
+                {(usernameCheckStatus === 'TAKEN' || registerFieldErrors.username) && (
                   <p className="text-[11px] text-rose-500 flex items-center gap-1 mt-1 font-semibold">
-                    <span>{registerFieldErrors.username}</span>
+                    <X className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span>{usernameCheckMsg || registerFieldErrors.username}</span>
+                  </p>
+                )}
+                {usernameCheckStatus === 'AVAILABLE' && (
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1 mt-1 font-semibold">
+                    <Check className="w-3.5 h-3.5 flex-shrink-0 stroke-[2.5]" />
+                    <span>{usernameCheckMsg || (isArabic ? 'اسم المستخدم متاح وموثق من السيرفر' : 'Username is available')}</span>
+                  </p>
+                )}
+                {usernameCheckStatus === 'CHECKING' && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-1 font-medium">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-500" />
+                    <span>{isArabic ? 'جارٍ التحقق من السيرفر مباشرة...' : 'Checking server availability directly...'}</span>
                   </p>
                 )}
               </div>
