@@ -4,7 +4,7 @@
  * Executes automated end-to-end security & logic tests directly against
  * the live production website (Vercel deployment: https://fairshare-coral-delta.vercel.app).
  * 
- * Supports both standalone execution and integration with the AI Healer (Gemini).
+ * Standalone automated testing suite for inspecting and validating live website functionality.
  */
 
 import { fileURLToPath } from 'node:url';
@@ -11003,6 +11003,24 @@ export async function runLiveBotSuite(options = {}) {
       log(`   Response Body: ${JSON.stringify(lastResponse.body || {})}`);
     }
 
+    // Emergency Teardown: purge temporary test accounts to prevent database pollution
+    try {
+      await fetch(`${targetUrl}/api/test/reset`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
+          'x-fairshare-test': 'true',
+        },
+        body: JSON.stringify({
+          cleanUsers: true,
+          cleanAllTestUsers: true,
+          timestamp: ts,
+        }),
+      });
+      log('🧹 [Emergency Cleanup]: Cleaned up temporary test accounts on server.');
+    } catch {}
+
     return {
       success: false,
       passedTests,
@@ -11027,35 +11045,16 @@ function pathToFileUrl(p) {
 }
 
 if (isDirectRun || process.argv[1]?.endsWith('test-live-bot.js')) {
-  const shouldAutoHeal = process.argv.includes('--heal') || process.env.AUTO_HEAL === 'true';
-
-  runLiveBotSuite().then(async (result) => {
+  runLiveBotSuite().then((result) => {
     if (result.success) {
       process.exit(0);
     } else {
-      if (shouldAutoHeal) {
-        console.log('\n=============================================================');
-        console.log('⚡ [Live Bot Auto-Heal Triggered]: Delegating failure to AI Healer...');
-        console.log('=============================================================\n');
-        try {
-          const { runHealingLoop } = await import('./ai-healer.js');
-          await runHealingLoop({
-            mode: 'live',
-            initialLiveFailure: result.failure,
-          });
-        } catch (healErr) {
-          console.error('[Auto-Heal Error]:', healErr);
-          process.exit(1);
-        }
-      } else {
-        console.log('\n💡 [ملاحظة للمطور]:');
-        console.log('   فشل أحد فحوصات الموقع الحي.');
-        console.log('   لتشغيل المعالج الذكي التلقائي (Gemini AI Healer) لإصلاح الخلل فوراً، شغّل:');
-        console.log('   👉 npm run test:live:heal');
-        console.log('   أو:');
-        console.log('   👉 npm run heal:live\n');
-        process.exit(1);
-      }
+      console.log('\n❌ [نتائج الفحص الحي]:');
+      console.log(`   القسم المتعثر: ${result.failure?.section || 'غير محدد'}`);
+      console.log(`   رسالة الخطأ: ${result.failure?.errorMessage || 'فشل غير محدد'}`);
+      console.log(`   الفحوصات الناجحة: ${result.passedTests}/${result.totalTests}`);
+      console.log('   انتهى الفحص وتم تسجيل التقرير.\n');
+      process.exit(1);
     }
   });
 }

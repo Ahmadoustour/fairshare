@@ -12,12 +12,7 @@
     "lint": "tsc --noEmit",
     "test": "NODE_ENV=test node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit",
     "test:live": "node scripts/test-live-bot.js",
-    "test:live:51": "TEST_TARGET_URL=https://fairshare-coral-delta.vercel.app NODE_ENV=test node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit",
     "test:live:all": "TEST_TARGET_URL=https://fairshare-coral-delta.vercel.app NODE_ENV=test node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit",
-    "test:live:heal": "node scripts/test-live-bot.js --heal",
-    "heal": "node scripts/ai-healer.js",
-    "heal:live": "node scripts/ai-healer.js --live",
-    "heal:all": "node scripts/ai-healer.js --all",
     "map:sync": "node scripts/sync-project-map.js"
   },
   "dependencies": {
