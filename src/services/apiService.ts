@@ -421,10 +421,20 @@ export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string
 
   if (!cleanOld && !cleanUid && !cleanUname) return;
 
-  // 1. Fully release oldEmail and newEmail from any local retired registers
+  // 1. Fully release oldEmail and newEmail from any local retired registers and stale OTP cooldown keys
+  const clearEmailCooldownKeys = (em: string) => {
+    try {
+      const canon = canonicalizeEmail(em);
+      for (const variant of Array.from(new Set([em, canon].filter(Boolean)))) {
+        localStorage.removeItem(`fs_cd_email_verify_${variant}`);
+        localStorage.removeItem(`fs_cd_email_change_${variant}`);
+      }
+    } catch {}
+  };
   if (cleanOld) {
     unretireEmailLocally(cleanOld);
     removeLocalCredential(cleanOld);
+    clearEmailCooldownKeys(cleanOld);
   }
   if (cleanNew) {
     unretireEmailLocally(cleanNew);
@@ -498,9 +508,13 @@ export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string
             if (aEmail && (!cleanNew || !areEmailsEqual(aEmail, cleanNew))) {
               removeLocalCredential(aEmail);
               unretireEmailLocally(aEmail);
+              clearEmailCooldownKeys(aEmail);
             }
-            if (a.email !== (cleanNew || a.email)) {
-              a.email = cleanNew || '';
+            if (cleanNew && a.email !== cleanNew) {
+              a.email = cleanNew;
+              accsChanged = true;
+            } else if (!cleanNew && cleanOld && aEmail && areEmailsEqual(aEmail, cleanOld)) {
+              a.email = '';
               accsChanged = true;
             }
           } else if (cleanOld && aEmail && areEmailsEqual(aEmail, cleanOld)) {
@@ -510,6 +524,27 @@ export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string
         }
         if (accsChanged) {
           localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify(accs));
+        }
+      }
+    }
+  } catch {}
+
+  // 4. Keep active session user email in sync when freeing/updating target user's email
+  try {
+    const rawSess = localStorage.getItem(AUTH_STORAGE_KEY);
+    if (rawSess) {
+      const sess = JSON.parse(rawSess);
+      if (sess?.user) {
+        const sUid = String(sess.user.id || '').trim().toLowerCase();
+        const sUname = String(sess.user.username || '').trim().toLowerCase().replace(/^@+/, '');
+        const sEmail = String(sess.user.email || '').trim().toLowerCase();
+        const isTargetSess = Boolean(
+          (cleanUid && sUid === cleanUid) ||
+          (cleanUname && sUname && sUname === cleanUname)
+        );
+        if (isTargetSess && cleanNew && sEmail !== cleanNew) {
+          sess.user.email = cleanNew;
+          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(sess));
         }
       }
     }
@@ -649,23 +684,45 @@ export const apiService = {
   },
 
   /**
-   * Resolves an identifier (Username or Email) to full user record & associated email
+   * Fetches authoritative user state directly from the server (/api/auth/me) without relying on localStorage
+   */
+  async fetchServerUser(userId?: string, username?: string): Promise<AuthUser | null> {
+    const cleanUid = String(userId || '').trim();
+    const cleanUname = String(username || '').trim().replace(/^@+/, '');
+    if (!cleanUid && !cleanUname) return null;
+    try {
+      const q = new URLSearchParams();
+      if (cleanUid) q.set('userId', cleanUid);
+      if (cleanUname) q.set('username', cleanUname);
+      const session = this.getCurrentSession();
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (session?.token) headers['Authorization'] = `Bearer ${session.token}`;
+      if (cleanUid) headers['x-user-id'] = cleanUid;
+      const res = await fetch(`/api/auth/me?${q.toString()}`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.success && data.user) {
+          return data.user as AuthUser;
+        }
+      }
+    } catch {}
+    return null;
+  },
+
+  /**
+   * Resolves an identifier (Username or Email) strictly from the authoritative server
    */
   async resolveIdentifier(identifier: string): Promise<{ success: boolean; email?: string; username?: string; user?: AuthUser } | null> {
     if (!identifier) return null;
     const rawId = identifier.trim();
-    const cleanId = rawId.toLowerCase();
-    const cleanIdNoAt = cleanId.replace(/^@+/, '');
 
-    // 1. Check local storage registry
-    const local = findLocalRegisteredUser(cleanId);
-    if (local?.user?.email) {
-      return { success: true, email: local.user.email, username: local.user.username, user: local.user };
-    }
-
-    // 2. Query server identifier resolver
     try {
-      const res = await fetch(`/api/auth/resolve-identifier?identifier=${encodeURIComponent(rawId)}`);
+      const res = await fetch(`/api/auth/resolve-identifier?identifier=${encodeURIComponent(rawId)}`, {
+        headers: {
+          Accept: 'application/json',
+          'Cache-Control': 'no-cache',
+        },
+      });
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && data.email) {
@@ -678,7 +735,7 @@ export const apiService = {
   },
 
   /**
-   * Real-time availability check for username and email (Ultra-fast & Comprehensive)
+   * Real-time availability check for username and email — 100% Server-Authoritative (never gated by localStorage)
    */
   async checkAvailability(
     params: {
@@ -693,98 +750,16 @@ export const apiService = {
     },
     signal?: AbortSignal
   ): Promise<{ usernameTaken: boolean; emailTaken: boolean; serverVerified: boolean }> {
-    let usernameTaken = false;
-    let emailTaken = false;
-    let serverVerified = false;
-
     const cleanUser = params.username ? params.username.trim().toLowerCase().replace(/^@+/, '') : '';
     const cleanEmail = params.email ? params.email.trim().toLowerCase() : '';
     const cleanUserId = (params.userId || params.excludeUserId || '').trim().toLowerCase();
     const cleanExEmail = (params.excludeEmail || params.currentEmail || '').trim().toLowerCase();
-
     const cleanExUser = (params.excludeUsername || params.currentUsername || '').trim().toLowerCase().replace(/^@+/, '');
 
     if (!cleanUser && !cleanEmail) {
       return { usernameTaken: false, emailTaken: false, serverVerified: false };
     }
 
-    // If caller explicitly excludes this email (e.g. restoring own email), it's available
-    if (cleanEmail && cleanExEmail && areEmailsEqual(cleanEmail, cleanExEmail)) {
-      emailTaken = false;
-    }
-
-    reconcileLocalUserRegistries();
-
-    // 1. Instant optimistic check against local storage accounts & registries
-    let localUserTaken = false;
-    let localEmailTaken = false;
-
-    if (cleanUser && (!cleanExUser || cleanUser !== cleanExUser)) {
-      const allRegUsers = getRegisteredUsersList();
-      if (allRegUsers.some((rec) => {
-        if (!rec?.user?.username) return false;
-        const rUser = rec.user.username.trim().toLowerCase().replace(/^@+/, '');
-        const rId = String(rec.user.id || '').trim().toLowerCase();
-        if (cleanUserId && rId === cleanUserId) return false;
-        if (cleanExUser && rUser === cleanExUser) return false;
-        return rUser === cleanUser;
-      })) {
-        localUserTaken = true;
-      }
-      try {
-        const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
-        if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
-          const aUser = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
-          const aId = String(a?.id || '').trim().toLowerCase();
-          if (cleanUserId && aId === cleanUserId) return false;
-          if (cleanExUser && aUser === cleanExUser) return false;
-          return Boolean(aUser && aUser === cleanUser);
-        })) {
-          localUserTaken = true;
-        }
-      } catch {}
-      const localRecU = findLocalRegisteredUser(cleanUser);
-      if (localRecU && (!cleanUserId || String(localRecU.user.id || '').toLowerCase() !== cleanUserId)) {
-        localUserTaken = true;
-      }
-    }
-
-    if (cleanEmail && (!cleanExEmail || !areEmailsEqual(cleanEmail, cleanExEmail))) {
-      const allRegUsers = getRegisteredUsersList();
-      if (allRegUsers.some((rec) => {
-        if (!rec?.user?.email) return false;
-        const rEmail = (rec.user.email || '').toLowerCase();
-        const rId = String(rec.user.id || '').toLowerCase();
-        const rUser = (rec.user.username || '').toLowerCase().replace(/^@+/, '');
-        if (cleanUserId && rId === cleanUserId) return false;
-        if (cleanUser && rUser === cleanUser) return false;
-        return areEmailsEqual(rEmail, cleanEmail);
-      })) {
-        localEmailTaken = true;
-      }
-      try {
-        const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
-        if (Array.isArray(localAccounts) && localAccounts.some((a: any) => {
-          const aEmail = (a?.email || '').toLowerCase();
-          const aId = String(a?.id || '').trim().toLowerCase();
-          const aUser = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
-          if (cleanUserId && aId === cleanUserId) return false;
-          if (cleanUser && aUser === cleanUser) return false;
-          return areEmailsEqual(aEmail, cleanEmail);
-        })) {
-          localEmailTaken = true;
-        }
-      } catch {}
-      const localRecE = findLocalRegisteredUser(cleanEmail);
-      if (localRecE && (!cleanUserId || String(localRecE.user.id || '').toLowerCase() !== cleanUserId)) {
-        const recUser = (localRecE.user.username || '').toLowerCase().replace(/^@+/, '');
-        if (!cleanUser || recUser !== cleanUser) {
-          localEmailTaken = true;
-        }
-      }
-    }
-
-    // 2. Direct fast fetch to server endpoint with 2.5s timeout and caller signal support (AUTHORITATIVE)
     try {
       const q = new URLSearchParams();
       if (cleanUser) q.set('username', cleanUser);
@@ -794,9 +769,8 @@ export const apiService = {
       if (cleanExUser) q.set('excludeUsername', cleanExUser);
 
       const controller = new AbortController();
-      const internalTimeout = setTimeout(() => controller.abort(), 2500);
+      const internalTimeout = setTimeout(() => controller.abort(), 5000);
 
-      // Listen to external caller abort signal if provided
       if (signal) {
         signal.addEventListener('abort', () => controller.abort(), { once: true });
       }
@@ -825,52 +799,26 @@ export const apiService = {
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && data.serverVerified) {
-          if (cleanUser && data.usernameChecked && data.usernameTaken) {
-            usernameTaken = true;
-          }
-          if (cleanEmail && data.emailChecked && data.emailTaken) {
-            emailTaken = true;
-          }
-          // Self-heal stale local email caches if authoritative server confirms the email is 100% free!
-          if (cleanEmail && data.emailChecked && data.emailTaken === false && localEmailTaken) {
-            const curSess = this.getCurrentSession();
-            if (!curSess?.user?.email || !areEmailsEqual(curSess.user.email, cleanEmail)) {
+          const usernameTaken = Boolean(cleanUser && data.usernameChecked && data.usernameTaken);
+          const emailTaken = Boolean(cleanEmail && data.emailChecked && data.emailTaken);
+
+          // Silently sync local cache if server confirms the email is free, without ever letting localStorage influence availability
+          if (cleanEmail && data.emailChecked && data.emailTaken === false) {
+            try {
               freeEmailFromLocalRegistries(cleanEmail);
-              localEmailTaken = false;
-            }
+            } catch {}
           }
-          serverVerified = true;
+
+          return {
+            usernameTaken,
+            emailTaken,
+            serverVerified: true,
+          };
         }
       }
     } catch {}
 
-    // Offline fallback local duplicate enforcement: only enforce localEmailTaken when server could not verify or also confirmed
-    if (!serverVerified && localEmailTaken && (!cleanExEmail || !areEmailsEqual(cleanEmail, cleanExEmail))) {
-      emailTaken = true;
-    }
-    if (!serverVerified && localUserTaken) {
-      usernameTaken = true;
-    }
-
-    // 4. Cached active session check: ensure active account credentials cannot be hijacked for new registration
-    const current = this.getCurrentSession();
-    const isSelfEditing = Boolean(
-      (cleanUserId && current?.user?.id && current.user.id.toLowerCase() === cleanUserId) ||
-      (cleanExEmail && current?.user?.email && areEmailsEqual(current.user.email, cleanExEmail))
-    );
-
-    if (!isSelfEditing && current?.user) {
-      if (cleanUser && current.user.username && current.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser) {
-        usernameTaken = true;
-        serverVerified = true;
-      }
-      if (cleanEmail && current.user.email && areEmailsEqual(current.user.email, cleanEmail)) {
-        emailTaken = true;
-        serverVerified = true;
-      }
-    }
-
-    return { usernameTaken, emailTaken, serverVerified };
+    return { usernameTaken: false, emailTaken: false, serverVerified: false };
   },
 
   /**
@@ -1002,60 +950,10 @@ export const apiService = {
       name: params.name.trim(),
     };
 
-    reconcileLocalUserRegistries();
-
-    // 1. Fast local check against known duplicates across all accounts and registries (with server-authoritative self-healing)
-    const evaluateLocalDuplicates = () => {
-      const allReg = getRegisteredUsersList();
-      const localUserMatch = allReg.find((r) => r?.user?.username && r.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
-      const localEmailMatch = allReg.find((r) => r?.user?.email && areEmailsEqual(r.user.email, cleanEmail));
-
-      let accUserMatch = false;
-      let accEmailMatch = false;
-      try {
-        const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
-        if (Array.isArray(localAccounts)) {
-          accUserMatch = localAccounts.some((a: any) => {
-            const u1 = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
-            const n1 = (a?.name || '').trim().toLowerCase().replace(/^@+/, '');
-            return Boolean((u1 && u1 === cleanUser) || (n1 && n1 === cleanUser));
-          });
-          accEmailMatch = localAccounts.some((a: any) => a?.email && areEmailsEqual(a.email, cleanEmail));
-        }
-      } catch {}
-
-      const localRecU = findLocalRegisteredUser(cleanUser);
-      const localRecE = findLocalRegisteredUser(cleanEmail);
-
-      const activeSession = this.getCurrentSession();
-      const sessionUserMatch = Boolean(activeSession?.user?.username && activeSession.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
-      const sessionEmailMatch = Boolean(activeSession?.user?.email && areEmailsEqual(activeSession.user.email, cleanEmail));
-
-      return {
-        userDup: Boolean(localUserMatch || accUserMatch || localRecU || sessionUserMatch),
-        emailDup: Boolean(localEmailMatch || accEmailMatch || localRecE || sessionEmailMatch),
-      };
-    };
-
-    let dupState = evaluateLocalDuplicates();
-    if (dupState.emailDup && !dupState.userDup) {
-      const healed = await this.healStaleLocalEmailIfFreedOnServer(cleanEmail);
-      if (healed) {
-        dupState = evaluateLocalDuplicates();
-      }
-    }
-
-    if (dupState.userDup || dupState.emailDup) {
-      return {
-        success: false,
-        error: 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.',
-      };
-    }
-
-    // 2. Direct fast registration on Server (authoritative check & storage in users.json)
+    // Direct registration on Server (100% server-authoritative uniqueness & storage; never gated by localStorage)
     try {
       const controller = new AbortController();
-      const timerId = setTimeout(() => controller.abort(), 6000);
+      const timerId = setTimeout(() => controller.abort(), 8000);
 
       const res = await fetch('/api/auth/register-init', {
         method: 'POST',
@@ -1386,37 +1284,6 @@ export const apiService = {
         return normalized;
       }
 
-      // Check local user registry if server rejected or user is not found on server (only for non-retired identifiers)
-      if (!cleanId.includes('@') || !isEmailRetiredLocally(cleanId)) {
-        const localRecord = findLocalRegisteredUser(cleanId);
-        const cleanPass = params.password.trim();
-        const localPass = localRecord?.password || getLocalCredential(cleanId);
-
-        if (localRecord?.user && localPass && (localPass === cleanPass || localPass === params.password)) {
-          const token = `tok_loc_${localRecord.user.id}_${Date.now()}`;
-          this.saveSession(localRecord.user, token);
-          saveRegisteredUser(localRecord.user, cleanPass);
-
-          // Re-sync user to server in background so server also learns about this user!
-          fetch('/api/auth/sync-credentials', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              identifier: localRecord.user.username,
-              password: cleanPass,
-              user: localRecord.user,
-            }),
-          }).catch(() => {});
-
-          return {
-            success: true,
-            user: localRecord.user,
-            token,
-            message: 'تم تسجيل الدخول بنجاح!',
-          };
-        }
-      }
-
       if (data && typeof data === 'object') {
         return normalizeAuthResponse(data);
       }
@@ -1424,28 +1291,9 @@ export const apiService = {
       console.warn('[Auth] Server login fetch error or timeout:', err);
     }
 
-    // 2. If server was unreachable or timed out, check local user registry (only if non-retired)
-    if (!cleanId.includes('@') || !isEmailRetiredLocally(cleanId)) {
-      const cleanPass = params.password.trim();
-      const localRecord = findLocalRegisteredUser(cleanId);
-      const localPass = localRecord?.password || getLocalCredential(cleanId);
-
-      if (localRecord?.user && localPass && (localPass === cleanPass || localPass === params.password)) {
-        const token = `tok_loc_${localRecord.user.id}_${Date.now()}`;
-        this.saveSession(localRecord.user, token);
-        saveRegisteredUser(localRecord.user, cleanPass);
-        return {
-          success: true,
-          user: localRecord.user,
-          token,
-          message: 'تم تسجيل الدخول بنجاح!',
-        };
-      }
-    }
-
     return {
       success: false,
-      error: 'اسم المستخدم أو كلمة المرور غير صحيحة، أو تعذر الاتصال بالسيرفر',
+      error: 'تعذر الاتصال بالسيرفر للمصادقة، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى',
     };
   },
 
@@ -1590,7 +1438,7 @@ export const apiService = {
   },
 
   /**
-   * Change Email Step 1: Send OTP to current (old) email or new email (if unverified)
+   * Change Email Step 1: Send OTP strictly via Server (0% localStorage dependency)
    */
   async sendEmailChangeOtp(params: {
     userId: string;
@@ -1600,7 +1448,13 @@ export const apiService = {
     name?: string;
     isUnverified?: boolean;
     lang?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; code?: string; isUnverified?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; recipientEmail?: string; code?: string; isUnverified?: boolean }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        error: 'يتطلب تغيير البريد الإلكتروني اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) للتواصل مع السيرفر',
+      };
+    }
     try {
       const session = this.getCurrentSession();
       const headers: Record<string, string> = {
@@ -1624,12 +1478,12 @@ export const apiService = {
         message: data?.message ? safeString(data.message) : undefined,
       };
     } catch (err: any) {
-      return { success: false, error: 'تعذر إرسال رمز التحقق' };
+      return { success: false, error: 'تعذر الاتصال بالسيرفر لإرسال رمز التحقق' };
     }
   },
 
   /**
-   * Change Email Step 2: Verify OTP and update email in database and session
+   * Change Email Step 2: Verify OTP strictly on Server and sync local session ONLY from Server response
    */
   async verifyEmailChange(params: {
     userId: string;
@@ -1638,7 +1492,13 @@ export const apiService = {
     username?: string;
     newEmail?: string;
     lang?: string;
-  }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string }> {
+  }): Promise<{ success: boolean; user?: AuthUser; retiredOldEmail?: string; message?: string; error?: string }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        error: 'يتطلب تأكيد تغيير البريد الإلكتروني اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) للتواصل مع السيرفر',
+      };
+    }
     try {
       const session = this.getCurrentSession();
       const headers: Record<string, string> = {
@@ -1649,80 +1509,45 @@ export const apiService = {
         headers['Authorization'] = `Bearer ${session.token}`;
       }
 
-      const cleanOldEmail = (params.currentEmail || '').trim().toLowerCase();
-      const cleanReqUid = (params.userId || '').trim().toLowerCase();
-      const cleanReqUname = (params.username || '').trim().toLowerCase().replace(/^@+/, '');
-
-      // Collect any prior email stored in session, local accounts, or registry BEFORE updating
-      const priorLocalEmails = new Set<string>();
-      if (cleanOldEmail) priorLocalEmails.add(cleanOldEmail);
-      if (
-        session?.user?.email &&
-        ((cleanReqUid && session.user.id?.toLowerCase() === cleanReqUid) ||
-         (cleanReqUname && session.user.username?.toLowerCase().replace(/^@+/, '') === cleanReqUname))
-      ) {
-        priorLocalEmails.add(session.user.email.trim().toLowerCase());
-      }
-      try {
-        const rawAccs = localStorage.getItem('fairshare_user_accounts_v1');
-        if (rawAccs) {
-          const parsedAccs = JSON.parse(rawAccs);
-          if (Array.isArray(parsedAccs)) {
-            for (const a of parsedAccs) {
-              if (
-                a?.email &&
-                ((cleanReqUid && String(a.id || '').toLowerCase() === cleanReqUid) ||
-                 (cleanReqUname && String(a.username || '').toLowerCase().replace(/^@+/, '') === cleanReqUname))
-              ) {
-                priorLocalEmails.add(String(a.email).trim().toLowerCase());
-              }
-            }
-          }
-        }
-      } catch {}
-
-      let existingPass =
-        getLocalCredential(params.userId) ||
-        (params.username ? getLocalCredential(params.username) : null) ||
-        (params.newEmail ? getLocalCredential(params.newEmail) : null) ||
-        (cleanOldEmail ? getLocalCredential(cleanOldEmail) : null);
-      if (!existingPass) {
-        for (const pe of priorLocalEmails) {
-          const found = getLocalCredential(pe);
-          if (found) {
-            existingPass = found;
-            break;
-          }
-        }
-      }
-
       const res = await fetch('/api/auth/verify-email-change', {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          ...params,
-          currentPassword: existingPass || undefined,
-        }),
+        body: JSON.stringify(params),
       });
       const data = await res.json();
-      if (res.ok && data.success && data.user) {
-        if (data.retiredOldEmail) {
-          priorLocalEmails.add(String(data.retiredOldEmail).trim().toLowerCase());
-        }
-        this.updateSessionUser({ email: data.user.email, emailVerified: Boolean(data.user.emailVerified) });
 
-        // Purge ALL previous emails held by this user completely from local registries & accounts
-        if (priorLocalEmails.size > 0) {
-          for (const oldE of priorLocalEmails) {
-            if (oldE && !areEmailsEqual(oldE, data.user.email)) {
-              freeEmailFromLocalRegistries(oldE, data.user.email, data.user.id, data.user.username);
+      if (res.ok && data && data.success && data.user) {
+        const cleanReqUid = (params.userId || '').trim().toLowerCase();
+        const serverUser: AuthUser = data.user;
+        const retiredOld = data.retiredOldEmail ? String(data.retiredOldEmail).trim().toLowerCase() : '';
+        const callerOld = (params.currentEmail || '').trim().toLowerCase();
+
+        // Update cached session strictly from authoritative server response
+        this.updateSessionUser({
+          email: serverUser.email,
+          emailVerified: Boolean(serverUser.emailVerified),
+        });
+
+        // Clean stale email references from local UI caches so UI reflects server truth
+        const oldCandidates = new Set<string>();
+        if (retiredOld && !areEmailsEqual(retiredOld, serverUser.email)) oldCandidates.add(retiredOld);
+        if (callerOld && !areEmailsEqual(callerOld, serverUser.email)) oldCandidates.add(callerOld);
+        if (Array.isArray((serverUser as any).previousEmails)) {
+          for (const pe of (serverUser as any).previousEmails) {
+            if (pe && !areEmailsEqual(pe, serverUser.email)) {
+              oldCandidates.add(String(pe).trim().toLowerCase());
             }
           }
-        } else {
-          freeEmailFromLocalRegistries('', data.user.email, data.user.id, data.user.username);
         }
 
-        // Keep emailVerified and mode synchronized on the local account entry immediately
+        if (oldCandidates.size > 0) {
+          for (const oldE of oldCandidates) {
+            freeEmailFromLocalRegistries(oldE, serverUser.email, serverUser.id, serverUser.username);
+          }
+        } else {
+          freeEmailFromLocalRegistries('', serverUser.email, serverUser.id, serverUser.username);
+        }
+
         try {
           const rawAccs = localStorage.getItem('fairshare_user_accounts_v1');
           if (rawAccs) {
@@ -1732,12 +1557,12 @@ export const apiService = {
               for (const a of parsedAccs) {
                 if (
                   a &&
-                  ((data.user.id && String(a.id || '').toLowerCase() === String(data.user.id).toLowerCase()) ||
+                  ((serverUser.id && String(a.id || '').toLowerCase() === String(serverUser.id).toLowerCase()) ||
                    (cleanReqUid && String(a.id || '').toLowerCase() === cleanReqUid))
                 ) {
-                  a.email = data.user.email;
-                  a.emailVerified = Boolean(data.user.emailVerified);
-                  a.mode = data.user.emailVerified ? 'ONLINE' : 'OFFLINE';
+                  a.email = serverUser.email;
+                  a.emailVerified = Boolean(serverUser.emailVerified);
+                  a.mode = serverUser.emailVerified ? 'ONLINE' : 'OFFLINE';
                   changedAccs = true;
                 }
               }
@@ -1748,45 +1573,9 @@ export const apiService = {
           }
         } catch {}
 
-        if (existingPass) {
-          saveLocalCredential(data.user.email, existingPass, data.user);
-          if (data.user.username) saveLocalCredential(data.user.username, existingPass, data.user);
-          if (data.user.id) saveLocalCredential(data.user.id, existingPass, data.user);
-          if (params.userId) saveLocalCredential(params.userId, existingPass, data.user);
-        }
-
-        // Update local registered users registry and detach all old emails
-        try {
-          const raw = localStorage.getItem(USERS_REGISTRY_KEY);
-          if (raw) {
-            const registry: Record<string, StoredUserRecord> = JSON.parse(raw);
-            for (const [key, val] of Object.entries(registry)) {
-              const matchesOld = Array.from(priorLocalEmails).some(
-                (oldE) => oldE && !areEmailsEqual(oldE, data.user.email) && val.user?.email && areEmailsEqual(val.user.email, oldE)
-              );
-              if (
-                val.user?.id === data.user.id ||
-                (data.user.username && val.user?.username?.toLowerCase().replace(/^@+/, '') === data.user.username.toLowerCase().replace(/^@+/, '')) ||
-                matchesOld
-              ) {
-                val.user.email = data.user.email;
-                if (data.user.emailVerified !== undefined) {
-                  val.user.emailVerified = data.user.emailVerified;
-                }
-              }
-              if (
-                key.includes('@') &&
-                Array.from(priorLocalEmails).some((oldE) => oldE && !areEmailsEqual(oldE, data.user.email) && areEmailsEqual(key, oldE))
-              ) {
-                delete registry[key];
-              }
-            }
-            localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(registry));
-          }
-        } catch {}
-
-        saveRegisteredUser(data.user, existingPass || undefined);
+        saveRegisteredUser(serverUser);
       }
+
       return {
         ...data,
         success: Boolean(data?.success),
@@ -1794,7 +1583,7 @@ export const apiService = {
         message: data?.message ? safeString(data.message) : undefined,
       };
     } catch (err: any) {
-      return { success: false, error: 'تعذر التحقق من الرمز' };
+      return { success: false, error: 'تعذر الاتصال بالسيرفر للتحقق من الرمز' };
     }
   },
 

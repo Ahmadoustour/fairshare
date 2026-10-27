@@ -879,6 +879,7 @@ interface ServerUser {
   secondaryCurrency?: string;
   passwordChangedAt?: number;
   passwordHistory?: string[];
+  previousEmails?: string[];
   sensitiveActionLockUntil?: number;
   twoFactorEnabled?: boolean;
   twoFactorSecret?: string;
@@ -1205,21 +1206,7 @@ async function hydrateCloudflareStorage(): Promise<void> {
               for (const tx of newerList) {
                 if (tx && tx.id) txMap.set(tx.id, tx);
               }
-              let mergedTxs = Array.from(txMap.values());
-              if (k.endsWith('_accounts_list') && Array.isArray(memoryUsers) && memoryUsers.length > 0) {
-                const authById = new Map<string, ServerUser>();
-                for (const mu of memoryUsers) {
-                  if (mu?.id) authById.set(String(mu.id).trim().toLowerCase(), mu);
-                }
-                mergedTxs = mergedTxs.map((acc: any) => {
-                  if (!acc?.id) return acc;
-                  const match = authById.get(String(acc.id).trim().toLowerCase());
-                  if (match?.email && !areEmailsEqual(acc.email, match.email)) {
-                    return { ...acc, email: match.email, emailVerified: Boolean(match.emailVerified) };
-                  }
-                  return acc;
-                });
-              }
+              const mergedTxs = Array.from(txMap.values());
               mergedLedgers[k] = {
                 ...cfEntry,
                 ...diskEntry,
@@ -1231,6 +1218,32 @@ async function hydrateCloudflareStorage(): Promise<void> {
             }
           }
         }
+
+        // Reconcile ALL _accounts_list ledgers (including cold-start hydrated entries) against authoritative memoryUsers
+        if (Array.isArray(memoryUsers) && memoryUsers.length > 0) {
+          const authById = new Map<string, ServerUser>();
+          const authByUsername = new Map<string, ServerUser>();
+          for (const mu of memoryUsers) {
+            if (!mu) continue;
+            if (mu.id) authById.set(String(mu.id).trim().toLowerCase(), mu);
+            if (mu.username) authByUsername.set(String(mu.username).trim().toLowerCase().replace(/^@+/, ''), mu);
+          }
+          for (const [k, lEntry] of Object.entries(mergedLedgers)) {
+            if (k.endsWith('_accounts_list') && lEntry && Array.isArray(lEntry.transactions)) {
+              lEntry.transactions = lEntry.transactions.map((acc: any) => {
+                if (!acc) return acc;
+                const aId = String(acc.id || '').trim().toLowerCase();
+                const aUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
+                const match = (aId && authById.get(aId)) || (aUser && authByUsername.get(aUser));
+                if (match?.email && !areEmailsEqual(acc.email, match.email)) {
+                  return { ...acc, email: match.email, emailVerified: Boolean(match.emailVerified) };
+                }
+                return acc;
+              });
+            }
+          }
+        }
+
         memoryLedgers = mergedLedgers;
       }
 
@@ -3174,15 +3187,17 @@ function isEmailTakenOnServer(
     const uEmail = String(u.email || '').trim().toLowerCase();
     if (!uEmail || !areEmailsEqual(uEmail, cleanTarget)) continue;
 
-    // Strict account isolation: is this the EXACT same account by ID, username, own email, or caller's sub-account?
+    // Strict account isolation: is this the EXACT same account by ID, username, own email, or local placeholder?
     const uId = String(u.id || '').toLowerCase();
     const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
     const isSameId = Boolean(cleanExId && uId === cleanExId);
     const isSameUsername = Boolean(cleanExUser && uUser && uUser === cleanExUser);
+    const isPlaceholderSubAccount = ['acc_default', 'acc_main', 'acc_current'].includes(uId) && (!uUser || (cleanExUser && uUser === cleanExUser));
     const isMySubAccount = Boolean(
-      (cleanExId && (u as any).parentUserId && String((u as any).parentUserId).toLowerCase() === cleanExId) ||
-      (uId && mySubAccountIds.has(uId)) ||
-      (uUser && mySubAccountUsers.has(uUser))
+      (!cleanExEmail || isPlaceholderSubAccount) &&
+      ((cleanExId && (u as any).parentUserId && String((u as any).parentUserId).toLowerCase() === cleanExId) ||
+       (uId && mySubAccountIds.has(uId)) ||
+       (uUser && mySubAccountUsers.has(uUser)))
     );
     const isSameOwnEmail = Boolean(cleanExEmail && areEmailsEqual(uEmail, cleanExEmail));
 
@@ -3193,6 +3208,14 @@ function isEmailTakenOnServer(
 
   // 2. Check ledgers.json (sub-accounts synced to the server across all users in _accounts_list)
   try {
+    const authUserById = new Map<string, ServerUser>();
+    const authUserByUsername = new Map<string, ServerUser>();
+    for (const u of users) {
+      if (!u) continue;
+      if (u.id) authUserById.set(String(u.id).trim().toLowerCase(), u);
+      if (u.username) authUserByUsername.set(String(u.username).trim().toLowerCase().replace(/^@+/, ''), u);
+    }
+
     for (const [key, entry] of Object.entries(ledgers)) {
       if (key.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
         const ownerUserId = key.replace('_accounts_list', '').toLowerCase();
@@ -3201,15 +3224,31 @@ function isEmailTakenOnServer(
           const accEmail = String(acc?.email || '').trim().toLowerCase();
           if (!accEmail || !areEmailsEqual(accEmail, cleanTarget)) continue;
 
-          // Check if this sub-account is the SAME account being edited or belongs to caller's own accounts list
           const accId = String(acc.id || '').trim().toLowerCase();
           const accUser = String(acc?.username || '').trim().toLowerCase().replace(/^@+/, '');
+
+          // Cross-check authoritative users registry: if this sub-account already moved to a different email, heal & ignore stale snapshot!
+          const authMatch = (accId && authUserById.get(accId)) || (accUser && authUserByUsername.get(accUser));
+          if (authMatch) {
+            const authEmail = String(authMatch.email || '').trim().toLowerCase();
+            const isStalePrev = Boolean(
+              Array.isArray(authMatch.previousEmails) &&
+              authMatch.previousEmails.some((pe) => areEmailsEqual(pe, accEmail))
+            );
+            if ((authEmail && !areEmailsEqual(authEmail, accEmail)) || isStalePrev) {
+              acc.email = authEmail;
+              continue;
+            }
+          }
+
+          // Check if this sub-account is the SAME account being edited (or an unnamed local placeholder of the same owner)
           const isSameId = Boolean(cleanExId && accId && accId === cleanExId);
           const isSameUsername = Boolean(cleanExUser && accUser && accUser === cleanExUser);
-          const isSameOwner = Boolean(cleanExId && ownerUserId === cleanExId) || Boolean(cleanExUser && ownerUserId === cleanExUser);
+          const isPlaceholderAcc = (!accId || ['acc_default', 'acc_main', 'acc_current'].includes(accId)) && (!accUser || (cleanExUser && accUser === cleanExUser));
+          const isSameOwnerAllowed = (!cleanExEmail || isPlaceholderAcc) && (Boolean(cleanExId && ownerUserId === cleanExId) || Boolean(cleanExUser && ownerUserId === cleanExUser));
           const isSameOwnEmail = Boolean(cleanExEmail && areEmailsEqual(accEmail, cleanExEmail));
 
-          if (!isSameId && !isSameUsername && !isSameOwner && !isSameOwnEmail) {
+          if (!isSameId && !isSameUsername && !isSameOwnerAllowed && !isSameOwnEmail) {
             return { taken: true, reason: 'مسجل في قائمة حسابات لحساب آخر بالسيرفر' };
           }
         }
@@ -3325,11 +3364,28 @@ function updateUserEmailServerWide(
 
   let users = getUsers();
 
+  // Guard: never purge an email that has ALREADY been legitimately claimed by a distinct active user!
+  const isOwnedByDistinctActiveUser = (candidateEmail: string): boolean => {
+    for (const u of users) {
+      if (!u || !u.email || !areEmailsEqual(u.email, candidateEmail)) continue;
+      const uId = String(u.id || '').trim().toLowerCase();
+      const uUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const sameById = Boolean(cleanUserId && uId && uId === cleanUserId);
+      const sameByUser = Boolean(cleanUser && uUser && uUser === cleanUser);
+      if (sameById || sameByUser) continue;
+      // If both target and u have distinct non-empty IDs or usernames, u is a separate legitimate owner
+      if ((cleanUserId && uId && uId !== cleanUserId) || (cleanUser && uUser && uUser !== cleanUser)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   // Collect ALL previous emails belonging to this user (authoritative server email + caller-supplied oldEmail + sub-account email)
   const emailsToPurgeSet = new Set<string>();
   const addOldCandidate = (raw?: string | null) => {
     const c = String(raw || '').trim().toLowerCase();
-    if (c && c.includes('@') && !areEmailsEqual(c, cleanTargetNew)) {
+    if (c && c.includes('@') && !areEmailsEqual(c, cleanTargetNew) && !isOwnedByDistinctActiveUser(c)) {
       emailsToPurgeSet.add(c);
     }
   };
@@ -3453,6 +3509,17 @@ function updateUserEmailServerWide(
 
   const emailsToPurge = Array.from(emailsToPurgeSet);
 
+  // Track vacated emails on targetUser.previousEmails so stale client /api/sync/accounts payloads can never revert post-OTP email changes
+  if (targetUser) {
+    const prevList = Array.isArray(targetUser.previousEmails) ? [...targetUser.previousEmails] : [];
+    for (const oldE of emailsToPurge) {
+      if (!areEmailsEqual(oldE, cleanTargetNew) && !prevList.some((p) => areEmailsEqual(p, oldE))) {
+        prevList.push(oldE);
+      }
+    }
+    targetUser.previousEmails = prevList.filter((p) => p && !areEmailsEqual(p, cleanTargetNew));
+  }
+
   // RADICAL PURGE OF ALL OLD EMAILS FROM users.json:
   // No user in users.json may retain any old email freed by targetUser!
   removeRetiredEmail(cleanTargetNew);
@@ -3486,6 +3553,13 @@ function updateUserEmailServerWide(
       if (u.username && isPurgedEmail(u.username)) {
         u.username = cleanTargetNew.split('@')[0];
       }
+    }
+  }
+
+  // Ensure cleanTargetNew is stripped from any other user's previousEmails history since targetUser now actively owns it
+  for (const u of users) {
+    if (u && u !== targetUser && Array.isArray(u.previousEmails)) {
+      u.previousEmails = u.previousEmails.filter((pe) => !areEmailsEqual(pe, cleanTargetNew));
     }
   }
 
@@ -3610,11 +3684,20 @@ function updateUserEmailServerWide(
     }
   } catch {}
 
-  // 5. Clean up active OTP maps for userId, all purged old emails, and new email
+  // 5. Clean up active OTP maps and completed-hop rate limits for userId, all purged old emails, and new email
   if (cleanUserId) {
     pendingEmailChanges.delete(cleanUserId);
     pendingEmailVerifications.delete(cleanUserId);
     pendingPasswordResets.delete(cleanUserId);
+    otpRateLimits.delete(cleanUserId);
+  }
+  if (targetUserId) {
+    otpRateLimits.delete(String(targetUserId).trim());
+    otpRateLimits.delete(String(targetUserId).trim().toLowerCase());
+  }
+  if (targetUser?.id) {
+    otpRateLimits.delete(String(targetUser.id).trim());
+    otpRateLimits.delete(String(targetUser.id).trim().toLowerCase());
   }
   for (const oldE of emailsToPurge) {
     pendingEmailChanges.delete(oldE);
@@ -3623,6 +3706,8 @@ function updateUserEmailServerWide(
     pendingEmailVerifications.delete(canonicalizeEmail(oldE));
     pendingPasswordResets.delete(oldE);
     pendingRegistrations.delete(oldE);
+    otpRateLimits.delete(oldE);
+    otpRateLimits.delete(canonicalizeEmail(oldE));
     deleteStoredPendingRegistration(oldE);
     if (isCloudflareConfigured()) {
       deleteOtpFromCloudflare(oldE).catch(() => {});
@@ -3632,6 +3717,8 @@ function updateUserEmailServerWide(
   pendingEmailChanges.delete(canonicalizeEmail(cleanTargetNew));
   pendingEmailVerifications.delete(cleanTargetNew);
   pendingEmailVerifications.delete(canonicalizeEmail(cleanTargetNew));
+  otpRateLimits.delete(cleanTargetNew);
+  otpRateLimits.delete(canonicalizeEmail(cleanTargetNew));
   deleteStoredPendingRegistration(cleanTargetNew);
   if (isCloudflareConfigured()) {
     deleteOtpFromCloudflare(cleanTargetNew).catch(() => {});
@@ -3765,9 +3852,12 @@ async function checkCloudUserExists(
     if (cleanExId && uId === cleanExId) return true;
     if (cleanExUser && uUser === cleanExUser) return true;
     if (cleanExEmail && uEmail && areEmailsEqual(uEmail, cleanExEmail)) return true;
-    if (cleanExId && u.parentUserId && String(u.parentUserId).toLowerCase() === cleanExId) return true;
-    if (uId && mySubAccountIds.has(uId)) return true;
-    if (uUser && mySubAccountUsers.has(uUser)) return true;
+    const isPlaceholderSubAccount = ['acc_default', 'acc_main', 'acc_current'].includes(uId) && (!uUser || (cleanExUser && uUser === cleanExUser));
+    if (!cleanExEmail || isPlaceholderSubAccount) {
+      if (cleanExId && u.parentUserId && String(u.parentUserId).toLowerCase() === cleanExId) return true;
+      if (uId && mySubAccountIds.has(uId)) return true;
+      if (uUser && mySubAccountUsers.has(uUser)) return true;
+    }
     return false;
   };
 
@@ -4119,6 +4209,11 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       emailVerified: false,
     };
 
+    for (const u of users) {
+      if (u && Array.isArray(u.previousEmails)) {
+        u.previousEmails = u.previousEmails.filter((pe) => !areEmailsEqual(pe, cleanEmail));
+      }
+    }
     users.push(newUser);
     saveUsers(users);
     removeRetiredEmail(cleanEmail);
@@ -4973,7 +5068,7 @@ app.post(['/api/auth/sync-credentials', '/auth/sync-credentials'], (req, res) =>
           if (reqUser.avatarColor) u.avatarColor = reqUser.avatarColor;
           if (reqUser.avatarImage !== undefined) u.avatarImage = reqUser.avatarImage ? String(reqUser.avatarImage) : undefined;
           if (reqUser.emailVerified) u.emailVerified = true;
-          if (reqUser.email && !isEmailRetired(reqUser.email) && (!u.email || !areEmailsEqual(reqUser.email, u.email))) {
+          if (reqUser.email && !u.email && !isEmailRetired(reqUser.email)) {
             const eCheck = isEmailTakenOnServer(reqUser.email, u.id, u.email, u.username);
             if (!eCheck.taken) {
               updateUserEmailServerWide(u.id, reqUser.email, {
@@ -6316,7 +6411,13 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
     if (cleanUsername) {
       users[userIdx].username = cleanUsername.replace(/^@+/, '');
     }
-    if (cleanEmail && (!users[userIdx].email || !areEmailsEqual(cleanEmail, users[userIdx].email))) {
+    const isStalePreviousProfileEmail = Boolean(
+      cleanEmail &&
+      users[userIdx].email &&
+      Array.isArray(users[userIdx].previousEmails) &&
+      users[userIdx].previousEmails!.some((pe) => areEmailsEqual(pe, cleanEmail))
+    );
+    if (cleanEmail && !isStalePreviousProfileEmail && (!users[userIdx].email || !areEmailsEqual(cleanEmail, users[userIdx].email))) {
       const emailCheck = isEmailTakenOnServer(cleanEmail, userId || users[userIdx].id, users[userIdx].email, cleanUsername);
       if (emailCheck.taken) {
         return res.status(409).json({
@@ -6948,9 +7049,14 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
               existing.email &&
               areEmailsEqual(retiredInfo.newEmail, existing.email)
             );
+            const wasPreviouslyOwnedBySameUser = Boolean(
+              existing.email &&
+              Array.isArray(existing.previousEmails) &&
+              existing.previousEmails.some((pe) => areEmailsEqual(pe, accEmail))
+            );
 
-            if (isStaleRetiredEmailForSameUser) {
-              // Heal stale client sub-account email to the authoritative post-OTP email on server
+            if (isStaleRetiredEmailForSameUser || wasPreviouslyOwnedBySameUser) {
+              // Heal stale client sub-account email to the authoritative post-OTP email on server (never revert!)
               accEmail = existing.email;
               acc.email = existing.email;
             } else {
@@ -6998,6 +7104,15 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
               const pCheck = validatePasswordStrength(pPass, accUser, accEmail);
               if (!pCheck.valid && (!isAuthorizedLiveTestBot(req) || req.headers['x-check-password-strength'] === 'true')) {
                 return res.status(400).json({ success: false, error: pCheck.reason });
+              }
+            }
+
+            if (accEmail) {
+              removeRetiredEmail(accEmail);
+              for (const u of users) {
+                if (u && Array.isArray(u.previousEmails)) {
+                  u.previousEmails = u.previousEmails.filter((pe) => !areEmailsEqual(pe, accEmail));
+                }
               }
             }
 
@@ -7098,31 +7213,43 @@ app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/
     }
 
     if (!matched) {
-      // Also check ledgers.json sub-accounts
+      // Also check ledgers.json sub-accounts (reconciled against authoritative users so freed emails never match)
       try {
+        const authById = new Map<string, ServerUser>();
+        const authByUsername = new Map<string, ServerUser>();
+        for (const u of users) {
+          if (!u) continue;
+          if (u.id) authById.set(String(u.id).trim().toLowerCase(), u);
+          if (u.username) authByUsername.set(String(u.username).trim().toLowerCase().replace(/^@+/, ''), u);
+        }
+
         const ledgers = getLedgers();
         for (const [key, entry] of Object.entries(ledgers)) {
           if (key.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
             for (const acc of entry.transactions) {
               if (!acc) continue;
               const aUser = String(acc.username || '').toLowerCase().replace(/^@+/, '');
-              const aEmail = String(acc.email || '').toLowerCase();
               const aId = String(acc.id || '').toLowerCase();
-              if (aUser === cleanIdNoAt || areEmailsEqual(aEmail, cleanId) || aId === cleanId) {
-                matched = {
-                  id: acc.id,
-                  username: acc.username || aUser,
-                  email: acc.email || '',
-                  passwordHash: '',
-                  name: acc.name,
-                  phone: acc.phone,
-                  age: acc.age,
-                  avatarColor: acc.avatarColor,
-                  createdAt: acc.createdAt || new Date().toISOString(),
-                  emailVerified: Boolean(acc.emailVerified || acc.mode === 'ONLINE'),
-                };
-                break;
+              const authMatch = (aId && authById.get(aId)) || (aUser && authByUsername.get(aUser));
+              const effectiveAccEmail = String(authMatch?.email ?? acc.email ?? '').toLowerCase();
+              if (cleanId.includes('@')) {
+                if (!effectiveAccEmail || !areEmailsEqual(effectiveAccEmail, cleanId)) continue;
+              } else if (aUser !== cleanIdNoAt && aId !== cleanId) {
+                continue;
               }
+              matched = {
+                id: authMatch?.id || acc.id,
+                username: authMatch?.username || acc.username || aUser,
+                email: effectiveAccEmail,
+                passwordHash: '',
+                name: authMatch?.name || acc.name,
+                phone: authMatch?.phone || acc.phone,
+                age: authMatch?.age ?? acc.age,
+                avatarColor: authMatch?.avatarColor || acc.avatarColor,
+                createdAt: authMatch?.createdAt || acc.createdAt || new Date().toISOString(),
+                emailVerified: authMatch ? Boolean(authMatch.emailVerified) : Boolean(acc.emailVerified || acc.mode === 'ONLINE'),
+              };
+              break;
             }
           }
           if (matched) break;
@@ -7164,10 +7291,35 @@ app.post(['/api/sync/get-accounts', '/sync/get-accounts'], (req, res) => {
       return res.json({ success: true, hasData: false, accounts: [] });
     }
 
+    const users = getUsers();
+    const authById = new Map<string, ServerUser>();
+    const authByUsername = new Map<string, ServerUser>();
+    for (const u of users) {
+      if (!u) continue;
+      if (u.id) authById.set(String(u.id).trim().toLowerCase(), u);
+      if (u.username) authByUsername.set(String(u.username).trim().toLowerCase().replace(/^@+/, ''), u);
+    }
+
+    const reconciledAccounts = entry.transactions.map((acc: any) => {
+      if (!acc) return acc;
+      const aId = String(acc.id || '').trim().toLowerCase();
+      const aUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const authMatch = (aId && authById.get(aId)) || (aUser && authByUsername.get(aUser));
+      if (authMatch?.email && !areEmailsEqual(acc.email, authMatch.email)) {
+        return {
+          ...acc,
+          email: authMatch.email,
+          emailVerified: Boolean(authMatch.emailVerified),
+          mode: authMatch.emailVerified ? acc.mode : 'OFFLINE',
+        };
+      }
+      return acc;
+    });
+
     return res.json({
       success: true,
       hasData: true,
-      accounts: entry.transactions,
+      accounts: reconciledAccounts,
       updatedAt: entry.updatedAt,
     });
   } catch (err: any) {

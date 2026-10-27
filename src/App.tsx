@@ -3120,36 +3120,23 @@ export default function App() {
     const existingAccounts = storageService.getAccounts();
     const target = existingAccounts.find((a) => a.id === id);
 
-    // Validate uniqueness of username and email against other accounts and local registry
-    if (updates.username) {
-      const cleanU = updates.username.trim().toLowerCase().replace(/^@+/, '');
-      const duplicateU = existingAccounts.some(
-        (a) => a.id !== id && (a.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanU
-      ) || (authUser && authUser.id !== id && (authUser.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanU);
-      const localMatchedU = findLocalRegisteredUser(cleanU);
-      if (duplicateU || (localMatchedU && localMatchedU.user?.id && localMatchedU.user.id !== id)) {
-        showToast(
-          isArabic
-            ? 'اسم المستخدم مستخدم بالفعل في حساب آخر'
-            : 'Username already taken by another account'
-        );
-        return;
-      }
-    }
-
+    // Server is 100% authoritative for email/username uniqueness (never block post-server updates via stale localStorage).
+    // If the server-approved email was previously cached on another local account entry, detach the stale cached copy.
     if (updates.email) {
       const cleanE = updates.email.trim().toLowerCase();
-      const duplicateE = existingAccounts.some(
-        (a) => a.id !== id && a.email && areEmailsEqual(a.email, cleanE)
-      ) || (authUser && authUser.id !== id && authUser.email && areEmailsEqual(authUser.email, cleanE));
-      const localMatchedE = findLocalRegisteredUser(cleanE);
-      if (duplicateE || (localMatchedE && localMatchedE.user?.id && localMatchedE.user.id !== id)) {
-        showToast(
-          isArabic
-            ? 'البريد الإلكتروني مسجل مسبقاً في حساب آخر'
-            : 'Email already taken by another account'
-        );
-        return;
+      for (const staleAcc of existingAccounts) {
+        if (staleAcc && staleAcc.id !== id && staleAcc.email && areEmailsEqual(staleAcc.email, cleanE)) {
+          storageService.updateAccount(staleAcc.id, { email: '' });
+          apiService.fetchServerUser(staleAcc.id, staleAcc.username).then((fresh) => {
+            if (fresh?.email && !areEmailsEqual(fresh.email, cleanE)) {
+              storageService.updateAccount(staleAcc.id, {
+                email: fresh.email,
+                emailVerified: Boolean(fresh.emailVerified),
+              });
+              setAccounts(storageService.getAccounts());
+            }
+          }).catch(() => {});
+        }
       }
     }
 
@@ -3179,9 +3166,6 @@ export default function App() {
 
     const targetEmail = finalUpdates.email || target?.email;
     const hasEmail = Boolean(targetEmail && targetEmail.trim());
-    const matchedUser = hasEmail && targetEmail
-      ? (findLocalRegisteredUser(id) || findLocalRegisteredUser(targetEmail))
-      : null;
 
     const isTargetVerified = hasEmail && (
       updates.emailVerified !== undefined
@@ -3189,8 +3173,8 @@ export default function App() {
         : isEmailChanged
           ? Boolean(finalUpdates.emailVerified)
           : (target?.id === authUser?.id
-              ? Boolean(authUser?.emailVerified || target?.emailVerified || matchedUser?.user?.emailVerified)
-              : Boolean(target?.emailVerified || matchedUser?.user?.emailVerified))
+              ? Boolean(authUser?.emailVerified || target?.emailVerified)
+              : Boolean(target?.emailVerified))
     );
 
     // Prevent switching to ONLINE if this specific account has not verified its email
@@ -3246,7 +3230,6 @@ export default function App() {
           userId: authUser.id,
           name: updatedAuth.name,
           username: updatedAuth.username,
-          email: updatedAuth.email,
           phone: updatedAuth.phone,
           age: updatedAuth.age,
           avatarColor: updatedAuth.avatarColor,
@@ -3267,9 +3250,7 @@ export default function App() {
     if (!target) return;
 
     const hasEmail = Boolean(target.email && target.email.trim());
-    const matchedUser = hasEmail
-      ? (findLocalRegisteredUser(target.id) || findLocalRegisteredUser(target.email!))
-      : null;
+    const matchedUser = hasEmail ? findLocalRegisteredUser(target.id) : null;
     const isTargetVerified = hasEmail && Boolean(
       target.id === authUser?.id
         ? authUser?.emailVerified
@@ -3295,28 +3276,46 @@ export default function App() {
     setAccounts(storageService.getAccounts());
     loadAccountLedger(finalSwitched);
 
-    if (matchedUser && matchedUser.user) {
-      const updatedUser: AuthUser = {
-        ...matchedUser.user,
-        avatarImage: finalSwitched.avatarImage !== undefined ? finalSwitched.avatarImage : matchedUser.user.avatarImage,
-        emailVerified: isTargetVerified,
-      };
-      setAuthUser(updatedUser);
-      apiService.saveSession(updatedUser, `tok_${updatedUser.id}_${Date.now()}`);
-    } else if (finalSwitched.username || finalSwitched.email) {
-      const newAuth: AuthUser = {
-        id: finalSwitched.id,
-        username: finalSwitched.username || finalSwitched.name,
-        email: finalSwitched.email || '',
-        name: finalSwitched.name,
-        avatarColor: finalSwitched.avatarColor,
-        avatarImage: finalSwitched.avatarImage,
-        createdAt: finalSwitched.createdAt,
-        emailVerified: isTargetVerified,
-      };
-      setAuthUser(newAuth);
-      apiService.saveSession(newAuth, `tok_${finalSwitched.id}_${Date.now()}`);
-    }
+    const newAuth: AuthUser = {
+      id: finalSwitched.id,
+      username: finalSwitched.username || matchedUser?.user?.username || finalSwitched.name,
+      email: finalSwitched.email || matchedUser?.user?.email || '',
+      name: finalSwitched.name,
+      phone: finalSwitched.phone || matchedUser?.user?.phone,
+      age: finalSwitched.age ?? matchedUser?.user?.age,
+      avatarColor: finalSwitched.avatarColor,
+      avatarImage: finalSwitched.avatarImage !== undefined ? finalSwitched.avatarImage : matchedUser?.user?.avatarImage,
+      createdAt: finalSwitched.createdAt,
+      emailVerified: isTargetVerified,
+    };
+    setAuthUser(newAuth);
+    apiService.saveSession(newAuth, `tok_${finalSwitched.id}_${Date.now()}`);
+
+    // Reconcile switched account's authoritative email & verification status directly from the Server
+    apiService.fetchServerUser(finalSwitched.id, finalSwitched.username).then((serverUser) => {
+      if (!serverUser) return;
+      const srvVerified = Boolean(serverUser.emailVerified && serverUser.email?.trim());
+      const reconciledAcc = storageService.updateAccount(finalSwitched.id, {
+        email: serverUser.email,
+        username: serverUser.username || finalSwitched.username,
+        emailVerified: srvVerified,
+        mode: srvVerified ? finalSwitched.mode : 'OFFLINE',
+      });
+      setActiveAccount((curr) => (curr.id === finalSwitched.id ? reconciledAcc : curr));
+      setAccounts(storageService.getAccounts());
+      setAuthUser((curr) => {
+        if (!curr || curr.id !== finalSwitched.id) return curr;
+        const syncedAuth: AuthUser = {
+          ...curr,
+          email: serverUser.email,
+          username: serverUser.username || curr.username,
+          emailVerified: srvVerified,
+        };
+        apiService.saveSession(syncedAuth, `tok_${syncedAuth.id}_${Date.now()}`);
+        saveRegisteredUser(syncedAuth);
+        return syncedAuth;
+      });
+    }).catch(() => {});
 
     notificationService.addNotification({
       type: 'ACCOUNT_SWITCHED',
@@ -3334,89 +3333,18 @@ export default function App() {
   };
 
   const handleCreateAccount = async (data: Partial<UserAccount> & { name: string; avatarColor: string; mode?: AppSyncMode }) => {
-    const existingAccounts = storageService.getAccounts();
     const cleanUsername = (data.username || '').trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = (data.email || '').trim().toLowerCase();
-
     const incomingId = (data.id || '').trim().toLowerCase();
 
-    if (cleanUsername) {
-      const duplicateUsername = existingAccounts.some(
-        (a) => {
-          if (incomingId && String(a.id || '').trim().toLowerCase() === incomingId) return false;
-          const u = (a.username || '').trim().toLowerCase().replace(/^@+/, '');
-          const n = (a.name || '').trim().toLowerCase().replace(/^@+/, '');
-          return Boolean((u && u === cleanUsername) || (n && n === cleanUsername));
-        }
-      ) || (
-        authUser &&
-        (!incomingId || String(authUser.id || '').trim().toLowerCase() !== incomingId) &&
-        (
-          (authUser.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUsername ||
-          (authUser.name || '').trim().toLowerCase().replace(/^@+/, '') === cleanUsername
-        )
-      );
-      const localMatchedU = findLocalRegisteredUser(cleanUsername);
-      const isDifferentLocalUser = Boolean(
-        localMatchedU &&
-        (!incomingId || String(localMatchedU.user?.id || '').trim().toLowerCase() !== incomingId)
-      );
-      if (duplicateUsername || isDifferentLocalUser) {
-        showToast(
-          isArabic
-            ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
-            : 'Account already exists. Please login instead.'
-        );
-        return;
-      }
-    }
-
-    if (cleanEmail) {
-      reconcileLocalUserRegistries([authUser]);
-      const checkLocalEmailCollision = () => {
-        const latestAccounts = storageService.getAccounts();
-        const duplicateEmail = latestAccounts.some(
-          (a) => {
-            if (incomingId && String(a.id || '').trim().toLowerCase() === incomingId) return false;
-            return Boolean(a.email && areEmailsEqual(a.email, cleanEmail));
-          }
-        ) || (
-          authUser &&
-          (!incomingId || String(authUser.id || '').trim().toLowerCase() !== incomingId) &&
-          authUser.email &&
-          areEmailsEqual(authUser.email, cleanEmail)
-        );
-        const localMatchedE = findLocalRegisteredUser(cleanEmail);
-        const isDifferentLocalEmail = Boolean(
-          localMatchedE &&
-          (!incomingId || String(localMatchedE.user?.id || '').trim().toLowerCase() !== incomingId) &&
-          (!cleanUsername || String(localMatchedE.user?.username || '').trim().toLowerCase().replace(/^@+/, '') !== cleanUsername)
-        );
-        return Boolean(duplicateEmail || isDifferentLocalEmail);
-      };
-
-      if (checkLocalEmailCollision()) {
-        const healed = await apiService.healStaleLocalEmailIfFreedOnServer(cleanEmail);
-        if (!healed || checkLocalEmailCollision()) {
-          showToast(
-            isArabic
-              ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
-              : 'Account already exists. Please login instead.'
-          );
-          return;
-        }
-      }
-    }
-
-    // Check availability on server to prevent cross-browser/cross-account duplication
-    if (cleanUsername || cleanEmail) {
+    // If this account was not already created on the server (no incoming server ID), verify availability strictly on the server
+    if (!incomingId && (cleanUsername || cleanEmail)) {
       try {
         const avail = await apiService.checkAvailability({
           username: cleanUsername || undefined,
           email: cleanEmail || undefined,
-          excludeUserId: data.id,
         });
-        if (avail.usernameTaken || avail.emailTaken) {
+        if (avail.serverVerified && (avail.usernameTaken || avail.emailTaken)) {
           showToast(
             isArabic
               ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
@@ -3426,6 +3354,19 @@ export default function App() {
         }
       } catch (err) {
         console.warn('[CreateAccount Availability Check]', err);
+      }
+    }
+
+    // If incoming account has a server-approved email, detach any stale local account entry still holding that freed email
+    if (cleanEmail && incomingId) {
+      const staleHolders = storageService
+        .getAccounts()
+        .filter((a) => a && String(a.id || '').trim().toLowerCase() !== incomingId && a.email && areEmailsEqual(a.email, cleanEmail));
+      for (const staleAcc of staleHolders) {
+        const freshHolder = await apiService.fetchServerUser(staleAcc.id, staleAcc.username);
+        storageService.updateAccount(staleAcc.id, {
+          email: freshHolder?.email && !areEmailsEqual(freshHolder.email, cleanEmail) ? freshHolder.email : '',
+        });
       }
     }
 
