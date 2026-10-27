@@ -155,6 +155,210 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
     return isArabic ? 'الآن' : 'Just now';
   };
 
+  const getLocalizedNotification = (item: AppNotification, arabicMode: boolean): { title: string; message: string } => {
+    switch (item.type) {
+      case 'SECURITY_LOGIN_DETECTED': {
+        const nameMatch = item.message?.match(/account "([^"]+)"/i) || item.message?.match(/حساب "([^"]+)"/i);
+        const name = nameMatch ? nameMatch[1] : (item.meta?.contactName || '');
+        return {
+          title: arabicMode ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
+          message: arabicMode
+            ? (name
+                ? `تم تسجيل الدخول بنجاح إلى حساب "${name}" في تطبيق FairShare.`
+                : 'تم تسجيل الدخول بنجاح إلى حسابك في تطبيق FairShare.')
+            : (name
+                ? `Signed in to account "${name}" successfully.`
+                : 'Signed in to your account successfully.'),
+        };
+      }
+      case 'ACCOUNT_CREATED': {
+        const nameMatch = item.message?.match(/account "([^"]+)"/i) || item.message?.match(/حسابك الجديد "([^"]+)"/i) || item.message?.match(/حساب "([^"]+)"/i);
+        const name = nameMatch ? nameMatch[1] : '';
+        return {
+          title: arabicMode ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
+          message: arabicMode
+            ? `مرحباً بك! تم تسجيل حسابك الجديد${name ? ` "${name}"` : ''} بنجاح في تطبيق FairShare.`
+            : `Welcome! Your new account${name ? ` "${name}"` : ''} was registered successfully in FairShare.`,
+        };
+      }
+      case 'SECURITY_PASSWORD_CHANGED': {
+        return {
+          title: arabicMode ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
+          message: arabicMode
+            ? 'تم تغيير كلمة مرور حسابك بنجاح. فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
+            : 'Your account password was updated successfully. 24-hour security cool-down is active.',
+        };
+      }
+      case 'SECURITY_EMAIL_CHANGED': {
+        const email = item.meta?.email || '';
+        return {
+          title: arabicMode ? '✉️ تم تغيير البريد الإلكتروني' : '✉️ Email Address Changed',
+          message: arabicMode
+            ? (email
+                ? `تم تحديث عنوان البريد الإلكتروني لحسابك إلى (${email}) بنجاح.`
+                : 'تم تحديث عنوان البريد الإلكتروني لحسابك بنجاح.')
+            : (email
+                ? `Your account email address was successfully updated to (${email}).`
+                : 'Your account email was successfully updated.'),
+        };
+      }
+      case 'ACCOUNT_SWITCHED': {
+        const nameMatch = item.message?.match(/profile "([^"]+)"/i) || item.message?.match(/بروفايل "([^"]+)"/i);
+        const name = nameMatch ? nameMatch[1] : '';
+        return {
+          title: arabicMode ? '🔄 تم تبديل الحساب النشط' : '🔄 Account Switched',
+          message: arabicMode
+            ? `تم التبديل إلى بروفايل${name ? ` "${name}"` : ''}.`
+            : `Switched active profile${name ? ` to "${name}"` : ''}.`,
+        };
+      }
+      case 'TRANSACTION_CONFIRMED': {
+        const cName = item.meta?.contactName || '';
+        return {
+          title: arabicMode ? '✓ تم تأكيد واعتماد المعاملة' : '✓ Transaction Confirmed',
+          message: arabicMode
+            ? (cName ? `تم تأكيد واعتماد المعاملة المالية مع ${cName} رسمياً.` : item.message)
+            : (cName ? `Transaction with ${cName} was confirmed.` : item.message),
+        };
+      }
+      case 'TRANSACTION_REJECTED': {
+        const cName = item.meta?.contactName || '';
+        return {
+          title: arabicMode ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
+          message: arabicMode
+            ? (cName ? `قام الطرف الآخر برفض المعاملة المالية مع ${cName}.` : item.message)
+            : (cName ? `Transaction with ${cName} was rejected by counterparty.` : item.message),
+        };
+      }
+      case 'TRANSACTION_PENDING': {
+        const contact = item.meta?.contactName;
+        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
+        let msg = item.message;
+        if (contact && amt) {
+          msg = arabicMode
+            ? `أرسل لك ${contact} معاملة جديدة بمبلغ (${amt}) بانتظار موافقتك.`
+            : `New transaction from ${contact} for (${amt}) pending your approval.`;
+        }
+        return {
+          title: arabicMode ? '📋 معاملة مالية جديدة بانتظار موافقتك' : '📋 New Transaction Pending Approval',
+          message: msg,
+        };
+      }
+      case 'TRANSACTION_SETTLED': {
+        const contact = item.meta?.contactName;
+        let msg = item.message;
+        if (contact) {
+          msg = arabicMode
+            ? `تم تسوية وتصفير الرصيد المالي مع ${contact} بنجاح.`
+            : `Balance with ${contact} has been fully settled.`;
+        }
+        return {
+          title: arabicMode ? '✨ تم تسوية الدين بالكامل' : '✨ Debt Fully Settled',
+          message: msg,
+        };
+      }
+      case 'DEBT_EXTENSION_ACCEPTED': {
+        const contact = item.meta?.contactName;
+        let msg = item.message;
+        if (contact) {
+          msg = arabicMode
+            ? `وافق ${contact} على طلب تمديد مهلة الدين بنجاح.`
+            : `${contact} accepted your debt extension request.`;
+        }
+        return {
+          title: arabicMode ? '✓ تم قبول تمديد مهلة الدين' : '✓ Debt Extension Accepted',
+          message: msg,
+        };
+      }
+      case 'DEBT_EXTENSION_REJECTED': {
+        const contact = item.meta?.contactName;
+        let msg = item.message;
+        if (contact) {
+          msg = arabicMode
+            ? `اعتذر ${contact} عن قبول طلب تمديد مهلة الدين.`
+            : `${contact} rejected the debt extension request.`;
+        }
+        return {
+          title: arabicMode ? '✕ تم رفض تمديد مهلة الدين' : '✕ Debt Extension Rejected',
+          message: msg,
+        };
+      }
+      case 'DEBT_EXTENSION_REQUESTED': {
+        const contact = item.meta?.contactName;
+        return {
+          title: arabicMode ? '⏳ طلب تمديد مهلة الدين' : '⏳ Debt Extension Requested',
+          message: arabicMode
+            ? (contact ? `أرسل ${contact} طلباً لتمديد موعد سداد الدين.` : item.message)
+            : (contact ? `${contact} requested an extension for debt due date.` : item.message),
+        };
+      }
+      case 'DEBT_EXTENDED': {
+        return {
+          title: arabicMode ? '📅 تم تمديد مهلة الدين مباشرة' : '📅 Debt Due Date Extended',
+          message: arabicMode
+            ? 'تم تمديد موعد استحقاق الدين وتحديث تاريخ السداد بنجاح.'
+            : 'Debt due date was extended successfully.',
+        };
+      }
+      case 'DEBT_REMINDER_RECEIVED': {
+        const contact = item.meta?.contactName;
+        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
+        let msg = item.message;
+        if (contact && amt) {
+          msg = arabicMode
+            ? `أرسل لك ${contact} تذكيراً لطيفاً بموعد سداد الدين (${amt}).`
+            : `${contact} sent you a polite reminder for payment of (${amt}).`;
+        }
+        return {
+          title: arabicMode ? '🔔 تذكير لطيف بموعد سداد الدين' : '🔔 Debt Payment Reminder',
+          message: msg,
+        };
+      }
+      case 'DEBT_EXPIRED': {
+        const isOverdueCreditor = item.title?.includes('استحقاق دين لك') || item.title?.includes('Due Date Reached');
+        const contact = item.meta?.contactName;
+        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
+        let msg = item.message;
+        if (contact && amt) {
+          if (isOverdueCreditor) {
+            msg = arabicMode
+              ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amt}). يمكنك الآن إرسال تنبيه احترافي بلطف أو تمديد الوقت.`
+              : `Debt of (${amt}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`;
+          } else {
+            msg = arabicMode
+              ? `انقضت مهلة سداد الدين المستحق عليك لـ ${contact} بمبلغ (${amt}). يرجى المبادرة بالسداد أو طلب تمديد الأجل.`
+              : `Payment of (${amt}) owed to ${contact} is overdue. Please settle or request an extension.`;
+          }
+        }
+        return {
+          title: arabicMode
+            ? (isOverdueCreditor ? '⏰ انقضت مهلة استحقاق دين لك' : '🚨 انقضت مهلة سداد الدين!')
+            : (isOverdueCreditor ? '⏰ Debt Due Date Reached' : '🚨 Debt Payment Overdue!'),
+          message: msg,
+        };
+      }
+      case 'DEBT_DUE_SOON': {
+        const contact = item.meta?.contactName;
+        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
+        let msg = item.message;
+        if (contact && amt) {
+          msg = arabicMode
+            ? `تذكير: يحل موعد سداد دينك لـ ${contact} (${amt}) قريباً.`
+            : `Reminder: Your payment of (${amt}) to ${contact} is due soon.`;
+        }
+        return {
+          title: arabicMode ? '⏳ اقترب موعد سداد الدين' : '⏳ Debt Payment Due Soon',
+          message: msg,
+        };
+      }
+      default:
+        return {
+          title: item.title,
+          message: item.message,
+        };
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3.5 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
       <div
@@ -333,7 +537,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               </p>
             </div>
           ) : (
-            filtered.map((item) => (
+            filtered.map((item) => {
+              const localized = getLocalizedNotification(item, isArabic);
+              return (
               <div
                 key={item.id}
                 onClick={() => handleItemClick(item)}
@@ -351,14 +557,14 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <h5 className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                          {item.title}
+                          {localized.title}
                         </h5>
                         {!item.read && (
                           <span className="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0 animate-pulse" />
                         )}
                       </div>
                       <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed break-words">
-                        {item.message}
+                        {localized.message}
                       </p>
                       <span className="text-[10px] text-slate-400 dark:text-slate-500 font-medium mt-1.5 block">
                         {formatRelativeTime(item.createdAt)}
@@ -406,7 +612,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
                 {item.type === 'DEBT_EXPIRED' && item.transactionId && (
                   <div className="mt-3 pt-2.5 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center gap-2">
-                    {item.title?.includes('سداد الدين') || item.title?.includes('Overdue') ? (
+                    {localized.title?.includes('سداد الدين') || localized.title?.includes('Overdue') ? (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -434,7 +640,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                   </div>
                 )}
               </div>
-            ))
+            );
+          })
           )}
         </div>
       </div>

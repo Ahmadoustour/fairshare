@@ -98,21 +98,8 @@ export default function App() {
     actionType: 'CONFIRM',
   });
   const [singleTxToSettle, setSingleTxToSettle] = useState<Transaction | null>(null);
-  const [settings, setSettings] = useState<AppSettings>({
-    currency: 'USD',
-    secondaryCurrency: 'LBP',
-    language: 'ar',
-    currentWalletCashUSD: 0,
-    hapticsEnabled: true,
-    theme: 'dark',
-    security: {
-      isEnabled: false,
-      method: 'none',
-      pinCode: '',
-      patternPath: [],
-      biometricsEnabled: false,
-      hideBalances: false,
-    },
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    return storageService.getSettings();
   });
 
   // Default initial screen is strictly 'CONTACTS' (الأشخاص والأرصدة)
@@ -3592,49 +3579,55 @@ export default function App() {
       }
     }
 
+    const currentSettings = storageService.getSettings();
+    const effectiveLang = currentSettings.language || settings.language || 'ar';
+    const isActivelyArabic = effectiveLang === 'ar';
+
     if (isNewRegistration) {
       showToast(
-        isArabic
+        isActivelyArabic
           ? `أهلاً بك يا ${user.name || user.username}! تم إنشاء حسابك الجديد بنجاح ✓`
           : `Welcome ${user.name || user.username}! Your new account was created successfully ✓`
       );
       notificationService.addNotification({
         type: 'ACCOUNT_CREATED',
-        title: isArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
-        message: isArabic
+        title: isActivelyArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
+        message: isActivelyArabic
           ? `مرحباً بك! تم تسجيل حسابك الجديد "${user.name || user.username}" بنجاح في تطبيق FairShare.`
           : `Welcome! Your new account "${user.name || user.username}" was registered successfully in FairShare.`,
       }, user.id);
     } else if (hasRestoredData) {
       showToast(
-        isArabic
+        isActivelyArabic
           ? `أهلاً بك مجدداً يا ${user.name || user.username}! تم استرجاع سجلاتك ورصيدك بنجاح ✓`
           : `Welcome back ${user.name || user.username}! Your records and balance were restored successfully.`
       );
       notificationService.addNotification({
         type: 'SECURITY_LOGIN_DETECTED',
-        title: isArabic ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
-        message: isArabic
+        title: isActivelyArabic ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
+        message: isActivelyArabic
           ? `تم تسجيل الدخول بنجاح إلى حساب "${user.name || user.username}" في تطبيق FairShare.`
           : `Signed in to account "${user.name || user.username}" successfully.`,
         meta: {
           loginTime: new Date().toISOString(),
+          contactName: user.name || user.username,
         },
       }, user.id);
     } else {
       showToast(
-        isArabic
+        isActivelyArabic
           ? `مرحباً بك يا ${user.name || user.username}! تم تسجيل الدخول بنجاح ✓`
           : `Welcome ${user.name || user.username}! Logged in successfully ✓`
       );
       notificationService.addNotification({
         type: 'SECURITY_LOGIN_DETECTED',
-        title: isArabic ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
-        message: isArabic
+        title: isActivelyArabic ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
+        message: isActivelyArabic
           ? `تم تسجيل الدخول بنجاح إلى حساب "${user.name || user.username}" في تطبيق FairShare.`
           : `Signed in to account "${user.name || user.username}" successfully.`,
         meta: {
           loginTime: new Date().toISOString(),
+          contactName: user.name || user.username,
         },
       }, user.id);
     }
