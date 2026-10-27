@@ -358,5 +358,91 @@
     "avatarColor": "from-emerald-500 to-teal-600",
     "createdAt": "2026-10-27T16:31:58.538Z",
     "emailVerified": false
+  },
+  {
+    "id": "usr_1793120582397_ipx1",
+    "username": "testu1",
+    "email": "test1@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Test User 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-27T17:03:02.397Z",
+    "emailVerified": false,
+    "parentUserId": "usr_1793120582397_ipx1"
+  },
+  {
+    "id": "usr_1793120604468_8e8f",
+    "username": "u_test_1793120604384",
+    "email": "test_user2_1793120604384@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-27T17:03:24.468Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "test_user1_1793120604384@gmail.com"
+    ]
+  },
+  {
+    "id": "sub_1793121198775",
+    "username": "subuser_1793121198775",
+    "email": "test_sub_1793121198775@gmail.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-27T17:13:18.864Z",
+    "emailVerified": false,
+    "parentUserId": "test_parent_1793121198775"
+  },
+  {
+    "id": "usr_1793121696758_gqgt",
+    "username": "diaguser1_1793121696743",
+    "email": "diag2_1793121696743@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Diag User 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-27T17:21:36.758Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "diag1_1793121696743@gmail.com"
+    ],
+    "parentUserId": "usr_1793121696758_gqgt"
+  },
+  {
+    "id": "acc_sub_1793121696743",
+    "username": "sub_diaguser1_1793121696743",
+    "email": "sub_diag2_1793121696743@gmail.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Account 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-27T17:21:36.780Z",
+    "emailVerified": false,
+    "parentUserId": "parent_1793121696743",
+    "previousEmails": [
+      "sub_diag1_1793121696743@gmail.com"
+    ]
+  },
+  {
+    "id": "sub_1793121823113",
+    "username": "subuser_1793121823113",
+    "email": "exact_bug_1793121823113@gmail.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-27T17:23:43.130Z",
+    "emailVerified": false,
+    "parentUserId": "user_p_1793121823113"
   }
 ]

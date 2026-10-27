@@ -204,5 +204,78 @@
       }
     ],
     "updatedAt": "2026-10-27T16:32:36.537Z"
+  },
+  "usr_1793120582397_ipx1_accounts_list": {
+    "contacts": [],
+    "transactions": [
+      {
+        "id": "usr_1793120582397_ipx1",
+        "username": "testu1",
+        "email": "test1@gmail.com",
+        "name": "Test User 1",
+        "mode": "OFFLINE",
+        "emailVerified": false
+      }
+    ],
+    "walletCash": 0,
+    "updatedAt": "2026-10-27T17:03:02.403Z"
+  },
+  "test_parent_1793121198775_accounts_list": {
+    "contacts": [],
+    "transactions": [
+      {
+        "id": "sub_1793121198775",
+        "username": "subuser_1793121198775",
+        "email": "test_sub_1793121198775@gmail.com",
+        "name": "Sub User",
+        "mode": "OFFLINE",
+        "emailVerified": false
+      }
+    ],
+    "walletCash": 0,
+    "updatedAt": "2026-10-27T17:13:18.864Z"
+  },
+  "usr_1793121696758_gqgt_accounts_list": {
+    "contacts": [],
+    "transactions": [
+      {
+        "id": "usr_1793121696758_gqgt",
+        "username": "diaguser1_1793121696743",
+        "email": "diag2_1793121696743@gmail.com",
+        "name": "Diag User 1",
+        "mode": "ONLINE",
+        "emailVerified": true
+      }
+    ],
+    "walletCash": 0,
+    "updatedAt": "2026-10-27T17:21:36.774Z"
+  },
+  "parent_1793121696743_accounts_list": {
+    "contacts": [],
+    "transactions": [
+      {
+        "id": "acc_sub_1793121696743",
+        "username": "sub_diaguser1_1793121696743",
+        "email": "sub_diag2_1793121696743@gmail.com",
+        "name": "Sub Account 1",
+        "mode": "OFFLINE",
+        "emailVerified": false
+      }
+    ],
+    "walletCash": 0,
+    "updatedAt": "2026-10-27T17:21:36.785Z"
+  },
+  "user_p_1793121823113_accounts_list": {
+    "contacts": [],
+    "transactions": [
+      {
+        "id": "sub_1793121823113",
+        "username": "subuser_1793121823113",
+        "email": "exact_bug_1793121823113@gmail.com",
+        "emailVerified": false
+      }
+    ],
+    "walletCash": 0,
+    "updatedAt": "2026-10-27T17:23:43.130Z"
   }
 }

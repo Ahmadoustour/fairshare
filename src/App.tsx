@@ -934,8 +934,8 @@ export default function App() {
     }
   };
 
-  const syncUserAccounts = (updatedAccounts: UserAccount[]) => {
-    const effectiveUserId = authUser?.id || activeAccount.id || 'acc_default';
+  const syncUserAccounts = (updatedAccounts: UserAccount[], overrideUserId?: string) => {
+    const effectiveUserId = overrideUserId || authUser?.id || activeAccount.id || 'acc_default';
     apiService.saveUserAccounts(effectiveUserId, updatedAccounts).catch(() => {});
   };
 
@@ -3185,7 +3185,7 @@ export default function App() {
     setActiveAccount(updated);
     const updatedAccountsList = storageService.getAccounts();
     setAccounts(updatedAccountsList);
-    syncUserAccounts(updatedAccountsList);
+    syncUserAccounts(updatedAccountsList, id);
     loadAccountLedger(updated);
 
     if (authUser && authUser.id === id) {

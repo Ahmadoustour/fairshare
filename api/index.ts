@@ -3168,11 +3168,14 @@ function isEmailTakenOnServer(
     return { taken: false };
   }
 
+  const isExPlaceholder = ['acc_default', 'acc_main', 'acc_current'].includes(cleanExId);
+  const effectiveExId = isExPlaceholder ? '' : cleanExId;
+
   // 1. Check users.json (registered accounts - both verified and unverified)
   const users = getUsers();
   const ledgers = getLedgers();
-  const myAccountsLedger = cleanExId
-    ? (ledgers[`${cleanExId}_accounts_list`] || (cleanExUser ? ledgers[`${cleanExUser}_accounts_list`] : null))
+  const myAccountsLedger = effectiveExId
+    ? (ledgers[`${effectiveExId}_accounts_list`] || (cleanExUser ? ledgers[`${cleanExUser}_accounts_list`] : null))
     : (cleanExUser ? ledgers[`${cleanExUser}_accounts_list`] : null);
   const mySubAccountIds = new Set<string>();
   const mySubAccountUsers = new Set<string>();
@@ -3190,16 +3193,15 @@ function isEmailTakenOnServer(
     // Strict account isolation: is this the EXACT same account by ID, username, own email, or local placeholder?
     const uId = String(u.id || '').toLowerCase();
     const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
-    const isSameId = Boolean(cleanExId && uId === cleanExId);
-    const isSameUsername = Boolean(cleanExUser && uUser && uUser === cleanExUser);
-    const isPlaceholderSubAccount = ['acc_default', 'acc_main', 'acc_current'].includes(uId) && (!uUser || (cleanExUser && uUser === cleanExUser));
+    const isSameId = Boolean(effectiveExId && uId === effectiveExId);
+    const isSameOwnEmail = Boolean(cleanExEmail && areEmailsEqual(uEmail, cleanExEmail));
+    const isSameUsername = Boolean(cleanExUser && uUser && uUser === cleanExUser && (isSameId || isSameOwnEmail));
     const isMySubAccount = Boolean(
-      (!cleanExEmail || isPlaceholderSubAccount) &&
-      ((cleanExId && (u as any).parentUserId && String((u as any).parentUserId).toLowerCase() === cleanExId) ||
+      effectiveExId &&
+      (( (u as any).parentUserId && String((u as any).parentUserId).toLowerCase() === effectiveExId) ||
        (uId && mySubAccountIds.has(uId)) ||
        (uUser && mySubAccountUsers.has(uUser)))
     );
-    const isSameOwnEmail = Boolean(cleanExEmail && areEmailsEqual(uEmail, cleanExEmail));
 
     if (!isSameId && !isSameUsername && !isMySubAccount && !isSameOwnEmail) {
       return { taken: true, reason: 'البريد مسجل لحساب آخر على السيرفر (سواء كان موثقاً أم لا)' };
@@ -3227,26 +3229,28 @@ function isEmailTakenOnServer(
           const accId = String(acc.id || '').trim().toLowerCase();
           const accUser = String(acc?.username || '').trim().toLowerCase().replace(/^@+/, '');
 
-          // Cross-check authoritative users registry: if this sub-account already moved to a different email, heal & ignore stale snapshot!
+          // Cross-check authoritative users registry: ONLY heal & ignore if this sub-account explicitly moved away to a new email and accEmail is in previousEmails
           const authMatch = (accId && authUserById.get(accId)) || (accUser && authUserByUsername.get(accUser));
           if (authMatch) {
             const authEmail = String(authMatch.email || '').trim().toLowerCase();
             const isStalePrev = Boolean(
               Array.isArray(authMatch.previousEmails) &&
-              authMatch.previousEmails.some((pe) => areEmailsEqual(pe, accEmail))
+              authMatch.previousEmails.some((pe) => areEmailsEqual(pe, accEmail)) &&
+              authEmail &&
+              !areEmailsEqual(authEmail, accEmail)
             );
-            if ((authEmail && !areEmailsEqual(authEmail, accEmail)) || isStalePrev) {
+            if (isStalePrev) {
               acc.email = authEmail;
               continue;
             }
           }
 
           // Check if this sub-account is the SAME account being edited (or an unnamed local placeholder of the same owner)
-          const isSameId = Boolean(cleanExId && accId && accId === cleanExId);
-          const isSameUsername = Boolean(cleanExUser && accUser && accUser === cleanExUser);
-          const isPlaceholderAcc = (!accId || ['acc_default', 'acc_main', 'acc_current'].includes(accId)) && (!accUser || (cleanExUser && accUser === cleanExUser));
-          const isSameOwnerAllowed = (!cleanExEmail || isPlaceholderAcc) && (Boolean(cleanExId && ownerUserId === cleanExId) || Boolean(cleanExUser && ownerUserId === cleanExUser));
+          const isSameId = Boolean(effectiveExId && accId && accId === effectiveExId);
           const isSameOwnEmail = Boolean(cleanExEmail && areEmailsEqual(accEmail, cleanExEmail));
+          const isSameUsername = Boolean(cleanExUser && accUser && accUser === cleanExUser && (isSameId || isSameOwnEmail));
+          const isOwnerPlaceholder = ['acc_default', 'acc_main', 'acc_current'].includes(ownerUserId);
+          const isSameOwnerAllowed = !isOwnerPlaceholder && Boolean(effectiveExId && ownerUserId === effectiveExId);
 
           if (!isSameId && !isSameUsername && !isSameOwnerAllowed && !isSameOwnEmail) {
             return { taken: true, reason: 'مسجل في قائمة حسابات لحساب آخر بالسيرفر' };
@@ -4185,7 +4189,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     }
 
     // Strict Email Uniqueness Check: impossible for two accounts to share the same email
-    const emailCheck = isEmailTakenOnServer(cleanEmail, explicitId, undefined, cleanUsername);
+    const emailCheck = isEmailTakenOnServer(cleanEmail, explicitId);
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
