@@ -304,7 +304,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         } else {
           setNewAccUsernameStatus('AVAILABLE');
           const msg = isArabic
-            ? 'اسم المستخدم متاح وموثق من السيرفر'
+            ? 'اسم المستخدم متاح'
             : 'Username is available';
           setNewAccUsernameMsg(msg);
           setNewAccFieldErrors((prev) => ({ ...prev, username: undefined }));
@@ -2566,7 +2566,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 {newAccUsernameStatus === 'AVAILABLE' && (
                   <p className="text-[10px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-semibold">
                     <Check className="w-3 h-3 flex-shrink-0 stroke-[2.5]" />
-                    <span>{newAccUsernameMsg || (isArabic ? 'اسم المستخدم متاح وموثق من السيرفر' : 'Username is available')}</span>
+                    <span>{newAccUsernameMsg || (isArabic ? 'اسم المستخدم متاح' : 'Username is available')}</span>
                   </p>
                 )}
                 {newAccUsernameStatus === 'CHECKING' && (

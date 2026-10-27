@@ -125,7 +125,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         } else {
           setUsernameCheckStatus('AVAILABLE');
           const msg = isArabic
-            ? 'اسم المستخدم متاح وموثق من السيرفر'
+            ? 'اسم المستخدم متاح'
             : 'Username is available';
           setUsernameCheckMsg(msg);
           setRegisterFieldErrors((prev) => ({ ...prev, username: undefined }));
@@ -1368,7 +1368,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 {usernameCheckStatus === 'AVAILABLE' && (
                   <p className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1 mt-1 font-semibold">
                     <Check className="w-3.5 h-3.5 flex-shrink-0 stroke-[2.5]" />
-                    <span>{usernameCheckMsg || (isArabic ? 'اسم المستخدم متاح وموثق من السيرفر' : 'Username is available')}</span>
+                    <span>{usernameCheckMsg || (isArabic ? 'اسم المستخدم متاح' : 'Username is available')}</span>
                   </p>
                 )}
                 {usernameCheckStatus === 'CHECKING' && (
