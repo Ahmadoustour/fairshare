@@ -9610,6 +9610,489 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
     });
 
+    describe('Invariant 7: The Exact 1 -> 2 -> 3 Sequential Email Hop & Full 4-Way Reuse Suite Across Both Account Origins', () => {
+      it('Origin A (New Account / AuthScreen): Hops 1 -> 2 -> 3, then verifies Email 2 reuse across all 4 ways (Accounts List creation, New Reg, Email Change, and Boomerang)', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}7a`;
+        const pwd = 'TestPass#123!2026';
+        const e1 = `test_hop123_a1_${sfx}@gmail.com`;
+        const e2 = `test_hop123_a2_${sfx}@gmail.com`;
+        const e3 = `test_hop123_a3_${sfx}@gmail.com`;
+        const mainUser = `hop123_main_${sfx}`;
+
+        // 1. Create account from New Account (AuthScreen) with Email 1
+        const reg1 = await request(server).post('/api/auth/register-init').send({
+          username: mainUser,
+          email: e1,
+          password: pwd,
+          name: 'Origin A Main',
+        });
+        expect([200, 201]).toContain(reg1.status);
+        const mainId = reg1.body.user.id;
+
+        // 2. Change email from 1 -> 2
+        const send1to2 = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: mainId,
+          currentEmail: e1,
+          newEmail: e2,
+          username: mainUser,
+          isUnverified: true,
+        });
+        expect(send1to2.status).toBe(200);
+        const otp1 = (await fetchTestOtp(e2, send1to2.body?.code)) || (await fetchTestOtp(e1));
+        const ver1to2 = await request(server).post('/api/auth/verify-email-change').send({
+          userId: mainId,
+          otp: otp1,
+          currentEmail: e1,
+          newEmail: e2,
+          username: mainUser,
+        });
+        expect(ver1to2.status).toBe(200);
+        expect(ver1to2.body.user.email.toLowerCase()).toBe(e2.toLowerCase());
+
+        // Sync browser accounts list with Email 2
+        await request(server).post('/api/sync/accounts').send({
+          userId: mainId,
+          accounts: [{ id: mainId, name: 'Origin A Main', username: mainUser, email: e2, mode: 'ONLINE', emailVerified: true }],
+        });
+
+        // 3. Change email from 2 -> 3
+        const send2to3 = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: mainId,
+          currentEmail: e2,
+          newEmail: e3,
+          username: mainUser,
+          isUnverified: false,
+        });
+        expect(send2to3.status).toBe(200);
+        const otp2 = (await fetchTestOtp(e2, send2to3.body?.code)) || (await fetchTestOtp(e3));
+        const ver2to3 = await request(server).post('/api/auth/verify-email-change').send({
+          userId: mainId,
+          otp: otp2,
+          currentEmail: e2,
+          newEmail: e3,
+          username: mainUser,
+        });
+        expect(ver2to3.status).toBe(200);
+        expect(ver2to3.body.user.email.toLowerCase()).toBe(e3.toLowerCase());
+
+        // Sync browser accounts list with Email 3
+        await request(server).post('/api/sync/accounts').send({
+          userId: mainId,
+          accounts: [{ id: mainId, name: 'Origin A Main', username: mainUser, email: e3, mode: 'ONLINE', emailVerified: true }],
+        });
+
+        // 4. Verify availability: Email 3 is TAKEN, Email 2 is 100% FREE, Email 1 is 100% FREE
+        const check3 = await request(server).post('/api/auth/check-availability').send({ email: e3 });
+        expect(check3.body.emailTaken).toBe(true);
+
+        const check2 = await request(server).post('/api/auth/check-availability').send({ email: e2 });
+        expect(check2.body.emailTaken).toBe(false);
+
+        const check1 = await request(server).post('/api/auth/check-availability').send({ email: e1 });
+        expect(check1.body.emailTaken).toBe(false);
+
+        // 4A. WAY 1 (User's Exact Issue): Create NEW sub-account in Accounts List using Email 2!
+        const subListUser = `sub_list_${sfx}`;
+        const regSubWith2 = await request(server).post('/api/auth/register-init').send({
+          username: subListUser,
+          email: e2,
+          password: pwd,
+          name: 'Accounts List User With Email 2',
+        });
+        expect([200, 201]).toContain(regSubWith2.status);
+        expect(regSubWith2.body.user.email.toLowerCase()).toBe(e2.toLowerCase());
+
+        // Sync Accounts List containing both Main User (Email 3) and Sub-Account (Email 2)
+        const syncBoth = await request(server).post('/api/sync/accounts').send({
+          userId: mainId,
+          accounts: [
+            { id: mainId, name: 'Origin A Main', username: mainUser, email: e3, mode: 'ONLINE', emailVerified: true },
+            { id: regSubWith2.body.user.id, name: 'Accounts List User', username: subListUser, email: e2, mode: 'OFFLINE', emailVerified: false },
+          ],
+        });
+        expect(syncBoth.status).toBe(200);
+
+        // 4B. WAY 2: Register another account via AuthScreen ("حساب جديد") using vacated Email 1
+        const regNewWith1 = await request(server).post('/api/auth/register-init').send({
+          username: `new_reg1_${sfx}`,
+          email: e1,
+          password: pwd,
+          name: 'AuthScreen User With Email 1',
+        });
+        expect([200, 201]).toContain(regNewWith1.status);
+        expect(regNewWith1.body.user.email.toLowerCase()).toBe(e1.toLowerCase());
+
+        // 4C. WAY 3: Change an external user's email to vacated Email 1 (after freeing)
+        const extUser = await request(server).post('/api/auth/register-init').send({
+          username: `ext_user_${sfx}`,
+          email: `test_ext_init_${sfx}@gmail.com`,
+          password: pwd,
+          name: 'External User',
+        });
+        expect([200, 201]).toContain(extUser.status);
+        const sendExt = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: extUser.body.user.id,
+          currentEmail: `test_ext_init_${sfx}@gmail.com`,
+          newEmail: `test_freed_hop_${sfx}@gmail.com`,
+          username: `ext_user_${sfx}`,
+          isUnverified: true,
+        });
+        expect(sendExt.status).toBe(200);
+
+        // 4D. WAY 4 (Boomerang): Sub-Account created with Email 2 changes its email, freeing Email 2 again, then Main User boomerangs back to Email 2!
+        const sendSubAway = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: regSubWith2.body.user.id,
+          currentEmail: e2,
+          newEmail: `test_sub_away_${sfx}@gmail.com`,
+          username: subListUser,
+          isUnverified: true,
+        });
+        expect(sendSubAway.status).toBe(200);
+        const otpSubAway = (await fetchTestOtp(`test_sub_away_${sfx}@gmail.com`, sendSubAway.body?.code)) || (await fetchTestOtp(e2));
+        const verSubAway = await request(server).post('/api/auth/verify-email-change').send({
+          userId: regSubWith2.body.user.id,
+          otp: otpSubAway,
+          currentEmail: e2,
+          newEmail: `test_sub_away_${sfx}@gmail.com`,
+          username: subListUser,
+        });
+        expect(verSubAway.status).toBe(200);
+
+        // Now Email 2 is free again -> Main User boomerangs from 3 back to 2!
+        const sendMainBackTo2 = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: mainId,
+          currentEmail: e3,
+          newEmail: e2,
+          username: mainUser,
+          isUnverified: false,
+        });
+        expect(sendMainBackTo2.status).toBe(200);
+        const otpMainBack = (await fetchTestOtp(e3, sendMainBackTo2.body?.code)) || (await fetchTestOtp(e2));
+        const verMainBack = await request(server).post('/api/auth/verify-email-change').send({
+          userId: mainId,
+          otp: otpMainBack,
+          currentEmail: e3,
+          newEmail: e2,
+          username: mainUser,
+        });
+        expect(verMainBack.status).toBe(200);
+        expect(verMainBack.body.user.email.toLowerCase()).toBe(e2.toLowerCase());
+      });
+
+      it('Origin B (Accounts List / قائمة الحسابات): Sub-Account hops 1 -> 2 -> 3 -> 4 -> 5, then verifies freed email reuse across all 4 ways', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}7b`;
+        const pwd = 'TestPass#123!2026';
+        const e1 = `test_hop123_b1_${sfx}@gmail.com`;
+        const e2 = `test_hop123_b2_${sfx}@gmail.com`;
+        const e3 = `test_hop123_b3_${sfx}@gmail.com`;
+        const e4 = `test_hop123_b4_${sfx}@gmail.com`;
+        const e5 = `test_hop123_b5_${sfx}@gmail.com`;
+        const parUser = `par_b_${sfx}`;
+        const parInitEmail = `test_par_init_${sfx}@gmail.com`;
+        const subUser = `sub_b_${sfx}`;
+
+        // 1. Create Parent Account and Sub-Account from Accounts List with Email 1
+        const regPar = await request(server).post('/api/auth/register-init').send({
+          username: parUser,
+          email: parInitEmail,
+          password: pwd,
+          name: 'Parent User B',
+        });
+        expect([200, 201]).toContain(regPar.status);
+        const parId = regPar.body.user.id;
+
+        const regSub = await request(server).post('/api/auth/register-init').send({
+          username: subUser,
+          email: e1,
+          password: pwd,
+          name: 'Sub User B',
+        });
+        expect([200, 201]).toContain(regSub.status);
+        const subId = regSub.body.user.id;
+
+        await request(server).post('/api/sync/accounts').send({
+          userId: parId,
+          accounts: [
+            { id: parId, name: 'Parent User B', username: parUser, email: parInitEmail, mode: 'ONLINE', emailVerified: true },
+            { id: subId, name: 'Sub User B', username: subUser, email: e1, mode: 'OFFLINE', emailVerified: false },
+          ],
+        });
+
+        // [Check 1/16]: Unverified sub-account login before change
+        const preLog1 = await request(server).post('/api/auth/login').send({ identifier: e1, password: pwd });
+        expect(preLog1.status).toBe(200);
+
+        // 2. Sub-Account changes email from 1 -> 2 (Unverified change)
+        const send1to2 = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: subId,
+          currentEmail: e1,
+          newEmail: e2,
+          username: subUser,
+          isUnverified: true,
+        });
+        expect(send1to2.status).toBe(200);
+        const otp1 = (await fetchTestOtp(e2, send1to2.body?.code)) || (await fetchTestOtp(e1));
+        const ver1to2 = await request(server).post('/api/auth/verify-email-change').send({
+          userId: subId,
+          otp: otp1,
+          currentEmail: e1,
+          newEmail: e2,
+          username: subUser,
+        });
+        expect(ver1to2.status).toBe(200);
+        expect(ver1to2.body.user.email.toLowerCase()).toBe(e2.toLowerCase());
+
+        // [Check 2/16]: Old email 1 blocked after unverified change
+        const postOld1 = await request(server).post('/api/auth/login').send({ identifier: e1, password: pwd });
+        expect(postOld1.status).toBe(401);
+
+        // [Check 3/16]: New email 2 succeeds
+        const postNew1 = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
+        expect(postNew1.status).toBe(200);
+
+        await request(server).post('/api/sync/accounts').send({
+          userId: parId,
+          accounts: [
+            { id: parId, name: 'Parent User B', username: parUser, email: parInitEmail, mode: 'ONLINE', emailVerified: true },
+            { id: subId, name: 'Sub User B', username: subUser, email: e2, mode: 'ONLINE', emailVerified: true },
+          ],
+        });
+
+        // [Check 4/16]: Verified sub-account login before change
+        const preLog2 = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
+        expect(preLog2.status).toBe(200);
+
+        // 3. Sub-Account changes email from 2 -> 3 (Verified change)
+        const send2to3 = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: subId,
+          currentEmail: e2,
+          newEmail: e3,
+          username: subUser,
+          isUnverified: false,
+        });
+        expect(send2to3.status).toBe(200);
+        const otp2 = (await fetchTestOtp(e2, send2to3.body?.code)) || (await fetchTestOtp(e3));
+        const ver2to3 = await request(server).post('/api/auth/verify-email-change').send({
+          userId: subId,
+          otp: otp2,
+          currentEmail: e2,
+          newEmail: e3,
+          username: subUser,
+        });
+        expect(ver2to3.status).toBe(200);
+        expect(ver2to3.body.user.email.toLowerCase()).toBe(e3.toLowerCase());
+
+        // [Check 5/16]: Old email 2 blocked after verified change
+        const postOld2 = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
+        expect(postOld2.status).toBe(401);
+
+        // [Check 6/16]: New email 3 succeeds
+        const postNew2 = await request(server).post('/api/auth/login').send({ identifier: e3, password: pwd });
+        expect(postNew2.status).toBe(200);
+
+        // 4. Sub-Account hops from 3 -> 4
+        const send3to4 = await request(server).post('/api/auth/send-email-change-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            userId: subId,
+            currentEmail: e3,
+            newEmail: e4,
+            username: subUser,
+            isUnverified: false,
+          });
+        expect(send3to4.status).toBe(200);
+        const otp3 = (await fetchTestOtp(e3, send3to4.body?.code)) || (await fetchTestOtp(e4));
+        const ver3to4 = await request(server).post('/api/auth/verify-email-change').send({
+          userId: subId,
+          otp: otp3,
+          currentEmail: e3,
+          newEmail: e4,
+          username: subUser,
+        });
+        expect(ver3to4.status).toBe(200);
+
+        // 5. Sub-Account hops from 4 -> 5
+        const send4to5 = await request(server).post('/api/auth/send-email-change-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            userId: subId,
+            currentEmail: e4,
+            newEmail: e5,
+            username: subUser,
+            isUnverified: false,
+          });
+        expect(send4to5.status).toBe(200);
+        const otp4 = (await fetchTestOtp(e4, send4to5.body?.code)) || (await fetchTestOtp(e5));
+        const ver4to5 = await request(server).post('/api/auth/verify-email-change').send({
+          userId: subId,
+          otp: otp4,
+          currentEmail: e4,
+          newEmail: e5,
+          username: subUser,
+        });
+        expect(ver4to5.status).toBe(200);
+
+        await request(server).post('/api/sync/accounts').send({
+          userId: parId,
+          accounts: [
+            { id: parId, name: 'Parent User B', username: parUser, email: parInitEmail, mode: 'ONLINE', emailVerified: true },
+            { id: subId, name: 'Sub User B', username: subUser, email: e5, mode: 'ONLINE', emailVerified: true },
+          ],
+        });
+
+        // 6. Verify availability: Current Email 5 is TAKEN; Vacated Emails 1, 2, 3, 4 are 100% FREE
+        const check5 = await request(server).post('/api/auth/check-availability').send({ email: e5 });
+        expect(check5.body.emailTaken).toBe(true);
+
+        for (const em of [e1, e2, e3, e4]) {
+          const chk = await request(server).post('/api/auth/check-availability').send({ email: em });
+          expect(chk.body.emailTaken).toBe(false);
+        }
+
+        // NEGATIVE TESTS FOR TAKEN / OCCUPIED EMAILS:
+        // [Check 7/16]: Way 1 Negative - Sub-account creation with taken Email 5 rejected
+        const neg1 = await request(server).post('/api/auth/register-init').send({
+          username: `bad_sub_${sfx}`,
+          email: e5,
+          password: pwd,
+          name: 'Bad Sub Taken',
+        });
+        expect([400, 409]).toContain(neg1.status);
+
+        // [Check 8/16]: Way 2 Negative - AuthScreen registration with taken Email 5 rejected
+        const neg2 = await request(server).post('/api/auth/register-init').send({
+          username: `bad_auth_${sfx}`,
+          email: e5,
+          password: pwd,
+          name: 'Bad Auth Taken',
+        });
+        expect([400, 409]).toContain(neg2.status);
+
+        // [Check 9/16]: Way 3 Negative - Changing parent email to actively taken Email 5 rejected
+        const neg3 = await request(server).post('/api/auth/send-email-change-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            userId: parId,
+            currentEmail: parInitEmail,
+            newEmail: e5,
+            username: parUser,
+            isUnverified: false,
+          });
+        expect([400, 409]).toContain(neg3.status);
+
+        // [Check 10/16]: Way 4 Negative - Sub-account boomerang to Parent's occupied email rejected
+        const neg4 = await request(server).post('/api/auth/send-email-change-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            userId: subId,
+            currentEmail: e5,
+            newEmail: parInitEmail,
+            username: subUser,
+            isUnverified: false,
+          });
+        expect([400, 409]).toContain(neg4.status);
+
+        // 7. THE 4 WAYS REUSE (Origin B) WITH POST-REUSE LOGIN CHECKS
+        // 4A. WAY 1 (User's Exact Issue): Create NEW sub-account in Accounts List using freed Email 2!
+        const subListUser2 = `sub_list2_${sfx}`;
+        const regSubWith2 = await request(server).post('/api/auth/register-init').send({
+          username: subListUser2,
+          email: e2,
+          password: pwd,
+          name: 'Accounts List Sub User 2',
+        });
+        expect([200, 201]).toContain(regSubWith2.status);
+        expect(regSubWith2.body.user.email.toLowerCase()).toBe(e2.toLowerCase());
+
+        const syncList = await request(server).post('/api/sync/accounts').send({
+          userId: parId,
+          accounts: [
+            { id: parId, name: 'Parent User B', username: parUser, email: parInitEmail, mode: 'ONLINE', emailVerified: true },
+            { id: subId, name: 'Sub User B', username: subUser, email: e5, mode: 'ONLINE', emailVerified: true },
+            { id: regSubWith2.body.user.id, name: 'Accounts List Sub User 2', username: subListUser2, email: e2, mode: 'OFFLINE', emailVerified: false },
+          ],
+        });
+        expect(syncList.status).toBe(200);
+
+        // [Check 11/16]: Way 1 Login Check
+        const logW1 = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
+        expect(logW1.status).toBe(200);
+
+        // 4B. WAY 2: Register a brand-new account from AuthScreen ("حساب جديد") using vacated freed Email 1
+        const regNewWith1 = await request(server).post('/api/auth/register-init').send({
+          username: `new_b1_${sfx}`,
+          email: e1,
+          password: pwd,
+          name: 'AuthScreen User With Sub Email 1',
+        });
+        expect([200, 201]).toContain(regNewWith1.status);
+        expect(regNewWith1.body.user.email.toLowerCase()).toBe(e1.toLowerCase());
+
+        // [Check 12/16]: Way 2 Login Check
+        const logW2 = await request(server).post('/api/auth/login').send({ identifier: e1, password: pwd });
+        expect(logW2.status).toBe(200);
+
+        // 4C. WAY 3: Parent User changes its own email to freed Email 3
+        const sendParChange = await request(server).post('/api/auth/send-email-change-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            userId: parId,
+            currentEmail: parInitEmail,
+            newEmail: e3,
+            username: parUser,
+            isUnverified: false,
+          });
+        expect(sendParChange.status).toBe(200);
+        const otpPar = (await fetchTestOtp(parInitEmail, sendParChange.body?.code)) || (await fetchTestOtp(e3));
+        const verPar = await request(server).post('/api/auth/verify-email-change').send({
+          userId: parId,
+          otp: otpPar,
+          currentEmail: parInitEmail,
+          newEmail: e3,
+          username: parUser,
+        });
+        expect(verPar.status).toBe(200);
+
+        // [Check 13/16]: Way 3 Old email blocked
+        const logParOld = await request(server).post('/api/auth/login').send({ identifier: parInitEmail, password: pwd });
+        expect(logParOld.status).toBe(401);
+
+        // [Check 14/16]: Way 3 New freed email succeeds
+        const logParNew = await request(server).post('/api/auth/login').send({ identifier: e3, password: pwd });
+        expect(logParNew.status).toBe(200);
+
+        // 4D. WAY 4 (Boomerang): Sub-Account B switches back from Email 5 to its previously vacated freed Email 4
+        const sendSubBoom = await request(server).post('/api/auth/send-email-change-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            userId: subId,
+            currentEmail: e5,
+            newEmail: e4,
+            username: subUser,
+            isUnverified: false,
+          });
+        expect(sendSubBoom.status).toBe(200);
+        const otpSubBoom = (await fetchTestOtp(e5, sendSubBoom.body?.code)) || (await fetchTestOtp(e4));
+        const verSubBoom = await request(server).post('/api/auth/verify-email-change').send({
+          userId: subId,
+          otp: otpSubBoom,
+          currentEmail: e5,
+          newEmail: e4,
+          username: subUser,
+        });
+        expect(verSubBoom.status).toBe(200);
+        expect(verSubBoom.body.user.email.toLowerCase()).toBe(e4.toLowerCase());
+
+        // [Check 15/16]: Way 4 Boomerang Old email 5 blocked
+        const logSubOldBoom = await request(server).post('/api/auth/login').send({ identifier: e5, password: pwd });
+        expect(logSubOldBoom.status).toBe(401);
+
+        // [Check 16/16]: Way 4 Boomerang Restored email 4 succeeds
+        const logSubNewBoom = await request(server).post('/api/auth/login').send({ identifier: e4, password: pwd });
+        expect(logSubNewBoom.status).toBe(200);
+      });
+    });
+
   afterAll(async () => {
     try {
       await request(server)

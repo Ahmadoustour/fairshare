@@ -10838,6 +10838,481 @@ export async function runLiveBotSuite(options = {}) {
     assert(String(cacheHeader || '').includes('no-store'), '19.H.4 Security Headers: Cache-Control contains no-store on sensitive endpoints');
     assert(String(nosniffHeader || '') === 'nosniff', '19.H.4 Security Headers: X-Content-Type-Options is nosniff');
 
+    // 19.I: The Exact 1 -> 2 -> 3 -> 4 -> 5 Sequential Email Hop & Full 4-Way Reuse Across Both Origins (AuthScreen & Accounts List)
+    currentSection = 'Section 19.I: The Exact Sequential Email Hop & 4-Way Reuse (Origins A & B)';
+    log(`\n--- ${currentSection} ---`);
+
+    const sec19I_userIds = [];
+    const sec19I_usernames = [];
+    const sec19I_emails = [];
+
+    // Reset rate limits prior to high-speed email operations
+    await api('/api/test/reset', 'POST');
+
+    // =========================================================================
+    // ORIGIN A: Account created via AuthScreen ("حساب جديد")
+    // =========================================================================
+    // User A transitions: Email 1 -> Email 2 -> Email 3 -> Email 4 -> Email 5
+    // Leaving Emails 1, 2, 3, 4 fully freed for the 4 distinct ways of reuse.
+    const eA1 = `test_hopa_1_${ts}@fairshare-test.org`;
+    const eA2 = `test_hopa_2_${ts}@fairshare-test.org`;
+    const eA3 = `test_hopa_3_${ts}@fairshare-test.org`;
+    const eA4 = `test_hopa_4_${ts}@fairshare-test.org`;
+    const eA5 = `test_hopa_5_${ts}@fairshare-test.org`;
+    const uA = `u_hopa_${ts.toString().slice(-6)}`;
+    const passA = 'H0p!Sec#19_A';
+
+    sec19I_emails.push(eA1, eA2, eA3, eA4, eA5);
+    sec19I_usernames.push(uA);
+
+    // 1. Create User A via AuthScreen
+    const regResA = await api('/api/auth/register-init', 'POST', {
+      username: uA,
+      email: eA1,
+      password: passA,
+      name: 'Origin A User',
+    });
+    assert([200, 201].includes(regResA.status), '19.I Origin A: Account registered via AuthScreen with Email 1');
+    const uAId = regResA.body?.user?.id;
+    assert(Boolean(uAId), '19.I Origin A: User ID obtained');
+    sec19I_userIds.push(uAId);
+
+    // 2. Sequential Hops: 1 -> 2 -> 3 -> 4 -> 5
+    const hopsA = [
+      { from: eA1, to: eA2, label: 'Email 1 -> Email 2' },
+      { from: eA2, to: eA3, label: 'Email 2 -> Email 3' },
+      { from: eA3, to: eA4, label: 'Email 3 -> Email 4' },
+      { from: eA4, to: eA5, label: 'Email 4 -> Email 5' },
+    ];
+
+    for (let h = 0; h < hopsA.length; h++) {
+      const hop = hopsA[h];
+      const sendRes = await api('/api/auth/send-email-change-otp', 'POST', {
+        userId: uAId,
+        currentEmail: hop.from,
+        newEmail: hop.to,
+        username: uA,
+        isUnverified: h === 0,
+      });
+      assert(sendRes.status === 200, `19.I Origin A: OTP requested for ${hop.label}`);
+      let code = sendRes.body?.code;
+      if (!code) {
+        const gOtp = await api(`/api/test/get-otp?email=${encodeURIComponent(hop.to)}`) || await api(`/api/test/get-otp?email=${encodeURIComponent(hop.from)}`);
+        code = gOtp.body?.otp;
+      }
+      const verRes = await api('/api/auth/verify-email-change', 'POST', {
+        userId: uAId,
+        otp: code,
+        currentEmail: hop.from,
+        newEmail: hop.to,
+        username: uA,
+      });
+      assert(verRes.status === 200, `19.I Origin A: ${hop.label} verified successfully`);
+      assert(verRes.body?.user?.email?.toLowerCase() === hop.to.toLowerCase(), `19.I Origin A: Current email confirmed as ${hop.to}`);
+    }
+
+    // 3. Verification of availability: Current Email 5 is taken, all earlier Emails (1, 2, 3, 4) are 100% free
+    const chk5A = await api('/api/auth/check-availability', 'POST', { email: eA5 });
+    assert(chk5A.body?.emailTaken === true, '19.I Origin A: Current Email 5 is correctly recognized as taken');
+
+    for (const [idx, em] of [eA1, eA2, eA3, eA4].entries()) {
+      const chk = await api('/api/auth/check-availability', 'POST', { email: em });
+      assert(chk.body?.emailTaken === false, `19.I Origin A: Vacated Email ${idx + 1} is 100% FREE and available`);
+    }
+
+    // 4. THE 4 WAYS REUSE (Origin A):
+    // WAY 1 (User\'s Exact Issue): Creating a new account from Accounts List ("قائمة الحسابات") using freed Email 2
+    const subW1A_user = `sub_w1a_${ts.toString().slice(-6)}`;
+    sec19I_usernames.push(subW1A_user);
+    const regSubW1A = await api('/api/auth/register-init', 'POST', {
+      username: subW1A_user,
+      email: eA2,
+      password: passA,
+      name: 'Sub-Account From Accounts List (Email 2)',
+    });
+    assert([200, 201].includes(regSubW1A.status), '19.I Origin A [WAY 1]: New account created from Accounts List with freed Email 2 (No "email taken" error!)');
+    assert(regSubW1A.body?.user?.email?.toLowerCase() === eA2.toLowerCase(), '19.I Origin A [WAY 1]: Registered account holds Email 2');
+    const subW1AId = regSubW1A.body?.user?.id;
+    if (subW1AId) sec19I_userIds.push(subW1AId);
+
+    // Sync in Accounts List
+    const syncSubW1A = await api('/api/sync/accounts', 'POST', {
+      userId: uAId,
+      accounts: [
+        { id: uAId, name: 'Origin A User', username: uA, email: eA5, mode: 'ONLINE', emailVerified: true },
+        { id: subW1AId, name: 'Sub-Account From Accounts List', username: subW1A_user, email: eA2, mode: 'OFFLINE', emailVerified: false },
+      ],
+    });
+    assert(syncSubW1A.status === 200, '19.I Origin A [WAY 1]: Accounts List synced successfully with sub-account using freed Email 2');
+
+    // WAY 2: Register a brand new account from AuthScreen ("حساب جديد") using freed Email 1
+    const newW2A_user = `new_w2a_${ts.toString().slice(-6)}`;
+    sec19I_usernames.push(newW2A_user);
+    const regNewW2A = await api('/api/auth/register-init', 'POST', {
+      username: newW2A_user,
+      email: eA1,
+      password: passA,
+      name: 'AuthScreen User With Freed Email 1',
+    });
+    assert([200, 201].includes(regNewW2A.status), '19.I Origin A [WAY 2]: Brand-new account registered from AuthScreen using freed Email 1');
+    assert(regNewW2A.body?.user?.email?.toLowerCase() === eA1.toLowerCase(), '19.I Origin A [WAY 2]: User created successfully with freed Email 1');
+    if (regNewW2A.body?.user?.id) sec19I_userIds.push(regNewW2A.body.user.id);
+
+    // WAY 3: Another account changes its email to freed Email 3
+    const uOtherA = `u_oth_a_${ts.toString().slice(-6)}`;
+    const eOtherInitA = `test_oth_init_a_${ts}@fairshare-test.org`;
+    sec19I_usernames.push(uOtherA);
+    sec19I_emails.push(eOtherInitA);
+    const regOtherA = await api('/api/auth/register-init', 'POST', {
+      username: uOtherA,
+      email: eOtherInitA,
+      password: passA,
+      name: 'Other User A',
+    });
+    const uOtherAId = regOtherA.body?.user?.id;
+    if (uOtherAId) sec19I_userIds.push(uOtherAId);
+    assert([200, 201].includes(regOtherA.status), '19.I Origin A [WAY 3]: Other user registered with initial email');
+
+    const sendOthChange = await api('/api/auth/send-email-change-otp', 'POST', {
+      userId: uOtherAId,
+      currentEmail: eOtherInitA,
+      newEmail: eA3,
+      username: uOtherA,
+      isUnverified: true,
+    });
+    assert(sendOthChange.status === 200, '19.I Origin A [WAY 3]: OTP requested to change email to freed Email 3');
+    let otpOth = sendOthChange.body?.code;
+    if (!otpOth) {
+      const gOth = await api(`/api/test/get-otp?email=${encodeURIComponent(eA3)}`) || await api(`/api/test/get-otp?email=${encodeURIComponent(eOtherInitA)}`);
+      otpOth = gOth.body?.otp;
+    }
+    const verOthChange = await api('/api/auth/verify-email-change', 'POST', {
+      userId: uOtherAId,
+      otp: otpOth,
+      currentEmail: eOtherInitA,
+      newEmail: eA3,
+      username: uOtherA,
+    });
+    assert(verOthChange.status === 200, '19.I Origin A [WAY 3]: Other user successfully changed email to freed Email 3');
+    assert(verOthChange.body?.user?.email?.toLowerCase() === eA3.toLowerCase(), '19.I Origin A [WAY 3]: Other user now owns Email 3');
+
+    // WAY 4 (Boomerang): User A (currently on Email 5) changes email back to freed Email 4
+    const sendBoomA = await api('/api/auth/send-email-change-otp', 'POST', {
+      userId: uAId,
+      currentEmail: eA5,
+      newEmail: eA4,
+      username: uA,
+      isUnverified: false,
+    });
+    assert(sendBoomA.status === 200, '19.I Origin A [WAY 4]: User A requested boomerang email change back to freed Email 4');
+    let otpBoomA = sendBoomA.body?.code;
+    if (!otpBoomA) {
+      const gBoom = await api(`/api/test/get-otp?email=${encodeURIComponent(eA4)}`) || await api(`/api/test/get-otp?email=${encodeURIComponent(eA5)}`);
+      otpBoomA = gBoom.body?.otp;
+    }
+    const verBoomA = await api('/api/auth/verify-email-change', 'POST', {
+      userId: uAId,
+      otp: otpBoomA,
+      currentEmail: eA5,
+      newEmail: eA4,
+      username: uA,
+    });
+    assert(verBoomA.status === 200, '19.I Origin A [WAY 4]: User A verified boomerang email change back to freed Email 4');
+    assert(verBoomA.body?.user?.email?.toLowerCase() === eA4.toLowerCase(), '19.I Origin A [WAY 4]: Email successfully updated back to Email 4');
+
+    // =========================================================================
+    // ORIGIN B: Account created from Accounts List ("قائمة الحسابات" sub-account)
+    // =========================================================================
+    // Sub-Account B transitions: Email 1 -> Email 2 -> Email 3 -> Email 4 -> Email 5
+    // Leaving Emails 1, 2, 3, 4 fully freed for the 4 distinct ways of reuse.
+    const eB1 = `test_hopb_1_${ts}@fairshare-test.org`;
+    const eB2 = `test_hopb_2_${ts}@fairshare-test.org`;
+    const eB3 = `test_hopb_3_${ts}@fairshare-test.org`;
+    const eB4 = `test_hopb_4_${ts}@fairshare-test.org`;
+    const eB5 = `test_hopb_5_${ts}@fairshare-test.org`;
+    const uParB = `par_b_${ts.toString().slice(-6)}`;
+    const eParB = `test_parb_${ts}@fairshare-test.org`;
+    const uSubB = `sub_b_${ts.toString().slice(-6)}`;
+    const passB = 'H0p!Sec#19_B';
+
+    sec19I_emails.push(eB1, eB2, eB3, eB4, eB5, eParB);
+    sec19I_usernames.push(uParB, uSubB);
+
+    // 1. Register Parent B
+    const regParB = await api('/api/auth/register-init', 'POST', {
+      username: uParB,
+      email: eParB,
+      password: passB,
+      name: 'Parent User Origin B',
+    });
+    assert([200, 201].includes(regParB.status), '19.I Origin B: Parent account registered');
+    const parBId = regParB.body?.user?.id;
+    if (parBId) sec19I_userIds.push(parBId);
+
+    // 2. Register Sub-Account B with Email 1
+    const regSubB = await api('/api/auth/register-init', 'POST', {
+      username: uSubB,
+      email: eB1,
+      password: passB,
+      name: 'Sub-Account Origin B',
+    });
+    assert([200, 201].includes(regSubB.status), '19.I Origin B: Sub-account registered with Email 1');
+    const subBId = regSubB.body?.user?.id;
+    if (subBId) sec19I_userIds.push(subBId);
+
+    // Initial sync in Accounts List
+    await api('/api/sync/accounts', 'POST', {
+      userId: parBId,
+      accounts: [
+        { id: parBId, name: 'Parent User Origin B', username: uParB, email: eParB, mode: 'ONLINE', emailVerified: true },
+        { id: subBId, name: 'Sub-Account Origin B', username: uSubB, email: eB1, mode: 'ONLINE', emailVerified: true },
+      ],
+    });
+
+    // 3. Sequential Sub-Account Hops: 1 -> 2 -> 3 -> 4 -> 5 with login before/after verification
+    const hopsB = [
+      { from: eB1, to: eB2, label: 'Sub Email 1 -> Email 2' },
+      { from: eB2, to: eB3, label: 'Sub Email 2 -> Email 3' },
+      { from: eB3, to: eB4, label: 'Sub Email 3 -> Email 4' },
+      { from: eB4, to: eB5, label: 'Sub Email 4 -> Email 5' },
+    ];
+
+    for (let h = 0; h < hopsB.length; h++) {
+      const hop = hopsB[h];
+
+      // Login Check Before Change
+      if (h === 0) {
+        // [Test 1/16]: Unverified sub-account login before change
+        const preLogUnver = await api('/api/auth/login', 'POST', { identifier: hop.from, password: passB });
+        assert(preLogUnver.status === 200, '19.I Origin B [Check 1/16]: Sub-account in UNVERIFIED state logs in with Email 1 before change (HTTP 200)');
+      } else if (h === 1) {
+        // [Test 4/16]: Verified sub-account login before change
+        const preLogVer = await api('/api/auth/login', 'POST', { identifier: hop.from, password: passB });
+        assert(preLogVer.status === 200, '19.I Origin B [Check 4/16]: Sub-account in VERIFIED state logs in with Email 2 before change (HTTP 200)');
+      }
+
+      const sendRes = await api('/api/auth/send-email-change-otp', 'POST', {
+        userId: subBId,
+        currentEmail: hop.from,
+        newEmail: hop.to,
+        username: uSubB,
+        isUnverified: h === 0,
+      });
+      assert(sendRes.status === 200, `19.I Origin B: OTP requested for ${hop.label}`);
+      let code = sendRes.body?.code;
+      if (!code) {
+        const gOtp = await api(`/api/test/get-otp?email=${encodeURIComponent(hop.to)}`) || await api(`/api/test/get-otp?email=${encodeURIComponent(hop.from)}`);
+        code = gOtp.body?.otp;
+      }
+      const verRes = await api('/api/auth/verify-email-change', 'POST', {
+        userId: subBId,
+        otp: code,
+        currentEmail: hop.from,
+        newEmail: hop.to,
+        username: uSubB,
+      });
+      assert(verRes.status === 200, `19.I Origin B: ${hop.label} verified successfully`);
+      assert(verRes.body?.user?.email?.toLowerCase() === hop.to.toLowerCase(), `19.I Origin B: Sub-account email confirmed as ${hop.to}`);
+
+      // Login Checks After Change
+      if (h === 0) {
+        // [Test 2/16]: Old email blocked after unverified change
+        const postLogOldUnver = await api('/api/auth/login', 'POST', { identifier: hop.from, password: passB });
+        assert(postLogOldUnver.status === 401, '19.I Origin B [Check 2/16]: Sub-account old Email 1 strictly blocked from login after unverified change (HTTP 401)');
+        // [Test 3/16]: New email logs in successfully
+        const postLogNewUnver = await api('/api/auth/login', 'POST', { identifier: hop.to, password: passB });
+        assert(postLogNewUnver.status === 200, '19.I Origin B [Check 3/16]: Sub-account new Email 2 logs in successfully after change (HTTP 200)');
+      } else if (h === 1) {
+        // [Test 5/16]: Old email blocked after verified change
+        const postLogOldVer = await api('/api/auth/login', 'POST', { identifier: hop.from, password: passB });
+        assert(postLogOldVer.status === 401, '19.I Origin B [Check 5/16]: Sub-account old Email 2 strictly blocked from login after verified change (HTTP 401)');
+        // [Test 6/16]: New email logs in successfully
+        const postLogNewVer = await api('/api/auth/login', 'POST', { identifier: hop.to, password: passB });
+        assert(postLogNewVer.status === 200, '19.I Origin B [Check 6/16]: Sub-account new Email 3 logs in successfully after verified change (HTTP 200)');
+      }
+    }
+
+    // Sync Accounts List to snapshot current state
+    await api('/api/sync/accounts', 'POST', {
+      userId: parBId,
+      accounts: [
+        { id: parBId, name: 'Parent User Origin B', username: uParB, email: eParB, mode: 'ONLINE', emailVerified: true },
+        { id: subBId, name: 'Sub-Account Origin B', username: uSubB, email: eB5, mode: 'ONLINE', emailVerified: true },
+      ],
+    });
+
+    // 4. Verify availability for Origin B: Current Email 5 is taken, Emails 1, 2, 3, 4 are 100% free
+    const chk5B = await api('/api/auth/check-availability', 'POST', { email: eB5 });
+    assert(chk5B.body?.emailTaken === true, '19.I Origin B: Sub-account Current Email 5 is taken');
+
+    for (const [idx, em] of [eB1, eB2, eB3, eB4].entries()) {
+      const chk = await api('/api/auth/check-availability', 'POST', { email: em });
+      assert(chk.body?.emailTaken === false, `19.I Origin B: Vacated Sub Email ${idx + 1} is 100% FREE`);
+    }
+
+    // =========================================================================
+    // NEGATIVE TESTS: Rejecting Actively Taken / Occupied Emails Across The 4 Ways
+    // =========================================================================
+    // [Test 7/16]: Way 1 Negative - Sub-account creation with taken Email 5 rejected
+    const regTakenSub = await api('/api/auth/register-init', 'POST', {
+      username: `bad_sub_${ts.toString().slice(-6)}`,
+      email: eB5,
+      password: passB,
+      name: 'Bad Sub Taken Email',
+    });
+    assert([400, 409].includes(regTakenSub.status) || regTakenSub.body?.success === false, '19.I Origin B [Check 7/16]: Sub-account creation with taken Email 5 is strictly rejected (HTTP 409)');
+
+    // [Test 8/16]: Way 2 Negative - AuthScreen registration with taken Email 5 rejected
+    const regTakenAuth = await api('/api/auth/register-init', 'POST', {
+      username: `bad_auth_${ts.toString().slice(-6)}`,
+      email: eB5,
+      password: passB,
+      name: 'Bad Auth Taken Email',
+    });
+    assert([400, 409].includes(regTakenAuth.status) || regTakenAuth.body?.success === false, '19.I Origin B [Check 8/16]: AuthScreen registration with taken Email 5 is strictly rejected (HTTP 409)');
+
+    // [Test 9/16]: Way 3 Negative - Changing another user\'s email to taken Email 5 rejected
+    const sendTakenPar = await api('/api/auth/send-email-change-otp', 'POST', {
+      userId: parBId,
+      currentEmail: eParB,
+      newEmail: eB5,
+      username: uParB,
+      isUnverified: false,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert([400, 409].includes(sendTakenPar.status) || sendTakenPar.body?.success === false, '19.I Origin B [Check 9/16]: Changing user email to actively taken Email 5 is strictly rejected (HTTP 409)');
+
+    // [Test 10/16]: Way 4 Negative - Boomerang changing email to someone else\'s taken email (Parent Email) rejected
+    const sendTakenBoom = await api('/api/auth/send-email-change-otp', 'POST', {
+      userId: subBId,
+      currentEmail: eB5,
+      newEmail: eParB,
+      username: uSubB,
+      isUnverified: false,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert([400, 409].includes(sendTakenBoom.status) || sendTakenBoom.body?.success === false, '19.I Origin B [Check 10/16]: Boomerang to actively taken third-party email is strictly rejected (HTTP 409)');
+
+    // =========================================================================
+    // 5. THE 4 WAYS REUSE (Origin B) WITH POST-REUSE LOGIN CHECKS
+    // =========================================================================
+    // WAY 1 (User\'s Exact Issue): Creating a new account from Accounts List ("قائمة الحسابات") using freed Email 2
+    const subW1B_user = `sub_w1b_${ts.toString().slice(-6)}`;
+    sec19I_usernames.push(subW1B_user);
+    const regSubW1B = await api('/api/auth/register-init', 'POST', {
+      username: subW1B_user,
+      email: eB2,
+      password: passB,
+      name: 'Sub-Account B From Accounts List (Email 2)',
+    });
+    assert([200, 201].includes(regSubW1B.status), '19.I Origin B [WAY 1]: New account created from Accounts List with freed Email 2 (No "email taken" error!)');
+    assert(regSubW1B.body?.user?.email?.toLowerCase() === eB2.toLowerCase(), '19.I Origin B [WAY 1]: Registered account holds Email 2');
+    const subW1BId = regSubW1B.body?.user?.id;
+    if (subW1BId) sec19I_userIds.push(subW1BId);
+
+    const syncSubW1B = await api('/api/sync/accounts', 'POST', {
+      userId: parBId,
+      accounts: [
+        { id: parBId, name: 'Parent User Origin B', username: uParB, email: eParB, mode: 'ONLINE', emailVerified: true },
+        { id: subBId, name: 'Sub-Account Origin B', username: uSubB, email: eB5, mode: 'ONLINE', emailVerified: true },
+        { id: subW1BId, name: 'Sub-Account B From Accounts List', username: subW1B_user, email: eB2, mode: 'OFFLINE', emailVerified: false },
+      ],
+    });
+    assert(syncSubW1B.status === 200, '19.I Origin B [WAY 1]: Accounts List synced successfully with sub-account using freed Email 2');
+
+    // [Test 11/16]: Way 1 Login Check
+    const logW1B = await api('/api/auth/login', 'POST', { identifier: eB2, password: passB });
+    assert(logW1B.status === 200, '19.I Origin B [Check 11/16]: Sub-account created from Accounts List logs in with freed Email 2 (HTTP 200)');
+
+    // WAY 2: Register a brand new account from AuthScreen ("حساب جديد") using freed Email 1
+    const newW2B_user = `new_w2b_${ts.toString().slice(-6)}`;
+    sec19I_usernames.push(newW2B_user);
+    const regNewW2B = await api('/api/auth/register-init', 'POST', {
+      username: newW2B_user,
+      email: eB1,
+      password: passB,
+      name: 'AuthScreen User With Freed Sub Email 1',
+    });
+    assert([200, 201].includes(regNewW2B.status), '19.I Origin B [WAY 2]: Brand-new account registered from AuthScreen using freed Email 1');
+    assert(regNewW2B.body?.user?.email?.toLowerCase() === eB1.toLowerCase(), '19.I Origin B [WAY 2]: User created successfully with freed Email 1');
+    if (regNewW2B.body?.user?.id) sec19I_userIds.push(regNewW2B.body.user.id);
+
+    // [Test 12/16]: Way 2 Login Check
+    const logW2B = await api('/api/auth/login', 'POST', { identifier: eB1, password: passB });
+    assert(logW2B.status === 200, '19.I Origin B [Check 12/16]: Account registered from AuthScreen logs in with freed Email 1 (HTTP 200)');
+
+    // WAY 3: Parent User changes its email to freed Email 3
+    const sendParChange = await api('/api/auth/send-email-change-otp', 'POST', {
+      userId: parBId,
+      currentEmail: eParB,
+      newEmail: eB3,
+      username: uParB,
+      isUnverified: false,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(sendParChange.status === 200, '19.I Origin B [WAY 3]: Parent requested email change to freed Email 3');
+    let otpPar = sendParChange.body?.code;
+    if (!otpPar) {
+      const gPar = await api(`/api/test/get-otp?userId=${encodeURIComponent(parBId)}&email=${encodeURIComponent(eParB)}`);
+      otpPar = gPar.body?.otp;
+      if (!otpPar) {
+        const gParAlt = await api(`/api/test/get-otp?email=${encodeURIComponent(eB3)}`);
+        otpPar = gParAlt.body?.otp;
+      }
+    }
+    const verPar = await api('/api/auth/verify-email-change', 'POST', {
+      userId: parBId,
+      otp: otpPar,
+      currentEmail: eParB,
+      newEmail: eB3,
+      username: uParB,
+    });
+    assert(verPar.status === 200, '19.I Origin B [WAY 3]: Parent email change verified to freed Email 3');
+    assert(verPar.body?.user?.email?.toLowerCase() === eB3.toLowerCase(), '19.I Origin B [WAY 3]: Parent now owns Email 3');
+
+    // [Test 13/16]: Way 3 Login Check (Old Email blocked)
+    const logParOld = await api('/api/auth/login', 'POST', { identifier: eParB, password: passB });
+    assert(logParOld.status === 401, '19.I Origin B [Check 13/16]: Parent old email strictly blocked from login (HTTP 401)');
+
+    // [Test 14/16]: Way 3 Login Check (New Freed Email succeeds)
+    const logParNew = await api('/api/auth/login', 'POST', { identifier: eB3, password: passB });
+    assert(logParNew.status === 200, '19.I Origin B [Check 14/16]: Parent logs in successfully with newly acquired freed Email 3 (HTTP 200)');
+
+    // WAY 4 (Boomerang): Sub-Account B (currently on Email 5) changes email back to freed Email 4
+    const sendSubBoom = await api('/api/auth/send-email-change-otp', 'POST', {
+      userId: subBId,
+      currentEmail: eB5,
+      newEmail: eB4,
+      username: uSubB,
+      isUnverified: false,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(sendSubBoom.status === 200, '19.I Origin B [WAY 4]: Sub-Account B requested boomerang email change back to freed Email 4');
+    let otpSubBoom = sendSubBoom.body?.code;
+    if (!otpSubBoom) {
+      const gSubB = await api(`/api/test/get-otp?userId=${encodeURIComponent(subBId)}&email=${encodeURIComponent(eB5)}`);
+      otpSubBoom = gSubB.body?.otp;
+      if (!otpSubBoom) {
+        const gSubBAlt = await api(`/api/test/get-otp?email=${encodeURIComponent(eB4)}`);
+        otpSubBoom = gSubBAlt.body?.otp;
+      }
+    }
+    const verSubBoom = await api('/api/auth/verify-email-change', 'POST', {
+      userId: subBId,
+      otp: otpSubBoom,
+      currentEmail: eB5,
+      newEmail: eB4,
+      username: uSubB,
+    });
+    assert(verSubBoom.status === 200, '19.I Origin B [WAY 4]: Sub-Account B boomerang email change verified back to freed Email 4');
+    assert(verSubBoom.body?.user?.email?.toLowerCase() === eB4.toLowerCase(), '19.I Origin B [WAY 4]: Sub-Account B successfully updated back to Email 4');
+
+    // [Test 15/16]: Way 4 Boomerang Login Check (Intermediate Email 5 blocked)
+    const logSubOldBoom = await api('/api/auth/login', 'POST', { identifier: eB5, password: passB });
+    assert(logSubOldBoom.status === 401, '19.I Origin B [Check 15/16]: Sub-Account B old Email 5 strictly blocked from login after boomerang (HTTP 401)');
+
+    // [Test 16/16]: Way 4 Boomerang Login Check (Restored Email 4 succeeds)
+    const logSubNewBoom = await api('/api/auth/login', 'POST', { identifier: eB4, password: passB });
+    assert(logSubNewBoom.status === 200, '19.I Origin B [Check 16/16]: Sub-Account B logs in successfully with restored Email 4 (HTTP 200)');
+
+    log('✓ Section 19.I: The Exact Sequential Email Hop & Full 4-Way Reuse Across Both Origins (with all 16 negative & login checks) verified 100% on live bot!');
+
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
     log(`\n--- ${currentSection} ---`);
@@ -10846,6 +11321,7 @@ export async function runLiveBotSuite(options = {}) {
       cleanAllTestUsers: true,
       timestamp: ts,
       userIds: [
+        ...sec19I_userIds,
         hist1Id,
         regDevRes?.body?.user?.id,
         bdUser?.id,
@@ -10873,6 +11349,7 @@ export async function runLiveBotSuite(options = {}) {
         ...gPhantomWays.map(w => w.userId),
       ].filter(Boolean),
       usernames: [
+        ...sec19I_usernames,
         testUser.username,
         diffUserSameEmail.username,
         diffEmailSameUser.username,
@@ -10920,6 +11397,7 @@ export async function runLiveBotSuite(options = {}) {
         l4DebUser.username,
       ].filter(Boolean),
       emails: [
+        ...sec19I_emails,
         testUser.email,
         diffEmailSameUser.email,
         emUser.email,
