@@ -10093,6 +10093,515 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
     });
 
+    describe('Invariant 8: Symmetrical 4-Way Email Change Target (1 -> 2) Strict Lock & Cross-Browser Collision Shield', () => {
+      const pwd = 'TestPass#123!2026';
+
+      it('WAY 1 (Online -> Online): Browser 1 Online Account changes email 1 -> 2, Browser 2 attempts Online Reg with email 2 -> strictly rejected with 409', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}8w1`;
+        const e1 = `test_inv8_w1_e1_${sfx}@gmail.com`;
+        const e2 = `test_inv8_w1_e2_${sfx}@gmail.com`;
+        const user1 = `inv8_w1_u1_${sfx}`;
+        const user2 = `inv8_w1_u2_${sfx}`;
+
+        // 1. Browser 1 registers Online Account with e1
+        const reg1 = await request(server).post('/api/auth/register-init').send({
+          username: user1,
+          email: e1,
+          password: pwd,
+          name: 'Online User W1',
+        });
+        expect([200, 201]).toContain(reg1.status);
+        const u1Id = reg1.body.user.id;
+
+        // [CHECK: LOGIN BEFORE CHANGE] -> MUST succeed with Email 1 (HTTP 200)
+        const preLog1 = await request(server).post('/api/auth/login').send({
+          identifier: e1,
+          password: pwd,
+        });
+        expect(preLog1.status).toBe(200);
+        expect(preLog1.body.success).toBe(true);
+        expect(preLog1.body.user.email.toLowerCase()).toBe(e1.toLowerCase());
+
+        // 2. Browser 1 changes email e1 -> e2
+        const sendOtp = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: u1Id,
+          currentEmail: e1,
+          newEmail: e2,
+          username: user1,
+          isUnverified: true,
+        });
+        expect(sendOtp.status).toBe(200);
+        const otp = (await fetchTestOtp(e2, sendOtp.body?.code)) || (await fetchTestOtp(e1));
+        const verOtp = await request(server).post('/api/auth/verify-email-change').send({
+          userId: u1Id,
+          otp,
+          currentEmail: e1,
+          newEmail: e2,
+          username: user1,
+        });
+        expect(verOtp.status).toBe(200);
+
+        // [CHECK: LOGIN AFTER CHANGE] -> Old Email 1 blocked (HTTP 401), New Email 2 succeeds (HTTP 200)
+        const postLogOld = await request(server).post('/api/auth/login').send({ identifier: e1, password: pwd });
+        expect(postLogOld.status).toBe(401);
+
+        const postLogNew = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
+        expect(postLogNew.status).toBe(200);
+        expect(postLogNew.body.user.email.toLowerCase()).toBe(e2.toLowerCase());
+
+        // 3. Browser 2 checks availability for e2 -> MUST be taken
+        const check2 = await request(server).post('/api/auth/check-availability').send({ email: e2, username: user2 });
+        expect(check2.status).toBe(200);
+        expect(check2.body.emailTaken).toBe(true);
+
+        // 4. Browser 2 tries to register with e2 -> MUST be rejected with 409 Conflict
+        const reg2 = await request(server).post('/api/auth/register-init').send({
+          username: user2,
+          email: e2,
+          password: pwd,
+          name: 'Browser 2 Impersonator',
+        });
+        expect(reg2.status).toBe(409);
+        expect(reg2.body.success).toBe(false);
+
+        // 5. Old e1 is freed and available for Browser 2
+        const checkOld = await request(server).post('/api/auth/check-availability').send({ email: e1, username: user2 });
+        expect(checkOld.status).toBe(200);
+        expect(checkOld.body.emailTaken).toBe(false);
+
+        const regOld = await request(server).post('/api/auth/register-init').send({
+          username: user2,
+          email: e1,
+          password: pwd,
+          name: 'Browser 2 Lawful Registrant',
+        });
+        expect([200, 201]).toContain(regOld.status);
+      });
+
+      it('WAY 2 (Sub-Account -> Sub-Account): Accounts List Sub-Account changes email 1 -> 2, Browser 2 Accounts List attempts email 2 -> strictly blocked & taken', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}8w2`;
+        const e1 = `test_inv8_w2_e1_${sfx}@gmail.com`;
+        const e2 = `test_inv8_w2_e2_${sfx}@gmail.com`;
+        const owner1Id = `owner1_${sfx}`;
+        const sub1Id = `sub1_${sfx}`;
+        const sub1User = `sub1_u_${sfx}`;
+        const owner2Id = `owner2_${sfx}`;
+        const sub2Id = `sub2_${sfx}`;
+        const sub2User = `sub2_u_${sfx}`;
+
+        // 1. Browser 1 creates sub-account in Accounts List with e1
+        const sync1 = await request(server).post('/api/sync/accounts').send({
+          userId: owner1Id,
+          accounts: [
+            { id: sub1Id, name: 'Sub 1', username: sub1User, email: e1, password: pwd, mode: 'OFFLINE', emailVerified: false },
+          ],
+        });
+        expect(sync1.status).toBe(200);
+
+        // [CHECK: LOGIN BEFORE CHANGE] -> Sub-Account logs in with Email 1 (HTTP 200)
+        const preLogSub = await request(server).post('/api/auth/login').send({
+          identifier: e1,
+          password: pwd,
+        });
+        expect(preLogSub.status).toBe(200);
+
+        // 2. Browser 1 updates sub-account to e2 and syncs
+        const sync2 = await request(server).post('/api/sync/accounts').send({
+          userId: owner1Id,
+          accounts: [
+            { id: sub1Id, name: 'Sub 1', username: sub1User, email: e2, password: pwd, mode: 'OFFLINE', emailVerified: false },
+          ],
+        });
+        expect(sync2.status).toBe(200);
+
+        // [CHECK: LOGIN AFTER CHANGE] -> Old Email 1 blocked (HTTP 401), New Email 2 succeeds (HTTP 200)
+        const postLogOldSub = await request(server).post('/api/auth/login').send({ identifier: e1, password: pwd });
+        expect(postLogOldSub.status).toBe(401);
+
+        const postLogNewSub = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
+        expect(postLogNewSub.status).toBe(200);
+
+        // 3. Browser 2 checks availability for e2 -> MUST be taken
+        const check2 = await request(server).post('/api/auth/check-availability').send({ email: e2, username: sub2User });
+        expect(check2.status).toBe(200);
+        expect(check2.body.emailTaken).toBe(true);
+
+        // 4. Browser 2 tries to sync sub-account with e2 under different owner -> Srv blocks/flags or register-init 409
+        const reg2 = await request(server).post('/api/auth/register-init').send({
+          username: sub2User,
+          email: e2,
+          password: pwd,
+          name: 'Browser 2 Sub Impersonator',
+        });
+        expect(reg2.status).toBe(409);
+
+        // 5. Old e1 is freed
+        const checkOld = await request(server).post('/api/auth/check-availability').send({ email: e1, username: sub2User });
+        expect(checkOld.status).toBe(200);
+        expect(checkOld.body.emailTaken).toBe(false);
+      });
+
+      it('WAY 3 (Sub-Account -> Online - EXACT USER BUG): Sub-Account in Accounts List changes email 1 -> 2, Browser 2 attempts Online Reg with email 2 -> strictly rejected with 409', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}8w3`;
+        const e1 = `test_inv8_w3_e1_${sfx}@gmail.com`;
+        const e2 = `test_inv8_w3_e2_${sfx}@gmail.com`;
+        const ownerId = `owner3_${sfx}`;
+        const subId = `sub3_${sfx}`;
+        const subUser = `sub3_u_${sfx}`;
+        const browser2User = `b2_reg_${sfx}`;
+
+        // 1. Browser 1 creates sub-account in Accounts List with e1
+        const sync1 = await request(server).post('/api/sync/accounts').send({
+          userId: ownerId,
+          accounts: [
+            { id: subId, name: 'Sub Account 3', username: subUser, email: e1, password: pwd, mode: 'OFFLINE', emailVerified: false },
+          ],
+        });
+        expect(sync1.status).toBe(200);
+
+        // [CHECK: LOGIN BEFORE CHANGE] -> Sub-Account logs in with Email 1 (HTTP 200)
+        const preLogSub3 = await request(server).post('/api/auth/login').send({
+          identifier: e1,
+          password: pwd,
+        });
+        expect(preLogSub3.status).toBe(200);
+
+        // 2. Browser 1 changes email of sub-account in Accounts List to e2 and syncs
+        const sync2 = await request(server).post('/api/sync/accounts').send({
+          userId: ownerId,
+          accounts: [
+            { id: subId, name: 'Sub Account 3', username: subUser, email: e2, password: pwd, mode: 'OFFLINE', emailVerified: false },
+          ],
+        });
+        expect(sync2.status).toBe(200);
+
+        // [CHECK: LOGIN AFTER CHANGE] -> Old Email 1 blocked (HTTP 401), New Email 2 succeeds (HTTP 200)
+        const postLogOld3 = await request(server).post('/api/auth/login').send({ identifier: e1, password: pwd });
+        expect(postLogOld3.status).toBe(401);
+
+        const postLogNew3 = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
+        expect(postLogNew3.status).toBe(200);
+
+        // 3. Browser 2 (different browser/session with no session tokens) checks availability for e2
+        const checkAvail = await request(server).post('/api/auth/check-availability').send({
+          email: e2,
+          username: browser2User,
+        });
+        expect(checkAvail.status).toBe(200);
+        expect(checkAvail.body.emailTaken).toBe(true);
+
+        // 4. Browser 2 attempts register-init with e2 -> MUST be rejected with HTTP 409 Conflict!
+        const regAttempt = await request(server).post('/api/auth/register-init').send({
+          username: browser2User,
+          email: e2,
+          password: pwd,
+          name: 'Browser 2 User',
+        });
+        expect(regAttempt.status).toBe(409);
+        expect(regAttempt.body.success).toBe(false);
+        expect(regAttempt.body.error).toBeDefined();
+
+        // 5. Old e1 can be registered by Browser 2 successfully
+        const regOld = await request(server).post('/api/auth/register-init').send({
+          username: browser2User,
+          email: e1,
+          password: pwd,
+          name: 'Browser 2 Lawful User',
+        });
+        expect([200, 201]).toContain(regOld.status);
+      });
+
+      it('WAY 4 (Online -> Sub-Account): Online Account changes email 1 -> 2, Browser 2 Accounts List attempts to hijack email 2 -> strictly blocked & rejected with 409', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}8w4`;
+        const e1 = `test_inv8_w4_e1_${sfx}@gmail.com`;
+        const e2 = `test_inv8_w4_e2_${sfx}@gmail.com`;
+        const onlineUser = `inv8_w4_online_${sfx}`;
+        const b2OwnerId = `b2_owner4_${sfx}`;
+        const b2SubId = `b2_sub4_${sfx}`;
+        const b2SubUser = `b2_sub4_u_${sfx}`;
+
+        // 1. Browser 1 Online Account registers with e1
+        const reg1 = await request(server).post('/api/auth/register-init').send({
+          username: onlineUser,
+          email: e1,
+          password: pwd,
+          name: 'Online User 4',
+        });
+        expect([200, 201]).toContain(reg1.status);
+        const onlineUid = reg1.body.user.id;
+
+        // [CHECK: LOGIN BEFORE CHANGE] -> Online account logs in with Email 1 (HTTP 200)
+        const preLog4 = await request(server).post('/api/auth/login').send({
+          identifier: e1,
+          password: pwd,
+        });
+        expect(preLog4.status).toBe(200);
+
+        // 2. Online user changes email to e2
+        const sendOtp = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: onlineUid,
+          currentEmail: e1,
+          newEmail: e2,
+          username: onlineUser,
+          isUnverified: true,
+        });
+        expect(sendOtp.status).toBe(200);
+        const otp = (await fetchTestOtp(e2, sendOtp.body?.code)) || (await fetchTestOtp(e1));
+        const verOtp = await request(server).post('/api/auth/verify-email-change').send({
+          userId: onlineUid,
+          otp,
+          currentEmail: e1,
+          newEmail: e2,
+          username: onlineUser,
+        });
+        expect(verOtp.status).toBe(200);
+
+        // [CHECK: LOGIN AFTER CHANGE] -> Old Email 1 blocked (HTTP 401), New Email 2 succeeds (HTTP 200)
+        const postLogOld4 = await request(server).post('/api/auth/login').send({ identifier: e1, password: pwd });
+        expect(postLogOld4.status).toBe(401);
+
+        const postLogNew4 = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
+        expect(postLogNew4.status).toBe(200);
+
+        // 3. Browser 2 sub-account attempts email change to e2 -> MUST be rejected with 409 Conflict
+        const sendHijack = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: b2SubId,
+          currentEmail: `arbitrary_${sfx}@gmail.com`,
+          newEmail: e2,
+          username: b2SubUser,
+          isUnverified: true,
+        });
+        expect(sendHijack.status).toBe(409);
+        expect(sendHijack.body.success).toBe(false);
+
+        // 4. Browser 2 checks availability for e2 -> emailTaken: true
+        const check2 = await request(server).post('/api/auth/check-availability').send({
+          email: e2,
+          username: b2SubUser,
+        });
+        expect(check2.status).toBe(200);
+        expect(check2.body.emailTaken).toBe(true);
+
+        // 5. Browser 2 tries to register-init with e2 -> 409 Conflict
+        const regInitHijack = await request(server).post('/api/auth/register-init').send({
+          username: b2SubUser,
+          email: e2,
+          password: pwd,
+          name: 'Hijacker Sub',
+        });
+        expect(regInitHijack.status).toBe(409);
+      });
+    });
+
+    describe('Invariant 9: Deep Edge-Cases Across Email Change (Username Continuity, Case-Insensitivity, Logout & Incomplete OTP)', () => {
+      const pwd = 'TestPass#123!2026';
+
+      it('Edge-Case 1 (Username Continuity Across Both Origins): Login with username before & after email change reflects authoritative updated email', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}9e1`;
+        const onUser = `inv9_on_${sfx}`;
+        const onEmail1 = `inv9_on_1_${sfx}@gmail.com`;
+        const onEmail2 = `inv9_on_2_${sfx}@gmail.com`;
+
+        // 1. Online origin (New Registration)
+        const onReg = await request(server).post('/api/auth/register-init').send({ username: onUser, email: onEmail1, password: pwd, name: 'Online 9' });
+        expect([200, 201]).toContain(onReg.status);
+        const onId = onReg.body.user.id;
+
+        // Login with username BEFORE change
+        const preOnLog = await request(server).post('/api/auth/login').send({ identifier: onUser, password: pwd });
+        expect(preOnLog.status).toBe(200);
+        expect(preOnLog.body.user.email.toLowerCase()).toBe(onEmail1.toLowerCase());
+
+        // Change email to onEmail2
+        const onOtpReq = await request(server).post('/api/auth/send-email-change-otp').send({ userId: onId, currentEmail: onEmail1, newEmail: onEmail2, username: onUser, isUnverified: true });
+        const onOtp = (await fetchTestOtp(onEmail2, onOtpReq.body?.code)) || (await fetchTestOtp(onEmail1));
+        await request(server).post('/api/auth/verify-email-change').send({ userId: onId, otp: onOtp, currentEmail: onEmail1, newEmail: onEmail2, username: onUser });
+
+        // Login with username AFTER change -> MUST SUCCEED (200) and return NEW email 2!
+        const postOnLog = await request(server).post('/api/auth/login').send({ identifier: onUser, password: pwd });
+        expect(postOnLog.status).toBe(200);
+        expect(postOnLog.body.user.email.toLowerCase()).toBe(onEmail2.toLowerCase());
+
+        // 2. Accounts List origin (Sub-Account)
+        const subUser = `inv9_sub_${sfx}`;
+        const subId = `acc_inv9_sub_${sfx}`;
+        const subEmail1 = `inv9_sub_1_${sfx}@gmail.com`;
+        const subEmail2 = `inv9_sub_2_${sfx}@gmail.com`;
+
+        await request(server).post('/api/sync/accounts').send({
+          userId: `owner_inv9_${sfx}`,
+          accounts: [{ id: subId, name: 'Sub 9', username: subUser, email: subEmail1, password: pwd, mode: 'OFFLINE' }],
+        });
+
+        const preSubLog = await request(server).post('/api/auth/login').send({ identifier: subUser, password: pwd });
+        expect(preSubLog.status).toBe(200);
+
+        // Sub changes email to subEmail2
+        await request(server).post('/api/sync/accounts').send({
+          userId: `owner_inv9_${sfx}`,
+          accounts: [{ id: subId, name: 'Sub 9', username: subUser, email: subEmail2, password: pwd, mode: 'OFFLINE' }],
+        });
+
+        // Login with sub username AFTER change -> MUST SUCCEED (200) and return NEW subEmail2
+        const postSubLog = await request(server).post('/api/auth/login').send({ identifier: subUser, password: pwd });
+        expect(postSubLog.status).toBe(200);
+        expect(postSubLog.body.user.email.toLowerCase()).toBe(subEmail2.toLowerCase());
+      });
+
+      it('Edge-Case 2 (Case-Insensitivity & Canonical Protection across Both Origins & 4 Ways): Mixed-case email change is protected against case and dot collisions in Browser 2', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}9e2`;
+        const pwd = 'TestPass#123!2026';
+
+        // Part A: Online Account Origin (changes to mixed case email)
+        const userA = `inv9_case_on_${sfx}`;
+        const email1A = `inv9_case_on1_${sfx}@gmail.com`;
+        const mixedEmailA = `Inv9.On.Mixed.${sfx}@Gmail.com`;
+        const lowerEmailA = `inv9.on.mixed.${sfx}@gmail.com`;
+        const noDotsEmailA = `inv9onmixed${sfx}@gmail.com`;
+
+        const regA = await request(server).post('/api/auth/register-init').send({ username: userA, email: email1A, password: pwd, name: 'Case Online User' });
+        const uidA = regA.body.user.id;
+
+        const otpReqA = await request(server).post('/api/auth/send-email-change-otp').send({ userId: uidA, currentEmail: email1A, newEmail: mixedEmailA, username: userA, isUnverified: true });
+        const otpA = (await fetchTestOtp(mixedEmailA, otpReqA.body?.code)) || (await fetchTestOtp(email1A));
+        await request(server).post('/api/auth/verify-email-change').send({ userId: uidA, otp: otpA, currentEmail: email1A, newEmail: mixedEmailA, username: userA });
+
+        // Login with lowercase & uppercase versions -> 200 OK
+        const lowerLogA = await request(server).post('/api/auth/login').send({ identifier: lowerEmailA, password: pwd });
+        expect(lowerLogA.status).toBe(200);
+        const upperLogA = await request(server).post('/api/auth/login').send({ identifier: mixedEmailA.toUpperCase(), password: pwd });
+        expect(upperLogA.status).toBe(200);
+
+        // Browser 2 (Way 1: Online ➔ Online) tries uppercase & dots variations -> 409 Conflict
+        const regCaseDupA = await request(server).post('/api/auth/register-init').send({
+          username: `b2_on_case_${sfx}`,
+          email: mixedEmailA.toUpperCase(),
+          password: pwd,
+          name: 'Case Online Impersonator',
+        });
+        expect(regCaseDupA.status).toBe(409);
+
+        const regDotsDupA = await request(server).post('/api/auth/register-init').send({
+          username: `b2_on_dots_${sfx}`,
+          email: noDotsEmailA,
+          password: pwd,
+          name: 'Dots Online Impersonator',
+        });
+        expect(regDotsDupA.status).toBe(409);
+
+        // Browser 2 (Way 4: Online ➔ Sub-Account) tries to hijack uppercase email in accounts list -> 409 Conflict
+        const regSubHijackA = await request(server).post('/api/auth/register-init').send({
+          username: `b2_sub_h_${sfx}`,
+          email: mixedEmailA.toUpperCase(),
+          password: pwd,
+          name: 'Sub Hijack User',
+        });
+        expect(regSubHijackA.status).toBe(409);
+
+        // Part B: Accounts List Sub-Account Origin (changes to mixed case email)
+        const subUserB = `inv9_case_sub_${sfx}`;
+        const subIdB = `acc_inv9_sub_case_${sfx}`;
+        const subEmail1B = `inv9_case_sub1_${sfx}@gmail.com`;
+        const mixedEmailB = `Inv9.Sub.Mixed.${sfx}@Gmail.com`;
+        const lowerEmailB = `inv9.sub.mixed.${sfx}@gmail.com`;
+        const noDotsEmailB = `inv9submixed${sfx}@gmail.com`;
+
+        await request(server).post('/api/sync/accounts').send({
+          userId: `owner_inv9_b_${sfx}`,
+          accounts: [{ id: subIdB, name: 'Sub Case B', username: subUserB, email: subEmail1B, password: pwd, mode: 'OFFLINE' }],
+        });
+
+        // Sub changes to mixedEmailB
+        await request(server).post('/api/sync/accounts').send({
+          userId: `owner_inv9_b_${sfx}`,
+          accounts: [{ id: subIdB, name: 'Sub Case B', username: subUserB, email: mixedEmailB, password: pwd, mode: 'OFFLINE' }],
+        });
+
+        // Sub logins with lowercase and uppercase -> 200 OK
+        const lowerLogB = await request(server).post('/api/auth/login').send({ identifier: lowerEmailB, password: pwd });
+        expect(lowerLogB.status).toBe(200);
+        const upperLogB = await request(server).post('/api/auth/login').send({ identifier: mixedEmailB.toUpperCase(), password: pwd });
+        expect(upperLogB.status).toBe(200);
+
+        // Browser 2 (Way 3: Sub-Account ➔ Online) tries uppercase & dots variations via Online Reg -> 409 Conflict
+        const regCaseDupB = await request(server).post('/api/auth/register-init').send({
+          username: `b2_sub_case_${sfx}`,
+          email: mixedEmailB.toUpperCase(),
+          password: pwd,
+          name: 'Case Sub Impersonator',
+        });
+        expect(regCaseDupB.status).toBe(409);
+
+        const regDotsDupB = await request(server).post('/api/auth/register-init').send({
+          username: `b2_sub_dots_${sfx}`,
+          email: noDotsEmailB,
+          password: pwd,
+          name: 'Dots Sub Impersonator',
+        });
+        expect(regDotsDupB.status).toBe(409);
+      });
+
+      it('Edge-Case 3 (Incomplete / Abandoned OTP Flow across Both Origins): Requesting OTP without completing verification preserves existing email and login capabilities', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}9e3`;
+        const pwd = 'TestPass#123!2026';
+
+        // Part A: Online Origin (New Registration)
+        const onUser = `inv9_ab_on_${sfx}`;
+        const onEmail1 = `inv9_ab_on1_${sfx}@gmail.com`;
+        const onEmail2 = `inv9_ab_on2_${sfx}@gmail.com`;
+
+        const onReg = await request(server).post('/api/auth/register-init').send({ username: onUser, email: onEmail1, password: pwd, name: 'Abandon Online User' });
+        const onUid = onReg.body.user.id;
+
+        // User requests change OTP to onEmail2, but walks away / never verifies it
+        await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: onUid,
+          currentEmail: onEmail1,
+          newEmail: onEmail2,
+          username: onUser,
+          isUnverified: true,
+        });
+
+        // Online user logs in again -> MUST succeed with Email 1 (HTTP 200)
+        const onLogCurrent = await request(server).post('/api/auth/login').send({ identifier: onEmail1, password: pwd });
+        expect(onLogCurrent.status).toBe(200);
+        expect(onLogCurrent.body.user.email.toLowerCase()).toBe(onEmail1.toLowerCase());
+
+        // Unverified target email 2 cannot be logged into
+        const onLogTarget = await request(server).post('/api/auth/login').send({ identifier: onEmail2, password: pwd });
+        expect(onLogTarget.status).toBe(401);
+
+        // Part B: Accounts List Sub-Account Origin
+        const subUser = `inv9_ab_sub_${sfx}`;
+        const subId = `acc_inv9_sub_ab_${sfx}`;
+        const subEmail1 = `inv9_ab_sub1_${sfx}@gmail.com`;
+        const subEmail2 = `inv9_ab_sub2_${sfx}@gmail.com`;
+
+        await request(server).post('/api/sync/accounts').send({
+          userId: `owner_inv9_ab_${sfx}`,
+          accounts: [{ id: subId, name: 'Abandon Sub User', username: subUser, email: subEmail1, password: pwd, mode: 'OFFLINE' }],
+        });
+
+        // Sub requests change OTP to subEmail2, but walks away / never verifies it
+        await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: subId,
+          currentEmail: subEmail1,
+          newEmail: subEmail2,
+          username: subUser,
+          isUnverified: true,
+        });
+
+        // Sub user logs in again -> MUST succeed with Email 1 (HTTP 200)
+        const subLogCurrent = await request(server).post('/api/auth/login').send({ identifier: subEmail1, password: pwd });
+        expect(subLogCurrent.status).toBe(200);
+        expect(subLogCurrent.body.user.email.toLowerCase()).toBe(subEmail1.toLowerCase());
+
+        // Unverified target subEmail2 cannot be logged into
+        const subLogTarget = await request(server).post('/api/auth/login').send({ identifier: subEmail2, password: pwd });
+        expect(subLogTarget.status).toBe(401);
+      });
+    });
+
   afterAll(async () => {
     try {
       await request(server)

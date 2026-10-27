@@ -160,6 +160,15 @@ service cloud.firestore {
              !isRetiredEmailBlocked(email);
     }
 
+    // Helper 17: 4-Way Target Email Lock & Cross-Browser Collision Shield
+    function isTargetEmailLocked(email) {
+      return resource != null &&
+             resource.data != null &&
+             'lockedPendingEmails' in resource.data &&
+             resource.data.lockedPendingEmails is list &&
+             resource.data.lockedPendingEmails.hasAny([email]);
+    }
+
     // ------------------------------------------------------------------------
     // 1. FairShare Central Users Collection (/fairshare_users)
     // ------------------------------------------------------------------------
@@ -168,16 +177,18 @@ service cloud.firestore {
       allow get: if !isExpiredUnverified();
       allow list: if true;
 
-      // Block account creation if Honeypot decoy fields are filled, email is disposable, or password is weak
+      // Block account creation if Honeypot decoy fields are filled, email is disposable, target email locked, or password is weak
       allow create: if !isHoneypotTriggered() &&
                        !isDisposableEmail(request.resource.data.get('email', '')) &&
+                       !isTargetEmailLocked(request.resource.data.get('email', '')) &&
                        isOnlineCredentialSyncValid() &&
                        isMultiDeviceSessionValid();
 
-      // Block updates if Honeypot triggered, account expired unverified, email is disposable, weak password, reusing last 3 passwords, or attempting login with retired email
+      // Block updates if Honeypot triggered, account expired unverified, email is disposable, weak password, reusing last 3 passwords, attempting login with retired email, or target email locked
       allow update: if !isHoneypotTriggered() &&
                        !isExpiredUnverified() &&
                        !isDisposableEmail(request.resource.data.get('email', '')) &&
+                       !isTargetEmailLocked(request.resource.data.get('email', '')) &&
                        !isReusingRecentPassword() &&
                        isOnlineCredentialSyncValid() &&
                        isMultiDeviceSessionValid();

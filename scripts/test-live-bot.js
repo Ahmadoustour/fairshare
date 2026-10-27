@@ -602,6 +602,322 @@ export async function runLiveBotSuite(options = {}) {
     const w4Log2 = await api('/api/auth/login', 'POST', { identifier: w4EmailA, password: xPass });
     assert(w4Log2.status === 200, 'WAY 4: Online Account 2 logs in with newly acquired Email A');
 
+    // =========================================================================
+    // SECTION 13b.4: The 4-Way Target Email Lock & Cross-Browser Collision Shield (1 -> 2)
+    // =========================================================================
+    currentSection = 'Section 13b.4: The 4-Way Email Change Target (1 -> 2) Strict Lock & Cross-Browser Collision Shield';
+    log(`\n--- ${currentSection} ---`);
+    const bugPass = 'B0t#Pass123!2026';
+
+    // WAY 1: Online -> Online (Online user changes e1 -> e2, Browser 2 attempts e2)
+    const l1Email1 = `live_bug_w1_e1_${ts}@fairshare-test.org`;
+    const l1Email2 = `live_bug_w1_e2_${ts}@fairshare-test.org`;
+    const l1User1 = `lb_w1_u1_${ts.toString().slice(-6)}`;
+    const l1User2 = `lb_w1_u2_${ts.toString().slice(-6)}`;
+
+    const l1Reg1 = await api('/api/auth/register-init', 'POST', { username: l1User1, email: l1Email1, password: bugPass, name: 'Live W1 User 1' });
+    assert([200, 201].includes(l1Reg1.status), 'WAY 1 (Live): User 1 registers with Email 1 (HTTP 200/201)');
+    const l1Uid1 = l1Reg1.body?.user?.id;
+
+    // [WAY 1 CHECK: LOGIN BEFORE CHANGE]
+    const l1PreLog = await api('/api/auth/login', 'POST', { identifier: l1Email1, password: bugPass });
+    assert(l1PreLog.status === 200, 'WAY 1 (Live): Online User 1 logs in with Email 1 BEFORE change (HTTP 200)');
+
+    const l1Otp1 = await api('/api/auth/send-email-change-otp', 'POST', {
+      userId: l1Uid1,
+      currentEmail: l1Email1,
+      newEmail: l1Email2,
+      username: l1User1,
+      isUnverified: true,
+    }, { 'x-bypass-cooldown': 'true' });
+    const l1Code1 = l1Otp1.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(l1Email2)}`)).body?.otp;
+    const l1Ver1 = await api('/api/auth/verify-email-change', 'POST', {
+      userId: l1Uid1,
+      otp: l1Code1,
+      currentEmail: l1Email1,
+      newEmail: l1Email2,
+      username: l1User1,
+    });
+    assert(l1Ver1.status === 200, 'WAY 1 (Live): User 1 verified email change 1 -> 2');
+
+    // [WAY 1 CHECK: LOGIN AFTER CHANGE]
+    const l1PostOld = await api('/api/auth/login', 'POST', { identifier: l1Email1, password: bugPass });
+    assert(l1PostOld.status === 401, 'WAY 1 (Live): Old Email 1 is strictly blocked from login after change (HTTP 401)');
+    const l1PostNew = await api('/api/auth/login', 'POST', { identifier: l1Email2, password: bugPass });
+    assert(l1PostNew.status === 200, 'WAY 1 (Live): New Email 2 logs in successfully after change (HTTP 200)');
+
+    // Browser 2 checks availability of Email 2 -> MUST be taken
+    const l1AvailE2 = await api('/api/auth/check-availability', 'POST', { email: l1Email2, username: l1User2 });
+    assert(l1AvailE2.status === 200, 'WAY 1 (Live): Browser 2 check-availability responds');
+    assert(l1AvailE2.body?.emailTaken === true, 'WAY 1 (Live): Email 2 is strictly flagged taken for Browser 2');
+
+    // Browser 2 attempts register-init with Email 2 -> MUST be rejected with HTTP 409
+    const l1Reg2 = await api('/api/auth/register-init', 'POST', { username: l1User2, email: l1Email2, password: bugPass, name: 'Browser 2 Impersonator' });
+    assert(l1Reg2.status === 409, `WAY 1 (Live): Browser 2 registration with Email 2 is strictly rejected with 409 (Got: ${l1Reg2.status})`);
+    assert(l1Reg2.body?.success === false, 'WAY 1 (Live): Register with Email 2 returns success: false');
+
+    // Browser 2 registers with freed Email 1 -> MUST SUCCEED
+    const l1RegOld = await api('/api/auth/register-init', 'POST', { username: l1User2, email: l1Email1, password: bugPass, name: 'Browser 2 User 2' });
+    assert([200, 201].includes(l1RegOld.status), 'WAY 1 (Live): Browser 2 can register with freed Email 1');
+
+    // WAY 2: Sub-Account -> Sub-Account (Accounts List sub-account changes e1 -> e2)
+    const l2Email1 = `live_bug_w2_e1_${ts}@fairshare-test.org`;
+    const l2Email2 = `live_bug_w2_e2_${ts}@fairshare-test.org`;
+    const l2SubId1 = `acc_lb_w2_sub1_${ts}`;
+    const l2SubUser1 = `lb_w2_su1_${ts.toString().slice(-6)}`;
+    const l2SubUser2 = `lb_w2_su2_${ts.toString().slice(-6)}`;
+
+    await api('/api/sync/accounts', 'POST', {
+      userId: `owner_lb_w2_${ts}`,
+      accounts: [{ id: l2SubId1, name: 'Live Sub 1', username: l2SubUser1, email: l2Email1, password: bugPass, mode: 'OFFLINE' }],
+    });
+
+    // [WAY 2 CHECK: LOGIN BEFORE CHANGE]
+    const l2PreLog = await api('/api/auth/login', 'POST', { identifier: l2Email1, password: bugPass });
+    assert(l2PreLog.status === 200, 'WAY 2 (Live): Sub-Account logs in with Email 1 BEFORE change (HTTP 200)');
+
+    // Change to Email 2
+    await api('/api/sync/accounts', 'POST', {
+      userId: `owner_lb_w2_${ts}`,
+      accounts: [{ id: l2SubId1, name: 'Live Sub 1', username: l2SubUser1, email: l2Email2, password: bugPass, mode: 'OFFLINE' }],
+    });
+
+    // [WAY 2 CHECK: LOGIN AFTER CHANGE]
+    const l2PostOld = await api('/api/auth/login', 'POST', { identifier: l2Email1, password: bugPass });
+    assert(l2PostOld.status === 401, 'WAY 2 (Live): Sub-Account old Email 1 is blocked from login (HTTP 401)');
+    const l2PostNew = await api('/api/auth/login', 'POST', { identifier: l2Email2, password: bugPass });
+    assert(l2PostNew.status === 200, 'WAY 2 (Live): Sub-Account new Email 2 logs in successfully (HTTP 200)');
+
+    const l2AvailE2 = await api('/api/auth/check-availability', 'POST', { email: l2Email2, username: l2SubUser2 });
+    assert(l2AvailE2.status === 200, 'WAY 2 (Live): Browser 2 check-availability for Sub Email 2 responds');
+    assert(l2AvailE2.body?.emailTaken === true, 'WAY 2 (Live): Sub Email 2 is strictly flagged taken for Browser 2');
+
+    const l2Reg2 = await api('/api/auth/register-init', 'POST', { username: l2SubUser2, email: l2Email2, password: bugPass, name: 'Browser 2 Sub Impersonator' });
+    assert(l2Reg2.status === 409, 'WAY 2 (Live): Registering with Sub Email 2 is rejected with 409');
+
+    // WAY 3: Sub-Account -> Online (EXACT USER BUG: Sub-Account in Accounts List changes 1 -> 2, Browser 2 attempts Online Reg with 2)
+    const l3Email1 = `live_bug_w3_e1_${ts}@fairshare-test.org`;
+    const l3Email2 = `live_bug_w3_e2_${ts}@fairshare-test.org`;
+    const l3SubId = `acc_lb_w3_sub_${ts}`;
+    const l3SubUser = `lb_w3_sub_${ts.toString().slice(-6)}`;
+    const l3RegUser = `lb_w3_reg_${ts.toString().slice(-6)}`;
+
+    await api('/api/sync/accounts', 'POST', {
+      userId: `owner_lb_w3_${ts}`,
+      accounts: [{ id: l3SubId, name: 'Exact Bug Sub', username: l3SubUser, email: l3Email1, password: bugPass, mode: 'OFFLINE' }],
+    });
+
+    // [WAY 3 CHECK: LOGIN BEFORE CHANGE]
+    const l3PreLog = await api('/api/auth/login', 'POST', { identifier: l3Email1, password: bugPass });
+    assert(l3PreLog.status === 200, 'WAY 3 (Live - EXACT BUG): Sub-Account logs in with Email 1 BEFORE change (HTTP 200)');
+
+    // Edit to Email 2 and sync
+    await api('/api/sync/accounts', 'POST', {
+      userId: `owner_lb_w3_${ts}`,
+      accounts: [{ id: l3SubId, name: 'Exact Bug Sub', username: l3SubUser, email: l3Email2, password: bugPass, mode: 'OFFLINE' }],
+    });
+
+    // [WAY 3 CHECK: LOGIN AFTER CHANGE]
+    const l3PostOld = await api('/api/auth/login', 'POST', { identifier: l3Email1, password: bugPass });
+    assert(l3PostOld.status === 401, 'WAY 3 (Live - EXACT BUG): Sub-Account old Email 1 is blocked from login (HTTP 401)');
+    const l3PostNew = await api('/api/auth/login', 'POST', { identifier: l3Email2, password: bugPass });
+    assert(l3PostNew.status === 200, 'WAY 3 (Live - EXACT BUG): Sub-Account new Email 2 logs in successfully (HTTP 200)');
+
+    const l3Avail = await api('/api/auth/check-availability', 'POST', { email: l3Email2, username: l3RegUser });
+    assert(l3Avail.status === 200, 'WAY 3 (Live - EXACT BUG): Browser 2 check-availability responds');
+    assert(l3Avail.body?.emailTaken === true, 'WAY 3 (Live - EXACT BUG): Email 2 from Accounts List is strictly flagged taken');
+
+    const l3Reg = await api('/api/auth/register-init', 'POST', { username: l3RegUser, email: l3Email2, password: bugPass, name: 'Browser 2 User' });
+    assert(l3Reg.status === 409, `WAY 3 (Live - EXACT BUG): Browser 2 registration with Email 2 MUST be rejected with HTTP 409 (Got: ${l3Reg.status})`);
+    assert(l3Reg.body?.success === false, 'WAY 3 (Live - EXACT BUG): Registration returns success: false');
+
+    // Lawful registration with freed Email 1
+    const l3RegOld = await api('/api/auth/register-init', 'POST', { username: l3RegUser, email: l3Email1, password: bugPass, name: 'Browser 2 Lawful' });
+    assert([200, 201].includes(l3RegOld.status), 'WAY 3 (Live - EXACT BUG): Registration with freed Email 1 succeeds (HTTP 200/201)');
+
+    // WAY 4: Online -> Sub-Account (Online Account changes 1 -> 2, Browser 2 Accounts List attempts to hijack 2)
+    const l4Email1 = `live_bug_w4_e1_${ts}@fairshare-test.org`;
+    const l4Email2 = `live_bug_w4_e2_${ts}@fairshare-test.org`;
+    const l4OnlineUser = `lb_w4_on_${ts.toString().slice(-6)}`;
+    const l4SubUser = `lb_w4_sub_${ts.toString().slice(-6)}`;
+    const l4SubId = `acc_lb_w4_sub_${ts}`;
+
+    const l4Reg1 = await api('/api/auth/register-init', 'POST', { username: l4OnlineUser, email: l4Email1, password: bugPass, name: 'Live Online 4' });
+    assert([200, 201].includes(l4Reg1.status), 'WAY 4 (Live): Online Account registers with Email 1');
+    const l4Uid = l4Reg1.body?.user?.id;
+
+    // [WAY 4 CHECK: LOGIN BEFORE CHANGE]
+    const l4PreLog = await api('/api/auth/login', 'POST', { identifier: l4Email1, password: bugPass });
+    assert(l4PreLog.status === 200, 'WAY 4 (Live): Online User logs in with Email 1 BEFORE change (HTTP 200)');
+
+    const l4Otp1 = await api('/api/auth/send-email-change-otp', 'POST', {
+      userId: l4Uid,
+      currentEmail: l4Email1,
+      newEmail: l4Email2,
+      username: l4OnlineUser,
+      isUnverified: true,
+    }, { 'x-bypass-cooldown': 'true' });
+    const l4Code = l4Otp1.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(l4Email2)}`)).body?.otp;
+    await api('/api/auth/verify-email-change', 'POST', {
+      userId: l4Uid,
+      otp: l4Code,
+      currentEmail: l4Email1,
+      newEmail: l4Email2,
+      username: l4OnlineUser,
+    });
+
+    // [WAY 4 CHECK: LOGIN AFTER CHANGE]
+    const l4PostOld = await api('/api/auth/login', 'POST', { identifier: l4Email1, password: bugPass });
+    assert(l4PostOld.status === 401, 'WAY 4 (Live): Online old Email 1 is blocked from login (HTTP 401)');
+    const l4PostNew = await api('/api/auth/login', 'POST', { identifier: l4Email2, password: bugPass });
+    assert(l4PostNew.status === 200, 'WAY 4 (Live): Online new Email 2 logs in successfully (HTTP 200)');
+
+    // Browser 2 sub-account tries to request change OTP to Email 2 -> MUST be rejected with 409
+    const l4HijackOtp = await api('/api/auth/send-email-change-otp', 'POST', {
+      userId: l4SubId,
+      currentEmail: `arbitrary_${ts}@fairshare-test.org`,
+      newEmail: l4Email2,
+      username: l4SubUser,
+      isUnverified: true,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(l4HijackOtp.status === 409, `WAY 4 (Live): Sub-Account cannot hijack Online Email 2 via OTP (HTTP 409, got: ${l4HijackOtp.status})`);
+
+    // =========================================================================
+    // SECTION 13b.5: Deep Edge-Cases Across Email Change (Username Continuity, Case-Insensitivity & Incomplete OTP)
+    // =========================================================================
+    currentSection = 'Section 13b.5: Deep Edge-Cases Across Email Change';
+    log(`\n--- ${currentSection} ---`);
+
+    // Edge 1: Username Continuity Across Email Change (Online & Sub-Account)
+    const deepOnUser = `deep_on_${ts.toString().slice(-6)}`;
+    const deepOnEmail1 = `deep_on_1_${ts}@fairshare-test.org`;
+    const deepOnEmail2 = `deep_on_2_${ts}@fairshare-test.org`;
+
+    const deepOnReg = await api('/api/auth/register-init', 'POST', { username: deepOnUser, email: deepOnEmail1, password: bugPass, name: 'Deep Online User' });
+    assert([200, 201].includes(deepOnReg.status), 'Deep Edge 1: Online user registered');
+    const deepOnUid = deepOnReg.body?.user?.id;
+
+    // Login with username before change
+    const deepOnPre = await api('/api/auth/login', 'POST', { identifier: deepOnUser, password: bugPass });
+    assert(deepOnPre.status === 200, 'Deep Edge 1: Online login with username BEFORE change succeeds (HTTP 200)');
+    assert(deepOnPre.body?.user?.email?.toLowerCase() === deepOnEmail1.toLowerCase(), 'Deep Edge 1: Login with username returns original Email 1');
+
+    // Change to Email 2
+    const deepOtp1 = await api('/api/auth/send-email-change-otp', 'POST', { userId: deepOnUid, currentEmail: deepOnEmail1, newEmail: deepOnEmail2, username: deepOnUser, isUnverified: true }, { 'x-bypass-cooldown': 'true' });
+    const deepCode1 = deepOtp1.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(deepOnEmail2)}`)).body?.otp;
+    await api('/api/auth/verify-email-change', 'POST', { userId: deepOnUid, otp: deepCode1, currentEmail: deepOnEmail1, newEmail: deepOnEmail2, username: deepOnUser });
+
+    // Login with username AFTER change -> MUST SUCCEED (200) and return NEW Email 2!
+    const deepOnPost = await api('/api/auth/login', 'POST', { identifier: deepOnUser, password: bugPass });
+    assert(deepOnPost.status === 200, 'Deep Edge 1: Online login with username AFTER change succeeds (HTTP 200)');
+    assert(deepOnPost.body?.user?.email?.toLowerCase() === deepOnEmail2.toLowerCase(), 'Deep Edge 1: Login with username reflects new updated Email 2');
+
+    // Sub-Account username continuity
+    const deepSubUser = `deep_sub_${ts.toString().slice(-6)}`;
+    const deepSubId = `acc_deep_sub_${ts}`;
+    const deepSubEmail1 = `deep_sub_1_${ts}@fairshare-test.org`;
+    const deepSubEmail2 = `deep_sub_2_${ts}@fairshare-test.org`;
+
+    await api('/api/sync/accounts', 'POST', {
+      userId: `owner_deep_${ts}`,
+      accounts: [{ id: deepSubId, name: 'Deep Sub User', username: deepSubUser, email: deepSubEmail1, password: bugPass, mode: 'OFFLINE' }],
+    });
+    const deepSubPre = await api('/api/auth/login', 'POST', { identifier: deepSubUser, password: bugPass });
+    assert(deepSubPre.status === 200, 'Deep Edge 1: Sub-Account login with username BEFORE change succeeds (HTTP 200)');
+
+    // Sub changes to deepSubEmail2
+    await api('/api/sync/accounts', 'POST', {
+      userId: `owner_deep_${ts}`,
+      accounts: [{ id: deepSubId, name: 'Deep Sub User', username: deepSubUser, email: deepSubEmail2, password: bugPass, mode: 'OFFLINE' }],
+    });
+    const deepSubPost = await api('/api/auth/login', 'POST', { identifier: deepSubUser, password: bugPass });
+    assert(deepSubPost.status === 200, 'Deep Edge 1: Sub-Account login with username AFTER change succeeds (HTTP 200)');
+    assert(deepSubPost.body?.user?.email?.toLowerCase() === deepSubEmail2.toLowerCase(), 'Deep Edge 1: Sub-Account login reflects updated Email 2');
+
+    // Edge 2: Case Variations and Canonical Shield (Both Origins & 4 Ways)
+    // Part A: Online Origin
+    const deepCaseUser = `deep_case_${ts.toString().slice(-6)}`;
+    const deepCase1 = `deep_case_1_${ts}@fairshare-test.org`;
+    const deepCaseMixed = `Deep.Case.Mixed.${ts}@fairshare-test.org`;
+    const deepCaseLower = `deep.case.mixed.${ts}@fairshare-test.org`;
+
+    const deepCaseReg = await api('/api/auth/register-init', 'POST', { username: deepCaseUser, email: deepCase1, password: bugPass, name: 'Deep Case User' });
+    const deepCaseUid = deepCaseReg.body?.user?.id;
+    const deepCaseOtp = await api('/api/auth/send-email-change-otp', 'POST', { userId: deepCaseUid, currentEmail: deepCase1, newEmail: deepCaseMixed, username: deepCaseUser, isUnverified: true }, { 'x-bypass-cooldown': 'true' });
+    const deepCaseCode = deepCaseOtp.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(deepCaseMixed)}`)).body?.otp;
+    await api('/api/auth/verify-email-change', 'POST', { userId: deepCaseUid, otp: deepCaseCode, currentEmail: deepCase1, newEmail: deepCaseMixed, username: deepCaseUser });
+
+    // Login with lowercase & uppercase variation succeeds
+    const deepLowerLog = await api('/api/auth/login', 'POST', { identifier: deepCaseLower, password: bugPass });
+    assert(deepLowerLog.status === 200, 'Deep Edge 2: Login with lowercase variation of updated email succeeds (HTTP 200)');
+    const deepUpperLog = await api('/api/auth/login', 'POST', { identifier: deepCaseMixed.toUpperCase(), password: bugPass });
+    assert(deepUpperLog.status === 200, 'Deep Edge 2: Login with uppercase variation of updated email succeeds (HTTP 200)');
+
+    // Browser 2 (Way 1: Online ➔ Online) registration with uppercase variation fails with 409
+    const deepCaseDup = await api('/api/auth/register-init', 'POST', { username: `b2_case_${ts.toString().slice(-6)}`, email: deepCaseMixed.toUpperCase(), password: bugPass, name: 'Case Impersonator' });
+    assert(deepCaseDup.status === 409, 'Deep Edge 2 (Way 1): Browser 2 registration with uppercase variation is rejected with 409');
+
+    // Browser 2 (Way 4: Online ➔ Sub-Account) sub-account registration with uppercase fails with 409
+    const deepSubDupA = await api('/api/auth/register-init', 'POST', { username: `b2_sub_h_${ts.toString().slice(-6)}`, email: deepCaseMixed.toUpperCase(), password: bugPass, name: 'Sub Case Hijacker' });
+    assert(deepSubDupA.status === 409, 'Deep Edge 2 (Way 4): Sub-Account registration with uppercase variation is rejected with 409');
+
+    // Part B: Sub-Account Origin
+    const deepSubCaseUser = `deep_sc_${ts.toString().slice(-6)}`;
+    const deepSubCaseId = `acc_deep_sc_${ts}`;
+    const deepSubCase1 = `deep_sc_1_${ts}@fairshare-test.org`;
+    const deepSubCaseMixed = `Deep.Sub.Case.${ts}@fairshare-test.org`;
+    const deepSubCaseLower = `deep.sub.case.${ts}@fairshare-test.org`;
+
+    await api('/api/sync/accounts', 'POST', {
+      userId: `owner_sc_${ts}`,
+      accounts: [{ id: deepSubCaseId, name: 'Sub Case User', username: deepSubCaseUser, email: deepSubCase1, password: bugPass, mode: 'OFFLINE' }],
+    });
+    // Change to mixed
+    await api('/api/sync/accounts', 'POST', {
+      userId: `owner_sc_${ts}`,
+      accounts: [{ id: deepSubCaseId, name: 'Sub Case User', username: deepSubCaseUser, email: deepSubCaseMixed, password: bugPass, mode: 'OFFLINE' }],
+    });
+
+    const deepSubLowerLog = await api('/api/auth/login', 'POST', { identifier: deepSubCaseLower, password: bugPass });
+    assert(deepSubLowerLog.status === 200, 'Deep Edge 2: Sub-Account login with lowercase variation succeeds (HTTP 200)');
+
+    // Browser 2 (Way 3: Sub-Account ➔ Online) registration with uppercase variation fails with 409
+    const deepSubCaseDupOnline = await api('/api/auth/register-init', 'POST', { username: `b2_sc_on_${ts.toString().slice(-6)}`, email: deepSubCaseMixed.toUpperCase(), password: bugPass, name: 'Sub Case Online Impersonator' });
+    assert(deepSubCaseDupOnline.status === 409, 'Deep Edge 2 (Way 3): Online registration with uppercase sub-account email is rejected with 409');
+
+    // Edge 3: Incomplete OTP preserves current email across Both Origins
+    // Part A: Online Origin
+    const deepAbUser = `deep_ab_${ts.toString().slice(-6)}`;
+    const deepAb1 = `deep_ab_1_${ts}@fairshare-test.org`;
+    const deepAb2 = `deep_ab_2_${ts}@fairshare-test.org`;
+
+    const deepAbReg = await api('/api/auth/register-init', 'POST', { username: deepAbUser, email: deepAb1, password: bugPass, name: 'Abandoned User' });
+    const deepAbUid = deepAbReg.body?.user?.id;
+    await api('/api/auth/send-email-change-otp', 'POST', { userId: deepAbUid, currentEmail: deepAb1, newEmail: deepAb2, username: deepAbUser, isUnverified: true }, { 'x-bypass-cooldown': 'true' });
+
+    // Login with original email 1 MUST SUCCEED (200)
+    const deepAbLog = await api('/api/auth/login', 'POST', { identifier: deepAb1, password: bugPass });
+    assert(deepAbLog.status === 200, 'Deep Edge 3: Online incomplete OTP preserves original Email 1 login (HTTP 200)');
+    const deepAbTargetLog = await api('/api/auth/login', 'POST', { identifier: deepAb2, password: bugPass });
+    assert(deepAbTargetLog.status === 401, 'Deep Edge 3: Online unverified target email 2 is blocked from login (HTTP 401)');
+
+    // Part B: Sub-Account Origin
+    const deepSubAbUser = `deep_sab_${ts.toString().slice(-6)}`;
+    const deepSubAbId = `acc_deep_sab_${ts}`;
+    const deepSubAb1 = `deep_sab_1_${ts}@fairshare-test.org`;
+    const deepSubAb2 = `deep_sab_2_${ts}@fairshare-test.org`;
+
+    await api('/api/sync/accounts', 'POST', {
+      userId: `owner_sab_${ts}`,
+      accounts: [{ id: deepSubAbId, name: 'Abandon Sub', username: deepSubAbUser, email: deepSubAb1, password: bugPass, mode: 'OFFLINE' }],
+    });
+    await api('/api/auth/send-email-change-otp', 'POST', { userId: deepSubAbId, currentEmail: deepSubAb1, newEmail: deepSubAb2, username: deepSubAbUser, isUnverified: true }, { 'x-bypass-cooldown': 'true' });
+
+    const deepSubAbLog = await api('/api/auth/login', 'POST', { identifier: deepSubAb1, password: bugPass });
+    assert(deepSubAbLog.status === 200, 'Deep Edge 3: Sub-Account incomplete OTP preserves original Email 1 login (HTTP 200)');
+    const deepSubAbTargetLog = await api('/api/auth/login', 'POST', { identifier: deepSubAb2, password: bugPass });
+    assert(deepSubAbTargetLog.status === 401, 'Deep Edge 3: Sub-Account unverified target email 2 is blocked from login (HTTP 401)');
+
     // 13c. Verification & Email Change Lifecycle (Before & After, Unverified & Verified, New Account vs Account List)
     currentSection = 'Section 13c: Verification Lifecycle - Before/After Email Change, Verified/Unverified, New vs Accounts List';
     log(`\n--- ${currentSection} ---`);
