@@ -451,6 +451,7 @@ export const storageService = {
     updated.push(newAccount);
     this.saveAccounts(updated);
     safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, newAccount.id);
+    this.notifyOfflineChange();
     return newAccount;
   },
 
@@ -471,6 +472,7 @@ export const storageService = {
       const updatedList = accounts.length > 0 ? [...accounts, newAcc] : [newAcc];
       this.saveAccounts(updatedList);
       safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, id);
+      this.notifyOfflineChange();
       return newAcc;
     }
     const updatedAcc: UserAccount = {
@@ -479,6 +481,7 @@ export const storageService = {
     };
     const updatedList = accounts.map((a, idx) => (idx === existingIndex ? updatedAcc : a));
     this.saveAccounts(updatedList);
+    this.notifyOfflineChange();
     return updatedAcc;
   },
 
@@ -491,11 +494,13 @@ export const storageService = {
     if (filtered.length === 0) {
       const def = this.createDefaultAccount();
       this.saveAccounts([def]);
+      this.notifyOfflineChange();
       return def;
     }
     filtered[0].isCurrent = true;
     this.saveAccounts(filtered);
     safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, filtered[0].id);
+    this.notifyOfflineChange();
     return filtered[0];
   },
 

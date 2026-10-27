@@ -11,6 +11,14 @@ import { CURRENCY_CONFIG, convertBetweenCurrencies, convertFromBase, convertToBa
 import { CurrencyCode, Transaction, Contact, UserAccount } from '../src/types/index.ts';
 import { offlineVaultService } from '../src/services/offlineVaultService.ts';
 import { storageService } from '../src/services/storageService.ts';
+import {
+  freeEmailFromLocalRegistries,
+  saveRegisteredUser,
+  saveLocalCredential,
+  findLocalRegisteredUser,
+  getRegisteredUsersList,
+  reconcileLocalUserRegistries,
+} from '../src/services/apiService.ts';
 
 const targetUrl = process.env.TEST_TARGET_URL?.trim();
 const server = targetUrl ? targetUrl.replace(/\/$/, '') : app;
@@ -8901,6 +8909,151 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           expect(matched.secretVault).toBeUndefined();
           expect(matched.tempOtp).toBeUndefined();
         }
+      });
+
+      test('Invariant 4: Multi-Hop Email Change Chain (Email 1 -> Email 2 -> Email 3) frees intermediate Email 2 for new AccountList registration (Server + Client Registries)', async () => {
+        const chainTs = Date.now();
+        const user1 = `chain_u1_${chainTs}`;
+        const user2 = `chain_u2_${chainTs}`;
+        const email1 = `chain.one.${chainTs}@gmail.com`;
+        const email2 = `chain.two.${chainTs}@gmail.com`;
+        const email3 = `chain.three.${chainTs}@gmail.com`;
+        const password = 'Password123!';
+
+        // 1. Register new account with Email 1
+        const reg1 = await request(server)
+          .post('/api/auth/register-init')
+          .send({ username: user1, email: email1, password, name: 'Chain User One' });
+        expect([200, 201]).toContain(reg1.status);
+        expect(reg1.body.success).toBe(true);
+        const u1Id = reg1.body.user.id;
+
+        // Seed local registries & accounts list to mirror real browser state
+        saveRegisteredUser(reg1.body.user, password);
+        saveLocalCredential(email1, password, reg1.body.user);
+        storageService.createAccount({
+          id: u1Id,
+          name: 'Chain User One',
+          username: user1,
+          email: email1,
+          avatarColor: 'from-emerald-500 to-teal-600',
+          mode: 'OFFLINE',
+          emailVerified: false,
+        });
+        await request(server).post('/api/sync/accounts').send({
+          userId: u1Id,
+          accounts: storageService.getAccounts(),
+        });
+
+        // 2. Change Gmail from Email 1 -> Email 2
+        const otpReq12 = await request(server)
+          .post('/api/auth/send-email-change-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({ userId: u1Id, currentEmail: email1, newEmail: email2, username: user1, isUnverified: true });
+        expect(otpReq12.body.success).toBe(true);
+        const otp12 = await fetchTestOtp(email2, otpReq12.body?.code);
+        expect(otp12).toBeTruthy();
+
+        const ver12 = await request(server)
+          .post('/api/auth/verify-email-change')
+          .send({ userId: u1Id, otp: otp12, currentEmail: email1, newEmail: email2, username: user1 });
+        expect(ver12.status).toBe(200);
+        expect(ver12.body.success).toBe(true);
+        expect(ver12.body.user.email).toBe(email2);
+
+        freeEmailFromLocalRegistries(email1, email2, u1Id, user1);
+        saveRegisteredUser(ver12.body.user, password);
+        saveLocalCredential(email2, password, ver12.body.user);
+        storageService.updateAccount(u1Id, {
+          email: email2,
+          emailVerified: Boolean(ver12.body.user.emailVerified),
+          mode: ver12.body.user.emailVerified ? 'ONLINE' : 'OFFLINE',
+        });
+        await request(server).post('/api/sync/accounts').send({
+          userId: u1Id,
+          accounts: storageService.getAccounts(),
+        });
+
+        // 3. Change Gmail from Email 2 -> Email 3 (even if a stale client accidentally sent email1 as currentEmail!)
+        const otpReq23 = await request(server)
+          .post('/api/auth/send-email-change-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({ userId: u1Id, currentEmail: email1, newEmail: email3, username: user1, isUnverified: false });
+        expect(otpReq23.body.success).toBe(true);
+        // Server must recognize authoritative Email 2 (NOT overwrite back to stale Email 1)
+        expect(otpReq23.body.currentEmail).toBe(email2);
+        const otp23 = await fetchTestOtp(email3, otpReq23.body?.code) || await fetchTestOtp(email2);
+        expect(otp23).toBeTruthy();
+
+        const ver23 = await request(server)
+          .post('/api/auth/verify-email-change')
+          .send({ userId: u1Id, otp: otp23, currentEmail: email1, newEmail: email3, username: user1 });
+        expect(ver23.status).toBe(200);
+        expect(ver23.body.success).toBe(true);
+        expect(ver23.body.user.email).toBe(email3);
+
+        // Even if an in-flight stale /api/sync/accounts arrives carrying intermediate email2, it must NOT resurrect email2!
+        await request(server).post('/api/sync/accounts').send({
+          userId: u1Id,
+          accounts: [{ id: u1Id, name: 'Chain User One', username: user1, email: email2, mode: 'ONLINE', emailVerified: true }],
+        });
+
+        // Local cleanup even if caller initially passed stale email1
+        freeEmailFromLocalRegistries(email1, email3, u1Id, user1);
+        if (ver23.body.retiredOldEmail) {
+          freeEmailFromLocalRegistries(ver23.body.retiredOldEmail, email3, u1Id, user1);
+        }
+        saveRegisteredUser(ver23.body.user, password);
+        storageService.updateAccount(u1Id, {
+          email: email3,
+          emailVerified: Boolean(ver23.body.user.emailVerified),
+          mode: ver23.body.user.emailVerified ? 'ONLINE' : 'OFFLINE',
+        });
+        await request(server).post('/api/sync/accounts').send({
+          userId: u1Id,
+          accounts: storageService.getAccounts(),
+        });
+
+        // 4. Verify Email 2 is 100% freed locally AND on server (both exact and canonical dotless Gmail variant)
+        expect(findLocalRegisteredUser(email2)).toBeNull();
+        expect(getRegisteredUsersList().some((r) => r.user?.email === email2)).toBe(false);
+        expect(storageService.getAccounts().some((a) => a.email === email2)).toBe(false);
+
+        // 4b. Simulate legacy browser localStorage where Email 2 was stuck from BEFORE the fix, and verify reconcileLocalUserRegistries auto-heals it
+        const rawReg = JSON.parse(localStorage.getItem('fairshare_registered_users_registry_v2') || '{}');
+        rawReg[email2] = { user: { ...ver23.body.user, email: email2 }, passwordHash: password };
+        localStorage.setItem('fairshare_registered_users_registry_v2', JSON.stringify(rawReg));
+        localStorage.setItem(
+          'fairshare_user_accounts_v1',
+          JSON.stringify([{ id: u1Id, name: 'Chain User One', username: user1, email: email2, mode: 'ONLINE', emailVerified: true }])
+        );
+        expect(findLocalRegisteredUser(email2)).not.toBeNull(); // Before reconciliation, legacy stale entry exists
+        reconcileLocalUserRegistries([ver23.body.user]);
+        expect(findLocalRegisteredUser(email2)).toBeNull(); // Self-healed!
+        expect(storageService.getAccounts().some((a) => a.email === email2)).toBe(false);
+        expect(storageService.getAccounts().find((a) => a.id === u1Id)?.email).toBe(email3);
+
+        const avail2 = await request(server)
+          .post('/api/auth/check-availability')
+          .send({ username: user2, email: email2 });
+        expect(avail2.status).toBe(200);
+        expect(avail2.body.usernameTaken).toBe(false);
+        expect(avail2.body.emailTaken).toBe(false);
+
+        const avail2Canon = await request(server)
+          .post('/api/auth/check-availability')
+          .send({ username: user2, email: `chaintwo${chainTs}@gmail.com` });
+        expect(avail2Canon.status).toBe(200);
+        expect(avail2Canon.body.emailTaken).toBe(false);
+
+        // 5. Register a brand-new account from Accounts List using Email 2!
+        const reg2 = await request(server)
+          .post('/api/auth/register-init')
+          .send({ username: user2, email: email2, password, name: 'Chain User Two' });
+        expect([200, 201]).toContain(reg2.status);
+        expect(reg2.body.success).toBe(true);
+        expect(reg2.body.user.email).toBe(email2);
+        expect(reg2.body.user.username).toBe(user2);
       });
     });
 

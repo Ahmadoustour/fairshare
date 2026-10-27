@@ -36,7 +36,7 @@ import { ProfessionalReminderModal } from './components/ProfessionalReminderModa
 import { NotificationCenterModal } from './components/NotificationCenterModal';
 
 import { notificationService } from './services/notificationService';
-import { apiService, AuthUser, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
+import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
 import { areEmailsEqual } from './utils/canonicalEmail';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
@@ -310,10 +310,28 @@ export default function App() {
     // 1. Request persistent phone storage to prevent OS eviction
     offlineVaultService.requestPersistentStorage();
 
+    reconcileLocalUserRegistries([authUser]);
+
     // 2. Check and auto-restore from hidden secret vault if reinstalled or wiped
     offlineVaultService.checkAndAutoRestore().then((vaultRes) => {
       if (vaultRes.restored && vaultRes.details) {
-        const loadedAccounts = storageService.getAccounts();
+        const curSession = apiService.getCurrentSession();
+        const curAuth = curSession?.user || authUser;
+        if (curAuth?.email) {
+          reconcileLocalUserRegistries([curAuth]);
+        }
+        const loadedAccounts = storageService.getAccounts().map((a) => {
+          if (curAuth && a.id === curAuth.id && curAuth.email) {
+            return {
+              ...a,
+              email: curAuth.email,
+              emailVerified: Boolean(curAuth.emailVerified),
+              mode: curAuth.emailVerified ? a.mode : ('OFFLINE' as AppSyncMode),
+            };
+          }
+          return a;
+        });
+        storageService.saveAccounts(loadedAccounts);
         const loadedActiveAccount = storageService.getActiveAccount();
         setAccounts(loadedAccounts);
         if (loadedActiveAccount) {
@@ -469,6 +487,9 @@ export default function App() {
     apiService.refreshSessionUser().then((fresh) => {
       if (fresh) {
         const isFreshVerified = Boolean(fresh.emailVerified && fresh.email?.trim());
+        freeEmailFromLocalRegistries('', fresh.email, fresh.id, fresh.username);
+        saveRegisteredUser(fresh);
+        reconcileLocalUserRegistries([fresh]);
         setAuthUser(fresh);
         setActiveAccount((prev) => {
           if (prev.id === fresh.id) {
@@ -3119,8 +3140,8 @@ export default function App() {
     if (updates.email) {
       const cleanE = updates.email.trim().toLowerCase();
       const duplicateE = existingAccounts.some(
-        (a) => a.id !== id && (a.email || '').trim().toLowerCase() === cleanE
-      ) || (authUser && authUser.id !== id && (authUser.email || '').trim().toLowerCase() === cleanE);
+        (a) => a.id !== id && a.email && areEmailsEqual(a.email, cleanE)
+      ) || (authUser && authUser.id !== id && authUser.email && areEmailsEqual(authUser.email, cleanE));
       const localMatchedE = findLocalRegisteredUser(cleanE);
       if (duplicateE || (localMatchedE && localMatchedE.user?.id && localMatchedE.user.id !== id)) {
         showToast(
@@ -3132,15 +3153,23 @@ export default function App() {
       }
     }
 
+    const priorEmail =
+      activeAccount?.id === id && activeAccount?.email && updates.email && !areEmailsEqual(activeAccount.email, updates.email)
+        ? activeAccount.email
+        : target?.email;
+
     const isEmailChanged = Boolean(
       updates.email &&
-      ((target?.email && !areEmailsEqual(updates.email, target.email)) || (!target?.email && updates.email))
+      ((priorEmail && !areEmailsEqual(updates.email, priorEmail)) || (!priorEmail && updates.email))
     );
     let finalUpdates = { ...updates };
 
     if (isEmailChanged) {
-      if (target?.email && updates.email) {
-        freeEmailFromLocalRegistries(target.email, updates.email, id);
+      if (priorEmail && updates.email) {
+        freeEmailFromLocalRegistries(priorEmail, updates.email, id, target?.username || activeAccount?.username);
+      }
+      if (target?.email && updates.email && !areEmailsEqual(target.email, updates.email)) {
+        freeEmailFromLocalRegistries(target.email, updates.email, id, target?.username || activeAccount?.username);
       }
       finalUpdates.emailVerified = updates.emailVerified ? true : false;
       if (!finalUpdates.emailVerified) {
@@ -3154,11 +3183,15 @@ export default function App() {
       ? (findLocalRegisteredUser(id) || findLocalRegisteredUser(targetEmail))
       : null;
 
-    const isTargetVerified = hasEmail && (isEmailChanged
-      ? Boolean(finalUpdates.emailVerified)
-      : (target?.id === authUser?.id
-          ? Boolean(authUser?.emailVerified)
-          : Boolean(finalUpdates.emailVerified ?? (target?.emailVerified || matchedUser?.user?.emailVerified))));
+    const isTargetVerified = hasEmail && (
+      updates.emailVerified !== undefined
+        ? Boolean(updates.emailVerified)
+        : isEmailChanged
+          ? Boolean(finalUpdates.emailVerified)
+          : (target?.id === authUser?.id
+              ? Boolean(authUser?.emailVerified || target?.emailVerified || matchedUser?.user?.emailVerified)
+              : Boolean(target?.emailVerified || matchedUser?.user?.emailVerified))
+    );
 
     // Prevent switching to ONLINE if this specific account has not verified its email
     if (finalUpdates.mode === 'ONLINE' && !isTargetVerified) {
@@ -3173,6 +3206,8 @@ export default function App() {
     if (!isTargetVerified) {
       finalUpdates.mode = 'OFFLINE';
       finalUpdates.emailVerified = false;
+    } else if (updates.emailVerified !== undefined) {
+      finalUpdates.emailVerified = Boolean(updates.emailVerified);
     }
 
     const updated = storageService.updateAccount(id, finalUpdates);
@@ -3196,16 +3231,28 @@ export default function App() {
       };
       setAuthUser(updatedAuth);
       apiService.saveSession(updatedAuth, `tok_${id}_${Date.now()}`);
-      apiService.updateProfile({
-        userId: authUser.id,
-        name: updatedAuth.name,
-        username: updatedAuth.username,
-        email: updatedAuth.email,
-        phone: updatedAuth.phone,
-        age: updatedAuth.age,
-        avatarColor: updatedAuth.avatarColor,
-        avatarImage: updatedAuth.avatarImage,
-      }).catch(() => {});
+      saveRegisteredUser(updatedAuth);
+
+      const hasProfileFieldUpdates =
+        updates.name !== undefined ||
+        updates.phone !== undefined ||
+        updates.age !== undefined ||
+        updates.avatarColor !== undefined ||
+        updates.avatarImage !== undefined ||
+        updates.username !== undefined;
+
+      if (hasProfileFieldUpdates) {
+        apiService.updateProfile({
+          userId: authUser.id,
+          name: updatedAuth.name,
+          username: updatedAuth.username,
+          email: updatedAuth.email,
+          phone: updatedAuth.phone,
+          age: updatedAuth.age,
+          avatarColor: updatedAuth.avatarColor,
+          avatarImage: updatedAuth.avatarImage,
+        }).catch(() => {});
+      }
     }
 
     showToast(
@@ -3291,19 +3338,30 @@ export default function App() {
     const cleanUsername = (data.username || '').trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = (data.email || '').trim().toLowerCase();
 
+    const incomingId = (data.id || '').trim().toLowerCase();
+
     if (cleanUsername) {
       const duplicateUsername = existingAccounts.some(
         (a) => {
+          if (incomingId && String(a.id || '').trim().toLowerCase() === incomingId) return false;
           const u = (a.username || '').trim().toLowerCase().replace(/^@+/, '');
           const n = (a.name || '').trim().toLowerCase().replace(/^@+/, '');
           return Boolean((u && u === cleanUsername) || (n && n === cleanUsername));
         }
-      ) || (authUser && (
-        (authUser.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUsername ||
-        (authUser.name || '').trim().toLowerCase().replace(/^@+/, '') === cleanUsername
-      ));
+      ) || (
+        authUser &&
+        (!incomingId || String(authUser.id || '').trim().toLowerCase() !== incomingId) &&
+        (
+          (authUser.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUsername ||
+          (authUser.name || '').trim().toLowerCase().replace(/^@+/, '') === cleanUsername
+        )
+      );
       const localMatchedU = findLocalRegisteredUser(cleanUsername);
-      if (duplicateUsername || localMatchedU) {
+      const isDifferentLocalUser = Boolean(
+        localMatchedU &&
+        (!incomingId || String(localMatchedU.user?.id || '').trim().toLowerCase() !== incomingId)
+      );
+      if (duplicateUsername || isDifferentLocalUser) {
         showToast(
           isArabic
             ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
@@ -3314,17 +3372,39 @@ export default function App() {
     }
 
     if (cleanEmail) {
-      const duplicateEmail = existingAccounts.some(
-        (a) => a.email && areEmailsEqual(a.email, cleanEmail)
-      ) || (authUser && authUser.email && areEmailsEqual(authUser.email, cleanEmail));
-      const localMatchedE = findLocalRegisteredUser(cleanEmail);
-      if (duplicateEmail || localMatchedE) {
-        showToast(
-          isArabic
-            ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
-            : 'Account already exists. Please login instead.'
+      reconcileLocalUserRegistries([authUser]);
+      const checkLocalEmailCollision = () => {
+        const latestAccounts = storageService.getAccounts();
+        const duplicateEmail = latestAccounts.some(
+          (a) => {
+            if (incomingId && String(a.id || '').trim().toLowerCase() === incomingId) return false;
+            return Boolean(a.email && areEmailsEqual(a.email, cleanEmail));
+          }
+        ) || (
+          authUser &&
+          (!incomingId || String(authUser.id || '').trim().toLowerCase() !== incomingId) &&
+          authUser.email &&
+          areEmailsEqual(authUser.email, cleanEmail)
         );
-        return;
+        const localMatchedE = findLocalRegisteredUser(cleanEmail);
+        const isDifferentLocalEmail = Boolean(
+          localMatchedE &&
+          (!incomingId || String(localMatchedE.user?.id || '').trim().toLowerCase() !== incomingId) &&
+          (!cleanUsername || String(localMatchedE.user?.username || '').trim().toLowerCase().replace(/^@+/, '') !== cleanUsername)
+        );
+        return Boolean(duplicateEmail || isDifferentLocalEmail);
+      };
+
+      if (checkLocalEmailCollision()) {
+        const healed = await apiService.healStaleLocalEmailIfFreedOnServer(cleanEmail);
+        if (!healed || checkLocalEmailCollision()) {
+          showToast(
+            isArabic
+              ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+              : 'Account already exists. Please login instead.'
+          );
+          return;
+        }
       }
     }
 

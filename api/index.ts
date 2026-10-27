@@ -1121,9 +1121,41 @@ async function hydrateCloudflareStorage(): Promise<void> {
         getCloudflareKV<Record<string, PendingRegistration>>('fairshare_pending_registrations'),
       ]);
 
+      if (Array.isArray(cfRetired) && cfRetired.length > 0) {
+        const map = getRetiredEmails();
+        for (const r of cfRetired) {
+          if (r && r.oldEmail) {
+            const clean = r.oldEmail.trim().toLowerCase();
+            map.set(clean, r);
+            map.set(canonicalizeEmail(clean), r);
+          }
+        }
+        memoryRetiredEmails = map;
+      }
+
       if (Array.isArray(cfUsers) && cfUsers.length > 0) {
         const diskUsers = getUsers();
-        const mergedList = [...diskUsers, ...cfUsers];
+        const diskById = new Map<string, ServerUser>();
+        for (const du of diskUsers) {
+          if (du?.id) diskById.set(String(du.id).trim().toLowerCase(), du);
+        }
+
+        // Heal any stale Cloudflare KV user whose email was already retired in favor of a newer email
+        const normalizedCfUsers = cfUsers.map((cu) => {
+          if (!cu) return cu;
+          const cuId = String(cu.id || '').trim().toLowerCase();
+          const cuEmail = String(cu.email || '').trim().toLowerCase();
+          if (cuEmail) {
+            const retired = getRetiredEmailInfo(cuEmail);
+            if (retired && String(retired.userId || '').trim().toLowerCase() === cuId && retired.newEmail && !areEmailsEqual(retired.newEmail, cuEmail)) {
+              const diskMatch = cuId ? diskById.get(cuId) : undefined;
+              return { ...cu, email: diskMatch?.email || retired.newEmail };
+            }
+          }
+          return cu;
+        });
+
+        const mergedList = [...diskUsers, ...normalizedCfUsers];
         const uniqueUsers: ServerUser[] = [];
         const seenIds = new Set<string>();
         const seenEmails = new Set<string>();
@@ -1164,16 +1196,34 @@ async function hydrateCloudflareStorage(): Promise<void> {
               // keep diskEntry
             } else {
               const txMap = new Map<string, any>();
-              for (const tx of (diskEntry.transactions || [])) {
+              const preferCf = Boolean(cfEntry.updatedAt && (!diskEntry.updatedAt || new Date(cfEntry.updatedAt) >= new Date(diskEntry.updatedAt)));
+              const olderList = preferCf ? (diskEntry.transactions || []) : (cfEntry.transactions || []);
+              const newerList = preferCf ? (cfEntry.transactions || []) : (diskEntry.transactions || []);
+              for (const tx of olderList) {
                 if (tx && tx.id) txMap.set(tx.id, tx);
               }
-              for (const tx of (cfEntry.transactions || [])) {
+              for (const tx of newerList) {
                 if (tx && tx.id) txMap.set(tx.id, tx);
+              }
+              let mergedTxs = Array.from(txMap.values());
+              if (k.endsWith('_accounts_list') && Array.isArray(memoryUsers) && memoryUsers.length > 0) {
+                const authById = new Map<string, ServerUser>();
+                for (const mu of memoryUsers) {
+                  if (mu?.id) authById.set(String(mu.id).trim().toLowerCase(), mu);
+                }
+                mergedTxs = mergedTxs.map((acc: any) => {
+                  if (!acc?.id) return acc;
+                  const match = authById.get(String(acc.id).trim().toLowerCase());
+                  if (match?.email && !areEmailsEqual(acc.email, match.email)) {
+                    return { ...acc, email: match.email, emailVerified: Boolean(match.emailVerified) };
+                  }
+                  return acc;
+                });
               }
               mergedLedgers[k] = {
                 ...cfEntry,
                 ...diskEntry,
-                transactions: Array.from(txMap.values()),
+                transactions: mergedTxs,
                 updatedAt: (cfEntry.updatedAt && diskEntry.updatedAt)
                   ? (new Date(cfEntry.updatedAt) > new Date(diskEntry.updatedAt) ? cfEntry.updatedAt : diskEntry.updatedAt)
                   : (cfEntry.updatedAt || diskEntry.updatedAt || new Date().toISOString()),
@@ -1182,18 +1232,6 @@ async function hydrateCloudflareStorage(): Promise<void> {
           }
         }
         memoryLedgers = mergedLedgers;
-      }
-
-      if (Array.isArray(cfRetired) && cfRetired.length > 0) {
-        const map = getRetiredEmails();
-        for (const r of cfRetired) {
-          if (r && r.oldEmail) {
-            const clean = r.oldEmail.trim().toLowerCase();
-            map.set(clean, r);
-            map.set(canonicalizeEmail(clean), r);
-          }
-        }
-        memoryRetiredEmails = map;
       }
 
       if (cfPending && typeof cfPending === 'object') {
@@ -3270,6 +3308,7 @@ function updateUserEmailServerWide(
   options?: {
     username?: string;
     oldEmail?: string;
+    extraOldEmails?: string[];
     isVerified?: boolean;
     name?: string;
     passwordHash?: string;
@@ -3286,16 +3325,63 @@ function updateUserEmailServerWide(
 
   let users = getUsers();
 
-  // If cleanOld was not provided, discover it from the existing user record
-  if (!cleanOld) {
-    const existingUser = users.find((u) =>
+  // Collect ALL previous emails belonging to this user (authoritative server email + caller-supplied oldEmail + sub-account email)
+  const emailsToPurgeSet = new Set<string>();
+  const addOldCandidate = (raw?: string | null) => {
+    const c = String(raw || '').trim().toLowerCase();
+    if (c && c.includes('@') && !areEmailsEqual(c, cleanTargetNew)) {
+      emailsToPurgeSet.add(c);
+    }
+  };
+  addOldCandidate(cleanOld);
+  if (Array.isArray(options?.extraOldEmails)) {
+    for (const ex of options!.extraOldEmails!) {
+      addOldCandidate(ex);
+    }
+  }
+
+  for (const u of users) {
+    if (!u) continue;
+    const matchByIdentity = Boolean(
       (cleanUserId && u.id && u.id.toLowerCase() === cleanUserId) ||
       (cleanUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUser)
     );
-    if (existingUser?.email) {
-      cleanOld = String(existingUser.email).trim().toLowerCase();
+    if (matchByIdentity && u.email) {
+      addOldCandidate(u.email);
+      if (!cleanOld) {
+        cleanOld = String(u.email).trim().toLowerCase();
+      }
     }
   }
+
+  try {
+    const currentLedgers = getLedgers();
+    for (const [key, entry] of Object.entries(currentLedgers)) {
+      if (key.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
+        for (const acc of entry.transactions) {
+          if (!acc) continue;
+          const matchAccIdentity = Boolean(
+            (cleanUserId && acc.id && String(acc.id).toLowerCase() === cleanUserId) ||
+            (cleanUser && acc.username && String(acc.username).toLowerCase().replace(/^@+/, '') === cleanUser)
+          );
+          if (matchAccIdentity && acc.email) {
+            addOldCandidate(acc.email);
+            if (!cleanOld) {
+              cleanOld = String(acc.email).trim().toLowerCase();
+            }
+          }
+        }
+      }
+    }
+  } catch {}
+
+  const isPurgedEmail = (candidate?: string | null): boolean => {
+    if (!candidate) return false;
+    for (const oldE of emailsToPurgeSet) {
+      if (areEmailsEqual(candidate, oldE)) return true;
+    }
+    return false;
+  };
 
   // 1. Strict Duplicate Check: ensure cleanTargetNew is not taken by another user
   const takenCheck = isEmailTakenOnServer(cleanTargetNew, cleanUserId, cleanOld, cleanUser);
@@ -3311,7 +3397,8 @@ function updateUserEmailServerWide(
     u && u.email && areEmailsEqual(u.email, cleanTargetNew) &&
     !(
       (cleanUserId && u.id && u.id.toLowerCase() === cleanUserId) ||
-      (cleanOld && areEmailsEqual(u.email, cleanOld))
+      (cleanUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUser) ||
+      isPurgedEmail(u.email)
     )
   );
   if (collisionUser) {
@@ -3321,30 +3408,37 @@ function updateUserEmailServerWide(
     };
   }
 
-  // 2. Locate or create target user and update email to cleanTargetNew
-  let targetUser: ServerUser | undefined;
-  for (const u of users) {
-    const isTarget = Boolean(
-      (cleanUserId && u.id && u.id.toLowerCase() === cleanUserId) ||
-      (cleanUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUser) ||
-      (cleanOld && u.email && areEmailsEqual(u.email, cleanOld)) ||
-      (targetUserId && u.id && u.id.toLowerCase() === targetUserId.toLowerCase())
+  // 2. Locate or create target user (preferring exact ID/username match first) and update email to cleanTargetNew
+  let targetUser: ServerUser | undefined = users.find((u) =>
+    Boolean(
+      u &&
+      ((cleanUserId && u.id && u.id.toLowerCase() === cleanUserId) ||
+       (cleanUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUser))
+    )
+  );
+  if (!targetUser) {
+    targetUser = users.find((u) =>
+      Boolean(
+        u &&
+        ((u.email && isPurgedEmail(u.email)) ||
+         (targetUserId && u.id && u.id.toLowerCase() === targetUserId.toLowerCase()))
+      )
     );
-    if (isTarget) {
-      if (!cleanOld && u.email && !areEmailsEqual(u.email, cleanTargetNew)) {
-        cleanOld = String(u.email).trim().toLowerCase();
-      }
-      u.email = cleanTargetNew;
-      if (options?.isVerified !== undefined) u.emailVerified = options.isVerified;
-      if (options?.name && !u.name) u.name = options.name;
-      if (cleanUser && !u.username) u.username = cleanUser;
-      if (options?.passwordHash && !u.passwordHash) u.passwordHash = options.passwordHash;
-      targetUser = u;
-      break;
-    }
   }
 
-  if (!targetUser) {
+  if (targetUser) {
+    if (targetUser.email) {
+      addOldCandidate(targetUser.email);
+      if (!cleanOld && !areEmailsEqual(targetUser.email, cleanTargetNew)) {
+        cleanOld = String(targetUser.email).trim().toLowerCase();
+      }
+    }
+    targetUser.email = cleanTargetNew;
+    if (options?.isVerified !== undefined) targetUser.emailVerified = options.isVerified;
+    if (options?.name && !targetUser.name) targetUser.name = options.name;
+    if (cleanUser && !targetUser.username) targetUser.username = cleanUser;
+    if (options?.passwordHash && !targetUser.passwordHash) targetUser.passwordHash = options.passwordHash;
+  } else {
     targetUser = {
       id: cleanUserId || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       username: cleanUser || cleanTargetNew.split('@')[0],
@@ -3357,36 +3451,39 @@ function updateUserEmailServerWide(
     users.unshift(targetUser);
   }
 
-  // RADICAL PURGE OF cleanOld FROM users.json:
-  // If cleanOld exists, NO user in users.json should retain cleanOld!
-  if (cleanOld && !areEmailsEqual(cleanOld, cleanTargetNew)) {
-    // 1. Fully free cleanOld so it is immediately 100% available for any other user or account
-    removeRetiredEmail(cleanOld);
-    removeRetiredEmail(cleanTargetNew);
+  const emailsToPurge = Array.from(emailsToPurgeSet);
 
-    // 2. Sanitize user name or username if they were previously holding the old email
-    if (targetUser.name && areEmailsEqual(targetUser.name, cleanOld)) {
+  // RADICAL PURGE OF ALL OLD EMAILS FROM users.json:
+  // No user in users.json may retain any old email freed by targetUser!
+  removeRetiredEmail(cleanTargetNew);
+  if (emailsToPurge.length > 0) {
+    for (const oldE of emailsToPurge) {
+      removeRetiredEmail(oldE);
+    }
+
+    if (targetUser.name && isPurgedEmail(targetUser.name)) {
       targetUser.name = cleanUser || cleanTargetNew.split('@')[0];
     }
-    if (targetUser.username && areEmailsEqual(targetUser.username, cleanOld)) {
+    if (targetUser.username && isPurgedEmail(targetUser.username)) {
       targetUser.username = cleanUser || cleanTargetNew.split('@')[0];
     }
 
-    // 3. Purge any duplicate or orphan records holding cleanOld
+    // Purge any duplicate or orphan records holding any purged old email or duplicate identity
     users = users.filter((u) => {
       if (u === targetUser) return true;
-      if (u.email && areEmailsEqual(u.email, cleanOld)) {
+      if (cleanUserId && u.id && u.id.toLowerCase() === cleanUserId) return false;
+      if (cleanUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUser) return false;
+      if (u.email && isPurgedEmail(u.email)) {
         return false;
       }
       return true;
     });
 
-    // Also sanitize any remaining user record where name/username might match cleanOld
     for (const u of users) {
-      if (u.name && areEmailsEqual(u.name, cleanOld)) {
+      if (u.name && isPurgedEmail(u.name)) {
         u.name = u.username || 'User';
       }
-      if (u.username && areEmailsEqual(u.username, cleanOld)) {
+      if (u.username && isPurgedEmail(u.username)) {
         u.username = cleanTargetNew.split('@')[0];
       }
     }
@@ -3394,11 +3491,8 @@ function updateUserEmailServerWide(
 
   // Deduplicate and save to disk
   saveUsers(users);
-  if (cleanTargetNew) {
-    removeRetiredEmail(cleanTargetNew);
-  }
 
-  // Synchronize updated user record to Firestore Cloud so cloud instances and availability checks stay in sync
+  // Synchronize updated user record to Firestore/Cloudflare Cloud so cloud instances and availability checks stay in sync
   if (targetUser) {
     saveUserToFirestoreCloud(targetUser).catch((err) => {
       console.warn('[Firestore Cloud Save in updateUserEmailServerWide Warning]', err);
@@ -3406,16 +3500,14 @@ function updateUserEmailServerWide(
   }
 
   // If old email changed, synchronize immediately to Cloudflare KV
-  if (cleanOld && !areEmailsEqual(cleanOld, cleanTargetNew)) {
-    if (isCloudflareConfigured()) {
-      const users = getUsers();
-      const retired = Array.from(new Set(Array.from(getRetiredEmails().values())));
-      putCloudflareKV('fairshare_users', users).catch(() => {});
-      putCloudflareKV('fairshare_retired_emails', retired).catch(() => {});
-    }
+  if (emailsToPurge.length > 0 && isCloudflareConfigured()) {
+    const latestUsers = getUsers();
+    const retired = Array.from(new Set(Array.from(getRetiredEmails().values())));
+    putCloudflareKV('fairshare_users', latestUsers).catch(() => {});
+    putCloudflareKV('fairshare_retired_emails', retired).catch(() => {});
   }
 
-  // 3. RADICAL PURGE OF cleanOld FROM ledgers.json AND ALL _accounts_list
+  // 3. RADICAL PURGE OF ALL OLD EMAILS FROM ledgers.json AND ALL _accounts_list
   try {
     const ledgers = getLedgers();
     let ledgersChanged = false;
@@ -3428,9 +3520,9 @@ function updateUserEmailServerWide(
         for (const acc of entry.transactions) {
           if (!acc) continue;
           const matchAcc = Boolean(
-            (cleanUserId && acc.id && acc.id.toLowerCase() === cleanUserId) ||
-            (cleanUser && acc.username && acc.username.toLowerCase().replace(/^@+/, '') === cleanUser) ||
-            (cleanOld && acc.email && areEmailsEqual(acc.email, cleanOld))
+            (cleanUserId && acc.id && String(acc.id).toLowerCase() === cleanUserId) ||
+            (cleanUser && acc.username && String(acc.username).toLowerCase().replace(/^@+/, '') === cleanUser) ||
+            (acc.email && isPurgedEmail(acc.email))
           );
           if (matchAcc) {
             acc.email = cleanTargetNew;
@@ -3445,7 +3537,7 @@ function updateUserEmailServerWide(
       // Clean contacts in any ledger
       if (Array.isArray(entry.contacts)) {
         for (const c of entry.contacts) {
-          if (c && cleanOld && c.email && areEmailsEqual(c.email, cleanOld)) {
+          if (c && c.email && isPurgedEmail(c.email)) {
             c.email = cleanTargetNew;
             ledgersChanged = true;
           }
@@ -3456,11 +3548,11 @@ function updateUserEmailServerWide(
       if (Array.isArray(entry.transactions) && !key.endsWith('_accounts_list')) {
         for (const t of entry.transactions) {
           if (!t) continue;
-          if (cleanOld && t.payerEmail && areEmailsEqual(t.payerEmail, cleanOld)) {
+          if (t.payerEmail && isPurgedEmail(t.payerEmail)) {
             t.payerEmail = cleanTargetNew;
             ledgersChanged = true;
           }
-          if (cleanOld && t.debtorEmail && areEmailsEqual(t.debtorEmail, cleanOld)) {
+          if (t.debtorEmail && isPurgedEmail(t.debtorEmail)) {
             t.debtorEmail = cleanTargetNew;
             ledgersChanged = true;
           }
@@ -3468,11 +3560,11 @@ function updateUserEmailServerWide(
       }
     }
 
-    // Re-key any ledger entries containing cleanOld so the old email is completely detached
-    if (cleanOld && !areEmailsEqual(cleanOld, cleanTargetNew)) {
+    // Re-key any ledger entries containing any purged old email so old emails are completely detached
+    for (const oldE of emailsToPurge) {
       for (const key of Object.keys(ledgers)) {
-        if (key.includes(cleanOld)) {
-          const newKey = key.split(cleanOld).join(cleanTargetNew);
+        if (key.includes(oldE)) {
+          const newKey = key.split(oldE).join(cleanTargetNew);
           ledgers[newKey] = ledgers[key];
           delete ledgers[key];
           ledgersChanged = true;
@@ -3485,21 +3577,23 @@ function updateUserEmailServerWide(
     }
   } catch {}
 
-  // 4. RADICAL PURGE OF cleanOld FROM pending_registrations.json
+  // 4. RADICAL PURGE OF ALL OLD EMAILS FROM pending_registrations.json
   try {
     const pAll = getStoredPendingRegistrations();
     let pChanged = false;
-    if (cleanOld && pAll[cleanOld]) {
-      delete pAll[cleanOld];
-      pChanged = true;
+    for (const oldE of emailsToPurge) {
+      if (pAll[oldE]) {
+        delete pAll[oldE];
+        pChanged = true;
+      }
     }
     for (const [k, pv] of Object.entries(pAll)) {
-      if (cleanOld && areEmailsEqual(k, cleanOld)) {
+      if (isPurgedEmail(k) || areEmailsEqual(k, cleanTargetNew)) {
         delete pAll[k];
         pChanged = true;
       } else if (pv?.userData) {
         if (
-          (cleanOld && areEmailsEqual(pv.userData.email, cleanOld)) ||
+          isPurgedEmail(pv.userData.email) ||
           (cleanUserId && pv.userData.id && pv.userData.id.toLowerCase() === cleanUserId) ||
           (cleanUser && pv.userData.username && pv.userData.username.toLowerCase().replace(/^@+/, '') === cleanUser)
         ) {
@@ -3510,25 +3604,61 @@ function updateUserEmailServerWide(
     }
     if (pChanged) {
       fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
+      if (isCloudflareConfigured()) {
+        putCloudflareKV('fairshare_pending_registrations', pAll).catch(() => {});
+      }
     }
   } catch {}
 
-  // 5. Clean up active OTP maps for old and new email
+  // 5. Clean up active OTP maps for userId, all purged old emails, and new email
   if (cleanUserId) {
     pendingEmailChanges.delete(cleanUserId);
     pendingEmailVerifications.delete(cleanUserId);
     pendingPasswordResets.delete(cleanUserId);
   }
-  if (cleanOld) {
-    pendingEmailChanges.delete(cleanOld);
-    pendingEmailVerifications.delete(cleanOld);
-    pendingPasswordResets.delete(cleanOld);
-    pendingRegistrations.delete(cleanOld);
-    deleteStoredPendingRegistration(cleanOld);
+  for (const oldE of emailsToPurge) {
+    pendingEmailChanges.delete(oldE);
+    pendingEmailChanges.delete(canonicalizeEmail(oldE));
+    pendingEmailVerifications.delete(oldE);
+    pendingEmailVerifications.delete(canonicalizeEmail(oldE));
+    pendingPasswordResets.delete(oldE);
+    pendingRegistrations.delete(oldE);
+    deleteStoredPendingRegistration(oldE);
+    if (isCloudflareConfigured()) {
+      deleteOtpFromCloudflare(oldE).catch(() => {});
+    }
   }
   pendingEmailChanges.delete(cleanTargetNew);
+  pendingEmailChanges.delete(canonicalizeEmail(cleanTargetNew));
   pendingEmailVerifications.delete(cleanTargetNew);
+  pendingEmailVerifications.delete(canonicalizeEmail(cleanTargetNew));
   deleteStoredPendingRegistration(cleanTargetNew);
+  if (isCloudflareConfigured()) {
+    deleteOtpFromCloudflare(cleanTargetNew).catch(() => {});
+  }
+
+  // Sweep map entries so no alias key retains stale pendingEmailChanges or pendingEmailVerifications
+  for (const [k, val] of pendingEmailChanges.entries()) {
+    if (
+      !val ||
+      (cleanUserId && val.userId && val.userId.toLowerCase() === cleanUserId) ||
+      isPurgedEmail(val.oldEmail) ||
+      isPurgedEmail(val.newEmail) ||
+      areEmailsEqual(val.newEmail, cleanTargetNew)
+    ) {
+      pendingEmailChanges.delete(k);
+    }
+  }
+  for (const [k, val] of pendingEmailVerifications.entries()) {
+    if (
+      !val ||
+      (cleanUserId && val.userId && val.userId.toLowerCase() === cleanUserId) ||
+      isPurgedEmail(val.email) ||
+      areEmailsEqual(val.email, cleanTargetNew)
+    ) {
+      pendingEmailVerifications.delete(k);
+    }
+  }
 
   return { success: true, user: targetUser };
 }
@@ -3641,20 +3771,41 @@ async function checkCloudUserExists(
     return false;
   };
 
-  // 1. Check Cloudflare KV users if configured
+  const localUsers = getUsers();
+  const localById = new Map<string, ServerUser>();
+  const localByUsername = new Map<string, ServerUser>();
+  for (const lu of localUsers) {
+    if (!lu) continue;
+    if (lu.id) localById.set(String(lu.id).trim().toLowerCase(), lu);
+    if (lu.username) localByUsername.set(String(lu.username).trim().toLowerCase().replace(/^@+/, ''), lu);
+  }
+
+  // 1. Check Cloudflare KV users if configured (reconciling against authoritative local state & retired emails to avoid 60s KV edge cache lag)
   if (isCloudflareConfigured()) {
     try {
       const cfUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
       if (Array.isArray(cfUsers)) {
         for (const u of cfUsers) {
           if (isUserIgnored(u)) continue;
-          const uEmail = String(u.email || '').trim().toLowerCase();
-          const uUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
+          const uId = String(u.id || '').trim().toLowerCase();
+          const rawCfUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
+          const localMatch = (uId ? localById.get(uId) : undefined) || (rawCfUser ? localByUsername.get(rawCfUser) : undefined);
 
-          if (!isEmailSelf && cleanEmail && uEmail && areEmailsEqual(uEmail, cleanEmail)) {
+          // If this user exists locally on the server, trust its authoritative updated email/username over cached KV edge state
+          let effectiveEmail = localMatch ? String(localMatch.email || '').trim().toLowerCase() : String(u.email || '').trim().toLowerCase();
+          const effectiveUser = localMatch ? String(localMatch.username || '').trim().toLowerCase().replace(/^@+/, '') : rawCfUser;
+
+          if (effectiveEmail) {
+            const retired = getRetiredEmailInfo(effectiveEmail);
+            if (retired && String(retired.userId || '').trim().toLowerCase() === uId && retired.newEmail && !areEmailsEqual(retired.newEmail, effectiveEmail)) {
+              effectiveEmail = String(retired.newEmail).trim().toLowerCase();
+            }
+          }
+
+          if (!isEmailSelf && cleanEmail && effectiveEmail && areEmailsEqual(effectiveEmail, cleanEmail)) {
             emailTaken = true;
           }
-          if (!isUserSelf && cleanUser && uUser && uUser === cleanUser) {
+          if (!isUserSelf && cleanUser && effectiveUser && effectiveUser === cleanUser) {
             usernameTaken = true;
           }
         }
@@ -3663,7 +3814,6 @@ async function checkCloudUserExists(
   }
 
   // 2. Check local memoryUsers
-  const localUsers = getUsers();
   for (const u of localUsers) {
     if (isUserIgnored(u)) continue;
     const uEmail = String(u.email || '').trim().toLowerCase();
@@ -5677,8 +5827,17 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       });
     }
 
+    // Discover authoritative server user first so a stale client currentEmail never masks or overwrites the real email
+    let preResolvedUser = cleanUserId ? users.find((u) => u && u.id && u.id.toLowerCase() === cleanUserId) : undefined;
+    if (!preResolvedUser && currentUsername) {
+      preResolvedUser = users.find((u) => u && u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername);
+    }
+    const authoritativeCurrentEmail = preResolvedUser?.email
+      ? String(preResolvedUser.email).trim().toLowerCase()
+      : currentEmail;
+
     // 2. Strict Duplicate Email Check: Is new email already registered to ANY other account on the server?
-    const emailCheck = isEmailTakenOnServer(cleanNewEmail, cleanUserId, currentEmail, currentUsername);
+    const emailCheck = isEmailTakenOnServer(cleanNewEmail, cleanUserId, authoritativeCurrentEmail, currentUsername);
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
@@ -5693,7 +5852,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     if (existingWithNewEmail) {
       const isCaller = Boolean(
         (cleanUserId && existingWithNewEmail.id && existingWithNewEmail.id.toLowerCase() === cleanUserId) ||
-        (currentEmail && existingWithNewEmail.email && areEmailsEqual(existingWithNewEmail.email, currentEmail)) ||
+        (authoritativeCurrentEmail && existingWithNewEmail.email && areEmailsEqual(existingWithNewEmail.email, authoritativeCurrentEmail)) ||
         (currentUsername && existingWithNewEmail.username && existingWithNewEmail.username.toLowerCase().replace(/^@+/, '') === currentUsername)
       );
 
@@ -5712,13 +5871,10 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       }
     }
 
-    // 3. Locate current user on server strictly by ID, current verified email, or username
-    let user = cleanUserId ? users.find((u) => u.id && u.id.toLowerCase() === cleanUserId) : undefined;
+    // 3. Locate current user on server strictly by ID, username, or current verified email
+    let user = preResolvedUser;
     if (!user && currentEmail) {
       user = users.find((u) => u.email && areEmailsEqual(u.email, currentEmail));
-    }
-    if (!user && currentUsername) {
-      user = users.find((u) => u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername);
     }
 
     // If user is not yet saved in server-data (e.g. offline session, local registration, or server restart),
@@ -5759,13 +5915,25 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
         user.emailVerified = true;
         saveUsers(users);
       }
-      if (currentEmail && user.email.toLowerCase() !== currentEmail) {
+      if (!user.email && currentEmail) {
         user.email = currentEmail;
         saveUsers(users);
       }
     }
 
-    const effectiveOldEmail = currentEmail || user.email;
+    // Always prefer the authoritative server email so intermediate emails (e.g. 1 -> 2 -> 3) are never lost or overwritten
+    const effectiveOldEmail = (user.email || currentEmail || '').trim().toLowerCase();
+
+    // Remove any previous pending email change entries for this user before storing the new one
+    for (const [k, existingPending] of pendingEmailChanges.entries()) {
+      if (
+        existingPending &&
+        ((changeKey && existingPending.userId && existingPending.userId.toLowerCase() === String(changeKey).toLowerCase()) ||
+         (cleanUserId && existingPending.userId && existingPending.userId.toLowerCase() === cleanUserId))
+      ) {
+        pendingEmailChanges.delete(k);
+      }
+    }
 
     const pendingData: PendingEmailChange = {
       userId: changeKey,
@@ -5779,11 +5947,14 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
 
     pendingEmailChanges.set(changeKey, pendingData);
 
-    // Also store under cleanUserId, currentEmail, and cleanNewEmail as aliases for bulletproof OTP lookup
+    // Also store under cleanUserId, effectiveOldEmail, currentEmail, and cleanNewEmail as aliases for bulletproof OTP lookup
     if (cleanUserId && cleanUserId !== changeKey) {
       pendingEmailChanges.set(cleanUserId, pendingData);
     }
-    if (currentEmail) {
+    if (effectiveOldEmail) {
+      pendingEmailChanges.set(effectiveOldEmail, pendingData);
+    }
+    if (currentEmail && currentEmail !== effectiveOldEmail) {
       pendingEmailChanges.set(currentEmail, pendingData);
     }
     pendingEmailChanges.set(cleanNewEmail, pendingData);
@@ -5970,6 +6141,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     const updateResult = updateUserEmailServerWide(targetUserId, targetNewEmail, {
       username: targetUsername,
       oldEmail: cleanOldEmail,
+      extraOldEmails: currentEmail && !areEmailsEqual(currentEmail, cleanOldEmail) ? [currentEmail] : undefined,
       isVerified: true,
       name: req.body?.name || targetUsername,
     });
@@ -5987,6 +6159,9 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     const userPass = req.body?.currentPassword || req.body?.password || updateResult.user.passwordHash;
     try {
       await syncCloudflareEmailChangeOnServer(cleanOldEmail, targetNewEmail, userPass);
+      if (currentEmail && !areEmailsEqual(currentEmail, cleanOldEmail) && !areEmailsEqual(currentEmail, targetNewEmail)) {
+        await syncCloudflareEmailChangeOnServer(String(currentEmail).trim().toLowerCase(), targetNewEmail, userPass);
+      }
     } catch (cfErr) {
       console.warn('[Cloudflare Server Storage sync warning in verify-email-change]', cfErr);
     }
@@ -6003,6 +6178,17 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     if (currentEmail) pendingEmailChanges.delete(currentEmail);
     pendingEmailChanges.delete(targetNewEmail);
     pendingEmailChanges.delete(cleanOldEmail);
+    for (const [k, val] of pendingEmailChanges.entries()) {
+      if (
+        !val ||
+        (targetUserId && val.userId && val.userId.toLowerCase() === targetUserId.toLowerCase()) ||
+        (cleanOldEmail && (areEmailsEqual(val.oldEmail, cleanOldEmail) || areEmailsEqual(val.newEmail, cleanOldEmail))) ||
+        (currentEmail && (areEmailsEqual(val.oldEmail, currentEmail) || areEmailsEqual(val.newEmail, currentEmail))) ||
+        areEmailsEqual(val.newEmail, targetNewEmail)
+      ) {
+        pendingEmailChanges.delete(k);
+      }
+    }
 
     const safeUser = { ...updateResult.user };
     delete (safeUser as any).passwordHash;
@@ -6722,7 +6908,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
 
     // CRITICAL: Validate and synchronize each account into central users.json registry
     try {
-      const users = getUsers();
+      let users = getUsers();
       let usersChanged = false;
       const sanitizedAccounts: any[] = [];
 
@@ -6732,11 +6918,12 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
         let accUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
         let accEmail = String(acc.email || '').trim().toLowerCase();
 
-        let existing = users.find((u) => {
+        let existingIdx = users.findIndex((u) => {
           if (!u) return false;
           const uId = String(u.id || '').trim().toLowerCase();
           return uId === accId;
         });
+        let existing = existingIdx !== -1 ? users[existingIdx] : undefined;
 
         if (existing) {
           if (acc.name && existing.name !== acc.name) { existing.name = acc.name; usersChanged = true; }
@@ -6754,24 +6941,41 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
           }
 
           if (accEmail && !areEmailsEqual(existing.email, accEmail)) {
-            // Check if accEmail is already taken by ANY other account
-            const emailCheck = isEmailTakenOnServer(accEmail, existing.id, existing.email, existing.username);
-            if (!emailCheck.taken) {
-              const oldEmailToPurge = existing.email;
-              const upd = updateUserEmailServerWide(existing.id, accEmail, {
-                username: accUser || existing.username,
-                oldEmail: oldEmailToPurge,
-                name: acc.name || existing.name,
-                isVerified: Boolean(acc.emailVerified),
-              });
-              if (upd.success && upd.user) {
-                existing = upd.user;
-                usersChanged = true;
-              }
-            } else {
-              // Revert to existing email if taken
+            const retiredInfo = getRetiredEmailInfo(accEmail);
+            const isStaleRetiredEmailForSameUser = Boolean(
+              retiredInfo &&
+              String(retiredInfo.userId || '').trim().toLowerCase() === String(existing.id || '').trim().toLowerCase() &&
+              existing.email &&
+              areEmailsEqual(retiredInfo.newEmail, existing.email)
+            );
+
+            if (isStaleRetiredEmailForSameUser) {
+              // Heal stale client sub-account email to the authoritative post-OTP email on server
               accEmail = existing.email;
               acc.email = existing.email;
+            } else {
+              // Check if accEmail is already taken by ANY other account
+              const emailCheck = isEmailTakenOnServer(accEmail, existing.id, existing.email, existing.username);
+              if (!emailCheck.taken) {
+                const oldEmailToPurge = existing.email;
+                const upd = updateUserEmailServerWide(existing.id, accEmail, {
+                  username: accUser || existing.username,
+                  oldEmail: oldEmailToPurge,
+                  name: acc.name || existing.name,
+                  isVerified: Boolean(acc.emailVerified),
+                });
+                if (upd.success && upd.user) {
+                  // Reload users array from storage so subsequent saveUsers(users) never overwrites upd.user with a stale snapshot
+                  users = getUsers();
+                  existingIdx = users.findIndex((u) => u && String(u.id || '').trim().toLowerCase() === String(upd.user!.id || '').trim().toLowerCase());
+                  existing = existingIdx !== -1 ? users[existingIdx] : upd.user;
+                  usersChanged = true;
+                }
+              } else {
+                // Revert to existing email if taken
+                accEmail = existing.email;
+                acc.email = existing.email;
+              }
             }
           }
 

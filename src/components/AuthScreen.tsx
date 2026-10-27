@@ -23,7 +23,7 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { apiService, AuthUser, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
+import { apiService, AuthUser, findLocalRegisteredUser, getRegisteredUsersList, reconcileLocalUserRegistries } from '../services/apiService';
 import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, translateServerMessage } from '../utils/translations';
 import { safeString } from '../utils/safeString';
@@ -647,44 +647,58 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
     try {
       setLoading(true);
 
-      // Check against local accounts and registered users first
-      const allReg = getRegisteredUsersList();
-      const localUserMatch = allReg.find((r) => r?.user?.username && r.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
-      const localEmailMatch = allReg.find((r) => r?.user?.email && areEmailsEqual(r.user.email, cleanEmail));
+      reconcileLocalUserRegistries();
 
-      let accUserMatch = false;
-      let accEmailMatch = false;
-      try {
-        const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
-        if (Array.isArray(localAccounts)) {
-          accUserMatch = localAccounts.some((a: any) => {
-            const u1 = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
-            const n1 = (a?.name || '').trim().toLowerCase().replace(/^@+/, '');
-            return Boolean((u1 && u1 === cleanUser) || (n1 && n1 === cleanUser));
-          });
-          accEmailMatch = localAccounts.some((a: any) => a?.email && areEmailsEqual(a.email, cleanEmail));
+      // Check against local accounts and registered users first (with server-authoritative self-healing for freed emails)
+      const evaluateAuthScreenDuplicates = () => {
+        const allReg = getRegisteredUsersList();
+        const localUserMatch = allReg.find((r) => r?.user?.username && r.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
+        const localEmailMatch = allReg.find((r) => r?.user?.email && areEmailsEqual(r.user.email, cleanEmail));
+
+        let accUserMatch = false;
+        let accEmailMatch = false;
+        try {
+          const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
+          if (Array.isArray(localAccounts)) {
+            accUserMatch = localAccounts.some((a: any) => {
+              const u1 = (a?.username || '').trim().toLowerCase().replace(/^@+/, '');
+              const n1 = (a?.name || '').trim().toLowerCase().replace(/^@+/, '');
+              return Boolean((u1 && u1 === cleanUser) || (n1 && n1 === cleanUser));
+            });
+            accEmailMatch = localAccounts.some((a: any) => a?.email && areEmailsEqual(a.email, cleanEmail));
+          }
+        } catch {}
+
+        const localRecU = findLocalRegisteredUser(cleanUser);
+        const localRecE = findLocalRegisteredUser(cleanEmail);
+
+        const activeSession = apiService.getCurrentSession();
+        const sessionUserMatch = Boolean(activeSession?.user?.username && activeSession.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
+        const sessionEmailMatch = Boolean(activeSession?.user?.email && areEmailsEqual(activeSession.user.email, cleanEmail));
+
+        return {
+          hasUserMatch: Boolean(localUserMatch || accUserMatch || localRecU || sessionUserMatch),
+          hasEmailMatch: Boolean(localEmailMatch || accEmailMatch || localRecE || sessionEmailMatch),
+        };
+      };
+
+      let localMatches = evaluateAuthScreenDuplicates();
+      if (localMatches.hasEmailMatch && !localMatches.hasUserMatch) {
+        const healed = await apiService.healStaleLocalEmailIfFreedOnServer(cleanEmail);
+        if (healed) {
+          localMatches = evaluateAuthScreenDuplicates();
         }
-      } catch {}
+      }
 
-      const localRecU = findLocalRegisteredUser(cleanUser);
-      const localRecE = findLocalRegisteredUser(cleanEmail);
-
-      const activeSession = apiService.getCurrentSession();
-      const sessionUserMatch = Boolean(activeSession?.user?.username && activeSession.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser);
-      const sessionEmailMatch = Boolean(activeSession?.user?.email && areEmailsEqual(activeSession.user.email, cleanEmail));
-
-      const hasUserMatch = Boolean(localUserMatch || accUserMatch || localRecU || sessionUserMatch);
-      const hasEmailMatch = Boolean(localEmailMatch || accEmailMatch || localRecE || sessionEmailMatch);
-
-      if (hasUserMatch || hasEmailMatch) {
+      if (localMatches.hasUserMatch || localMatches.hasEmailMatch) {
         setLoading(false);
         const existsMsg = isArabic
           ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
           : 'Account already exists. Please login instead.';
-        if (hasUserMatch) {
+        if (localMatches.hasUserMatch) {
           setRegisterFieldErrors((prev) => ({ ...prev, username: existsMsg }));
         }
-        if (hasEmailMatch) {
+        if (localMatches.hasEmailMatch) {
           setRegisterFieldErrors((prev) => ({ ...prev, email: existsMsg }));
         }
         setErrorMessage(existsMsg);

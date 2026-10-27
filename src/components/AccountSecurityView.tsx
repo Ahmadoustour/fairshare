@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
-import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, removeLocalCredential, freeEmailFromLocalRegistries, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
+import { AuthUser, apiService, saveRegisteredUser, reconcileLocalUserRegistries, saveLocalCredential, removeLocalCredential, freeEmailFromLocalRegistries, findLocalRegisteredUser, getRegisteredUsersList } from '../services/apiService';
 
 import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
@@ -523,9 +523,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     // 2. If user is logged in, sync to server and auth session
     if (authUser || activeAccount?.id) {
+      const effectiveEmail =
+        authUser && activeAccount?.id === authUser.id && authUser.email
+          ? authUser.email
+          : (activeAccount.email || authUser?.email);
       const res = await apiService.updateProfile({
         userId: activeAccount.id || authUser?.id,
-        email: activeAccount.email || authUser?.email,
+        email: effectiveEmail,
         username: activeAccount.username || authUser?.username,
         name: trimmedName,
         phone: cleanPhone,
@@ -627,9 +631,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           const compressed = canvas.toDataURL('image/jpeg', 0.78);
 
           // 1. Send directly to Server first (Strict server-first policy)
+          const effectivePhotoEmail =
+            authUser && activeAccount?.id === authUser.id && authUser.email
+              ? authUser.email
+              : (activeAccount.email || authUser?.email);
           const res = await apiService.updateProfile({
             userId: activeAccount.id || authUser?.id || '',
-            email: activeAccount.email || authUser?.email,
+            email: effectivePhotoEmail,
             username: activeAccount.username || authUser?.username,
             name: activeAccount.name,
             avatarColor: activeAccount.avatarColor,
@@ -696,9 +704,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     try {
+      const effectiveRemovePhotoEmail =
+        authUser && activeAccount?.id === authUser.id && authUser.email
+          ? authUser.email
+          : (activeAccount.email || authUser?.email);
       const res = await apiService.updateProfile({
         userId: activeAccount.id || authUser?.id || '',
-        email: activeAccount.email || authUser?.email,
+        email: effectiveRemovePhotoEmail,
         username: activeAccount.username || authUser?.username,
         name: activeAccount.name,
         avatarColor: activeAccount.avatarColor,
@@ -741,6 +753,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     return Boolean(localRec?.user?.emailVerified);
   };
 
+  const resolveActiveEmail = (): string => {
+    if (authUser && activeAccount?.id === authUser.id && authUser.email) {
+      return authUser.email.trim().toLowerCase();
+    }
+    return (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
+  };
+
   // Handle Email Change - Step 1: Send OTP (to old email if verified for security, or new email if unverified)
   const handleSendEmailChangeOtp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -755,7 +774,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    const currentEmail = (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
+    const currentEmail = resolveActiveEmail();
     const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
     const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
     const isAccountVerified = checkAccountVerified(activeAccount);
@@ -805,33 +824,43 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
+    reconcileLocalUserRegistries([authUser]);
+
     // Check against local accounts first
     if ((accounts || []).some((a) => a && a.id !== activeAccount?.id && areEmailsEqual(a.email, cleanNew))) {
-      setEmailError(
-        isArabic
-          ? 'عذراً، هذا البريد الإلكتروني مستخدم بالفعل في أحد حساباتك الأخرى'
-          : 'This email is already used in another of your accounts'
-      );
-      return;
+      const healedAcc = await apiService.healStaleLocalEmailIfFreedOnServer(cleanNew);
+      if (!healedAcc) {
+        setEmailError(
+          isArabic
+            ? 'عذراً، هذا البريد الإلكتروني مستخدم بالفعل في أحد حساباتك الأخرى'
+            : 'This email is already used in another of your accounts'
+        );
+        return;
+      }
     }
 
     // Check against registered users registry in local storage
-    const localReg = getRegisteredUsersList();
-    if (
+    let localReg = getRegisteredUsersList();
+    const hasLocalRegCollision = () =>
       localReg.some(
         (rec) =>
           rec?.user &&
           rec.user.id !== currentUserId &&
           (rec.user.username || '').toLowerCase().replace(/^@+/, '') !== currentUsername.toLowerCase().replace(/^@+/, '') &&
           areEmailsEqual(rec.user.email, cleanNew)
-      )
-    ) {
-      setEmailError(
-        isArabic
-          ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر'
-          : 'This email is already registered to another account'
       );
-      return;
+
+    if (hasLocalRegCollision()) {
+      await apiService.healStaleLocalEmailIfFreedOnServer(cleanNew);
+      localReg = getRegisteredUsersList();
+      if (hasLocalRegCollision()) {
+        setEmailError(
+          isArabic
+            ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر'
+            : 'This email is already registered to another account'
+        );
+        return;
+      }
     }
 
     setEmailLoading(true);
@@ -902,7 +931,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   // Handle Resend Email Change OTP
   const handleResendEmailChangeOtp = async () => {
-    const currentEmail = (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
+    const currentEmail = resolveActiveEmail();
     const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
     const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
     const isAccountVerified = checkAccountVerified(activeAccount);
@@ -960,7 +989,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     e.preventDefault();
     setEmailError(null);
 
-    const currentEmail = (activeAccount?.email || authUser?.email || '').trim().toLowerCase();
+    const currentEmail = resolveActiveEmail();
     const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
     const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
 
@@ -983,7 +1012,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success && res.user) {
       if (currentEmail) {
-        freeEmailFromLocalRegistries(currentEmail, res.user.email, res.user.id);
+        freeEmailFromLocalRegistries(currentEmail, res.user.email, res.user.id, res.user.username);
+      }
+      if (activeAccount?.email && !areEmailsEqual(activeAccount.email, res.user.email)) {
+        freeEmailFromLocalRegistries(activeAccount.email, res.user.email, res.user.id, res.user.username);
+      }
+      if ((res as any).retiredOldEmail && !areEmailsEqual((res as any).retiredOldEmail, res.user.email)) {
+        freeEmailFromLocalRegistries((res as any).retiredOldEmail, res.user.email, res.user.id, res.user.username);
       }
       saveRegisteredUser(res.user);
       if (onUpdateAuthUser) {
@@ -991,6 +1026,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       }
       onUpdateAccount(activeAccount.id, {
         email: res.user.email,
+        emailVerified: Boolean(res.user.emailVerified),
         mode: res.user.emailVerified ? 'ONLINE' : 'OFFLINE',
       });
       notificationService.addNotification({
@@ -1105,6 +1141,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       if (onUpdateAuthUser) {
         onUpdateAuthUser(res.user);
       }
+      if (activeAccount?.id && authUser && activeAccount.id === authUser.id) {
+        onUpdateAccount(activeAccount.id, {
+          email: res.user.email || authUser.email,
+          emailVerified: true,
+        });
+      }
       setIsVerifyingEmail(false);
       setVerifyOtpSent(false);
       setVerifyOtpInput('');
@@ -1157,7 +1199,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     setPasswordLoading(true);
     const targetUserId = activeAccount?.id || authUser.id;
-    const targetEmail = activeAccount?.email || authUser.email;
+    const targetEmail = resolveActiveEmail();
     const targetUsername = activeAccount?.username || authUser.username;
 
     const res = await apiService.changePasswordDirect({
@@ -1220,7 +1262,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     setPasswordLoading(true);
     const targetUserId = activeAccount?.id || authUser?.id || '';
-    const targetEmail = activeAccount?.email || authUser?.email || '';
+    const targetEmail = resolveActiveEmail();
     const targetUsername = activeAccount?.username || authUser?.username || '';
 
     const res = await apiService.sendPasswordResetOtp({
@@ -1275,7 +1317,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     const targetUserId = activeAccount?.id || authUser?.id || '';
-    const targetEmail = activeAccount?.email || authUser?.email || '';
+    const targetEmail = resolveActiveEmail();
     const targetUsername = activeAccount?.username || authUser?.username || '';
 
     const passCheck = validatePasswordClient(newPasswordInput, targetUsername, targetEmail);
@@ -1411,59 +1453,92 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    // Check against active account, auth user, local accounts list, session and registries first
-    const activeSession = apiService.getCurrentSession();
-    const isUserTakenInActive = Boolean(
-      (activeAccount?.username && activeAccount.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
-      (activeAccount?.name && activeAccount.name.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
-      (authUser?.username && authUser.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
-      (authUser?.name && authUser.name.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
-      (activeSession?.user?.username && activeSession.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser)
-    );
-    const isEmailTakenInActive = Boolean(
-      (activeAccount?.email && areEmailsEqual(activeAccount.email, cleanEmail)) ||
-      (authUser?.email && areEmailsEqual(authUser.email, cleanEmail)) ||
-      (activeSession?.user?.email && areEmailsEqual(activeSession.user.email, cleanEmail))
-    );
+    setNewAccLoading(true);
+    reconcileLocalUserRegistries([authUser]);
 
-    const existingAccounts = accounts || [];
-    const isUserTakenInAccounts = existingAccounts.some((a) => {
-      const aUser = (a.username || '').trim().toLowerCase().replace(/^@+/, '');
-      const aName = (a.name || '').trim().toLowerCase().replace(/^@+/, '');
-      return Boolean((aUser && aUser === cleanUser) || (aName && aName === cleanUser));
-    });
-    const isEmailTakenInAccounts = existingAccounts.some((a) => {
-      return Boolean(a.email && areEmailsEqual(a.email, cleanEmail));
-    });
+    // Check against active account, auth user, local accounts list, session and registries (with server-authoritative self-healing for freed emails)
+    const evaluateLocalNewAccCollisions = (accsSnapshot: UserAccount[]) => {
+      const activeSession = apiService.getCurrentSession();
+      const effectiveAuthEmail =
+        authUser && activeAccount?.id === authUser.id && authUser.email
+          ? authUser.email
+          : activeAccount?.email;
 
-    const localRecU = findLocalRegisteredUser(cleanUser);
-    const localRecE = findLocalRegisteredUser(cleanEmail);
+      const isUserTakenInActive = Boolean(
+        (activeAccount?.username && activeAccount.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
+        (activeAccount?.name && activeAccount.name.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
+        (authUser?.username && authUser.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
+        (authUser?.name && authUser.name.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
+        (activeSession?.user?.username && activeSession.user.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser)
+      );
+      const isEmailTakenInActive = Boolean(
+        (effectiveAuthEmail && areEmailsEqual(effectiveAuthEmail, cleanEmail)) ||
+        (authUser?.email && areEmailsEqual(authUser.email, cleanEmail)) ||
+        (activeSession?.user?.email && areEmailsEqual(activeSession.user.email, cleanEmail))
+      );
 
-    const allRegUsers = getRegisteredUsersList();
-    const isUserTakenInReg = allRegUsers.some((rec) => {
-      const rUser = (rec?.user?.username || '').trim().toLowerCase().replace(/^@+/, '');
-      return Boolean(rUser && rUser === cleanUser);
-    });
-    const isEmailTakenInReg = allRegUsers.some((rec) => {
-      return Boolean(rec?.user?.email && areEmailsEqual(rec.user.email, cleanEmail));
-    });
+      const isUserTakenInAccounts = accsSnapshot.some((a) => {
+        const aUser = (a.username || '').trim().toLowerCase().replace(/^@+/, '');
+        const aName = (a.name || '').trim().toLowerCase().replace(/^@+/, '');
+        return Boolean((aUser && aUser === cleanUser) || (aName && aName === cleanUser));
+      });
+      const isEmailTakenInAccounts = accsSnapshot.some((a) => {
+        if (authUser && a.id === authUser.id && authUser.email) {
+          return areEmailsEqual(authUser.email, cleanEmail);
+        }
+        return Boolean(a.email && areEmailsEqual(a.email, cleanEmail));
+      });
 
-    const isUserTaken = Boolean(isUserTakenInActive || isUserTakenInAccounts || isUserTakenInReg || localRecU);
-    const isEmailTaken = Boolean(isEmailTakenInActive || isEmailTakenInAccounts || isEmailTakenInReg || localRecE);
+      const localRecU = findLocalRegisteredUser(cleanUser);
+      const localRecE = findLocalRegisteredUser(cleanEmail);
 
-    if (isUserTaken || isEmailTaken) {
+      const allRegUsers = getRegisteredUsersList();
+      const isUserTakenInReg = allRegUsers.some((rec) => {
+        const rUser = (rec?.user?.username || '').trim().toLowerCase().replace(/^@+/, '');
+        return Boolean(rUser && rUser === cleanUser);
+      });
+      const isEmailTakenInReg = allRegUsers.some((rec) => {
+        return Boolean(rec?.user?.email && areEmailsEqual(rec.user.email, cleanEmail));
+      });
+
+      return {
+        isUserTaken: Boolean(isUserTakenInActive || isUserTakenInAccounts || isUserTakenInReg || localRecU),
+        isEmailTaken: Boolean(isEmailTakenInActive || isEmailTakenInAccounts || isEmailTakenInReg || localRecE),
+      };
+    };
+
+    let localCollision = evaluateLocalNewAccCollisions(accounts || []);
+    if (localCollision.isEmailTaken && !localCollision.isUserTaken) {
+      const healed = await apiService.healStaleLocalEmailIfFreedOnServer(cleanEmail);
+      if (healed) {
+        const refreshedSess = apiService.getCurrentSession();
+        if (refreshedSess?.user && onUpdateAuthUser && authUser?.id === refreshedSess.user.id) {
+          onUpdateAuthUser(refreshedSess.user);
+        }
+        let freshStoredAccounts: UserAccount[] = accounts || [];
+        try {
+          const rawAccs = localStorage.getItem('fairshare_user_accounts_v1');
+          if (rawAccs) {
+            const parsed = JSON.parse(rawAccs);
+            if (Array.isArray(parsed)) freshStoredAccounts = parsed;
+          }
+        } catch {}
+        localCollision = evaluateLocalNewAccCollisions(freshStoredAccounts);
+      }
+    }
+
+    if (localCollision.isUserTaken || localCollision.isEmailTaken) {
+      setNewAccLoading(false);
       const msg = isArabic
         ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
         : 'Account already exists. Please login instead.';
       setNewAccFieldErrors({
-        username: isUserTaken ? msg : undefined,
-        email: isEmailTaken ? msg : undefined,
+        username: localCollision.isUserTaken ? msg : undefined,
+        email: localCollision.isEmailTaken ? msg : undefined,
       });
       setNewAccError(msg);
       return;
     }
-
-    setNewAccLoading(true);
 
     try {
       // 1. Strict Server Availability Check
