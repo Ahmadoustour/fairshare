@@ -153,6 +153,13 @@ service cloud.firestore {
              );
     }
 
+    // Helper 16: Sequential Email Hop & Freed Email 4-Way Reuse Guard
+    function isFreedEmailReuseAllowed(email) {
+      return email is string &&
+             !isDisposableEmail(email) &&
+             !isRetiredEmailBlocked(email);
+    }
+
     // ------------------------------------------------------------------------
     // 1. FairShare Central Users Collection (/fairshare_users)
     // ------------------------------------------------------------------------
