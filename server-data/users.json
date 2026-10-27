@@ -220,5 +220,66 @@
       }
     ],
     "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "usr_1793115250083_cklq",
+    "username": "orig_u1_1793115249935",
+    "email": "orig_e2_1793115249935@gmail.com",
+    "passwordHash": "Pass12345678#",
+    "passwordHistory": [
+      "Pass12345678#"
+    ],
+    "name": "Account A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-27T15:34:10.083Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "orig_e1_1793115249935@gmail.com"
+    ]
+  },
+  {
+    "id": "usr_1793115447852_ltle",
+    "username": "par_a_1793115447743",
+    "email": "par_a_1793115447743@gmail.com",
+    "passwordHash": "Pass12345678#",
+    "passwordHistory": [
+      "Pass12345678#"
+    ],
+    "name": "Parent A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-27T15:37:27.852Z",
+    "emailVerified": true,
+    "parentUserId": "usr_1793115447852_ltle"
+  },
+  {
+    "id": "usr_1793115447873_893h",
+    "username": "orig_u1_1793115447743",
+    "email": "orig_e2_1793115447743@gmail.com",
+    "passwordHash": "Pass12345678#",
+    "passwordHistory": [
+      "Pass12345678#"
+    ],
+    "name": "Sub Account A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-27T15:37:27.873Z",
+    "emailVerified": true,
+    "parentUserId": "usr_1793115447852_ltle",
+    "previousEmails": [
+      "orig_e1_1793115447743@gmail.com"
+    ]
+  },
+  {
+    "id": "usr_1793115447913_eyl1",
+    "username": "par_b_1793115447743",
+    "email": "par_b_1793115447743@gmail.com",
+    "passwordHash": "Pass12345678#",
+    "passwordHistory": [
+      "Pass12345678#"
+    ],
+    "name": "Parent B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-27T15:37:27.913Z",
+    "emailVerified": true,
+    "parentUserId": "usr_1793115447913_eyl1"
   }
 ]
