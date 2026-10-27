@@ -8,6 +8,7 @@ import {
   Grid,
   Layers,
   Plus,
+  Camera,
   Trash2,
   Wifi,
   WifiOff,
@@ -108,6 +109,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [phone, setPhone] = useState(activeAccount.phone || '');
   const [age, setAge] = useState<string>(activeAccount.age ? String(activeAccount.age) : '');
   const [avatarColor, setAvatarColor] = useState(activeAccount.avatarColor || AVATAR_COLORS[0]);
+  const [avatarImage, setAvatarImage] = useState<string | undefined>(activeAccount.avatarImage);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
 
   // Email Change State
   const [isEditingEmail, setIsEditingEmail] = useState(false);
@@ -243,7 +247,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setPhone(activeAccount.phone || '');
     setAge(activeAccount.age ? String(activeAccount.age) : '');
     setAvatarColor(activeAccount.avatarColor || AVATAR_COLORS[0]);
-  }, [activeAccount.id, activeAccount.name, activeAccount.phone, activeAccount.age, activeAccount.avatarColor]);
+    setAvatarImage(activeAccount.avatarImage);
+  }, [activeAccount.id, activeAccount.name, activeAccount.phone, activeAccount.age, activeAccount.avatarColor, activeAccount.avatarImage]);
 
   // New Account Full Registration State
   const [isAddingAccount, setIsAddingAccount] = useState(false);
@@ -513,6 +518,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       phone: cleanPhone,
       age: parsedAge,
       avatarColor,
+      avatarImage,
     });
 
     // 2. If user is logged in, sync to server and auth session
@@ -525,6 +531,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         phone: cleanPhone,
         age: parsedAge,
         avatarColor,
+        avatarImage: avatarImage || null,
       });
 
       if (res.user && onUpdateAuthUser && authUser?.id === activeAccount.id) {
@@ -534,6 +541,192 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     setIsEditingProfile(false);
     onShowToast(isArabic ? 'تم حفظ وتحديث بياناتك الشخصية بنجاح ✓' : 'Profile updated successfully ✓');
+  };
+
+  const triggerPhotoUpload = () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      onShowToast(
+        isArabic
+          ? '⚠️ لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). لا يمكن تغيير صورة البروفايل بدون اتصال نشط بالشبكة لحفظها في السيرفر.'
+          : '⚠️ No internet connection (4G or Wi-Fi). Changing profile picture requires an active connection to save it to the server.'
+      );
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // Strict Online Guard: Changing profile picture is forbidden without active internet connection
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      onShowToast(
+        isArabic
+          ? '⚠️ لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). لا يمكن تغيير صورة البروفايل بدون اتصال نشط بالشبكة لحفظها في السيرفر.'
+          : '⚠️ No internet connection (4G or Wi-Fi). Changing profile picture requires an active connection to save it to the server.'
+      );
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    if (!file.type.startsWith('image/')) {
+      onShowToast(isArabic ? 'يرجى اختيار ملف صورة صالح (JPEG, PNG, WebP)' : 'Please select a valid image file');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    if (file.size > 10 * 1024 * 1024) {
+      onShowToast(isArabic ? 'حجم الصورة كبير جداً (الحد الأقصى 10 ميجابايت)' : 'Image too large (max 10MB)');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    setIsUploadingPhoto(true);
+    const reader = new FileReader();
+    reader.onload = (readerEvent) => {
+      const img = new window.Image();
+      img.onload = async () => {
+        try {
+          // Double-check online status before processing & sending
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            onShowToast(
+              isArabic
+                ? '⚠️ انقطع الاتصال بالإنترنت. تعذر إرسال الصورة وحفظها في السيرفر.'
+                : '⚠️ Internet connection dropped. Could not save photo to server.'
+            );
+            setIsUploadingPhoto(false);
+            if (fileInputRef.current) fileInputRef.current.value = '';
+            return;
+          }
+
+          // Optimized avatar compression: 200x200 square at 0.78 quality (~10-15KB base64)
+          const maxDim = 200;
+          let width = img.width;
+          let height = img.height;
+          if (width > height) {
+            if (width > maxDim) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            }
+          } else {
+            if (height > maxDim) {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('Canvas not available');
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressed = canvas.toDataURL('image/jpeg', 0.78);
+
+          // 1. Send directly to Server first (Strict server-first policy)
+          const res = await apiService.updateProfile({
+            userId: activeAccount.id || authUser?.id || '',
+            email: activeAccount.email || authUser?.email,
+            username: activeAccount.username || authUser?.username,
+            name: activeAccount.name,
+            avatarColor: activeAccount.avatarColor,
+            avatarImage: compressed,
+          });
+
+          if (!res.success) {
+            onShowToast(
+              isArabic
+                ? `❌ فشل حفظ الصورة في السيرفر: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
+                : `❌ Failed to save photo to server: ${res.error || 'Server connection failed'}`
+            );
+            return;
+          }
+
+          // 2. Only upon server confirmation, update active state and session
+          setAvatarImage(compressed);
+          onUpdateAccount(activeAccount.id, {
+            avatarImage: compressed,
+          });
+
+          if (res.user && onUpdateAuthUser && authUser?.id === activeAccount.id) {
+            onUpdateAuthUser(res.user);
+          }
+
+          onShowToast(
+            isArabic
+              ? '✓ تم ضغط وحفظ صورة البروفايل في السيرفر بنجاح'
+              : '✓ Profile picture compressed and saved to server successfully'
+          );
+        } catch {
+          onShowToast(isArabic ? 'تعذر معالجة أو رفع الصورة إلى السيرفر' : 'Failed to process or upload image');
+        } finally {
+          setIsUploadingPhoto(false);
+          if (fileInputRef.current) {
+            fileInputRef.current.value = '';
+          }
+        }
+      };
+      img.onerror = () => {
+        setIsUploadingPhoto(false);
+        onShowToast(isArabic ? 'تعذر قراءة ملف الصورة' : 'Could not read image file');
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      };
+      img.src = readerEvent.target?.result as string;
+    };
+    reader.onerror = () => {
+      setIsUploadingPhoto(false);
+      onShowToast(isArabic ? 'تعذر تحميل الصورة' : 'Could not load image');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRemovePhoto = async () => {
+    // Strict Online Guard
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      onShowToast(
+        isArabic
+          ? '⚠️ لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). لا يمكن إزالة صورة البروفايل بدون اتصال نشط بالشبكة لتحديثها في السيرفر.'
+          : '⚠️ No internet connection. Removing photo requires an active connection to update server.'
+      );
+      return;
+    }
+
+    try {
+      const res = await apiService.updateProfile({
+        userId: activeAccount.id || authUser?.id || '',
+        email: activeAccount.email || authUser?.email,
+        username: activeAccount.username || authUser?.username,
+        name: activeAccount.name,
+        avatarColor: activeAccount.avatarColor,
+        avatarImage: null,
+      });
+
+      if (!res.success) {
+        onShowToast(
+          isArabic
+            ? `❌ فشل تحديث السيرفر: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
+            : `❌ Failed to update server: ${res.error || 'Server error'}`
+        );
+        return;
+      }
+
+      setAvatarImage(undefined);
+      onUpdateAccount(activeAccount.id, {
+        avatarImage: undefined,
+      });
+
+      if (res.user && onUpdateAuthUser && authUser?.id === activeAccount.id) {
+        onUpdateAuthUser(res.user);
+      }
+
+      onShowToast(isArabic ? '✓ تمت إزالة صورة البروفايل من السيرفر والرجوع للشعار الملون' : '✓ Profile photo removed from server');
+    } catch {
+      onShowToast(isArabic ? 'فشل الاتصال بالسيرفر' : 'Failed to connect to server');
+    }
   };
 
   const checkAccountVerified = (acc?: UserAccount | null) => {
@@ -1466,13 +1659,64 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-3">
         <div className="flex items-center justify-between gap-3">
           {/* User Avatar, Name, and Username tag */}
+            {/* Hidden file input for photo upload */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handlePhotoSelect}
+              accept="image/*"
+              className="hidden"
+            />
+
           <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div
-              className={`w-12 h-12 rounded-2xl bg-gradient-to-br ${
-                activeAccount.avatarColor || AVATAR_COLORS[0]
-              } flex items-center justify-center text-white text-xl font-black shadow-md shadow-emerald-500/20 flex-shrink-0`}
-            >
-              {formatAccountName(activeAccount.name, lang).charAt(0).toUpperCase()}
+            {/* Clickable Profile Avatar Button with Camera Badge */}
+            <div className="relative group flex-shrink-0">
+              <button
+                type="button"
+                onClick={triggerPhotoUpload}
+                disabled={isUploadingPhoto}
+                title={isArabic ? 'اضغط لتغيير صورة البروفايل' : 'Click to change profile picture'}
+                aria-label={isArabic ? 'تغيير صورة البروفايل' : 'Change profile picture'}
+                className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl p-0.5 border-2 border-emerald-500/30 hover:border-emerald-500 transition-all cursor-pointer relative overflow-hidden active:scale-95 shadow-md flex items-center justify-center bg-slate-100 dark:bg-slate-800"
+              >
+                {activeAccount.avatarImage ? (
+                  <img
+                    src={activeAccount.avatarImage}
+                    alt={activeAccount.name}
+                    className="w-full h-full object-cover rounded-[14px]"
+                  />
+                ) : (
+                  <div
+                    className={`w-full h-full rounded-[14px] bg-gradient-to-br ${
+                      activeAccount.avatarColor || AVATAR_COLORS[0]
+                    } flex items-center justify-center text-white text-xl sm:text-2xl font-black shadow-inner`}
+                  >
+                    {formatAccountName(activeAccount.name, lang).charAt(0).toUpperCase()}
+                  </div>
+                )}
+
+                {/* Camera Overlay on hover */}
+                <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity rounded-[14px] flex items-center justify-center text-white">
+                  <Camera className="w-5 h-5 drop-shadow" />
+                </div>
+
+                {/* Loading indicator */}
+                {isUploadingPhoto && (
+                  <div className="absolute inset-0 bg-black/60 rounded-[14px] flex items-center justify-center text-white">
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  </div>
+                )}
+              </button>
+
+              {/* Camera icon badge at bottom corner */}
+              <button
+                type="button"
+                onClick={triggerPhotoUpload}
+                title={isArabic ? 'تغيير صورة البروفايل' : 'Change profile picture'}
+                className="absolute -bottom-1 -right-1 sm:bottom-0 sm:right-0 w-5 h-5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center shadow-md border-2 border-white dark:border-slate-900 cursor-pointer transition-transform active:scale-90"
+              >
+                <Camera className="w-3 h-3 stroke-[2.4]" />
+              </button>
             </div>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
@@ -1682,10 +1926,59 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   </div>
                 </div>
 
-                {/* Avatar Color Picker */}
+                {/* Profile Photo Upload Section */}
+                <div className="space-y-2 pt-1 pb-2 border-y border-slate-200/80 dark:border-slate-800">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                    {isArabic ? 'صورة الملف الشخصي (البروفايل)' : 'Profile Photo'}
+                  </label>
+                  <div className="flex items-center gap-3">
+                    <div className="w-13 h-13 rounded-2xl p-0.5 border-2 border-emerald-500/40 relative overflow-hidden flex items-center justify-center bg-slate-100 dark:bg-slate-800 flex-shrink-0">
+                      {avatarImage ? (
+                        <img
+                          src={avatarImage}
+                          alt="Avatar preview"
+                          className="w-full h-full object-cover rounded-[14px]"
+                        />
+                      ) : (
+                        <div
+                          className={`w-full h-full rounded-[14px] bg-gradient-to-br ${
+                            avatarColor || AVATAR_COLORS[0]
+                          } flex items-center justify-center text-white text-xl font-black shadow-inner`}
+                        >
+                          {name ? name.charAt(0).toUpperCase() : 'U'}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={triggerPhotoUpload}
+                        disabled={isUploadingPhoto}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{isArabic ? 'اختيار صورة جديدة' : 'Choose photo'}</span>
+                      </button>
+
+                      {avatarImage && (
+                        <button
+                          type="button"
+                          onClick={handleRemovePhoto}
+                          className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer active:scale-95"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{isArabic ? 'إزالة الصورة' : 'Remove'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Avatar Color Picker (Fallback initials background) */}
                 <div className="space-y-1.5 pt-1">
                   <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    {isArabic ? 'لون الصورة الرمزية' : 'Avatar Color'}
+                    {isArabic ? 'لون الرمز الافتراضي' : 'Default Color Theme'}
                   </label>
                   <div className="flex items-center gap-2">
                     {AVATAR_COLORS.map((col) => (
@@ -2767,11 +3060,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     className="flex items-center gap-3 cursor-pointer flex-1 min-w-0"
                   >
                     <div
-                      className={`w-9 h-9 rounded-xl bg-gradient-to-br ${
-                        acc.avatarColor || AVATAR_COLORS[0]
-                      } flex items-center justify-center text-white font-bold text-xs shadow-xs`}
+                      className="w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-xs shadow-xs flex-shrink-0 overflow-hidden"
                     >
-                      {formatAccountName(acc.name, lang).charAt(0).toUpperCase()}
+                      {acc.avatarImage ? (
+                        <img src={acc.avatarImage} alt={acc.name} className="w-full h-full object-cover rounded-xl" />
+                      ) : (
+                        <div
+                          className={`w-full h-full rounded-xl bg-gradient-to-br ${
+                            acc.avatarColor || AVATAR_COLORS[0]
+                          } flex items-center justify-center`}
+                        >
+                          {formatAccountName(acc.name, lang).charAt(0).toUpperCase()}
+                        </div>
+                      )}
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">

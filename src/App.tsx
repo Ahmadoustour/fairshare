@@ -61,6 +61,7 @@ export default function App() {
         phone: session.user.phone || '',
         age: session.user.age,
         avatarColor: session.user.avatarColor || 'from-emerald-500 to-teal-600',
+        avatarImage: session.user.avatarImage,
         createdAt: session.user.createdAt || new Date().toISOString(),
         mode: session.user.emailVerified ? 'ONLINE' : 'OFFLINE',
         isCurrent: true,
@@ -3190,6 +3191,7 @@ export default function App() {
         phone: updated.phone ?? authUser.phone,
         age: updated.age ?? authUser.age,
         avatarColor: updated.avatarColor || authUser.avatarColor,
+        avatarImage: updated.avatarImage !== undefined ? updated.avatarImage : authUser.avatarImage,
         emailVerified: Boolean(updated.emailVerified),
       };
       setAuthUser(updatedAuth);
@@ -3201,6 +3203,8 @@ export default function App() {
         email: updatedAuth.email,
         phone: updatedAuth.phone,
         age: updatedAuth.age,
+        avatarColor: updatedAuth.avatarColor,
+        avatarImage: updatedAuth.avatarImage,
       }).catch(() => {});
     }
 
@@ -3247,6 +3251,7 @@ export default function App() {
     if (matchedUser && matchedUser.user) {
       const updatedUser: AuthUser = {
         ...matchedUser.user,
+        avatarImage: finalSwitched.avatarImage !== undefined ? finalSwitched.avatarImage : matchedUser.user.avatarImage,
         emailVerified: isTargetVerified,
       };
       setAuthUser(updatedUser);
@@ -3258,6 +3263,7 @@ export default function App() {
         email: finalSwitched.email || '',
         name: finalSwitched.name,
         avatarColor: finalSwitched.avatarColor,
+        avatarImage: finalSwitched.avatarImage,
         createdAt: finalSwitched.createdAt,
         emailVerified: isTargetVerified,
       };
@@ -3359,6 +3365,7 @@ export default function App() {
         phone: created.phone || data.phone || '',
         age: created.age || data.age,
         avatarColor: created.avatarColor,
+        avatarImage: created.avatarImage || data.avatarImage,
         createdAt: created.createdAt,
         emailVerified: false,
       };
@@ -3406,6 +3413,7 @@ export default function App() {
         phone: nextActive.phone || '',
         age: nextActive.age,
         avatarColor: nextActive.avatarColor,
+        avatarImage: nextActive.avatarImage,
         createdAt: nextActive.createdAt,
         emailVerified: Boolean(nextActive.emailVerified),
       };
@@ -3433,6 +3441,7 @@ export default function App() {
       phone: user.phone || '',
       age: user.age,
       avatarColor: user.avatarColor || 'from-emerald-500 to-teal-600',
+      avatarImage: user.avatarImage,
       createdAt: user.createdAt || new Date().toISOString(),
       mode: isAuthVerified ? 'ONLINE' : 'OFFLINE',
       isCurrent: true,
@@ -3509,16 +3518,25 @@ export default function App() {
       accountId: targetAcc.id,
       mode: targetAcc.mode,
     });
+
+    const hasRestoredData = !isNewRegistration && Boolean(
+      restored.success &&
+      restored.hasData &&
+      ((restored.contacts && restored.contacts.length > 0) ||
+       (restored.transactions && restored.transactions.length > 0) ||
+       (typeof restored.walletCash === 'number' && restored.walletCash !== 0))
+    );
+
     if (restored.success && (restored.hasData || (restored.contacts && restored.contacts.length > 0) || (restored.transactions && restored.transactions.length > 0) || typeof restored.walletCash === 'number')) {
-      if (restored.contacts) {
+      if (restored.contacts && restored.contacts.length > 0) {
         setContacts(restored.contacts);
         storageService.saveContacts(restored.contacts, targetAcc.id, targetAcc.mode);
       }
-      if (restored.transactions) {
+      if (restored.transactions && restored.transactions.length > 0) {
         setTransactions(restored.transactions);
         storageService.saveTransactions(restored.transactions, targetAcc.id, targetAcc.mode);
       }
-      if (typeof restored.walletCash === 'number') {
+      if (typeof restored.walletCash === 'number' && (!isNewRegistration || restored.walletCash !== 0)) {
         storageService.saveWalletCash(restored.walletCash, targetAcc.id, targetAcc.mode);
         setSettings((prev) => ({ ...prev, currentWalletCashUSD: restored.walletCash ?? 0 }));
       }
@@ -3538,11 +3556,6 @@ export default function App() {
           return next;
         });
       }
-      showToast(
-        isArabic
-          ? `أهلاً بك يا ${user.name}! تم استرجاع حسابك وسجلاتك ورصيدك والعملة المختارة بنجاح ✓`
-          : `Welcome back ${user.name}! Your balance, records, and currency were restored successfully.`
-      );
     } else {
       if (user.preferredCurrency) {
         const chosenCurrency = user.preferredCurrency as CurrencyCode;
@@ -3556,10 +3569,14 @@ export default function App() {
           return next;
         });
       }
-      showToast(isArabic ? `مرحباً بك يا ${user.name}! تم الدخول بنجاح` : `Welcome ${user.name}!`);
     }
 
     if (isNewRegistration) {
+      showToast(
+        isArabic
+          ? `أهلاً بك يا ${user.name || user.username}! تم إنشاء حسابك الجديد بنجاح ✓`
+          : `Welcome ${user.name || user.username}! Your new account was created successfully ✓`
+      );
       notificationService.addNotification({
         type: 'ACCOUNT_CREATED',
         title: isArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
@@ -3567,18 +3584,39 @@ export default function App() {
           ? `مرحباً بك! تم تسجيل حسابك الجديد "${user.name || user.username}" بنجاح في تطبيق FairShare.`
           : `Welcome! Your new account "${user.name || user.username}" was registered successfully in FairShare.`,
       }, user.id);
+    } else if (hasRestoredData) {
+      showToast(
+        isArabic
+          ? `أهلاً بك مجدداً يا ${user.name || user.username}! تم استرجاع سجلاتك ورصيدك بنجاح ✓`
+          : `Welcome back ${user.name || user.username}! Your records and balance were restored successfully.`
+      );
+      notificationService.addNotification({
+        type: 'SECURITY_LOGIN_DETECTED',
+        title: isArabic ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
+        message: isArabic
+          ? `تم تسجيل الدخول بنجاح إلى حساب "${user.name || user.username}" في تطبيق FairShare.`
+          : `Signed in to account "${user.name || user.username}" successfully.`,
+        meta: {
+          loginTime: new Date().toISOString(),
+        },
+      }, user.id);
+    } else {
+      showToast(
+        isArabic
+          ? `مرحباً بك يا ${user.name || user.username}! تم تسجيل الدخول بنجاح ✓`
+          : `Welcome ${user.name || user.username}! Logged in successfully ✓`
+      );
+      notificationService.addNotification({
+        type: 'SECURITY_LOGIN_DETECTED',
+        title: isArabic ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
+        message: isArabic
+          ? `تم تسجيل الدخول بنجاح إلى حساب "${user.name || user.username}" في تطبيق FairShare.`
+          : `Signed in to account "${user.name || user.username}" successfully.`,
+        meta: {
+          loginTime: new Date().toISOString(),
+        },
+      }, user.id);
     }
-
-    notificationService.addNotification({
-      type: 'SECURITY_LOGIN_DETECTED',
-      title: isArabic ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
-      message: isArabic
-        ? `تم تسجيل الدخول بنجاح إلى حساب "${user.name || user.username}" في تطبيق FairShare.`
-        : `Signed in to account "${user.name || user.username}" successfully.`,
-      meta: {
-        loginTime: new Date().toISOString(),
-      },
-    }, user.id);
   };
 
   // Point 2: Comprehensive Online Vault Purge on Logout

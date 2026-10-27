@@ -19,6 +19,7 @@ export interface UserAccount {
   age?: number;
   phone?: string;
   avatarColor: string;
+  avatarImage?: string;
   createdAt: string;
   mode: AppSyncMode;
   isCurrent?: boolean;

@@ -114,6 +114,7 @@ const D1_SCHEMA_STATEMENTS = [
     phone TEXT,
     age INTEGER,
     avatar_color TEXT,
+    avatar_image TEXT,
     wallet_cash REAL DEFAULT 0,
     wallet_currency TEXT DEFAULT 'USD',
     secondary_currency TEXT DEFAULT 'LBP',
@@ -219,6 +220,9 @@ async function ensureD1Table(): Promise<boolean> {
     for (const sql of D1_SCHEMA_STATEMENTS) {
       await queryCloudflareD1(sql);
     }
+    try {
+      await queryCloudflareD1('ALTER TABLE users ADD COLUMN avatar_image TEXT;');
+    } catch {}
     d1TableInitialized = true;
     return true;
   } catch {

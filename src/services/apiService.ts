@@ -35,6 +35,7 @@ export interface AuthUser {
   phone?: string;
   age?: number;
   avatarColor?: string;
+  avatarImage?: string;
   createdAt: string;
   emailVerified?: boolean;
   walletCash?: number;
@@ -1483,21 +1484,20 @@ export const apiService = {
     phone?: string;
     age?: number;
     avatarColor?: string;
+    avatarImage?: string | null;
     email?: string;
     username?: string;
   }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string }> {
-    // 1. Update session in memory and localStorage immediately
-    const updatedFields: Partial<AuthUser> = {
-      name: params.name.trim(),
-      phone: params.phone?.trim() || undefined,
-      age: params.age,
-      avatarColor: params.avatarColor,
-    };
-    this.updateSessionUser(updatedFields);
+    if (params.avatarImage !== undefined && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        error: 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تغيير صورة البروفايل اتصالاً نشطاً بالشبكة لحفظها في السيرفر.',
+      };
+    }
 
     const current = this.getCurrentSession();
 
-    // 2. Save to Server database
+    // Save to Server database
     try {
       const res = await fetch('/api/auth/update-profile', {
         method: 'POST',
@@ -1513,12 +1513,35 @@ export const apiService = {
           message: data.message ? safeString(data.message) : 'تم حفظ البيانات بنجاح ✓',
         };
       }
+
+      if (params.avatarImage !== undefined) {
+        return {
+          success: false,
+          error: data?.error || 'تعذر حفظ صورة البروفايل في السيرفر',
+        };
+      }
+
+      // For standard profile text updates, update session
+      const updatedFields: Partial<AuthUser> = {
+        name: params.name.trim(),
+        phone: params.phone?.trim() || undefined,
+        age: params.age,
+        avatarColor: params.avatarColor,
+      };
+      this.updateSessionUser(updatedFields);
+
       return {
         success: true,
         user: current?.user,
         message: 'تم حفظ البيانات بنجاح ✓',
       };
     } catch {
+      if (params.avatarImage !== undefined) {
+        return {
+          success: false,
+          error: 'فشل الاتصال بالسيرفر. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.',
+        };
+      }
       return {
         success: true,
         user: current?.user,

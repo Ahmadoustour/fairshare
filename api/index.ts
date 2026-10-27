@@ -116,6 +116,7 @@ const D1_SCHEMA_STATEMENTS = [
     phone TEXT,
     age INTEGER,
     avatar_color TEXT,
+    avatar_image TEXT,
     wallet_cash REAL DEFAULT 0,
     wallet_currency TEXT DEFAULT 'USD',
     secondary_currency TEXT DEFAULT 'LBP',
@@ -221,6 +222,9 @@ async function ensureD1Table(): Promise<boolean> {
     for (const sql of D1_SCHEMA_STATEMENTS) {
       await queryCloudflareD1(sql);
     }
+    try {
+      await queryCloudflareD1('ALTER TABLE users ADD COLUMN avatar_image TEXT;');
+    } catch {}
     d1TableInitialized = true;
     return true;
   } catch {
@@ -866,6 +870,7 @@ interface ServerUser {
   phone?: string;
   age?: number;
   avatarColor?: string;
+  avatarImage?: string;
   createdAt: string;
   emailVerified?: boolean;
   walletCash?: number;
@@ -3789,7 +3794,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
   let lockEmail = '';
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
-    const { username, email, password, name, phone, age, avatarColor } = req.body || {};
+    const { username, email, password, name, phone, age, avatarColor, avatarImage } = req.body || {};
 
     if (!username || !email || !password || !name) {
       return res.status(400).json({
@@ -3959,6 +3964,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       phone: phone ? String(phone).trim() : undefined,
       age: age ? parseInt(String(age), 10) : undefined,
       avatarColor: avatarColor || 'from-emerald-500 to-teal-600',
+      avatarImage: avatarImage ? String(avatarImage) : undefined,
       createdAt: new Date().toISOString(),
       emailVerified: false,
     };
@@ -4815,6 +4821,7 @@ app.post(['/api/auth/sync-credentials', '/auth/sync-credentials'], (req, res) =>
           if (reqUser.phone) u.phone = reqUser.phone;
           if (reqUser.age) u.age = reqUser.age;
           if (reqUser.avatarColor) u.avatarColor = reqUser.avatarColor;
+          if (reqUser.avatarImage !== undefined) u.avatarImage = reqUser.avatarImage ? String(reqUser.avatarImage) : undefined;
           if (reqUser.emailVerified) u.emailVerified = true;
           if (reqUser.email && !isEmailRetired(reqUser.email) && (!u.email || !areEmailsEqual(reqUser.email, u.email))) {
             const eCheck = isEmailTakenOnServer(reqUser.email, u.id, u.email, u.username);
@@ -4861,6 +4868,7 @@ app.post(['/api/auth/sync-credentials', '/auth/sync-credentials'], (req, res) =>
         phone: reqUser?.phone,
         age: reqUser?.age,
         avatarColor: reqUser?.avatarColor || 'from-emerald-500 to-teal-600',
+        avatarImage: reqUser?.avatarImage ? String(reqUser.avatarImage) : undefined,
         createdAt: reqUser?.createdAt || new Date().toISOString(),
         emailVerified: Boolean(reqUser?.emailVerified),
       };
@@ -6020,7 +6028,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
 app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
-    const { userId, email, username, name, phone, age, avatarColor } = req.body || {};
+    const { userId, email, username, name, phone, age, avatarColor, avatarImage } = req.body || {};
     if (!userId && !email && !username) {
       return res.status(400).json({
         success: false,
@@ -6109,6 +6117,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
         phone: phone ? String(phone).trim() : undefined,
         age: age ? Number(age) : undefined,
         avatarColor: avatarColor ? String(avatarColor) : undefined,
+        avatarImage: avatarImage ? String(avatarImage) : undefined,
         createdAt: new Date().toISOString(),
       };
       users.push(newUser);
@@ -6152,6 +6161,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
     if (phone !== undefined) users[userIdx].phone = phone ? String(phone).trim() : undefined;
     if (age !== undefined) users[userIdx].age = age ? Number(age) : undefined;
     if (avatarColor) users[userIdx].avatarColor = String(avatarColor);
+    if (avatarImage !== undefined) users[userIdx].avatarImage = avatarImage ? String(avatarImage) : undefined;
 
     saveUsers(users);
 
@@ -6982,6 +6992,7 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
         username: u.username,
         name: u.name,
         avatarColor: u.avatarColor || 'from-emerald-500 to-teal-600',
+        avatarImage: u.avatarImage,
       }));
 
     if (matches.length === 0 && isCloudflareConfigured()) {
@@ -7000,6 +7011,7 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
               username: u.username,
               name: u.name,
               avatarColor: u.avatarColor || 'from-emerald-500 to-teal-600',
+              avatarImage: u.avatarImage,
             }));
         }
       } catch {}

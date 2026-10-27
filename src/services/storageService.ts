@@ -442,6 +442,7 @@ export const storageService = {
       phone: accountData.phone,
       age: accountData.age,
       avatarColor: accountData.avatarColor,
+      avatarImage: accountData.avatarImage,
       createdAt: accountData.createdAt || new Date().toISOString(),
       mode: accountData.mode,
       isCurrent: true,
