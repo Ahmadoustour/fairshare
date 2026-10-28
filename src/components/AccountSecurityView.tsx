@@ -2453,7 +2453,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer border border-slate-200 dark:border-slate-700 active:scale-95"
               >
                 <LogIn className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>{isArabic ? 'تسجيل الدخول بحساب' : 'Sign In Account'}</span>
+                <span>{isArabic ? 'تسجيل الدخول' : 'Sign In'}</span>
               </button>
             </div>
           </div>
