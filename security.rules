@@ -268,6 +268,8 @@ service cloud.firestore {
                       !isExpiredUnverified();
     }
 
+    // Invariant: Debt Due Date Extension & 3-Stage Filter Lifecycle Security Guard
+    // Unilateral extension by creditor or bilateral approval for debtor; prevents extensions during financial cooldown
     match /fairshare_debt_extensions/{extensionId} {
       allow read: if !isExpiredUnverified();
       allow write: if !isHoneypotTriggered() &&

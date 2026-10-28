@@ -6337,6 +6337,31 @@ export async function runLiveBotSuite(options = {}) {
     const isOverdueCheck = (dueIso) => new Date(dueIso).getTime() < Date.now();
     assert(isOverdueCheck(pastDueDate) === true, 'Journey 10 WAY 2: Local calculation flags past due date as overdue accurately');
 
+    // Dynamic Filter Transitions Verification (قبل الانقضاء -> بعد الانقضاء -> بعد التمديد)
+    const hasDueDateFn = (t) => !t.isDirectCashflow && typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
+    const isOverdueTxFn = (t, currTime = Date.now()) => !t.settled && hasDueDateFn(t) && new Date(t.dueDate).getTime() < currTime;
+    const isDatedLentFn = (t, currTime = Date.now()) => t.signedAmount < 0 && hasDueDateFn(t) && !isOverdueTxFn(t, currTime);
+    const isDatedBorrowedFn = (t, currTime = Date.now()) => t.signedAmount > 0 && hasDueDateFn(t) && !isOverdueTxFn(t, currTime);
+
+    // 1. Stage 1 (Before Expiry): Active in Dated Debt filter, absent from Overdue filter
+    assert(isDatedLentFn({ signedAmount: -250, dueDate: j10InitDue, settled: false }) === true, 'Journey 10 Filter Lifecycle: Debt owed to you is present in DATED_LENT filter before expiry');
+    assert(isOverdueTxFn({ signedAmount: -250, dueDate: j10InitDue, settled: false }) === false, 'Journey 10 Filter Lifecycle: Debt owed to you is NOT in OVERDUE filter before expiry');
+
+    // 2. Stage 2 (After Expiry): Excluded from Dated Debt filter, moves to Overdue filter
+    const simulatedPastTime = new Date(Date.now() + 86400000 * 6).getTime(); // 6 days later, so j10InitDue (+4 days) has expired
+    assert(isDatedLentFn({ signedAmount: -250, dueDate: j10InitDue, settled: false }, simulatedPastTime) === false, 'Journey 10 Filter Lifecycle: Expired debt leaves DATED_LENT filter');
+    assert(isOverdueTxFn({ signedAmount: -250, dueDate: j10InitDue, settled: false }, simulatedPastTime) === true, 'Journey 10 Filter Lifecycle: Expired debt enters OVERDUE filter');
+
+    // 3. Stage 3 (After Extension): Leaves Overdue filter, returns to Dated Debt filter
+    const extendedTxData = { signedAmount: -250, dueDate: j10ExtDue, settled: false };
+    assert(isOverdueTxFn(extendedTxData, simulatedPastTime) === false, 'Journey 10 Filter Lifecycle: Extended debt exits OVERDUE filter at simulation time');
+    assert(isDatedLentFn(extendedTxData, simulatedPastTime) === true, 'Journey 10 Filter Lifecycle: Extended debt returns to DATED_LENT filter after extension');
+
+    // Symmetrical verification for Debtor flow (دين عليك / signedAmount > 0)
+    assert(isDatedBorrowedFn({ signedAmount: 300, dueDate: j10InitDue, settled: false }) === true, 'Journey 10 Filter Lifecycle: Debt owed by you is present in DATED_BORROWED filter before expiry');
+    assert(isDatedBorrowedFn({ signedAmount: 300, dueDate: j10InitDue, settled: false }, simulatedPastTime) === false, 'Journey 10 Filter Lifecycle: Debt owed by you leaves DATED_BORROWED filter on expiry');
+    assert(isDatedBorrowedFn({ signedAmount: 300, dueDate: j10ExtDue, settled: false }, simulatedPastTime) === true, 'Journey 10 Filter Lifecycle: Debt owed by you returns to DATED_BORROWED filter after extension');
+
     // WAY 3: Sub A <-> Sub B Extension
     const j10SubTxId = `tx_j10_w3_${ts}`;
     await api('/api/transactions/create-online', 'POST', {

@@ -146,6 +146,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return !t.isDirectCashflow && typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
   };
 
+  // Helper: Determine if an unsettled transaction with a due date is overdue (خارجة عن وقتها)
+  const isOverdueTx = (t: Transaction, now = Date.now()): boolean => {
+    if (t.settled || t.status === 'REJECTED' || !hasDueDate(t)) return false;
+    const dueTime = new Date(t.dueDate!).getTime();
+    return !isNaN(dueTime) && dueTime < now;
+  };
+
   // Counts for filter pills (excluding archived records)
   const activeTransactions = useMemo(
     () => (transactions || []).filter((t) => t && t.id && !t.isArchived),
@@ -170,21 +177,23 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     () => activeTransactions.filter((t) => t.signedAmount < 0 && !hasDueDate(t)).length,
     [activeTransactions]
   );
-  // Debts owed to you with deadline (ديون لك بأجل)
-  const datedLentCount = useMemo(
-    () => activeTransactions.filter((t) => t.signedAmount < 0 && hasDueDate(t)).length,
-    [activeTransactions]
-  );
-  // Debts owed by you with deadline (ديون عليك بأجل)
-  const datedBorrowedCount = useMemo(
-    () => activeTransactions.filter((t) => t.signedAmount > 0 && hasDueDate(t)).length,
-    [activeTransactions]
-  );
-  const overdueCount = useMemo(() => {
+  // Debts owed to you with deadline (ديون لك بأجل) - فقط التي ما زالت ضمن وقتها وليست متأخرة
+  const datedLentCount = useMemo(() => {
     const now = Date.now();
     return activeTransactions.filter(
-      (t) => !t.settled && hasDueDate(t) && new Date(t.dueDate!).getTime() < now
+      (t) => t.signedAmount < 0 && hasDueDate(t) && !isOverdueTx(t, now)
     ).length;
+  }, [activeTransactions]);
+  // Debts owed by you with deadline (ديون عليك بأجل) - فقط التي ما زالت ضمن وقتها وليست متأخرة
+  const datedBorrowedCount = useMemo(() => {
+    const now = Date.now();
+    return activeTransactions.filter(
+      (t) => t.signedAmount > 0 && hasDueDate(t) && !isOverdueTx(t, now)
+    ).length;
+  }, [activeTransactions]);
+  const overdueCount = useMemo(() => {
+    const now = Date.now();
+    return activeTransactions.filter((t) => isOverdueTx(t, now)).length;
   }, [activeTransactions]);
 
   // Unique currencies present in transactions
@@ -208,15 +217,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       if (filterType === 'CREDIT' && (tx.signedAmount <= 0 || hasDueDate(tx))) return false;
       // Paid (-) - only without due date
       if (filterType === 'DEBIT' && (tx.signedAmount >= 0 || hasDueDate(tx))) return false;
-      // Debts owed to you with due date (ديون لك بأجل)
-      if (filterType === 'DATED_LENT' && (tx.signedAmount >= 0 || !hasDueDate(tx))) return false;
-      // Debts owed by you with due date (ديون عليك بأجل)
-      if (filterType === 'DATED_BORROWED' && (tx.signedAmount <= 0 || !hasDueDate(tx))) return false;
-      if (filterType === 'OVERDUE') {
-        if (tx.settled || !hasDueDate(tx)) return false;
-        const dueTime = new Date(tx.dueDate!).getTime();
-        if (isNaN(dueTime) || dueTime >= now) return false;
-      }
+      // Debts owed to you with due date (ديون لك بأجل - فقط التي ضمن وقتها وليست متأخرة)
+      if (filterType === 'DATED_LENT' && (tx.signedAmount >= 0 || !hasDueDate(tx) || isOverdueTx(tx, now))) return false;
+      // Debts owed by you with due date (ديون عليك بأجل - فقط التي ضمن وقتها وليست متأخرة)
+      if (filterType === 'DATED_BORROWED' && (tx.signedAmount <= 0 || !hasDueDate(tx) || isOverdueTx(tx, now))) return false;
+      // Overdue debts (فائتة الأجل / متأخرة)
+      if (filterType === 'OVERDUE' && !isOverdueTx(tx, now)) return false;
 
         if (selectedCurrencyFilter !== 'ALL') {
           const txCurr = tx.originalCurrency || currencyCode;

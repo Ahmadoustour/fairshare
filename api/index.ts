@@ -8886,7 +8886,8 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
     const nowIso = new Date().toISOString();
     const baseCurr = String(refTx.originalCurrency || currency || 'USD').toUpperCase();
-    const rateFromUsd = SERVER_CURRENCY_RATES_FROM_USD[baseCurr] || 1.0;
+    const rawRateFromUsd = SERVER_CURRENCY_RATES_FROM_USD[baseCurr];
+    const rateFromUsd = (rawRateFromUsd && rawRateFromUsd > 0) ? rawRateFromUsd : 1.0;
 
     activeEditingTransactions.add(cleanTxId);
     try {
@@ -10017,9 +10018,12 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
     const currB = String(settlementCurrency || 'USD').toUpperCase();
     const currC = String(accountLedgerCurrency || 'SAR').toUpperCase();
 
-    const rateAtoB = Number(exchangeRates?.rateAtoB) || 1.0;
-    const rateBtoC = Number(exchangeRates?.rateBtoC) || 1.0;
-    const rateAtoC = Number(exchangeRates?.rateAtoC) || (rateAtoB * rateBtoC);
+    const rawRateAtoB = Number(exchangeRates?.rateAtoB);
+    const rateAtoB = (rawRateAtoB && rawRateAtoB > 0) ? rawRateAtoB : 1.0;
+    const rawRateBtoC = Number(exchangeRates?.rateBtoC);
+    const rateBtoC = (rawRateBtoC && rawRateBtoC > 0) ? rawRateBtoC : 1.0;
+    const rawRateAtoC = Number(exchangeRates?.rateAtoC);
+    const rateAtoC = (rawRateAtoC && rawRateAtoC > 0) ? rawRateAtoC : (rateAtoB * rateBtoC);
 
     // Triangular parity validation: Rate(A->C) must match Rate(A->B) * Rate(B->C) within 5% tolerance
     const theoreticalAtoC = rateAtoB * rateBtoC;

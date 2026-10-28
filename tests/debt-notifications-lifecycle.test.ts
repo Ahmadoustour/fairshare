@@ -2548,6 +2548,116 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(extendedTx.extensionHistory).toHaveLength(1);
         });
 
+        test('Three-Stage Dynamic Filter Transition: Active in Dated Debt Filter -> Overdue on Expiration -> Returns to Dated Debt Filter on Extension', () => {
+          const now = Date.now();
+          const hasDueDate = (t: Transaction): boolean => {
+            return !t.isDirectCashflow && typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
+          };
+          const isOverdueTx = (t: Transaction, currentTime: number): boolean => {
+            if (t.settled || !hasDueDate(t)) return false;
+            const dueTime = new Date(t.dueDate!).getTime();
+            return !isNaN(dueTime) && dueTime < currentTime;
+          };
+          const filterDatedLent = (txs: Transaction[], currentTime: number) =>
+            txs.filter((tx) => tx.signedAmount < 0 && hasDueDate(tx) && !isOverdueTx(tx, currentTime));
+          const filterDatedBorrowed = (txs: Transaction[], currentTime: number) =>
+            txs.filter((tx) => tx.signedAmount > 0 && hasDueDate(tx) && !isOverdueTx(tx, currentTime));
+          const filterOverdue = (txs: Transaction[], currentTime: number) =>
+            txs.filter((tx) => isOverdueTx(tx, currentTime));
+
+          // -----------------------------------------------------------------
+          // SCENARIO A: DEBT OWED TO YOU (دين لك - signedAmount < 0)
+          // -----------------------------------------------------------------
+          const initialFutureDate = new Date(now + 4 * 86400000).toISOString();
+          let txLent: Transaction = {
+            id: `tx_cycle_lent_${Date.now()}`,
+            contactName: 'مدين بأجل',
+            signedAmount: -200,
+            originalAmount: 200,
+            originalCurrency: 'USD',
+            category: 'General',
+            dueDate: initialFutureDate,
+            date: new Date().toISOString(),
+            status: 'CONFIRMED',
+            settled: false,
+            flowType: 'EXPENSE',
+          };
+
+          // STAGE 1: BEFORE EXPIRATION (قبل انقضاء الأجل - يجب أن يكون في فلتر الديون المؤجلة وليس في المتأخرة)
+          expect(filterDatedLent([txLent], now)).toHaveLength(1);
+          expect(filterDatedBorrowed([txLent], now)).toHaveLength(0);
+          expect(filterOverdue([txLent], now)).toHaveLength(0);
+
+          // STAGE 2: AFTER EXPIRATION (بعد انقضاء الأجل - يخرج من فلتر بأجل ويدخل حصراً في المتأخرة)
+          const timeAfterExpiry = now + 5 * 86400000;
+          expect(filterDatedLent([txLent], timeAfterExpiry)).toHaveLength(0);
+          expect(filterOverdue([txLent], timeAfterExpiry)).toHaveLength(1);
+
+          // STAGE 3: AFTER EXTENSION (بعد التمديد الجديد لموعد مستقبلي - يخرج من المتأخرة ويعود فوراً لفلتر بأجل)
+          const extendedFutureDate = new Date(timeAfterExpiry + 15 * 86400000).toISOString();
+          txLent = {
+            ...txLent,
+            dueDate: extendedFutureDate,
+            extensionHistory: [
+              {
+                extendedAt: new Date(timeAfterExpiry).toISOString(),
+                newDueDate: extendedFutureDate,
+                extendedBy: 'CREDITOR',
+                status: 'ACCEPTED',
+                reason: 'تمديد مهلة سداد بعد انتهاء الأجل',
+              },
+            ],
+          };
+
+          // Must leave filterOverdue and RETURN back to filterDatedLent!
+          expect(filterOverdue([txLent], timeAfterExpiry)).toHaveLength(0);
+          expect(filterDatedLent([txLent], timeAfterExpiry)).toHaveLength(1);
+
+          // -----------------------------------------------------------------
+          // SCENARIO B: DEBT OWED BY YOU (دين عليك - signedAmount > 0)
+          // -----------------------------------------------------------------
+          let txBorrowed: Transaction = {
+            id: `tx_cycle_borrowed_${Date.now()}`,
+            contactName: 'دائن بأجل',
+            signedAmount: 350,
+            originalAmount: 350,
+            originalCurrency: 'USD',
+            category: 'General',
+            dueDate: initialFutureDate,
+            date: new Date().toISOString(),
+            status: 'CONFIRMED',
+            settled: false,
+            flowType: 'INCOME',
+          };
+
+          // STAGE 1: BEFORE EXPIRATION
+          expect(filterDatedBorrowed([txBorrowed], now)).toHaveLength(1);
+          expect(filterDatedLent([txBorrowed], now)).toHaveLength(0);
+          expect(filterOverdue([txBorrowed], now)).toHaveLength(0);
+
+          // STAGE 2: AFTER EXPIRATION
+          expect(filterDatedBorrowed([txBorrowed], timeAfterExpiry)).toHaveLength(0);
+          expect(filterOverdue([txBorrowed], timeAfterExpiry)).toHaveLength(1);
+
+          // STAGE 3: AFTER EXTENSION
+          txBorrowed = {
+            ...txBorrowed,
+            dueDate: extendedFutureDate,
+            extensionHistory: [
+              {
+                extendedAt: new Date(timeAfterExpiry).toISOString(),
+                newDueDate: extendedFutureDate,
+                extendedBy: 'DEBTOR',
+                status: 'ACCEPTED',
+              },
+            ],
+          };
+
+          // Must leave filterOverdue and RETURN back to filterDatedBorrowed!
+          expect(filterOverdue([txBorrowed], timeAfterExpiry)).toHaveLength(0);
+          expect(filterDatedBorrowed([txBorrowed], timeAfterExpiry)).toHaveLength(1);
+        });
+
         test('WAY 3 (Sub A <-> Sub B Bilateral Extension): Rejection of pending extension retains original deadline and prevents duplicates', async () => {
           const initDue = new Date(Date.now() + 8 * 86400000).toISOString();
           const txIdW3 = `tx_ext_j10_w3_${uTs}`;
