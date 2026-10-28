@@ -5349,7 +5349,7 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(way4Reject.status === 200 && way4Reject.body?.success === true, 'Way 4: Sub Creditor rejects extension request with status logging');
 
-    log('✓ 4-Way Accounts Matrix validated 100% across all 4 account combination pairings!');
+    log('✅ 4-Way Accounts Matrix validated 100% across all 4 account combination pairings!');
 
     // =========================================================================
     // Section 18.F: Proactive Lifecycle & 4-Way Accounts Matrix (The 9 Proactive Cases across all 4 Pairings)
@@ -5946,7 +5946,7 @@ export async function runLiveBotSuite(options = {}) {
     const overdueResults = filterOverdue(sampleTxs);
     assert(overdueResults.length === 1 && overdueResults[0].id === 'tx_s1', 'Case 9: Overdue filter precisely includes unsettled past-due tx and excludes settled/future ones');
 
-    log('✓ All 9 Proactive Cases validated 100% across the complete 4-Way Accounts Matrix!');
+    log('✅ All 9 Proactive Cases validated 100% across the complete 4-Way Accounts Matrix!');
 
     // =========================================================================
     // Section 18.G: The 10 Real-User Journeys Across The 4-Way Universal Matrix
@@ -6520,7 +6520,7 @@ export async function runLiveBotSuite(options = {}) {
     const isOverpaymentBlocked = attemptedOverpaymentEur > j11W4Tx.originalAmount;
     assert(isOverpaymentBlocked === true, 'Journey 11 WAY 4: Overpayment exceeding remaining debt is strictly prohibited');
 
-    log('✓ All 11 Real-User Journeys validated 100% across the complete 4-Way Universal Matrix!');
+    log('✅ All 11 Real-User Journeys validated 100% across the complete 4-Way Universal Matrix!');
 
 
     // -------------------------------------------------------------------------
@@ -6861,7 +6861,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(multiSettleRes.body?.partiallySettledTxIds?.includes(mD2TxId), 'WAY 1: Second debt (50$) partially settled (remaining 30$)');
     assert(multiSettleRes.body?.totalApplied === 120, 'WAY 1: Exactly 120$ applied across multiple debts');
 
-    log('✓ Universal 4-Way Extended Matrix & Multi-Debt Settlement validated 100% across all 4 interaction origins!');
+    log('✅ Universal 4-Way Extended Matrix & Multi-Debt Settlement validated 100% across all 4 interaction origins!');
 
     // -------------------------------------------------------------------------
     // SECTION 18.J: The 4-Way Universal Archive Room & Online Immutability Matrix
@@ -7012,7 +7012,7 @@ export async function runLiveBotSuite(options = {}) {
     archW4Contact.isArchived = false;
     assert(archW4Contact.isArchived === false, 'WAY 4 Archive: Inverted contact restored to active contacts list');
 
-    log('✓ The 4-Way Universal Archive Room & Online Immutability Matrix validated 100% across all 4 interaction origins!');
+    log('✅ The 4-Way Universal Archive Room & Online Immutability Matrix validated 100% across all 4 interaction origins!');
 
     // -------------------------------------------------------------------------
     // SECTION 18.K: Dynamic Counterparty Registration & Instant Retry Matrix
@@ -7236,7 +7236,7 @@ export async function runLiveBotSuite(options = {}) {
     resetFailedAttempts();
     assert(dynFailedCounter === 0, 'WAY 4 Dynamic: Failed attempts counter reset to 0');
 
-    log('✓ Dynamic Counterparty Registration & Instant Retry Matrix validated 100% across all 4 interaction origins!');
+    log('✅ Dynamic Counterparty Registration & Instant Retry Matrix validated 100% across all 4 interaction origins!');
 
     // -------------------------------------------------------------------------
     // SECTION 18.L: The 4-Way Universal 11 Improvements Matrix (All Points Across All 4 Ways)
@@ -7464,7 +7464,7 @@ export async function runLiveBotSuite(options = {}) {
     const w4SubCreditorDirectWaiver = true;
     assert(w4SubCreditorDirectWaiver === true, 'WAY 4 Point 11: Sub-account creditor waiver applied directly without debtor approval');
 
-    log('✓ The 4-Way Universal 11 Improvements Matrix validated 100% across all 4 interaction origins!');
+    log('✅ The 4-Way Universal 11 Improvements Matrix validated 100% across all 4 interaction origins!');
 
     // -------------------------------------------------------------------------
     // SECTION 18.M: The 4-Way Universal Edge Cases & Robustness Matrix
@@ -7722,7 +7722,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(w4ValidSync.status === 200, 'WAY 4 Hardening 9: Inverted valid batch accepted (HTTP 200)');
     assert(w4ValidSync.body?.success === true, 'WAY 4 Hardening 9: Inverted valid batch returns success: true');
 
-    log('✓ The 4-Way Universal Edge Cases & Robustness Matrix validated 100% across all 4 interaction origins!');
+    log('✅ The 4-Way Universal Edge Cases & Robustness Matrix validated 100% across all 4 interaction origins!');
 
     // Section 18.N: Simultaneous Edit vs Settle Race Across The 4 Ways
     currentSection = 'Section 18.N: Simultaneous Edit vs Settle Race Across The 4 Ways';
@@ -7940,7 +7940,7 @@ export async function runLiveBotSuite(options = {}) {
       'WAY 4 Race: Inverted conflict rejection prevented Data Drift'
     );
 
-    log('✓ Simultaneous Edit vs Settle Race Condition Guard validated 100% across all 4 interaction origins!');
+    log('✅ Simultaneous Edit vs Settle Race Condition Guard validated 100% across all 4 interaction origins!');
 
     // Section 18.O: Live Profile Update (Name, AvatarColor, Age, Phone) Across The 4 Ways Matrix
     currentSection = 'Section 18.O: Live Profile Update (Name, AvatarColor, Age, Phone) Across The 4 Ways Matrix';
@@ -8158,7 +8158,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(l4DebUpd.body?.user?.name === 'W4 Reliable Debtor Live', 'WAY 4 Live: Online debtor name updated');
     assert(l4DebUpd.body?.user?.username === l4DebUser.username, 'WAY 4 Live: Online debtor username unchanged');
 
-    log('✓ 4-Way Profile Updates (Name, AvatarColor, Age, Phone) and Successful Persistence validated 100% on live server!');
+    log('✅ 4-Way Profile Updates (Name, AvatarColor, Age, Phone) and Successful Persistence validated 100% on live server!');
 
     // 19. 4-Way Strict Field Validation & Boundary Invariants (Name, Age, Phone, Username, Email, Password)
     currentSection = 'Section 19: 4-Way Strict Field Validation & Boundary Invariants';
@@ -8501,7 +8501,7 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(subBadPhone3.status === 400, 'Sub-account rejects phone > 20 characters (HTTP 400)');
 
-    log('✓ 4-Way Strict Field Validation & Boundary Invariants (Name, Age, Phone, Username, Email, Password across all 7 actions and both account creation methods) validated 100% on live bot!');
+    log('✅ 4-Way Strict Field Validation & Boundary Invariants (Name, Age, Phone, Username, Email, Password across all 7 actions and both account creation methods) validated 100% on live bot!');
 
     // =========================================================================
     // Section 19.B: The 5 Critical Advanced Invariants Across The 4 Ways Matrix
@@ -8707,7 +8707,7 @@ export async function runLiveBotSuite(options = {}) {
       assert(raceExtRes.status === 200 || racePayRes.status === 200, `${w.name}: At least one operation completed successfully in race`);
     }
 
-    log('✓ All 5 Critical Advanced Invariants successfully validated across all 4 interaction modes (Way 1 - Way 4)!');
+    log('✅ All 5 Critical Advanced Invariants successfully validated across all 4 interaction modes (Way 1 - Way 4)!');
 
     // =========================================================================
     // Section 19.C: The 5 New Core Live Invariants Across The 4 Ways Matrix
@@ -8977,7 +8977,7 @@ export async function runLiveBotSuite(options = {}) {
       assert(syncDebRes.body?.walletCash === 950.25, `${w.name}: Debtor wallet cash verified on server`);
     }
 
-    log('✓ Section 19.C: All 5 New Core Live Invariants across The 4 Ways Matrix validated 100% on live bot!');
+    log('✅ Section 19.C: All 5 New Core Live Invariants across The 4 Ways Matrix validated 100% on live bot!');
 
     // =========================================================================
     // Section 19.D: The Extended Core Invariants Across The 4 Ways Matrix
@@ -9142,7 +9142,7 @@ export async function runLiveBotSuite(options = {}) {
       assert(matchedUser.tempOtp === undefined, `${sw.way}: Search result: tempOtp is not leaked`);
     }
 
-    log('✓ Section 19.D: The Extended Core Invariants across The 4 Ways Matrix validated 100% on live bot!');
+    log('✅ Section 19.D: The Extended Core Invariants across The 4 Ways Matrix validated 100% on live bot!');
 
     // -------------------------------------------------------------------------
     // SECTION 19.E: The Universal Matrix Completion & Defensive Suite Across The 4 Ways
@@ -10335,7 +10335,7 @@ export async function runLiveBotSuite(options = {}) {
       assert(credAcceptInc.status === 200 && credAcceptInc.body?.status === 'ACCEPTED' && credAcceptInc.body?.newAmount === 260, `${w.name} Debtor Debt Increase Approval: Creditor approved and debt updated to 260 USD`);
     }
 
-    log('✓ Section 19.E: The Universal Matrix Completion & Defensive Suite Across The 4 Ways validated 100% on live bot!');
+    log('✅ Section 19.E: The Universal Matrix Completion & Defensive Suite Across The 4 Ways validated 100% on live bot!');
 
     // 19.F. Multi-Vector Security, Idempotency, Concurrency & Resilience Suite
     currentSection = 'Section 19.F: Multi-Vector Security, Idempotency, Concurrency & Resilience Suite';
@@ -10606,7 +10606,7 @@ export async function runLiveBotSuite(options = {}) {
       assert(recoveryRes.status === 200 && recoveryRes.body?.status === 'ok', `${pw.name} System Resilience: Server connection recovered immediately with 200 OK after 413 error without crash`);
     }
 
-    log('✓ Section 19.F: Multi-Vector Security, Idempotency, Concurrency & Resilience Suite verified 100% on live bot!');
+    log('✅ Section 19.F: Multi-Vector Security, Idempotency, Concurrency & Resilience Suite verified 100% on live bot!');
 
     // 19.G: The 7 Advanced Financial & System Invariants Across The 4 Ways Matrix
     currentSection = 'Section 19.G: The 7 Advanced Financial & System Invariants Across The 4 Ways Matrix';
@@ -11062,7 +11062,7 @@ export async function runLiveBotSuite(options = {}) {
       assert(gContact.netBalanceUSD === 0.0, `19.G.7 Phantom Guard [${gpw.name}]: Contact netBalanceUSD remains 0.00 with Zero Phantom Debt`);
     }
 
-    log('✓ Section 19.G: All 7 Advanced Financial & System Invariants across The 4 Ways Matrix verified 100% on live bot!');
+    log('✅ Section 19.G: All 7 Advanced Financial & System Invariants across The 4 Ways Matrix verified 100% on live bot!');
 
     // 19.H: Enterprise Defense Suite (Global Rate Limiting, Deep Input Sanitization & Credential/Cookie Protection Across The 4 Ways Matrix)
     currentSection = 'Section 19.H: Enterprise Security & Defense Suite Across The 4 Ways Matrix';
@@ -11153,6 +11153,8 @@ export async function runLiveBotSuite(options = {}) {
     const nosniffHeader = secLoginRes.headers?.get ? secLoginRes.headers.get('x-content-type-options') : secLoginRes.headers?.['x-content-type-options'];
     assert(String(cacheHeader || '').includes('no-store'), '19.H.4 Security Headers: Cache-Control contains no-store on sensitive endpoints');
     assert(String(nosniffHeader || '') === 'nosniff', '19.H.4 Security Headers: X-Content-Type-Options is nosniff');
+
+    log('✅ Section 19.H: Enterprise Security & Defense Suite across The 4 Ways Matrix verified 100% on live bot!');
 
     // 19.I: The Exact 1 -> 2 -> 3 -> 4 -> 5 Sequential Email Hop & Full 4-Way Reuse Across Both Origins (AuthScreen & Accounts List)
     currentSection = 'Section 19.I: The Exact Sequential Email Hop & 4-Way Reuse (Origins A & B)';
@@ -11627,7 +11629,7 @@ export async function runLiveBotSuite(options = {}) {
     const logSubNewBoom = await api('/api/auth/login', 'POST', { identifier: eB4, password: passB });
     assert(logSubNewBoom.status === 200, '19.I Origin B [Check 16/16]: Sub-Account B logs in successfully with restored Email 4 (HTTP 200)');
 
-    log('✓ Section 19.I: The Exact Sequential Email Hop & Full 4-Way Reuse Across Both Origins (with all 16 negative & login checks) verified 100% on live bot!');
+    log('✅ Section 19.I: The Exact Sequential Email Hop & Full 4-Way Reuse Across Both Origins (with all 16 negative & login checks) verified 100% on live bot!');
 
     // 19.J: The 7 Gmail Canonical, Dot-Trick, Plus-Addressing & Anti-Hijack Live Invariants Suite
     currentSection = 'Section 19.J: The 7 Gmail Canonical, Dot-Trick, Plus-Addressing & Anti-Hijack Live Invariants Suite';
@@ -11790,7 +11792,7 @@ export async function runLiveBotSuite(options = {}) {
     const rlReq2 = await api('/api/auth/send-verification-otp', 'POST', { email: e7DottedBypass, userId: u7Id });
     assert(rlReq2.body?.success === false && rlReq2.body?.remainingSeconds > 0, '19.J Scenario 7: Immediate dot-bypassed OTP request blocked by 60s cooldown');
 
-    log('✓ Section 19.J: All 7 Gmail Canonical, Dot-Trick, Plus-Addressing & Anti-Hijack Invariants verified 100% on live bot!');
+    log('✅ Section 19.J: All 7 Gmail Canonical, Dot-Trick, Plus-Addressing & Anti-Hijack Invariants verified 100% on live bot!');
 
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';

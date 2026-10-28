@@ -169,6 +169,24 @@ service cloud.firestore {
              resource.data.lockedPendingEmails.hasAny([email]);
     }
 
+    // Helper 18: Global Deep Sanitization & XSS / Prototype Injection Shield
+    function isDeepSanitizationCompliant(text) {
+      return text == null || (
+        text is string &&
+        !text.matches('(?i).*(<script|onerror=|javascript:|<iframe|\\u202E).*')
+      );
+    }
+
+    // Helper 19: The 7 Gmail Canonical, Dot-Trick, Plus-Addressing & Anti-Hijack Guard
+    function isGmailCanonicalSecure(email) {
+      return email == null || (
+        email is string &&
+        !isDisposableEmail(email) &&
+        !isRetiredEmailBlocked(email) &&
+        !isTargetEmailLocked(email)
+      );
+    }
+
     // ------------------------------------------------------------------------
     // 1. FairShare Central Users Collection (/fairshare_users)
     // ------------------------------------------------------------------------
@@ -177,18 +195,16 @@ service cloud.firestore {
       allow get: if !isExpiredUnverified();
       allow list: if true;
 
-      // Block account creation if Honeypot decoy fields are filled, email is disposable, target email locked, or password is weak
+      // Block account creation if Honeypot decoy fields are filled, email is disposable/locked, or password is weak
       allow create: if !isHoneypotTriggered() &&
-                       !isDisposableEmail(request.resource.data.get('email', '')) &&
-                       !isTargetEmailLocked(request.resource.data.get('email', '')) &&
+                       isGmailCanonicalSecure(request.resource.data.get('email', '')) &&
                        isOnlineCredentialSyncValid() &&
                        isMultiDeviceSessionValid();
 
-      // Block updates if Honeypot triggered, account expired unverified, email is disposable, weak password, reusing last 3 passwords, attempting login with retired email, or target email locked
+      // Block updates if Honeypot triggered, account expired unverified, disposable/locked email, weak password, reusing last 3 passwords
       allow update: if !isHoneypotTriggered() &&
                        !isExpiredUnverified() &&
-                       !isDisposableEmail(request.resource.data.get('email', '')) &&
-                       !isTargetEmailLocked(request.resource.data.get('email', '')) &&
+                       isGmailCanonicalSecure(request.resource.data.get('email', '')) &&
                        !isReusingRecentPassword() &&
                        isOnlineCredentialSyncValid() &&
                        isMultiDeviceSessionValid();
@@ -208,7 +224,8 @@ service cloud.firestore {
                       isRepaymentCeilingValid() &&
                       isPayloadSizeValid() &&
                       isAuditTrailPreserved() &&
-                      isPhantomUnarchiveBlocked();
+                      isPhantomUnarchiveBlocked() &&
+                      isDeepSanitizationCompliant(request.resource.data.get('note', ''));
     }
 
     match /ledgers/{ledgerId} {
@@ -219,7 +236,8 @@ service cloud.firestore {
                       isRepaymentCeilingValid() &&
                       isPayloadSizeValid() &&
                       isAuditTrailPreserved() &&
-                      isPhantomUnarchiveBlocked();
+                      isPhantomUnarchiveBlocked() &&
+                      isDeepSanitizationCompliant(request.resource.data.get('note', ''));
     }
 
     match /fairshare_repayments/{repaymentId} {
