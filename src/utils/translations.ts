@@ -147,6 +147,7 @@ export const TRANSLATIONS = {
     txDeletedSuccess: 'تم حذف المعاملة من السجل.',
     walletUpdated: 'تم تحديث رصيد الكاش بنجاح.',
     contactUpdated: 'تم تعديل بيانات الشخص بنجاح.',
+    accountsList: 'قائمة الحسابات',
   },
   en: {
     appName: 'FairShare',
@@ -288,6 +289,7 @@ export const TRANSLATIONS = {
     txDeletedSuccess: 'Transaction deleted from log.',
     walletUpdated: 'Current wallet cash updated.',
     contactUpdated: 'Person details updated successfully.',
+    accountsList: 'Accounts List',
   },
 };
 

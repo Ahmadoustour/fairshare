@@ -2428,15 +2428,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <span>{isArabic ? 'إدارة وتعدد الحسابات (Auth)' : 'Multi-Account Management (Auth)'}</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                  {accounts.length}
-                </span>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                {isArabic ? 'قائمة الحسابات' : 'Accounts List'}
               </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                {isArabic ? 'جميع الحسابات تستخدم نفس نظام المصادقة الموحد (Auth)' : 'All accounts are unified under the same Auth system'}
-              </p>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <button
@@ -2553,7 +2547,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       }`}
                       title={isArabic ? 'التحويل بين أوفلاين وأونلاين' : 'Toggle mode'}
                     >
-                      <span>{acc.mode === 'ONLINE' ? 'Online' : 'Offline'}</span>
+                      <span>{acc.mode === 'ONLINE' ? (isArabic ? 'أونلاين' : 'Online') : (isArabic ? 'أوفلاين' : 'Offline')}</span>
                       {acc.mode === 'OFFLINE' && !isAccVerified && (
                         <Lock className="w-2.5 h-2.5 text-amber-500" />
                       )}

@@ -438,7 +438,7 @@ export const Header: React.FC<HeaderProps> = ({
                     step="any"
                     value={customRateInput}
                     onChange={(e) => setCustomRateInput(e.target.value)}
-                    placeholder="Rate"
+                    placeholder={isArabic ? 'السعر' : 'Rate'}
                     className="flex-1 px-2 py-1 text-xs font-mono font-bold bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-700 rounded-md focus:outline-none"
                   />
                   <button
