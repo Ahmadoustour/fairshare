@@ -4155,7 +4155,10 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(resetReq.body.email).toBe(eNew);
     });
 
-    it('strictly prevents reusing the last 3 passwords for the same account (Password History Guard)', async () => {
+    it('strictly prevents reusing the last 3 passwords for the same account (Password History Guard across Change-Password and Reset-Password with old/new login tests)', async () => {
+      // -------------------------------------------------------------------------
+      // PART A: Password History & 4-Cycle Rotation via Old Password (/api/auth/change-password)
+      // -------------------------------------------------------------------------
       const uHist = `hist_${Date.now()}`;
       const eHist = `${uHist}@gmail.com`;
       const pass1 = 'InitialPassword123!';
@@ -4163,20 +4166,31 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const pass3 = 'ThirdPassword789!';
       const pass4 = 'FourthPassword101!';
 
-      // Register with pass1
+      // 1. Register with pass1 & verify initial login
       const reg = await request(server)
         .post('/api/auth/register-init')
         .send({ username: uHist, email: eHist, password: pass1, name: 'History User' });
       expect([200, 201]).toContain(reg.status);
       const userId = reg.body.user.id;
 
-      // Change to pass2
+      const loginInit = await request(server).post('/api/auth/login').send({ identifier: uHist, password: pass1 });
+      expect(loginInit.status).toBe(200);
+
+      // 2. Change to pass2
       const ch1 = await request(server)
         .post('/api/auth/change-password')
         .send({ userId, oldPassword: pass1, newPassword: pass2, confirmPassword: pass2 });
       expect(ch1.status).toBe(200);
 
-      // Attempt to revert to pass1 (in last 3) -> MUST FAIL (HTTP 400)
+      // 2a. Verify login with old pass1 FAILS (HTTP 401)
+      const loginFailPass1 = await request(server).post('/api/auth/login').send({ identifier: uHist, password: pass1 });
+      expect(loginFailPass1.status).toBe(401);
+
+      // 2b. Verify login with new pass2 SUCCEEDS (HTTP 200)
+      const loginSuccessPass2 = await request(server).post('/api/auth/login').send({ identifier: uHist, password: pass2 });
+      expect(loginSuccessPass2.status).toBe(200);
+
+      // 2c. Attempt to revert to pass1 (in last 3) -> MUST FAIL (HTTP 400)
       const reuse1 = await request(server)
         .post('/api/auth/change-password')
         .send({ userId, oldPassword: pass2, newPassword: pass1, confirmPassword: pass1 });
@@ -4184,31 +4198,191 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(reuse1.body.success).toBe(false);
       expect(reuse1.body.error).toMatch(/آخر 3 كلمات مرور/i);
 
-      // Change to pass3
+      // 3. Change to pass3
       const ch2 = await request(server)
         .post('/api/auth/change-password')
         .send({ userId, oldPassword: pass2, newPassword: pass3, confirmPassword: pass3 });
       expect(ch2.status).toBe(200);
 
-      // Attempt to revert to pass2 (in last 3) -> MUST FAIL (HTTP 400)
+      // 3a. Old pass2 rejected on login (401), new pass3 accepted (200)
+      const loginFailPass2 = await request(server).post('/api/auth/login').send({ identifier: uHist, password: pass2 });
+      expect(loginFailPass2.status).toBe(401);
+      const loginSuccessPass3 = await request(server).post('/api/auth/login').send({ identifier: uHist, password: pass3 });
+      expect(loginSuccessPass3.status).toBe(200);
+
+      // 3b. Attempt to revert to pass2 (in last 3) -> MUST FAIL (HTTP 400)
       const reuse2 = await request(server)
         .post('/api/auth/change-password')
         .send({ userId, oldPassword: pass3, newPassword: pass2, confirmPassword: pass2 });
       expect(reuse2.status).toBe(400);
       expect(reuse2.body.error).toMatch(/آخر 3 كلمات مرور/i);
 
-      // Change to pass4 (now history holds pass2, pass3, pass4; pass1 fell out of last 3)
+      // 4. Change to pass4 (now history holds [pass2, pass3, pass4]; pass1 fell out of last 3)
       const ch3 = await request(server)
         .post('/api/auth/change-password')
         .send({ userId, oldPassword: pass3, newPassword: pass4, confirmPassword: pass4 });
       expect(ch3.status).toBe(200);
 
-      // Pass1 is now beyond the last 3 passwords -> can be reused successfully!
+      // 4a. Old pass3 rejected on login (401), new pass4 accepted (200)
+      const loginFailPass3 = await request(server).post('/api/auth/login').send({ identifier: uHist, password: pass3 });
+      expect(loginFailPass3.status).toBe(401);
+      const loginSuccessPass4 = await request(server).post('/api/auth/login').send({ identifier: uHist, password: pass4 });
+      expect(loginSuccessPass4.status).toBe(200);
+
+      // 5. Pass1 is now beyond the last 3 passwords -> 4th cycle can reuse pass1 successfully!
       const reusePass1AfterCycle = await request(server)
         .post('/api/auth/change-password')
         .send({ userId, oldPassword: pass4, newPassword: pass1, confirmPassword: pass1 });
       expect(reusePass1AfterCycle.status).toBe(200);
       expect(reusePass1AfterCycle.body.success).toBe(true);
+
+      // 5a. Login with old pass4 FAILS (HTTP 401)
+      const loginFailPass4 = await request(server).post('/api/auth/login').send({ identifier: uHist, password: pass4 });
+      expect(loginFailPass4.status).toBe(401);
+
+      // 5b. Login with re-accepted pass1 SUCCEEDS (HTTP 200)
+      const loginSuccessPass1Again = await request(server).post('/api/auth/login').send({ identifier: uHist, password: pass1 });
+      expect(loginSuccessPass1Again.status).toBe(200);
+
+      // -------------------------------------------------------------------------
+      // PART B: Password History & 4-Cycle Rotation via Forgot Password / Email OTP (/api/auth/reset-password-with-otp)
+      // -------------------------------------------------------------------------
+      const uResetUser = `reset_hist_${Date.now()}`;
+      const eResetUser = `${uResetUser}@gmail.com`;
+      const rPass1 = 'ResetPassInit#2026!';
+      const rPass2 = 'ResetPassTwo#2026!';
+      const rPass3 = 'ResetPassThree#2026!';
+      const rPass4 = 'ResetPassFour#2026!';
+
+      // 1. Register new user with rPass1 & verify initial login
+      const regReset = await request(server)
+        .post('/api/auth/register-init')
+        .send({ username: uResetUser, email: eResetUser, password: rPass1, name: 'Reset History User' });
+      expect([200, 201]).toContain(regReset.status);
+      const resetUserId = regReset.body.user.id;
+
+      // Verify email so account is verified and eligible for password reset via email
+      const vOtpRes = await request(server)
+        .post('/api/auth/send-verification-otp')
+        .send({ email: eResetUser, userId: resetUserId });
+      const vCode = await fetchTestOtp(eResetUser, vOtpRes.body?.code);
+      const vConf = await request(server)
+        .post('/api/auth/confirm-verify-email-otp')
+        .send({ email: eResetUser, userId: resetUserId, otp: vCode });
+      expect(vConf.status).toBe(200);
+
+      const initResetLogin = await request(server).post('/api/auth/login').send({ identifier: eResetUser, password: rPass1 });
+      expect(initResetLogin.status).toBe(200);
+
+      const getOtpForReset = async () => {
+        await request(server).post('/api/test/reset');
+        const s = await request(server).post('/api/auth/send-reset-otp').send({ email: eResetUser, userId: resetUserId });
+        expect(s.status).toBe(200);
+        const code = await fetchTestOtp(eResetUser, s.body?.code);
+        expect(code).toBeTruthy();
+        return code;
+      };
+
+      // 2. Cycle 1: Reset via OTP to rPass2
+      const otp1 = await getOtpForReset();
+      const doReset1 = await request(server).post('/api/auth/reset-password-with-otp').send({
+        email: eResetUser,
+        userId: resetUserId,
+        otp: otp1,
+        newPassword: rPass2,
+        confirmPassword: rPass2,
+      });
+      expect(doReset1.status).toBe(200);
+
+      // 2a. Login with old rPass1 FAILS (HTTP 401)
+      const rLoginFail1 = await request(server).post('/api/auth/login').send({ identifier: eResetUser, password: rPass1 });
+      expect(rLoginFail1.status).toBe(401);
+
+      // 2b. Login with new rPass2 SUCCEEDS (HTTP 200)
+      const rLoginSuccess2 = await request(server).post('/api/auth/login').send({ identifier: eResetUser, password: rPass2 });
+      expect(rLoginSuccess2.status).toBe(200);
+
+      // 2c. Attempt to reset back to rPass1 via OTP (in last 3) -> MUST FAIL (HTTP 400)
+      const otpReuse1 = await getOtpForReset();
+      const doReuse1 = await request(server).post('/api/auth/reset-password-with-otp').send({
+        email: eResetUser,
+        userId: resetUserId,
+        otp: otpReuse1,
+        newPassword: rPass1,
+        confirmPassword: rPass1,
+      });
+      expect(doReuse1.status).toBe(400);
+      expect(doReuse1.body.error).toMatch(/آخر 3 كلمات مرور/i);
+
+      // 3. Cycle 2: Reset via OTP to rPass3
+      const otp2 = await getOtpForReset();
+      const doReset2 = await request(server).post('/api/auth/reset-password-with-otp').send({
+        email: eResetUser,
+        userId: resetUserId,
+        otp: otp2,
+        newPassword: rPass3,
+        confirmPassword: rPass3,
+      });
+      expect(doReset2.status).toBe(200);
+
+      // 3a. Login with old rPass2 FAILS (HTTP 401)
+      const rLoginFail2 = await request(server).post('/api/auth/login').send({ identifier: eResetUser, password: rPass2 });
+      expect(rLoginFail2.status).toBe(401);
+
+      // 3b. Login with new rPass3 SUCCEEDS (HTTP 200)
+      const rLoginSuccess3 = await request(server).post('/api/auth/login').send({ identifier: eResetUser, password: rPass3 });
+      expect(rLoginSuccess3.status).toBe(200);
+
+      // 3c. Attempt to reset to rPass2 via OTP -> MUST FAIL (HTTP 400)
+      const otpReuse2 = await getOtpForReset();
+      const doReuse2 = await request(server).post('/api/auth/reset-password-with-otp').send({
+        email: eResetUser,
+        userId: resetUserId,
+        otp: otpReuse2,
+        newPassword: rPass2,
+        confirmPassword: rPass2,
+      });
+      expect(doReuse2.status).toBe(400);
+      expect(doReuse2.body.error).toMatch(/آخر 3 كلمات مرور/i);
+
+      // 4. Cycle 3: Reset via OTP to rPass4 (now history is [rPass2, rPass3, rPass4]; rPass1 is pushed out)
+      const otp3 = await getOtpForReset();
+      const doReset3 = await request(server).post('/api/auth/reset-password-with-otp').send({
+        email: eResetUser,
+        userId: resetUserId,
+        otp: otp3,
+        newPassword: rPass4,
+        confirmPassword: rPass4,
+      });
+      expect(doReset3.status).toBe(200);
+
+      // 4a. Login with old rPass3 FAILS (HTTP 401)
+      const rLoginFail3 = await request(server).post('/api/auth/login').send({ identifier: eResetUser, password: rPass3 });
+      expect(rLoginFail3.status).toBe(401);
+
+      // 4b. Login with new rPass4 SUCCEEDS (HTTP 200)
+      const rLoginSuccess4 = await request(server).post('/api/auth/login').send({ identifier: eResetUser, password: rPass4 });
+      expect(rLoginSuccess4.status).toBe(200);
+
+      // 5. Cycle 4: rPass1 is now outside the last 3 passwords -> Resetting back to rPass1 via OTP MUST SUCCEED (HTTP 200)!
+      const otpCycle4 = await getOtpForReset();
+      const doResetBackTo1 = await request(server).post('/api/auth/reset-password-with-otp').send({
+        email: eResetUser,
+        userId: resetUserId,
+        otp: otpCycle4,
+        newPassword: rPass1,
+        confirmPassword: rPass1,
+      });
+      expect(doResetBackTo1.status).toBe(200);
+      expect(doResetBackTo1.body.success).toBe(true);
+
+      // 5a. Login with superseded rPass4 FAILS (HTTP 401)
+      const rLoginFail4 = await request(server).post('/api/auth/login').send({ identifier: eResetUser, password: rPass4 });
+      expect(rLoginFail4.status).toBe(401);
+
+      // 5b. Login with resurrected rPass1 SUCCEEDS (HTTP 200)
+      const rLoginSuccess1Again = await request(server).post('/api/auth/login').send({ identifier: eResetUser, password: rPass1 });
+      expect(rLoginSuccess1Again.status).toBe(200);
     });
 
     // 4. Device Fingerprinting (Max 5 sub-accounts / 24h)
