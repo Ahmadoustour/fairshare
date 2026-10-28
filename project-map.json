@@ -79,6 +79,7 @@
     "api/cloudflare.ts": "تكامل كامل مع Cloudflare Client API v4 لدعم تخزين Workers KV وتأكيد صحة التوكن ومزامنة قواعد البيانات D1.",
     "src/services/cloudflare.ts": "عميل واجهة المستخدم للتواصل مع مسارات Cloudflare في السيرفر والتحقق من حالة الربط واختبار التوكن.",
     "tests/cloudflare-storage.test.ts": "حزمة اختبارات وتحقق مؤتمتة (cloudflare-storage.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
-    ".github/workflows/ci.yml": "ملف تكوين ومصدر برمجي للمشروع (ci.yml)."
+    ".github/workflows/ci.yml": "سير عمل GitHub Actions للتحقق المزدوج والتكامل المستمر (بناء، فحص نمطي، 427 فحص Jest تجريبي، و 1980 فحص بوت حي).",
+    "README.md": "الملف التعريفي الرئيسي للمستودع على GitHub متضمناً شارات الاختبارات (427 Jest + 1980 Live Bot = 2407 فحص) ودليل التشغيل."
   }
 }
