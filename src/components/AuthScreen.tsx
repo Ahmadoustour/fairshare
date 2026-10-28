@@ -28,15 +28,29 @@ import { Language, translateServerMessage } from '../utils/translations';
 import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
 import { AntiBotChallenge } from './AntiBotChallenge';
+import { UserAccount } from '../types';
 
 interface AuthScreenProps {
   onSuccess: (user: AuthUser, isNewRegistration?: boolean) => void;
   lang: Language;
   onLanguageChange?: (lang: Language) => void;
   initialMode?: 'LOGIN' | 'REGISTER' | 'VERIFY_OTP' | 'FORGOT_PASSWORD';
+  onClose?: () => void;
+  isModal?: boolean;
+  savedAccounts?: UserAccount[];
+  onSwitchToSavedAccount?: (id: string) => void;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLanguageChange, initialMode }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({
+  onSuccess,
+  lang,
+  onLanguageChange,
+  initialMode,
+  onClose,
+  isModal = false,
+  savedAccounts = [],
+  onSwitchToSavedAccount,
+}) => {
   const isArabic = lang === 'ar';
   const containerRef = useRef<HTMLDivElement>(null);
   const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_OTP' | 'FORGOT_PASSWORD'>(initialMode || 'LOGIN');
@@ -828,6 +842,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
         <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden relative shrink-0">
         {/* Brand Header */}
         <div className="relative p-6 text-center border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-[#151A27]/60">
+          {/* Close Modal Button */}
+          {onClose && (
+            <div className="absolute top-4 left-4 rtl:left-auto rtl:right-4 z-20">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-8 h-8 rounded-full bg-slate-200/80 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-all cursor-pointer"
+                title={isArabic ? 'إغلاق' : 'Close'}
+                aria-label={isArabic ? 'إغلاق' : 'Close'}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {/* Language Switch Button */}
           {onLanguageChange && (
             <div className="absolute top-4 right-4 rtl:right-auto rtl:left-4 z-20">
@@ -847,10 +876,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
             <Scale className="w-6 h-6 stroke-[2.2]" />
           </div>
           <h2 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-            {isArabic ? 'تطبيق فيرشير FairShare' : 'FairShare App'}
+            {isModal
+              ? (isArabic ? 'نظام الحسابات (Auth)' : 'Account System (Auth)')
+              : (isArabic ? 'تطبيق فيرشير FairShare' : 'FairShare App')}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {isArabic ? 'نظام الحسابات المالية والديون الموثقة' : 'Smart Accounts & Verified Debt Ledger'}
+            {isModal
+              ? (isArabic ? 'تسجيل الدخول بحساب موجود أو إنشاء حساب جديد' : 'Sign in to existing account or create new account')
+              : (isArabic ? 'نظام الحسابات المالية والديون الموثقة' : 'Smart Accounts & Verified Debt Ledger')}
           </p>
 
           {/* Mode Switcher Buttons (only shown when not in OTP verification step) */}
@@ -914,7 +947,65 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
           )}
 
           {authMode === 'LOGIN' && (
-            <form onSubmit={handleLogin} className="space-y-3.5">
+            <div className="space-y-3.5">
+              {/* Quick Saved Accounts Selection */}
+              {savedAccounts && savedAccounts.filter((a) => a && (a.username || a.email)).length > 0 && (
+                <div className="space-y-2 p-3 rounded-2xl bg-slate-100/80 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800">
+                  <p className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
+                    <span>{isArabic ? 'الحسابات المسجلة على هذا الجهاز:' : 'Saved accounts on this device:'}</span>
+                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                      {savedAccounts.filter((a) => a && (a.username || a.email)).length}
+                    </span>
+                  </p>
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                    {savedAccounts
+                      .filter((a) => a && (a.username || a.email))
+                      .map((acc) => (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          onClick={() => {
+                            if (onSwitchToSavedAccount) {
+                              onSwitchToSavedAccount(acc.id);
+                            } else {
+                              setIdentifier(acc.username || acc.email || '');
+                            }
+                          }}
+                          className="w-full p-2 rounded-xl flex items-center justify-between text-left rtl:text-right bg-white dark:bg-[#1C2333] hover:border-emerald-500 border border-slate-200/70 dark:border-slate-800 transition-all cursor-pointer group shadow-2xs"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className={`w-7 h-7 rounded-lg bg-gradient-to-br ${acc.avatarColor || 'from-emerald-500 to-teal-600'} flex items-center justify-center text-white text-[11px] font-bold shadow-xs shrink-0 overflow-hidden`}>
+                              {acc.avatarImage ? (
+                                <img src={acc.avatarImage} alt={acc.name} className="w-full h-full object-cover" />
+                              ) : (
+                                acc.name.charAt(0).toUpperCase()
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-900 dark:text-white truncate leading-tight">
+                                {acc.name}
+                              </p>
+                              <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono truncate">
+                                @{acc.username ? acc.username.replace(/^@+/, '') : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 group-hover:underline flex items-center gap-1">
+                            {isArabic ? 'دخول / تبديل' : 'Sign in / Switch'}
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                  <div className="relative my-2 flex items-center justify-center">
+                    <div className="border-t border-slate-200 dark:border-slate-700 w-full" />
+                    <span className="bg-slate-100 dark:bg-[#161B28] px-2 text-[10px] text-slate-400 font-medium absolute">
+                      {isArabic ? 'أو تسجيل الدخول ببيانات حساب آخر' : 'Or enter credentials below'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleLogin} className="space-y-3.5">
               {/* Honeypot Trap Field */}
               <div style={{ display: 'none', position: 'absolute', left: '-9999px', opacity: 0, height: 0, width: 0 }} aria-hidden="true">
                 <label htmlFor="login_fax_number">Fax Number</label>
@@ -1018,6 +1109,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, lang, onLangu
                 )}
               </button>
             </form>
+          </div>
           )}
 
           {authMode === 'FORGOT_PASSWORD' && (

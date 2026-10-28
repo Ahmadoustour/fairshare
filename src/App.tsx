@@ -118,6 +118,8 @@ export default function App() {
   });
 
   const [authInitialMode, setAuthInitialMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
 
   // Network Connectivity state: 4G / Wi-Fi detection
   const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(() => {
@@ -606,9 +608,10 @@ export default function App() {
     // Zero State Bleed: Load notifications specifically for switched account
     setNotifications(notificationService.getNotifications(acc.id));
 
-    if (authUser) {
+    const activeUserId = acc.id || (authUser ? authUser.id : '');
+    if (activeUserId) {
       apiService.restoreLedger({
-        userId: authUser.id,
+        userId: activeUserId,
         accountId: acc.id,
         mode: acc.mode,
       }).then((res) => {
@@ -3237,7 +3240,7 @@ export default function App() {
     if (!target) return;
 
     const hasEmail = Boolean(target.email && target.email.trim());
-    const matchedUser = hasEmail ? findLocalRegisteredUser(target.id) : null;
+    const matchedUser = findLocalRegisteredUser(target.id) || (target.username ? findLocalRegisteredUser(target.username) : null) || (target.email ? findLocalRegisteredUser(target.email) : null);
     const isTargetVerified = hasEmail && Boolean(
       target.id === authUser?.id
         ? authUser?.emailVerified
@@ -3456,6 +3459,8 @@ export default function App() {
       emailVerified: isAuthVerified,
     };
 
+    saveRegisteredUser(user);
+
     let restoredAccounts: UserAccount[] = [];
     try {
       const cloudAccounts = await apiService.getUserAccounts(user.id);
@@ -3466,22 +3471,22 @@ export default function App() {
       }
     } catch {}
 
-    let finalAccounts: UserAccount[];
-    if (restoredAccounts.length > 0) {
-      const exists = restoredAccounts.find((a) => a.id === targetAcc.id);
-      finalAccounts = exists
-        ? restoredAccounts.map((a) => (a.id === targetAcc.id ? { ...a, ...targetAcc, isCurrent: true } : { ...a, isCurrent: false }))
-        : [targetAcc, ...restoredAccounts.map((a) => ({ ...a, isCurrent: false }))];
-    } else {
-      finalAccounts = [targetAcc];
-    }
+    const existingLocalAccounts = storageService.getAccounts().filter(
+      (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
+    );
+
+    const candidateAccounts: UserAccount[] = [
+      targetAcc,
+      ...restoredAccounts.map((a) => (a.id === targetAcc.id ? { ...a, ...targetAcc, isCurrent: true } : { ...a, isCurrent: false })),
+      ...existingLocalAccounts.filter((a) => a.id !== targetAcc.id).map((a) => ({ ...a, isCurrent: false })),
+    ];
 
     const seenIds = new Set<string>();
     const seenUsers = new Set<string>();
     const seenEmails = new Set<string>();
     const uniqueAccounts: UserAccount[] = [];
 
-    for (const a of finalAccounts) {
+    for (const a of candidateAccounts) {
       if (!a || !a.id) continue;
       const isTarget = a.id === targetAcc.id;
       const isVerified = isTarget ? isAuthVerified : Boolean(a.emailVerified && a.email?.trim());
@@ -3631,6 +3636,8 @@ export default function App() {
         },
       }, user.id);
     }
+
+    setIsAuthModalOpen(false);
   };
 
   // Point 2: Comprehensive Online Vault Purge on Logout
@@ -3721,6 +3728,8 @@ export default function App() {
           initialMode={authInitialMode}
           onSuccess={handleAuthSuccess}
           lang={lang}
+          savedAccounts={accounts}
+          onSwitchToSavedAccount={(id) => handleSwitchAccount(id)}
           onLanguageChange={(newLang) => {
             const updated = { ...settings, language: newLang };
             setSettings(updated);
@@ -3767,6 +3776,14 @@ export default function App() {
           showBalanceCards={activeTab === 'CONTACTS'}
           unreadNotificationsCount={notifications.filter((n) => !n.read).length}
           onOpenNotifications={() => setIsNotificationCenterOpen(true)}
+          activeAccount={activeAccount}
+          accounts={accounts}
+          onSwitchAccount={handleSwitchAccount}
+          onOpenAddAccount={(mode) => {
+            setAuthModalMode(mode || 'LOGIN');
+            setIsAuthModalOpen(true);
+          }}
+          onNavigateToAccountSecurity={() => setActiveTab('ACCOUNT_SECURITY')}
         />
 
         {/* Unverified Account Warning Banner */}
@@ -3937,6 +3954,10 @@ export default function App() {
               }}
               accounts={accounts}
               activeAccount={activeAccount}
+              onOpenAddAccount={(mode) => {
+                setAuthModalMode(mode || 'LOGIN');
+                setIsAuthModalOpen(true);
+              }}
               onUpdateAccount={handleUpdateAccount}
               onSwitchAccount={handleSwitchAccount}
               onCreateAccount={handleCreateAccount}
@@ -4124,6 +4145,30 @@ export default function App() {
         onRecordReminderSent={handleRecordReminderSent}
         isOnlineMode={activeAccount.mode === 'ONLINE'}
       />
+
+      {/* Unified Auth Modal (Register / Login / Add Account from same Auth system) */}
+      {isAuthModalOpen && (
+        <AuthScreen
+          isModal={true}
+          initialMode={authModalMode}
+          onClose={() => setIsAuthModalOpen(false)}
+          onSuccess={(user, isNewReg) => {
+            handleAuthSuccess(user, isNewReg);
+            setIsAuthModalOpen(false);
+          }}
+          lang={lang}
+          savedAccounts={accounts}
+          onSwitchToSavedAccount={(id) => {
+            handleSwitchAccount(id);
+            setIsAuthModalOpen(false);
+          }}
+          onLanguageChange={(newLang) => {
+            const updated = { ...settings, language: newLang };
+            setSettings(updated);
+            storageService.saveSettings(updated);
+          }}
+        />
+      )}
 
     </div>
   );

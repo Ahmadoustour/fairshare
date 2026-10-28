@@ -18,6 +18,10 @@ import {
   Moon,
   Bell,
   AlertTriangle,
+  User,
+  UserPlus,
+  LogIn,
+  ChevronDown,
 } from 'lucide-react';
 import { CurrencyCode, Transaction, Contact, UserAccount } from '../types';
 import {
@@ -31,7 +35,7 @@ import {
   getStaleRatesWarning,
   setCustomManualRate,
 } from '../utils/currencyRates';
-import { Language, TRANSLATIONS } from '../utils/translations';
+import { Language, TRANSLATIONS, formatAccountName } from '../utils/translations';
 import { parseSignedAmount } from '../utils/smartParser';
 
 interface HeaderProps {
@@ -56,6 +60,11 @@ interface HeaderProps {
   showBalanceCards?: boolean;
   unreadNotificationsCount?: number;
   onOpenNotifications?: () => void;
+  activeAccount?: UserAccount;
+  accounts?: UserAccount[];
+  onSwitchAccount?: (id: string) => void;
+  onOpenAddAccount?: (mode?: 'LOGIN' | 'REGISTER') => void;
+  onNavigateToAccountSecurity?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -79,10 +88,16 @@ export const Header: React.FC<HeaderProps> = ({
   showBalanceCards = true,
   unreadNotificationsCount = 0,
   onOpenNotifications,
+  activeAccount,
+  accounts = [],
+  onSwitchAccount,
+  onOpenAddAccount,
+  onNavigateToAccountSecurity,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
 
+  const [isAccountDropdownOpen, setIsAccountDropdownOpen] = useState(false);
   const [isEditingWallet, setIsEditingWallet] = useState(false);
   const [walletInput, setWalletInput] = useState(currentWalletCashUSD.toString());
   const [editWalletCurrency, setEditWalletCurrency] = useState<CurrencyCode>(walletCurrency);
@@ -160,6 +175,168 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Right Controls: Notification Bell, Privacy Eye, Theme, Language & Currency */}
         <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
+          {/* Account Profile Badge & Quick Switcher */}
+          {activeAccount && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsAccountDropdownOpen((prev) => !prev)}
+                className="h-8 sm:h-9 px-1.5 sm:px-2 rounded-xl bg-white dark:bg-[#121721] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-800 transition-all cursor-pointer shadow-xs active:scale-95 flex items-center gap-1.5"
+                title={isArabic ? 'الحسابات والمصادقة' : 'Accounts & Auth'}
+                aria-label={isArabic ? 'الحسابات والمصادقة' : 'Accounts & Auth'}
+              >
+                <div className={`w-5.5 h-5.5 sm:w-6 sm:h-6 rounded-lg bg-gradient-to-br ${activeAccount.avatarColor || 'from-emerald-500 to-teal-600'} flex items-center justify-center text-white text-[10px] sm:text-xs font-bold shrink-0 shadow-2xs overflow-hidden`}>
+                  {activeAccount.avatarImage ? (
+                    <img src={activeAccount.avatarImage} alt={activeAccount.name} className="w-full h-full object-cover" />
+                  ) : (
+                    formatAccountName(activeAccount.name, lang).charAt(0).toUpperCase()
+                  )}
+                </div>
+                <div className="hidden md:flex flex-col text-left rtl:text-right leading-tight max-w-[70px]">
+                  <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                    {formatAccountName(activeAccount.name, lang)}
+                  </span>
+                </div>
+                <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
+              </button>
+
+              {/* Account Dropdown Menu */}
+              {isAccountDropdownOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40 bg-transparent"
+                    onClick={() => setIsAccountDropdownOpen(false)}
+                  />
+                  <div
+                    dir={isArabic ? 'rtl' : 'ltr'}
+                    className="absolute right-0 rtl:right-auto rtl:left-0 top-full mt-2 w-64 rounded-2xl bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800 shadow-xl z-50 p-2.5 space-y-2 animate-in fade-in zoom-in-95 duration-100"
+                  >
+                    {/* Current Account Card */}
+                    <div className="p-2.5 rounded-xl bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/20 flex items-center gap-2.5">
+                      <div className={`w-9 h-9 rounded-xl bg-gradient-to-br ${activeAccount.avatarColor || 'from-emerald-500 to-teal-600'} flex items-center justify-center text-white text-xs font-bold shrink-0 shadow-xs overflow-hidden`}>
+                        {activeAccount.avatarImage ? (
+                          <img src={activeAccount.avatarImage} alt={activeAccount.name} className="w-full h-full object-cover" />
+                        ) : (
+                          formatAccountName(activeAccount.name, lang).charAt(0).toUpperCase()
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1">
+                          <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {formatAccountName(activeAccount.name, lang)}
+                          </h4>
+                          <span className="px-1.5 py-0.2 rounded-full text-[8px] font-bold bg-emerald-500 text-white shrink-0">
+                            {isArabic ? 'النشط' : 'Active'}
+                          </span>
+                        </div>
+                        {activeAccount.username && (
+                          <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono truncate">
+                            @{activeAccount.username.replace(/^@+/, '')}
+                          </p>
+                        )}
+                        {activeAccount.email && (
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                            {activeAccount.email}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Other Accounts List */}
+                    {accounts.filter((a) => a && a.id !== activeAccount.id).length > 0 && (
+                      <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-slate-800">
+                        <p className="text-[10px] font-bold text-slate-400 px-1">
+                          {isArabic ? 'التبديل إلى حساب آخر:' : 'Switch to account:'}
+                        </p>
+                        <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+                          {accounts
+                            .filter((a) => a && a.id !== activeAccount.id)
+                            .map((acc) => (
+                              <button
+                                key={acc.id}
+                                type="button"
+                                onClick={() => {
+                                  if (onSwitchAccount) onSwitchAccount(acc.id);
+                                  setIsAccountDropdownOpen(false);
+                                }}
+                                className="w-full p-1.5 rounded-lg flex items-center justify-between text-left rtl:text-right hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer group"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <div className={`w-6 h-6 rounded-lg bg-gradient-to-br ${acc.avatarColor || 'from-emerald-500 to-teal-600'} flex items-center justify-center text-white text-[10px] font-bold shrink-0 overflow-hidden`}>
+                                    {acc.avatarImage ? (
+                                      <img src={acc.avatarImage} alt={acc.name} className="w-full h-full object-cover" />
+                                    ) : (
+                                      formatAccountName(acc.name, lang).charAt(0).toUpperCase()
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                      {formatAccountName(acc.name, lang)}
+                                    </p>
+                                    {acc.username && (
+                                      <p className="text-[9px] text-slate-400 font-mono truncate">
+                                        @{acc.username.replace(/^@+/, '')}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 opacity-0 group-hover:opacity-100 transition-opacity">
+                                  {isArabic ? 'دخول' : 'Switch'}
+                                </span>
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Action Links */}
+                    <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                      {onOpenAddAccount && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenAddAccount('REGISTER');
+                              setIsAccountDropdownOpen(false);
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg text-left rtl:text-right text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors flex items-center gap-2 cursor-pointer"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            <span>{isArabic ? '+ تسجيل حساب جديد' : '+ Register New Account'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenAddAccount('LOGIN');
+                              setIsAccountDropdownOpen(false);
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg text-left rtl:text-right text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-2 cursor-pointer"
+                          >
+                            <LogIn className="w-3.5 h-3.5" />
+                            <span>{isArabic ? 'تسجيل الدخول بحساب آخر' : 'Sign In with Another'}</span>
+                          </button>
+                        </>
+                      )}
+                      {onNavigateToAccountSecurity && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNavigateToAccountSecurity();
+                            setIsAccountDropdownOpen(false);
+                          }}
+                          className="w-full px-2 py-1.5 rounded-lg text-left rtl:text-right text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-2 cursor-pointer"
+                        >
+                          <User className="w-3.5 h-3.5" />
+                          <span>{isArabic ? 'إدارة الحسابات والأمان' : 'Manage Accounts & Security'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           {/* Notification Bell Button */}
           {onOpenNotifications && (
             <button
