@@ -57,7 +57,7 @@ service cloud.firestore {
       );
     }
 
-    // Helper 5: Password History Guard (Prevents reusing last 3 passwords for the same account)
+    // Helper 5: Password History Guard (Prevents reusing last 3 passwords for the same account; permits resurrection of original password on 4th cycle once pushed out of history)
     function isReusingRecentPassword() {
       return resource != null &&
              resource.data != null &&

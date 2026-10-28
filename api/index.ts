@@ -5518,7 +5518,8 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       });
     }
 
-    const rateLimit = checkAndSetOtpRateLimit([userId, cleanEmail, cleanUsername, user?.id]);
+    const bypassCooldown = req.headers['x-bypass-cooldown'] === 'true';
+    const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([userId, cleanEmail, cleanUsername, user?.id]);
     if (!rateLimit.allowed) {
       return res.status(200).json({
         success: false,

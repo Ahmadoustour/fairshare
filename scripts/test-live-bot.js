@@ -3748,6 +3748,9 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(confirmResetReg.status === 200, 'Way 1: Password reset confirmed with OTP');
 
+    const failOldAfterResetReg = await api('/api/auth/login', 'POST', { identifier: regGridUser.username, password: 'BrandNew#RegPass2026!' });
+    assert(failOldAfterResetReg.status === 401, 'Way 1: Pre-reset password strictly rejected after reset (HTTP 401)');
+
     const loginAfterResetReg = await api('/api/auth/login', 'POST', { identifier: regGridUser.username, password: 'ResetDone#RegPass2026!' });
     assert(loginAfterResetReg.status === 200, 'Way 1: Login succeeds with reset password');
     const currentRegToken = loginAfterResetReg.body?.token;
@@ -3863,6 +3866,9 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(confirmResetSub.status === 200, 'Way 2: Password reset confirmed with OTP for sub-account');
 
+    const failOldAfterResetSub = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'BrandNew#SubPass2026!' });
+    assert(failOldAfterResetSub.status === 401, 'Way 2: Pre-reset sub-account password strictly rejected after reset (HTTP 401)');
+
     const loginAfterResetSub = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'ResetDone#SubPass2026!' });
     assert(loginAfterResetSub.status === 200, 'Way 2: Login succeeds with reset password for sub-account');
     const currentSubToken = loginAfterResetSub.body?.token;
@@ -3937,14 +3943,45 @@ export async function runLiveBotSuite(options = {}) {
     assert(changePassSubB.status === 200, 'Way 3: Sub B changes password independently');
 
     // Cross-attempt fails
-    const failCrossPassLog = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'BrandNew#Sub3BPass!' });
+    const failCrossPassLog = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'BrandNew#Sub3BPass!' }, { 'x-bypass-cooldown': 'true' });
     assert(failCrossPassLog.status === 401, 'Way 3: Sub A cannot log in with Sub B password');
 
+    // Verify old passwords strictly fail login with 401 Unauthorized
+    const failOldSubAPass = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'ResetDone#SubPass2026!' }, { 'x-bypass-cooldown': 'true' });
+    assert(failOldSubAPass.status === 401, 'Way 3: Sub A old password strictly rejected after change (HTTP 401)');
+    const failOldSubBPass = await api('/api/auth/login', 'POST', { identifier: subGridUserB.username, password: subGridUserB.password }, { 'x-bypass-cooldown': 'true' });
+    assert(failOldSubBPass.status === 401, 'Way 3: Sub B old password strictly rejected after change (HTTP 401)');
+
     // Both log in with new credentials
-    const succPassA = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'BrandNew#Sub3APass!' });
+    const succPassA = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'BrandNew#Sub3APass!' }, { 'x-bypass-cooldown': 'true' });
     assert(succPassA.status === 200, 'Way 3: Sub A logs in with updated password');
-    const succPassB = await api('/api/auth/login', 'POST', { identifier: subGridUserB.username, password: 'BrandNew#Sub3BPass!' });
+    const succPassB = await api('/api/auth/login', 'POST', { identifier: subGridUserB.username, password: 'BrandNew#Sub3BPass!' }, { 'x-bypass-cooldown': 'true' });
     assert(succPassB.status === 200, 'Way 3: Sub B logs in with updated password');
+
+    // Way 3 - Suggestion 2: Password Reset via Email OTP for Sub A
+    await api('/api/auth/send-verification-otp', 'POST', { email: subGridUser.email, userId: subGridUser.id }, { 'x-bypass-cooldown': 'true' });
+    const subVerOtpW3 = (await api(`/api/test/get-otp?email=${encodeURIComponent(subGridUser.email)}`)).body?.otp;
+    await api('/api/auth/confirm-verify-email-otp', 'POST', { email: subGridUser.email, userId: subGridUser.id, otp: subVerOtpW3 }, { 'x-bypass-cooldown': 'true' });
+
+    const sendResetSubW3 = await api('/api/auth/send-reset-otp', 'POST', { email: subGridUser.email, userId: subGridUser.id }, { 'x-bypass-cooldown': 'true' });
+    assert(sendResetSubW3.status === 200, 'Way 3: Reset OTP sent to Sub A email');
+    const resetSubCodeW3 = sendResetSubW3.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(subGridUser.email)}`)).body?.otp;
+    assert(Boolean(resetSubCodeW3), 'Way 3: Retrieved reset OTP for Sub A');
+
+    const confirmResetSubW3 = await api('/api/auth/reset-password-with-otp', 'POST', {
+      email: subGridUser.email,
+      userId: subGridUser.id,
+      otp: resetSubCodeW3,
+      newPassword: 'ResetDone#Sub3APass!',
+      confirmPassword: 'ResetDone#Sub3APass!',
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(confirmResetSubW3.status === 200, 'Way 3: Password reset confirmed with OTP for Sub A');
+
+    const failResetOldSubA = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'BrandNew#Sub3APass!' }, { 'x-bypass-cooldown': 'true' });
+    assert(failResetOldSubA.status === 401, 'Way 3: Sub A pre-reset password strictly rejected (HTTP 401)');
+
+    const succResetNewSubA = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'ResetDone#Sub3APass!' }, { 'x-bypass-cooldown': 'true' });
+    assert(succResetNewSubA.status === 200, 'Way 3: Sub A logs in with reset password (HTTP 200)');
 
     // Way 3 - Suggestion 3: 2FA Setup strictly isolated and unique
     const subTotpB = await api('/api/auth/2fa/setup', 'POST', { userId: subGridUserB.id });
@@ -4067,11 +4104,49 @@ export async function runLiveBotSuite(options = {}) {
       userId: subGridUser.id,
       username: subGridUser.username,
       email: subGridUser.email,
-      oldPassword: 'BrandNew#Sub3APass!',
+      oldPassword: 'ResetDone#Sub3APass!',
       newPassword: 'BrandNew#Sub4Pass!',
       confirmPassword: 'BrandNew#Sub4Pass!',
     });
     assert(changePassSub4.status === 200, 'Way 4: Sub-account updates password independently');
+
+    // Verify old passwords strictly fail login with 401 Unauthorized
+    const failOldRegLog4 = await api('/api/auth/login', 'POST', { identifier: regGridUser.username, password: 'ResetDone#RegPass2026!' }, { 'x-bypass-cooldown': 'true' });
+    assert(failOldRegLog4.status === 401, 'Way 4: New Reg old password strictly rejected after change (HTTP 401)');
+
+    const succNewRegLog4 = await api('/api/auth/login', 'POST', { identifier: regGridUser.username, password: 'BrandNew#Reg4Pass!' }, { 'x-bypass-cooldown': 'true' });
+    assert(succNewRegLog4.status === 200, 'Way 4: New Reg logs in with updated password (HTTP 200)');
+
+    const failOldSubLog4 = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'ResetDone#Sub3APass!' }, { 'x-bypass-cooldown': 'true' });
+    assert(failOldSubLog4.status === 401, 'Way 4: Sub-account old password strictly rejected after change (HTTP 401)');
+
+    const succNewSubLog4 = await api('/api/auth/login', 'POST', { identifier: subGridUser.username, password: 'BrandNew#Sub4Pass!' }, { 'x-bypass-cooldown': 'true' });
+    assert(succNewSubLog4.status === 200, 'Way 4: Sub-account logs in with updated password (HTTP 200)');
+
+    // Way 4 - Suggestion 2: Password Reset via Email OTP for New Reg User
+    await api('/api/auth/send-verification-otp', 'POST', { email: regGridUser.email, userId: regGridId }, { 'x-bypass-cooldown': 'true' });
+    const regVerOtpW4 = (await api(`/api/test/get-otp?email=${encodeURIComponent(regGridUser.email)}`)).body?.otp;
+    await api('/api/auth/confirm-verify-email-otp', 'POST', { email: regGridUser.email, userId: regGridId, otp: regVerOtpW4 }, { 'x-bypass-cooldown': 'true' });
+
+    const sendResetRegW4 = await api('/api/auth/send-reset-otp', 'POST', { email: regGridUser.email, userId: regGridId }, { 'x-bypass-cooldown': 'true' });
+    assert(sendResetRegW4.status === 200, 'Way 4: Reset OTP sent to New Reg email');
+    const resetRegCodeW4 = sendResetRegW4.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(regGridUser.email)}`)).body?.otp;
+    assert(Boolean(resetRegCodeW4), 'Way 4: Retrieved reset OTP for New Reg');
+
+    const confirmResetRegW4 = await api('/api/auth/reset-password-with-otp', 'POST', {
+      email: regGridUser.email,
+      userId: regGridId,
+      otp: resetRegCodeW4,
+      newPassword: 'ResetDone#Reg4Pass!',
+      confirmPassword: 'ResetDone#Reg4Pass!',
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(confirmResetRegW4.status === 200, 'Way 4: Password reset confirmed with OTP for New Reg');
+
+    const failResetOldReg4 = await api('/api/auth/login', 'POST', { identifier: regGridUser.username, password: 'BrandNew#Reg4Pass!' }, { 'x-bypass-cooldown': 'true' });
+    assert(failResetOldReg4.status === 401, 'Way 4: New Reg pre-reset password strictly rejected (HTTP 401)');
+
+    const succResetNewReg4 = await api('/api/auth/login', 'POST', { identifier: regGridUser.username, password: 'ResetDone#Reg4Pass!' }, { 'x-bypass-cooldown': 'true' });
+    assert(succResetNewReg4.status === 200, 'Way 4: New Reg logs in with reset password (HTTP 200)');
 
     // Way 4 - Suggestion 4: Cross-Origin Cloud Vault Ledger Backups
     const backupReg4 = await api('/api/sync/backup', 'POST', {
@@ -4866,6 +4941,34 @@ export async function runLiveBotSuite(options = {}) {
       confirmPassword: 'BrandNewStrongPass#2026',
     });
     assert([400, 401].includes(badPassChange.status), 'Credential Policy: Changing password rejects invalid credentials on server');
+
+    const goodPassChange = await api('/api/auth/change-password-direct', 'POST', {
+      userId: regInitRA.body?.user?.id || secRegA.username,
+      username: secRegA.username,
+      email: secRegA.email,
+      oldPassword: secRegA.password,
+      newPassword: 'BrandNewStrongPass#2026',
+      confirmPassword: 'BrandNewStrongPass#2026',
+    });
+    assert(goodPassChange.status === 200, 'Credential Policy: Direct password change succeeds with valid credentials (HTTP 200)');
+
+    const failOldSecLogin = await api('/api/auth/login', 'POST', { identifier: secRegA.username, password: secRegA.password });
+    assert(failOldSecLogin.status === 401, 'Credential Policy: Old password revoked and rejected from login (HTTP 401)');
+
+    const succNewSecLogin = await api('/api/auth/login', 'POST', { identifier: secRegA.username, password: 'BrandNewStrongPass#2026' });
+    assert(succNewSecLogin.status === 200, 'Credential Policy: New password logs in successfully (HTTP 200)');
+
+    // Attempting to reuse old password is strictly rejected by Password History Guard (HTTP 400)
+    const restorePassChange = await api('/api/auth/change-password-direct', 'POST', {
+      userId: regInitRA.body?.user?.id || secRegA.username,
+      username: secRegA.username,
+      email: secRegA.email,
+      oldPassword: 'BrandNewStrongPass#2026',
+      newPassword: secRegA.password,
+      confirmPassword: secRegA.password,
+    });
+    assert(restorePassChange.status === 400, 'Credential Policy: Reusing previous password strictly rejected by history policy (HTTP 400)');
+    secRegA.password = 'BrandNewStrongPass#2026';
 
     // B. Forgot Password strictly requires valid registered email
     const badForgotRes = await api('/api/auth/send-reset-otp', 'POST', {
@@ -11803,6 +11906,92 @@ export async function runLiveBotSuite(options = {}) {
 
     const logNew6 = await api('/api/auth/login', 'POST', { identifier: e6Dotted, password: newLivePwd });
     assert(logNew6.status === 200, '19.J Scenario 6: Login with original dotted email and new password succeeded (HTTP 200)');
+
+    // Verify old password before reset (gmPwd) is strictly revoked and fails login (HTTP 401)
+    const logOldFail6 = await api('/api/auth/login', 'POST', { identifier: e6Dotted, password: gmPwd }, { 'x-bypass-cooldown': 'true' });
+    assert(logOldFail6.status === 401, '19.J Scenario 6: Old password before reset strictly rejected from login (HTTP 401)');
+
+    // Helper for requesting and fetching Gmail OTP on reset
+    async function fetchResetOtpForAlias() {
+      const s = await api('/api/auth/send-reset-otp', 'POST', { email: e6Dotless }, { 'x-bypass-cooldown': 'true' });
+      assert(s.status === 200, '19.J Scenario 6: Password reset OTP requested for dotless alias');
+      const c = (await fetchOtp(e6Dotted, s.body?.code)) || (await fetchOtp(e6Dotless));
+      assert(Boolean(c), '19.J Scenario 6: Retrieved reset OTP for dotless alias');
+      return c;
+    }
+
+    // Gmail Password History Protection: Attempt to reset back to initial password (gmPwd / P1) -> MUST FAIL (HTTP 400)
+    const otpGmReuseP1 = await fetchResetOtpForAlias();
+    const reuseP1Attempt = await api('/api/auth/reset-password-with-otp', 'POST', {
+      email: e6Dotless,
+      otp: otpGmReuseP1,
+      newPassword: gmPwd,
+      confirmPassword: gmPwd,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(reuseP1Attempt.status === 400, '19.J Scenario 6: Attempting to reset back to initial password in last 3 history is strictly rejected (HTTP 400)');
+
+    // Attempt to reset to current password (newLivePwd / P2) -> MUST FAIL (HTTP 400)
+    const reuseP2Attempt = await api('/api/auth/reset-password-with-otp', 'POST', {
+      email: e6Dotless,
+      otp: otpGmReuseP1,
+      newPassword: newLivePwd,
+      confirmPassword: newLivePwd,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(reuseP2Attempt.status === 400, '19.J Scenario 6: Attempting to reset to identical current password is strictly rejected (HTTP 400)');
+
+    // Cycle 2: Reset via Gmail OTP to P3
+    const p3Pwd = 'P3LiveSecret#Pass2026!';
+    const otpGmP3 = await fetchResetOtpForAlias();
+    const confRstP3 = await api('/api/auth/reset-password-with-otp', 'POST', {
+      email: e6Dotless,
+      otp: otpGmP3,
+      newPassword: p3Pwd,
+      confirmPassword: p3Pwd,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(confRstP3.status === 200, '19.J Scenario 6: Cycle 2 password reset via Gmail OTP succeeded (HTTP 200)');
+    const logOldP2 = await api('/api/auth/login', 'POST', { identifier: e6Dotted, password: newLivePwd }, { 'x-bypass-cooldown': 'true' });
+    assert(logOldP2.status === 401, '19.J Scenario 6: Cycle 2 superseded P2 password rejected from login (HTTP 401)');
+    const logNewP3 = await api('/api/auth/login', 'POST', { identifier: e6Dotted, password: p3Pwd }, { 'x-bypass-cooldown': 'true' });
+    assert(logNewP3.status === 200, '19.J Scenario 6: Cycle 2 new P3 password logs in successfully (HTTP 200)');
+
+    // Attempting to reset to P2 (in last 3) -> rejected HTTP 400
+    const otpGmReuseP2 = await fetchResetOtpForAlias();
+    const reuseP2Res = await api('/api/auth/reset-password-with-otp', 'POST', {
+      email: e6Dotless,
+      otp: otpGmReuseP2,
+      newPassword: newLivePwd,
+      confirmPassword: newLivePwd,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(reuseP2Res.status === 400, '19.J Scenario 6: Cycle 2 rejects reusing superseded P2 password in last 3 history (HTTP 400)');
+
+    // Cycle 3: Reset via Gmail OTP to P4 (now history is [P2, P3, P4]; P1 is pushed out)
+    const p4Pwd = 'P4LiveSecret#Pass2026!';
+    const otpGmP4 = await fetchResetOtpForAlias();
+    const confRstP4 = await api('/api/auth/reset-password-with-otp', 'POST', {
+      email: e6Dotless,
+      otp: otpGmP4,
+      newPassword: p4Pwd,
+      confirmPassword: p4Pwd,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(confRstP4.status === 200, '19.J Scenario 6: Cycle 3 password reset via Gmail OTP succeeded (HTTP 200)');
+    const logOldP3 = await api('/api/auth/login', 'POST', { identifier: e6Dotted, password: p3Pwd }, { 'x-bypass-cooldown': 'true' });
+    assert(logOldP3.status === 401, '19.J Scenario 6: Cycle 3 superseded P3 password rejected from login (HTTP 401)');
+    const logNewP4 = await api('/api/auth/login', 'POST', { identifier: e6Dotted, password: p4Pwd }, { 'x-bypass-cooldown': 'true' });
+    assert(logNewP4.status === 200, '19.J Scenario 6: Cycle 3 new P4 password logs in successfully (HTTP 200)');
+
+    // Cycle 4: Reset back to initial password P1 (gmPwd) via Gmail OTP -> MUST SUCCEED (HTTP 200) after 4 changes!
+    const otpGmCycle4 = await fetchResetOtpForAlias();
+    const confRstCycle4 = await api('/api/auth/reset-password-with-otp', 'POST', {
+      email: e6Dotless,
+      otp: otpGmCycle4,
+      newPassword: gmPwd,
+      confirmPassword: gmPwd,
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(confRstCycle4.status === 200, '19.J Scenario 6: Cycle 4 reset back to initial password accepted after 4 changes (HTTP 200)');
+    const logOldP4 = await api('/api/auth/login', 'POST', { identifier: e6Dotted, password: p4Pwd }, { 'x-bypass-cooldown': 'true' });
+    assert(logOldP4.status === 401, '19.J Scenario 6: Old P4 password rejected from login (HTTP 401)');
+    const logResurrectedP1 = await api('/api/auth/login', 'POST', { identifier: e6Dotted, password: gmPwd }, { 'x-bypass-cooldown': 'true' });
+    assert(logResurrectedP1.status === 200, '19.J Scenario 6: Resurrected initial password logs in successfully (HTTP 200)');
 
     // 7. Rate-Limit 60-Second Cooldown Dot-Bypass Attempt
     const u7 = `gm_rl_${gmSfx}`;

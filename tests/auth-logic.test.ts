@@ -6429,6 +6429,13 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
       expect(resetConfirmRes.status).toBe(200);
 
+      // Verify old password before reset is strictly rejected (HTTP 401)
+      const failOldAfterResetW1 = await request(server).post('/api/auth/login').send({
+        identifier: regGridUser.username,
+        password: 'BrandNew#RegPass2026!',
+      });
+      expect(failOldAfterResetW1.status).toBe(401);
+
       const loginAfterReset = await request(server).post('/api/auth/login').send({
         identifier: regGridUser.username,
         password: 'ResetDone#RegPass2026!',
@@ -6572,6 +6579,13 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
       expect(resetConfirmRes.status).toBe(200);
 
+      // Verify old password before reset is strictly rejected (HTTP 401)
+      const failOldAfterResetW2 = await request(server).post('/api/auth/login').send({
+        identifier: subGridUser.username,
+        password: 'BrandNew#SubPass2026!',
+      });
+      expect(failOldAfterResetW2.status).toBe(401);
+
       const loginAfterReset = await request(server).post('/api/auth/login').send({
         identifier: subGridUser.username,
         password: 'ResetDone#SubPass2026!',
@@ -6681,11 +6695,48 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
       expect(crossLogFail.status).toBe(401);
 
+      // Verify old passwords strictly fail login with 401 Unauthorized
+      const failOldLogA = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: subA.username,
+        password: subA.password,
+      });
+      expect(failOldLogA.status).toBe(401);
+      const failOldLogB = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: subB.username,
+        password: subB.password,
+      });
+      expect(failOldLogB.status).toBe(401);
+
       // Both log in with their respective new passwords
-      const succLogA = await request(server).post('/api/auth/login').send({ identifier: subA.username, password: 'BrandNew#Sub3APass!' });
+      const succLogA = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: subA.username, password: 'BrandNew#Sub3APass!' });
       expect(succLogA.status).toBe(200);
-      const succLogB = await request(server).post('/api/auth/login').send({ identifier: subB.username, password: 'BrandNew#Sub3BPass!' });
+      const succLogB = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: subB.username, password: 'BrandNew#Sub3BPass!' });
       expect(succLogB.status).toBe(200);
+
+      // Way 3 - Suggestion 2: Password Reset via Email OTP for Sub A
+      const verOtpA = await request(server).post('/api/auth/send-verification-otp').set('x-bypass-cooldown', 'true').send({ email: subA.email, userId: subA.id });
+      const verCodeA = await fetchTestOtp(subA.email, verOtpA.body?.code);
+      await request(server).post('/api/auth/confirm-verify-email-otp').set('x-bypass-cooldown', 'true').send({ email: subA.email, userId: subA.id, otp: verCodeA });
+
+      const resetOtpResA = await request(server).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email: subA.email, userId: subA.id });
+      expect(resetOtpResA.status).toBe(200);
+      const resetCodeA = await fetchTestOtp(subA.email, resetOtpResA.body?.code);
+      expect(resetCodeA).toBeTruthy();
+
+      const resetConfirmResA = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+        email: subA.email,
+        userId: subA.id,
+        otp: resetCodeA,
+        newPassword: 'ResetDone#Sub3APass!',
+        confirmPassword: 'ResetDone#Sub3APass!',
+      });
+      expect(resetConfirmResA.status).toBe(200);
+
+      // Verify login with old password fails (401) and new reset password succeeds (200)
+      const failResetOldA = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: subA.username, password: 'BrandNew#Sub3APass!' });
+      expect(failResetOldA.status).toBe(401);
+      const succResetNewA = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: subA.username, password: 'ResetDone#Sub3APass!' });
+      expect(succResetNewA.status).toBe(200);
 
       // Suggestion 3: 2FA Setup strictly isolated and unique
       const totpA = await request(server).post('/api/auth/2fa/setup').send({ userId: subA.id });
@@ -6847,11 +6898,48 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
       expect(changePassSub.status).toBe(200);
 
+      // Verify old passwords strictly fail login with 401 Unauthorized
+      const failOldReg = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: regUser.username,
+        password: regUser.password,
+      });
+      expect(failOldReg.status).toBe(401);
+      const failOldSub = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: subUser.username,
+        password: subUser.password,
+      });
+      expect(failOldSub.status).toBe(401);
+
       // Both log in with their respective updated passwords
-      const logRegSucc = await request(server).post('/api/auth/login').send({ identifier: regUser.username, password: 'BrandNew#Reg4Pass!' });
+      const logRegSucc = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: regUser.username, password: 'BrandNew#Reg4Pass!' });
       expect(logRegSucc.status).toBe(200);
-      const logSubSucc = await request(server).post('/api/auth/login').send({ identifier: subUser.username, password: 'BrandNew#Sub4Pass!' });
+      const logSubSucc = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: subUser.username, password: 'BrandNew#Sub4Pass!' });
       expect(logSubSucc.status).toBe(200);
+
+      // Way 4 - Suggestion 2: Password Reset via Email OTP for Reg User
+      const verOtpReg4 = await request(server).post('/api/auth/send-verification-otp').set('x-bypass-cooldown', 'true').send({ email: regUser.email, userId: regId });
+      const verCodeReg4 = await fetchTestOtp(regUser.email, verOtpReg4.body?.code);
+      await request(server).post('/api/auth/confirm-verify-email-otp').set('x-bypass-cooldown', 'true').send({ email: regUser.email, userId: regId, otp: verCodeReg4 });
+
+      const resetOtpReg4 = await request(server).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email: regUser.email, userId: regId });
+      expect(resetOtpReg4.status).toBe(200);
+      const resetCodeReg4 = await fetchTestOtp(regUser.email, resetOtpReg4.body?.code);
+      expect(resetCodeReg4).toBeTruthy();
+
+      const resetConfirmReg4 = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+        email: regUser.email,
+        userId: regId,
+        otp: resetCodeReg4,
+        newPassword: 'ResetDone#Reg4Pass!',
+        confirmPassword: 'ResetDone#Reg4Pass!',
+      });
+      expect(resetConfirmReg4.status).toBe(200);
+
+      // Verify old password before reset fails (401) and new reset password succeeds (200)
+      const failResetOldReg4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: regUser.username, password: 'BrandNew#Reg4Pass!' });
+      expect(failResetOldReg4.status).toBe(401);
+      const succResetNewReg4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: regUser.username, password: 'ResetDone#Reg4Pass!' });
+      expect(succResetNewReg4.status).toBe(200);
 
       // Suggestion 4: Cross-Origin Cloud Vault Ledger Backups
       const backupReg = await request(server).post('/api/sync/backup').send({
@@ -11111,6 +11199,105 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           password: newPassword,
         });
         expect(loginNewPass.status).toBe(200);
+
+        // 5b. Verify old password before reset (P1: pwd) is strictly revoked and fails login (HTTP 401)
+        const loginOldFailP1 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+          identifier: emailDotted,
+          password: pwd,
+        });
+        expect(loginOldFailP1.status).toBe(401);
+
+        // Helper to fetch reset OTP for Gmail account
+        const fetchResetOtpForAlias = async () => {
+          const s = await request(server).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email: emailDotless });
+          expect(s.status).toBe(200);
+          const c = await fetchTestOtp(emailDotted, s.body?.code) || await fetchTestOtp(emailDotless);
+          expect(c).toBeTruthy();
+          return c;
+        };
+
+        // 6. Gmail Password History Enforcement: Reject reusing any of last 3 passwords
+        // Attempt to reset back to initial password P1 (pwd) via Gmail OTP -> MUST FAIL (HTTP 400)
+        const otpReuseP1 = await fetchResetOtpForAlias();
+        const reuseP1Res = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+          email: emailDotless,
+          otp: otpReuseP1,
+          newPassword: pwd,
+          confirmPassword: pwd,
+        });
+        expect(reuseP1Res.status).toBe(400);
+        expect(reuseP1Res.body.error).toMatch(/آخر 3 كلمات مرور/i);
+
+        // Attempt to reset to current password P2 (newPassword) -> MUST FAIL (HTTP 400)
+        const reuseP2Res = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+          email: emailDotless,
+          otp: otpReuseP1,
+          newPassword,
+          confirmPassword: newPassword,
+        });
+        expect(reuseP2Res.status).toBe(400);
+
+        // 7. Cycle 2: Reset via Gmail OTP to P3
+        const p3Pass = 'P3GmailSecret#2026!';
+        const otpP3 = await fetchResetOtpForAlias();
+        const resetP3Res = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+          email: emailDotless,
+          otp: otpP3,
+          newPassword: p3Pass,
+          confirmPassword: p3Pass,
+        });
+        expect(resetP3Res.status).toBe(200);
+
+        const failP2Login = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: newPassword });
+        expect(failP2Login.status).toBe(401);
+        const succP3Login = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: p3Pass });
+        expect(succP3Login.status).toBe(200);
+
+        // Attempt to reset to P2 (in last 3) -> MUST FAIL (HTTP 400)
+        const otpReuseP2 = await fetchResetOtpForAlias();
+        const reuseP2Attempt = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+          email: emailDotless,
+          otp: otpReuseP2,
+          newPassword,
+          confirmPassword: newPassword,
+        });
+        expect(reuseP2Attempt.status).toBe(400);
+        expect(reuseP2Attempt.body.error).toMatch(/آخر 3 كلمات مرور/i);
+
+        // 8. Cycle 3: Reset via Gmail OTP to P4 (now history is [P2, P3, P4]; P1 is pushed out)
+        const p4Pass = 'P4GmailSecret#2026!';
+        const otpP4 = await fetchResetOtpForAlias();
+        const resetP4Res = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+          email: emailDotless,
+          otp: otpP4,
+          newPassword: p4Pass,
+          confirmPassword: p4Pass,
+        });
+        expect(resetP4Res.status).toBe(200);
+
+        const failP3Login = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: p3Pass });
+        expect(failP3Login.status).toBe(401);
+        const succP4Login = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: p4Pass });
+        expect(succP4Login.status).toBe(200);
+
+        // 9. Cycle 4: Reset back to initial password P1 (pwd) via Gmail OTP -> MUST SUCCEED (HTTP 200) after 4 changes!
+        const otpP1Cycle4 = await fetchResetOtpForAlias();
+        const resetBackToP1 = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+          email: emailDotless,
+          otp: otpP1Cycle4,
+          newPassword: pwd,
+          confirmPassword: pwd,
+        });
+        expect(resetBackToP1.status).toBe(200);
+        expect(resetBackToP1.body.success).toBe(true);
+
+        // Old P4 fails login
+        const failP4Login = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: p4Pass });
+        expect(failP4Login.status).toBe(401);
+
+        // Resurrected initial password P1 logs in successfully
+        const succP1Resurrected = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: pwd });
+        expect(succP1Resurrected.status).toBe(200);
       });
 
       // 7. Rate-Limit 60-Second Cooldown Dot-Bypass Attempt
