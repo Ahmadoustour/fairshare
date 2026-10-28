@@ -10602,6 +10602,376 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
     });
 
+    describe('23. The 7 Gmail Canonical, Dot-Trick, Plus-Addressing & Anti-Hijack Invariants Suite', () => {
+      const pwd = 'TestPass#123!2026';
+
+      // 1. The Gmail Dot Trick & Plus Addressing Collision
+      it('Scenario 1: Prevents duplicate registration & alias hijacking via dot trick and plus tags, and rejects self-change to dot variant with HTTP 400', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}sc1`;
+        const userA = `user_a_${sfx}`;
+        const emailA = `ahmad.ali.${sfx}@gmail.com`;
+        const emailNoDot = `ahmadali${sfx}@gmail.com`;
+        const emailWithPlus = `ahmad.ali.${sfx}+fairshare@gmail.com`;
+
+        // Register Account 1 with dotted email
+        const regA = await request(server).post('/api/auth/register-init').send({
+          username: userA,
+          email: emailA,
+          password: pwd,
+          name: 'Ahmad Ali',
+        });
+        expect([200, 201]).toContain(regA.status);
+        const uidA = regA.body.user.id;
+
+        // Account 2 attempts to register with dotless variant -> HTTP 409 Conflict
+        const regB1 = await request(server).post('/api/auth/register-init').send({
+          username: `user_b1_${sfx}`,
+          email: emailNoDot,
+          password: pwd,
+          name: 'Impersonator Dotless',
+        });
+        expect(regB1.status).toBe(409);
+
+        // Account 2 attempts to register with plus-tag variant -> HTTP 409 Conflict
+        const regB2 = await request(server).post('/api/auth/register-init').send({
+          username: `user_b2_${sfx}`,
+          email: emailWithPlus,
+          password: pwd,
+          name: 'Impersonator Plus',
+        });
+        expect(regB2.status).toBe(409);
+
+        // Account 1 attempts to change their email to dotless variant -> HTTP 400 Identical Email
+        const selfChangeDot = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: uidA,
+          currentEmail: emailA,
+          newEmail: emailNoDot,
+          username: userA,
+        });
+        expect(selfChangeDot.status).toBe(400);
+        expect(selfChangeDot.body.error).toContain('مطابق تماماً');
+
+        // Account 1 attempts to change their email to plus-tag variant -> HTTP 400 Identical Email
+        const selfChangePlus = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: uidA,
+          currentEmail: emailA,
+          newEmail: emailWithPlus,
+          username: userA,
+        });
+        expect(selfChangePlus.status).toBe(400);
+        expect(selfChangePlus.body.error).toContain('مطابق تماماً');
+      });
+
+      // 2. Pending OTP Hijacking across Dot Variants
+      it('Scenario 2: Pending OTP Lock (15 min) shields all dot variants of target Gmail from being hijacked by another user', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}sc2`;
+        const userA = `user_p2a_${sfx}`;
+        const emailInitA = `user_init_${sfx}@gmail.com`;
+        const targetNewDotted = `client.new.${sfx}@gmail.com`;
+        const targetNewNoDot = `clientnew${sfx}@gmail.com`;
+
+        const regA = await request(server).post('/api/auth/register-init').send({
+          username: userA,
+          email: emailInitA,
+          password: pwd,
+          name: 'User P2A',
+        });
+        const uidA = regA.body.user.id;
+
+        // User A requests email change to client.new@gmail.com -> Generates 15-minute pending lock
+        const sendOtpA = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: uidA,
+          currentEmail: emailInitA,
+          newEmail: targetNewDotted,
+          username: userA,
+        });
+        expect(sendOtpA.status).toBe(200);
+
+        // While pending, User B tries to register immediately with clientnew@gmail.com -> strictly blocked with 409
+        const regB = await request(server).post('/api/auth/register-init').send({
+          username: `user_p2b_${sfx}`,
+          email: targetNewNoDot,
+          password: pwd,
+          name: 'Hijacker B',
+        });
+        expect(regB.status).toBe(409);
+
+        // Also check availability endpoint -> reflects taken
+        const checkAvail = await request(server).post('/api/auth/check-availability').send({
+          username: `avail_b_${sfx}`,
+          email: targetNewNoDot,
+        });
+        expect(checkAvail.body.emailTaken).toBe(true);
+      });
+
+      // 3. Boomerang to a Gmail Dot Variant
+      it('Scenario 3: Allows boomerang back to a previously vacated Gmail address using a dotless/different dot variant without collision', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}sc3`;
+        const userA = `user_sami_${sfx}`;
+        const email1 = `sami.karam.${sfx}@gmail.com`;
+        const email2 = `sami.work.${sfx}@gmail.com`;
+        const emailBoomerangDotless = `samikaram${sfx}@gmail.com`;
+
+        // 1. Initial registration with dotted email
+        const regA = await request(server).post('/api/auth/register-init').send({
+          username: userA,
+          email: email1,
+          password: pwd,
+          name: 'Sami Karam',
+        });
+        const uidA = regA.body.user.id;
+
+        // 2. Change email to sami.work@gmail.com
+        const sendOtp1 = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: uidA,
+          currentEmail: email1,
+          newEmail: email2,
+          username: userA,
+        });
+        expect(sendOtp1.status).toBe(200);
+        const otp1 = await fetchTestOtp(email2, sendOtp1.body?.code);
+        const ver1 = await request(server).post('/api/auth/verify-email-change').send({
+          userId: uidA,
+          otp: otp1,
+          currentEmail: email1,
+          newEmail: email2,
+          username: userA,
+        });
+        expect(ver1.status).toBe(200);
+        expect(ver1.body.user.email).toBe(email2);
+
+        // 3. Boomerang back to original email using dotless variant (samikaram@gmail.com)
+        const sendBoomerang = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: uidA,
+          currentEmail: email2,
+          newEmail: emailBoomerangDotless,
+          username: userA,
+        });
+        expect(sendBoomerang.status).toBe(200);
+        const otpBoomerang = await fetchTestOtp(emailBoomerangDotless, sendBoomerang.body?.code);
+        const verBoomerang = await request(server).post('/api/auth/verify-email-change').send({
+          userId: uidA,
+          otp: otpBoomerang,
+          currentEmail: email2,
+          newEmail: emailBoomerangDotless,
+          username: userA,
+        });
+        expect(verBoomerang.status).toBe(200);
+        expect(verBoomerang.body.user.email).toBe(emailBoomerangDotless);
+      });
+
+      // 4. The Email Swap / Flip-Flop
+      it('Scenario 4: Executes a 3-way mutual email swap cycle between two accounts without deadlock', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}sc4`;
+        const userA = `swap_a_${sfx}`;
+        const userB = `swap_b_${sfx}`;
+        const emailA = `accounta_${sfx}@gmail.com`;
+        const emailB = `accountb_${sfx}@gmail.com`;
+        const tempEmail = `temp_swap_${sfx}@gmail.com`;
+
+        // Register Account A and Account B
+        const regA = await request(server).post('/api/auth/register-init').send({
+          username: userA,
+          email: emailA,
+          password: pwd,
+          name: 'Account A',
+        });
+        const uidA = regA.body.user.id;
+
+        const regB = await request(server).post('/api/auth/register-init').send({
+          username: userB,
+          email: emailB,
+          password: pwd,
+          name: 'Account B',
+        });
+        const uidB = regB.body.user.id;
+
+        // Step 1: Account A moves to temp@gmail.com -> frees emailA
+        const sendOtpA1 = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: uidA,
+          currentEmail: emailA,
+          newEmail: tempEmail,
+          username: userA,
+        });
+        expect(sendOtpA1.status).toBe(200);
+        const otpA1 = await fetchTestOtp(tempEmail, sendOtpA1.body?.code);
+        const verA1 = await request(server).post('/api/auth/verify-email-change').send({
+          userId: uidA,
+          otp: otpA1,
+          currentEmail: emailA,
+          newEmail: tempEmail,
+          username: userA,
+        });
+        expect(verA1.status).toBe(200);
+
+        // Step 2: Account B moves to freed emailA -> frees emailB
+        const sendOtpB = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: uidB,
+          currentEmail: emailB,
+          newEmail: emailA,
+          username: userB,
+        });
+        expect(sendOtpB.status).toBe(200);
+        const otpB = await fetchTestOtp(emailA, sendOtpB.body?.code);
+        const verB = await request(server).post('/api/auth/verify-email-change').send({
+          userId: uidB,
+          otp: otpB,
+          currentEmail: emailB,
+          newEmail: emailA,
+          username: userB,
+        });
+        expect(verB.status).toBe(200);
+        expect(verB.body.user.email).toBe(emailA);
+
+        // Step 3: Account A moves from temp to freed emailB
+        const sendOtpA2 = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: uidA,
+          currentEmail: tempEmail,
+          newEmail: emailB,
+          username: userA,
+        });
+        expect(sendOtpA2.status).toBe(200);
+        const otpA2 = await fetchTestOtp(emailB, sendOtpA2.body?.code);
+        const verA2 = await request(server).post('/api/auth/verify-email-change').send({
+          userId: uidA,
+          otp: otpA2,
+          currentEmail: tempEmail,
+          newEmail: emailB,
+          username: userA,
+        });
+        expect(verA2.status).toBe(200);
+        expect(verA2.body.user.email).toBe(emailB);
+
+        // Verify final swapped ownership
+        const meA = await request(server).get(`/api/auth/me?userId=${uidA}`);
+        const meB = await request(server).get(`/api/auth/me?userId=${uidB}`);
+        expect(meA.body.user.email).toBe(emailB);
+        expect(meB.body.user.email).toBe(emailA);
+      });
+
+      // 5. European Googlemail Equivalence (@googlemail.com vs @gmail.com)
+      it('Scenario 5: Automatically detects @googlemail.com and @gmail.com equivalence and blocks phantom change with HTTP 400 without sending OTP', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}sc5`;
+        const userA = `user_eu_${sfx}`;
+        const emailGmail = `euro.user.${sfx}@gmail.com`;
+        const emailGooglemail = `euro.user.${sfx}@googlemail.com`;
+
+        const regA = await request(server).post('/api/auth/register-init').send({
+          username: userA,
+          email: emailGmail,
+          password: pwd,
+          name: 'European User',
+        });
+        const uidA = regA.body.user.id;
+
+        // Attempt to change from @gmail.com to @googlemail.com
+        const changeToGooglemail = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: uidA,
+          currentEmail: emailGmail,
+          newEmail: emailGooglemail,
+          username: userA,
+        });
+        expect(changeToGooglemail.status).toBe(400);
+        expect(changeToGooglemail.body.error).toContain('مطابق تماماً');
+      });
+
+      // 6. Login & Password Reset using Alternative Dot/Plus Alias
+      it('Scenario 6: Recognizes account and allows login and password reset using dotless and plus-tagged variants of registered email', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}sc6`;
+        const userA = `user_alias_${sfx}`;
+        const emailDotted = `john.smith.${sfx}@gmail.com`;
+        const emailDotless = `johnsmith${sfx}@gmail.com`;
+        const emailPlusTag = `john.smith.${sfx}+finance@gmail.com`;
+        const newPassword = 'NewSecret#Pass2026!';
+
+        // Register with dotted email
+        const regA = await request(server).post('/api/auth/register-init').send({
+          username: userA,
+          email: emailDotted,
+          password: pwd,
+          name: 'John Smith',
+        });
+        const uidA = regA.body.user.id;
+
+        // Verify account email so password reset via email is permitted
+        const verOtpRes = await request(server).post('/api/auth/send-verification-otp').send({ email: emailDotted, userId: uidA });
+        const verCode = await fetchTestOtp(emailDotted, verOtpRes.body?.code);
+        await request(server).post('/api/auth/confirm-verify-email-otp').send({ email: emailDotted, userId: uidA, otp: verCode });
+
+        // 1. Login with dotless variant succeeds
+        const loginDotless = await request(server).post('/api/auth/login').send({
+          identifier: emailDotless,
+          password: pwd,
+        });
+        expect(loginDotless.status).toBe(200);
+
+        // 2. Login with plus-tag variant succeeds
+        const loginPlus = await request(server).post('/api/auth/login').send({
+          identifier: emailPlusTag,
+          password: pwd,
+        });
+        expect(loginPlus.status).toBe(200);
+
+        // 3. Request password reset using dotless email variant
+        await request(server).post('/api/test/reset');
+        const sendReset = await request(server).post('/api/auth/send-reset-otp').send({
+          email: emailDotless,
+        });
+        expect(sendReset.status).toBe(200);
+        const resetOtp = await fetchTestOtp(emailDotted, sendReset.body?.code) || await fetchTestOtp(emailDotless);
+        expect(resetOtp).toBeTruthy();
+
+        // 4. Verify password reset using dotless email variant
+        const resetConfirm = await request(server).post('/api/auth/reset-password-with-otp').send({
+          email: emailDotless,
+          otp: resetOtp,
+          newPassword,
+          confirmPassword: newPassword,
+        });
+        expect(resetConfirm.status).toBe(200);
+        expect(resetConfirm.body.success).toBe(true);
+
+        // 5. Login with original dotted email and new password succeeds
+        const loginNewPass = await request(server).post('/api/auth/login').send({
+          identifier: emailDotted,
+          password: newPassword,
+        });
+        expect(loginNewPass.status).toBe(200);
+      });
+
+      // 7. Rate-Limit 60-Second Cooldown Dot-Bypass Attempt
+      it('Scenario 7: Enforces strict 60s OTP cooldown across Gmail dot permutations to prevent spam-bot bypassing', async () => {
+        const sfx = `${Date.now().toString().slice(-6)}sc7`;
+        const userA = `user_rl_${sfx}`;
+        const emailNormal = `safe.limit.${sfx}@gmail.com`;
+        const emailPermuted = `s.a.f.e.l.i.m.i.t.${sfx}@gmail.com`;
+
+        const regA = await request(server).post('/api/auth/register-init').send({
+          username: userA,
+          email: emailNormal,
+          password: pwd,
+          name: 'Rate Limit User',
+        });
+        const uidA = regA.body.user.id;
+
+        // 1st request to safe.limit@gmail.com -> Allowed (200 OK)
+        await request(server).post('/api/test/reset');
+        const req1 = await request(server).post('/api/auth/send-verification-otp').send({
+          email: emailNormal,
+          userId: uidA,
+        });
+        expect(req1.body.success).toBe(true);
+
+        // 2nd immediate request to s.a.f.e.l.i.m.i.t@gmail.com -> Blocked by 60s cooldown!
+        const req2 = await request(server).post('/api/auth/send-verification-otp').send({
+          email: emailPermuted,
+          userId: uidA,
+        });
+        expect(req2.body.success).toBe(false);
+        expect(req2.body.remainingSeconds).toBeGreaterThan(0);
+      });
+    });
+
   afterAll(async () => {
     try {
       await request(server)

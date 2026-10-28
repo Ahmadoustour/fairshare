@@ -11629,6 +11629,169 @@ export async function runLiveBotSuite(options = {}) {
 
     log('✓ Section 19.I: The Exact Sequential Email Hop & Full 4-Way Reuse Across Both Origins (with all 16 negative & login checks) verified 100% on live bot!');
 
+    // 19.J: The 7 Gmail Canonical, Dot-Trick, Plus-Addressing & Anti-Hijack Live Invariants Suite
+    currentSection = 'Section 19.J: The 7 Gmail Canonical, Dot-Trick, Plus-Addressing & Anti-Hijack Live Invariants Suite';
+    log(`\n--- ${currentSection} ---`);
+
+    const gmPwd = 'LiveBot#Pass2026!';
+    const gmSfx = `${ts.toString().slice(-6)}g`;
+
+    // 1. Gmail Dot Trick & Plus Addressing Collision
+    const u1A = `gm_u1a_${gmSfx}`;
+    const e1A = `ahmad.ali.${gmSfx}@gmail.com`;
+    const e1NoDot = `ahmadali${gmSfx}@gmail.com`;
+    const e1Plus = `ahmad.ali.${gmSfx}+livebot@gmail.com`;
+
+    const reg1A = await api('/api/auth/register-init', 'POST', { username: u1A, email: e1A, password: gmPwd, name: 'Ahmad Ali Live' });
+    assert([200, 201].includes(reg1A.status), '19.J Scenario 1: Initial account registered with dotted Gmail');
+    const u1AId = reg1A.body?.user?.id;
+
+    const dupDotless = await api('/api/auth/register-init', 'POST', { username: `gm_dup1_${gmSfx}`, email: e1NoDot, password: gmPwd, name: 'Dotless Impersonator' });
+    assert(dupDotless.status === 409, '19.J Scenario 1: Dotless Gmail registration strictly rejected (HTTP 409 Conflict)');
+
+    const dupPlus = await api('/api/auth/register-init', 'POST', { username: `gm_dup2_${gmSfx}`, email: e1Plus, password: gmPwd, name: 'Plus Impersonator' });
+    assert(dupPlus.status === 409, '19.J Scenario 1: Plus-tagged Gmail registration strictly rejected (HTTP 409 Conflict)');
+
+    const selfDot = await api('/api/auth/send-email-change-otp', 'POST', { userId: u1AId, currentEmail: e1A, newEmail: e1NoDot, username: u1A });
+    assert(selfDot.status === 400, '19.J Scenario 1: Self-change to dotless Gmail rejected as identical (HTTP 400)');
+
+    const selfPlus = await api('/api/auth/send-email-change-otp', 'POST', { userId: u1AId, currentEmail: e1A, newEmail: e1Plus, username: u1A });
+    assert(selfPlus.status === 400, '19.J Scenario 1: Self-change to plus-tagged Gmail rejected as identical (HTTP 400)');
+
+    // 2. Pending OTP Hijacking across Dot Variants
+    const u2A = `gm_u2a_${gmSfx}`;
+    const e2Init = `client.init.${gmSfx}@gmail.com`;
+    const e2PendingDot = `client.new.${gmSfx}@gmail.com`;
+    const e2PendingNoDot = `clientnew${gmSfx}@gmail.com`;
+
+    const reg2A = await api('/api/auth/register-init', 'POST', { username: u2A, email: e2Init, password: gmPwd, name: 'User 2A Live' });
+    const u2AId = reg2A.body?.user?.id;
+
+    const sendOtp2A = await api('/api/auth/send-email-change-otp', 'POST', { userId: u2AId, currentEmail: e2Init, newEmail: e2PendingDot, username: u2A });
+    assert(sendOtp2A.status === 200, '19.J Scenario 2: User A initiated email change to client.new@gmail.com (15-min pending lock active)');
+
+    const regHijack2 = await api('/api/auth/register-init', 'POST', { username: `gm_hjk_${gmSfx}`, email: e2PendingNoDot, password: gmPwd, name: 'Hijacker 2' });
+    assert(regHijack2.status === 409, '19.J Scenario 2: Pending dot variant lock strictly blocks User B registration (HTTP 409 Conflict)');
+
+    async function fetchOtp(email, initialCode) {
+      if (initialCode) return initialCode;
+      const g = await api(`/api/test/get-otp?email=${encodeURIComponent(email)}`);
+      return g.body?.otp;
+    }
+
+    // 3. Boomerang to a Gmail Dot Variant
+    const u3A = `gm_u3a_${gmSfx}`;
+    const e3Dotted = `sami.karam.${gmSfx}@gmail.com`;
+    const e3Work = `sami.work.${gmSfx}@gmail.com`;
+    const e3Boomerang = `samikaram${gmSfx}@gmail.com`;
+
+    const reg3A = await api('/api/auth/register-init', 'POST', { username: u3A, email: e3Dotted, password: gmPwd, name: 'Sami Live' });
+    const u3AId = reg3A.body?.user?.id;
+
+    const sendOtp3A = await api('/api/auth/send-email-change-otp', 'POST', { userId: u3AId, currentEmail: e3Dotted, newEmail: e3Work, username: u3A });
+    const otp3A = await fetchOtp(e3Work, sendOtp3A.body?.code);
+    const ver3A = await api('/api/auth/verify-email-change', 'POST', { userId: u3AId, currentEmail: e3Dotted, newEmail: e3Work, username: u3A, otp: otp3A });
+    assert(ver3A.status === 200, '19.J Scenario 3: User changed email from sami.karam to sami.work');
+
+    const sendBoomerang = await api('/api/auth/send-email-change-otp', 'POST', { userId: u3AId, currentEmail: e3Work, newEmail: e3Boomerang, username: u3A });
+    assert(sendBoomerang.status === 200, '19.J Scenario 3: Boomerang OTP requested for dotless variant samikaram@gmail.com');
+    const otpBoom = (await fetchOtp(e3Boomerang, sendBoomerang.body?.code)) || (await fetchOtp(e3Work));
+    const verBoom = await api('/api/auth/verify-email-change', 'POST', { userId: u3AId, currentEmail: e3Work, newEmail: e3Boomerang, username: u3A, otp: otpBoom });
+    assert(verBoom.status === 200, '19.J Scenario 3: Boomerang to dotless variant succeeded without conflict (HTTP 200)');
+
+    // 4. The Email Swap / Flip-Flop
+    const u4A = `gm_swap_a_${gmSfx}`;
+    const u4B = `gm_swap_b_${gmSfx}`;
+    const e4A = `swap.a.${gmSfx}@gmail.com`;
+    const e4B = `swap.b.${gmSfx}@gmail.com`;
+    const e4Temp = `swap.temp.${gmSfx}@gmail.com`;
+
+    const reg4A = await api('/api/auth/register-init', 'POST', { username: u4A, email: e4A, password: gmPwd, name: 'Swap A' });
+    const reg4B = await api('/api/auth/register-init', 'POST', { username: u4B, email: e4B, password: gmPwd, name: 'Swap B' });
+    const u4AId = reg4A.body?.user?.id;
+    const u4BId = reg4B.body?.user?.id;
+
+    // Step 1: Account A moves to temp
+    const sOtpA1 = await api('/api/auth/send-email-change-otp', 'POST', { userId: u4AId, currentEmail: e4A, newEmail: e4Temp, username: u4A });
+    const otpA1 = await fetchOtp(e4Temp, sOtpA1.body?.code);
+    await api('/api/auth/verify-email-change', 'POST', { userId: u4AId, currentEmail: e4A, newEmail: e4Temp, username: u4A, otp: otpA1 });
+
+    // Step 2: Account B moves to freed e4A
+    const sOtpB = await api('/api/auth/send-email-change-otp', 'POST', { userId: u4BId, currentEmail: e4B, newEmail: e4A, username: u4B });
+    const otpB = await fetchOtp(e4A, sOtpB.body?.code);
+    await api('/api/auth/verify-email-change', 'POST', { userId: u4BId, currentEmail: e4B, newEmail: e4A, username: u4B, otp: otpB });
+
+    // Step 3: Account A moves from temp to freed e4B
+    const sOtpA2 = await api('/api/auth/send-email-change-otp', 'POST', { userId: u4AId, currentEmail: e4Temp, newEmail: e4B, username: u4A });
+    const otpA2 = await fetchOtp(e4B, sOtpA2.body?.code);
+    await api('/api/auth/verify-email-change', 'POST', { userId: u4AId, currentEmail: e4Temp, newEmail: e4B, username: u4A, otp: otpA2 });
+
+    const me4A = await api(`/api/auth/me?userId=${u4AId}`, 'GET');
+    const me4B = await api(`/api/auth/me?userId=${u4BId}`, 'GET');
+    assert(me4A.body?.user?.email === e4B, '19.J Scenario 4: Account A successfully swapped to Account B email');
+    assert(me4B.body?.user?.email === e4A, '19.J Scenario 4: Account B successfully swapped to Account A email');
+
+    // 5. European Googlemail Equivalence (@googlemail.com vs @gmail.com)
+    const u5 = `gm_eu_${gmSfx}`;
+    const e5Gmail = `euro.user.${gmSfx}@gmail.com`;
+    const e5Googlemail = `euro.user.${gmSfx}@googlemail.com`;
+    const reg5 = await api('/api/auth/register-init', 'POST', { username: u5, email: e5Gmail, password: gmPwd, name: 'Euro User' });
+    const u5Id = reg5.body?.user?.id;
+
+    const changeEu = await api('/api/auth/send-email-change-otp', 'POST', { userId: u5Id, currentEmail: e5Gmail, newEmail: e5Googlemail, username: u5 });
+    assert(changeEu.status === 400, '19.J Scenario 5: Attempt to change @gmail.com to @googlemail.com rejected as identical (HTTP 400)');
+
+    // 6. Login & Password Reset using Alternative Dot/Plus Alias
+    const u6 = `gm_alias_${gmSfx}`;
+    const e6Dotted = `john.smith.${gmSfx}@gmail.com`;
+    const e6Dotless = `johnsmith${gmSfx}@gmail.com`;
+    const e6Plus = `john.smith.${gmSfx}+bills@gmail.com`;
+    const newLivePwd = 'BrandNewSecret#Pass2026!';
+
+    const reg6 = await api('/api/auth/register-init', 'POST', { username: u6, email: e6Dotted, password: gmPwd, name: 'John Smith Live' });
+    const u6Id = reg6.body?.user?.id;
+
+    // Verify email first
+    const sendVer6 = await api('/api/auth/send-verification-otp', 'POST', { email: e6Dotted, userId: u6Id });
+    const otpVer6 = await fetchOtp(e6Dotted, sendVer6.body?.code);
+    await api('/api/auth/confirm-verify-email-otp', 'POST', { email: e6Dotted, userId: u6Id, otp: otpVer6 });
+
+    const logDotless = await api('/api/auth/login', 'POST', { identifier: e6Dotless, password: gmPwd });
+    assert(logDotless.status === 200, '19.J Scenario 6: Login with dotless Gmail variant succeeded (HTTP 200)');
+
+    const logPlus = await api('/api/auth/login', 'POST', { identifier: e6Plus, password: gmPwd });
+    assert(logPlus.status === 200, '19.J Scenario 6: Login with plus-tagged Gmail variant succeeded (HTTP 200)');
+
+    const sendRst6 = await api('/api/auth/send-reset-otp', 'POST', { email: e6Dotless });
+    assert(sendRst6.status === 200, '19.J Scenario 6: Password reset OTP requested using dotless variant (HTTP 200)');
+    const otpRst6 = (await fetchOtp(e6Dotted, sendRst6.body?.code)) || (await fetchOtp(e6Dotless));
+
+    const confRst6 = await api('/api/auth/reset-password-with-otp', 'POST', {
+      email: e6Dotless,
+      otp: otpRst6,
+      newPassword: newLivePwd,
+      confirmPassword: newLivePwd,
+    });
+    assert(confRst6.status === 200, '19.J Scenario 6: Password reset verified via dotless email (HTTP 200)');
+
+    const logNew6 = await api('/api/auth/login', 'POST', { identifier: e6Dotted, password: newLivePwd });
+    assert(logNew6.status === 200, '19.J Scenario 6: Login with original dotted email and new password succeeded (HTTP 200)');
+
+    // 7. Rate-Limit 60-Second Cooldown Dot-Bypass Attempt
+    const u7 = `gm_rl_${gmSfx}`;
+    const e7Normal = `cooldown.test.${gmSfx}@gmail.com`;
+    const e7DottedBypass = `c.o.o.l.d.o.w.n.t.e.s.t.${gmSfx}@gmail.com`;
+    const reg7 = await api('/api/auth/register-init', 'POST', { username: u7, email: e7Normal, password: gmPwd, name: 'Cooldown User' });
+    const u7Id = reg7.body?.user?.id;
+
+    const rlReq1 = await api('/api/auth/send-verification-otp', 'POST', { email: e7Normal, userId: u7Id });
+    assert(rlReq1.body?.success === true, '19.J Scenario 7: First OTP request succeeded (HTTP 200)');
+
+    const rlReq2 = await api('/api/auth/send-verification-otp', 'POST', { email: e7DottedBypass, userId: u7Id });
+    assert(rlReq2.body?.success === false && rlReq2.body?.remainingSeconds > 0, '19.J Scenario 7: Immediate dot-bypassed OTP request blocked by 60s cooldown');
+
+    log('✓ Section 19.J: All 7 Gmail Canonical, Dot-Trick, Plus-Addressing & Anti-Hijack Invariants verified 100% on live bot!');
+
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
     log(`\n--- ${currentSection} ---`);

@@ -1962,7 +1962,7 @@ function canonicalizeEmail(email: string | undefined | null): string {
   domain = domain.trim();
 
   if (domain === 'gmail.com' || domain === 'googlemail.com') {
-    local = local.replace(/[\._\-]/g, '').split('+')[0];
+    local = local.split('+')[0].replace(/\./g, '');
     domain = 'gmail.com';
   }
 
@@ -2298,6 +2298,7 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
         uUser.startsWith('bot_') ||
         uUser.startsWith('subdev_') ||
         uUser.startsWith('dev_') ||
+        uUser.startsWith('gm_') ||
         uUser.startsWith('totp') ||
         uUser.startsWith('cool_') ||
         uUser.startsWith('sub_') ||
@@ -2314,6 +2315,8 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
         uUser.startsWith('token_') ||
         uUser.startsWith('notif_') ||
         uUser.startsWith('lock_') ||
+        uUser.startsWith('user_') ||
+        uUser.startsWith('swap_') ||
         /_\d{5,}$/.test(uUser) ||
         uEmail.includes('@example.com') ||
         uEmail.includes('test.fairshare') ||
@@ -5904,6 +5907,14 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     const currentEmail = String(req.body.currentEmail || req.body.email || req.body.oldEmail || '').trim().toLowerCase();
     const currentUsername = String(req.body.username || '').trim().toLowerCase().replace(/^@+/, '');
 
+    // 1. Check if new email is identical to current email before consuming rate limit
+    if (currentEmail && areEmailsEqual(cleanNewEmail, currentEmail)) {
+      return res.status(400).json({
+        success: false,
+        error: isAr ? 'البريد الإلكتروني الجديد مطابق تماماً لبريدك الحالي!' : 'New email is identical to current email!',
+      });
+    }
+
     // Strict 60s cooldown rate limit check per user/email (supports x-bypass-cooldown ONLY for authorized test runners)
     const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
     const bypassCooldown = isAuthorizedTest && (req.headers['x-bypass-cooldown'] === 'true' || req.query?.bypassCooldown === 'true');
@@ -5915,14 +5926,6 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
           ? `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`
           : `Please wait ${rateLimit.remainingSec}s before requesting a new code`,
         remainingSeconds: rateLimit.remainingSec,
-      });
-    }
-
-    // 1. Check if new email is identical to current email
-    if (currentEmail && areEmailsEqual(cleanNewEmail, currentEmail)) {
-      return res.status(400).json({
-        success: false,
-        error: isAr ? 'البريد الإلكتروني الجديد مطابق تماماً لبريدك الحالي!' : 'New email is identical to current email!',
       });
     }
 
