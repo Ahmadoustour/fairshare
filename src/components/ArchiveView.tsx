@@ -7,10 +7,6 @@ import {
   ChevronDown,
   ChevronUp,
   Lock,
-  ArrowRight,
-  ArrowLeft,
-  CheckCircle2,
-  AlertCircle,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates';
@@ -24,7 +20,6 @@ interface ArchiveViewProps {
   lang: Language;
   onRestoreContact: (contactId: string) => void;
   activeSyncMode?: 'OFFLINE' | 'ONLINE';
-  onNavigateBack?: () => void;
 }
 
 export const ArchiveView: React.FC<ArchiveViewProps> = ({
@@ -34,7 +29,6 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   lang,
   onRestoreContact,
   activeSyncMode = 'OFFLINE',
-  onNavigateBack,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -69,38 +63,25 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     <div className="space-y-4 pb-24 animate-in fade-in duration-200">
       {/* Top Header Card */}
       <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-3">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400 shadow-xs flex-shrink-0">
-              <Archive className="w-5 h-5 stroke-[2.2]" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight">
-                  {isArabic ? 'غرفة الأرشيف المالي' : 'Financial Archive Room'}
-                </h2>
-                <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-mono">
-                  {archivedContacts.length}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                {isArabic
-                  ? 'سجلات الأشخاص والمعاملات المسوّاة مع إمكانية استعادتها فوراً'
-                  : 'Archived settled persons & records with instant restore'}
-              </p>
-            </div>
+        <div className="flex items-center gap-3">
+          <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400 shadow-xs flex-shrink-0">
+            <Archive className="w-5 h-5 stroke-[2.2]" />
           </div>
-
-          {onNavigateBack && (
-            <button
-              type="button"
-              onClick={onNavigateBack}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
-            >
-              {isArabic ? <ArrowRight className="w-3.5 h-3.5" /> : <ArrowLeft className="w-3.5 h-3.5" />}
-              <span>{isArabic ? 'العودة للرئيسية' : 'Back to Main'}</span>
-            </button>
-          )}
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight">
+                {isArabic ? 'غرفة الأرشيف المالي' : 'Financial Archive Room'}
+              </h2>
+              <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-mono">
+                {archivedContacts.length}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+              {isArabic
+                ? 'سجلات الأشخاص والمعاملات المسوّاة مع إمكانية استعادتها فوراً'
+                : 'Archived settled persons & records with instant restore'}
+            </p>
+          </div>
         </div>
 
         {/* Quick Stat Highlights */}
@@ -116,7 +97,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
           <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/70 dark:border-slate-800/60 flex items-center justify-between">
             <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium">
-              {isArabic ? 'المعاملات المرتبطة' : 'Linked Records'}
+              {isArabic ? 'المعاملات المؤرشفة' : 'Archived Records'}
             </span>
             <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
               {totalArchivedTxsCount}

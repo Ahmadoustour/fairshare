@@ -3917,7 +3917,6 @@ export default function App() {
               lang={lang}
               onRestoreContact={handleRestoreContact}
               activeSyncMode={activeAccount.mode}
-              onNavigateBack={() => setActiveTab('CONTACTS')}
             />
           )}
 
