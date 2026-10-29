@@ -139,6 +139,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
       case 'SECURITY_LOGIN_DETECTED':
       case 'ACCOUNT_CREATED':
       case 'ACCOUNT_SWITCHED':
+      case 'FRIEND_REQUEST_RECEIVED':
+      case 'FRIEND_REQUEST_ACCEPTED':
         return <UserCheck className="w-4 h-4 text-emerald-500" />;
       case 'TRANSACTION_CONFIRMED':
       case 'TRANSACTION_SETTLED':

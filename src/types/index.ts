@@ -139,7 +139,23 @@ export type NotificationType =
   | 'TRANSACTION_PENDING'
   | 'TRANSACTION_CONFIRMED'
   | 'TRANSACTION_REJECTED'
-  | 'TRANSACTION_SETTLED';
+  | 'TRANSACTION_SETTLED'
+  | 'FRIEND_REQUEST_RECEIVED'
+  | 'FRIEND_REQUEST_ACCEPTED';
+
+export interface FriendRequest {
+  id: string;
+  senderId: string;
+  senderUsername: string;
+  senderName?: string;
+  senderAvatar?: string;
+  targetUsername: string;
+  targetUserId?: string;
+  createdAt: string;
+  expiresAt: string;
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED';
+  isPhantom?: boolean;
+}
 
 export interface AppNotification {
   id: string;

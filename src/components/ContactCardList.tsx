@@ -12,6 +12,7 @@ import {
   Edit2,
   Clock,
   Archive,
+  Users,
 } from 'lucide-react';
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency, getPaymentMethodPhrase } from '../utils/currencyRates';
@@ -35,6 +36,8 @@ interface ContactCardListProps {
   onArchiveContact?: (id: string) => void;
   onRestoreContact?: (id: string) => void;
   onDeleteContact?: (id: string) => void;
+  onOpenFriendRequests?: () => void;
+  friendRequestsCount?: number;
   hideBalances?: boolean;
   activeSyncMode?: 'OFFLINE' | 'ONLINE';
 }
@@ -52,6 +55,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   onArchiveContact,
   onRestoreContact,
   onDeleteContact,
+  onOpenFriendRequests,
+  friendRequestsCount = 0,
   hideBalances = false,
   activeSyncMode = 'OFFLINE',
 }) => {
@@ -160,13 +165,31 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             {t.contactsSubtitle}
           </p>
         </div>
-        <button
-          onClick={onAddNewContact}
-          className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-800 dark:hover:bg-zinc-750 text-xs font-semibold dark:text-zinc-200 border border-slate-900 dark:border-zinc-700/80 flex items-center gap-1.5 transition-colors flex-shrink-0 shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5 text-emerald-400 stroke-[2.2] flex-shrink-0" />
-          <span>{isArabic ? 'إضافة شخص' : t.newContact}</span>
-        </button>
+        <div className="flex items-center gap-1.5 flex-shrink-0">
+          {activeSyncMode === 'ONLINE' && onOpenFriendRequests && (
+            <button
+              onClick={onOpenFriendRequests}
+              className="relative px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
+              title={isArabic ? 'طلبات الصداقة المعلقة' : 'Friend Requests'}
+            >
+              <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+              <span>{isArabic ? 'طلبات الصداقة' : 'Friends'}</span>
+              {friendRequestsCount > 0 && (
+                <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center font-mono animate-pulse">
+                  {friendRequestsCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          <button
+            onClick={onAddNewContact}
+            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-800 dark:hover:bg-zinc-750 text-xs font-semibold dark:text-zinc-200 border border-slate-900 dark:border-zinc-700/80 flex items-center gap-1.5 transition-colors flex-shrink-0 shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 text-emerald-400 stroke-[2.2] flex-shrink-0" />
+            <span>{isArabic ? 'إضافة شخص' : t.newContact}</span>
+          </button>
+        </div>
       </div>
 
       {/* SEARCH BAR FOR CONTACTS */}

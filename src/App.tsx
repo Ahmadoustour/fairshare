@@ -36,6 +36,7 @@ import { NegotiateDebtModal } from './components/NegotiateDebtModal';
 import { ProfessionalReminderModal } from './components/ProfessionalReminderModal';
 import { NotificationCenterModal } from './components/NotificationCenterModal';
 import { ArchiveView } from './components/ArchiveView';
+import { FriendRequestsModal } from './components/FriendRequestsModal';
 
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
@@ -148,6 +149,19 @@ export default function App() {
   const [reminderModalTx, setReminderModalTx] = useState<Transaction | null>(null);
   const [debtReductionModalTx, setDebtReductionModalTx] = useState<Transaction | null>(null);
   const [negotiateModalTx, setNegotiateModalTx] = useState<Transaction | null>(null);
+  const [isFriendRequestsOpen, setIsFriendRequestsOpen] = useState(false);
+  const [friendRequestsCount, setFriendRequestsCount] = useState<number>(0);
+
+  // Sync Friend Requests Count for Online User
+  useEffect(() => {
+    if (activeAccount.mode === 'ONLINE' && authUser?.username) {
+      apiService.getFriendRequests(authUser.username, authUser.id).then((res) => {
+        if (res.success) {
+          setFriendRequestsCount(res.incoming.length);
+        }
+      }).catch(() => {});
+    }
+  }, [activeAccount.mode, authUser?.username, activeTab, isFriendRequestsOpen]);
 
   const archivedContacts = useMemo(
     () => (contacts || []).filter((c) => Boolean(c.isArchived)),
@@ -2035,6 +2049,9 @@ export default function App() {
   };
 
   const handleDeleteContact = (contactId: string) => {
+    const targetContact = contacts.find((c) => c.id === contactId);
+    if (!targetContact) return;
+
     if (activeAccount.mode === 'ONLINE') {
       showToast(
         isArabic
@@ -2043,6 +2060,16 @@ export default function App() {
       );
       return;
     }
+
+    if (Math.abs(targetContact.netBalanceUSD || 0) > 0.01) {
+      showToast(
+        isArabic
+          ? `⚠️ لا يمكن حذف جهة اتصال لها أو عليها رصيد قائم (${targetContact.netBalanceUSD > 0 ? `مدين لك: ${targetContact.netBalanceUSD}` : `أنت مدين له: ${Math.abs(targetContact.netBalanceUSD)}`} USD). يجب تصفية وسداد الرصيد بالكامل ليصبح 0.00 أولاً.`
+          : `⚠️ Cannot delete contact with active balance (${targetContact.netBalanceUSD} USD). Balance must be fully settled (0.00) first.`
+      );
+      return;
+    }
+
     const updatedContacts = contacts.filter((c) => c.id !== contactId);
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
@@ -4207,6 +4234,8 @@ export default function App() {
               onArchiveContact={handleArchiveContact}
               onRestoreContact={handleRestoreContact}
               onDeleteContact={handleDeleteContact}
+              onOpenFriendRequests={() => setIsFriendRequestsOpen(true)}
+              friendRequestsCount={friendRequestsCount}
               activeSyncMode={activeAccount.mode}
               hideBalances={!!settings.security?.hideBalances}
             />
@@ -4386,6 +4415,41 @@ export default function App() {
         lang={lang}
         contacts={contacts}
         activeSyncMode={activeAccount.mode}
+      />
+
+      {/* Friend Requests & Verified Connections Modal */}
+      <FriendRequestsModal
+        isOpen={isFriendRequestsOpen}
+        onClose={() => setIsFriendRequestsOpen(false)}
+        lang={lang}
+        currentUsername={authUser?.username}
+        currentUserId={authUser?.id}
+        onFriendAccepted={(friendContact) => {
+          setContacts((prev) => {
+            const cleanFriendUser = String(friendContact.username || '').toLowerCase().replace(/^@+/, '');
+            const exists = prev.some(
+              (c) => c.name.toLowerCase().replace(/^@+/, '') === cleanFriendUser
+            );
+            if (exists) return prev;
+            const newC: Contact = {
+              id: friendContact.id || `c-${Date.now()}`,
+              name: friendContact.name || `@${cleanFriendUser}`,
+              phone: friendContact.phone || undefined,
+              notes: friendContact.notes || undefined,
+              avatarColor: friendContact.avatarColor || 'bg-emerald-500',
+              createdAt: new Date().toISOString(),
+              netBalanceUSD: 0,
+              totalGivenUSD: 0,
+              totalPaidUSD: 0,
+            };
+            const updated = [...prev, newC];
+            storageService.saveContacts(updated, activeAccount.id, activeAccount.mode);
+            syncCurrentLedger(updated, transactions, settings.currentWalletCashUSD);
+            return updated;
+          });
+          setFriendRequestsCount((c) => Math.max(0, c - 1));
+        }}
+        onShowToast={showToast}
       />
 
       {/* Device Lock Screen */}

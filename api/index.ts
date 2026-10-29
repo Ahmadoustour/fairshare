@@ -680,6 +680,117 @@ const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const LEDGERS_FILE = path.join(DATA_DIR, 'ledgers.json');
 const RETIRED_EMAILS_FILE = path.join(DATA_DIR, 'retired_emails.json');
 const PENDING_REG_FILE = path.join(DATA_DIR, 'pending_registrations.json');
+const FRIEND_REQUESTS_FILE = path.join(DATA_DIR, 'friend_requests.json');
+
+export interface FriendRequestRecord {
+  id: string;
+  senderId: string;
+  senderUsername: string;
+  senderName?: string;
+  senderAvatar?: string;
+  targetUsername: string;
+  targetUserId?: string;
+  createdAt: string;
+  expiresAt: string;
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED';
+  isPhantom?: boolean;
+}
+
+export interface UserFriendQuota {
+  dailySentTimestamps: number[];
+  phantomAttemptsTimestamps: number[];
+  bannedUntil?: number;
+}
+
+const memoryUserFriendQuotas = new Map<string, UserFriendQuota>();
+let memoryFriendRequests: FriendRequestRecord[] | null = null;
+
+function cleanExpiredFriendRequests(list: FriendRequestRecord[]): FriendRequestRecord[] {
+  const now = Date.now();
+  const active = list.filter((r) => {
+    if (r.status === 'PENDING') {
+      const expTime = new Date(r.expiresAt).getTime();
+      if (!isNaN(expTime) && expTime <= now) {
+        return false; // Silent 48h purge
+      }
+    }
+    return true;
+  });
+  if (active.length !== list.length) {
+    saveFriendRequests(active);
+  }
+  return active;
+}
+
+function getFriendRequests(): FriendRequestRecord[] {
+  if (Array.isArray(memoryFriendRequests)) {
+    return cleanExpiredFriendRequests(memoryFriendRequests);
+  }
+  const requests: FriendRequestRecord[] = [];
+  const targetFiles = isTest
+    ? [FRIEND_REQUESTS_FILE]
+    : Array.from(new Set([
+        FRIEND_REQUESTS_FILE,
+        path.join(ROOT_SERVER_DATA, 'friend_requests.json'),
+        path.join(process.cwd(), 'api', 'server-data', 'friend_requests.json'),
+        path.join(appDir, 'server-data', 'friend_requests.json'),
+      ]));
+
+  for (const filePath of targetFiles) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = fs.readFileSync(filePath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && item.id && !requests.some((r) => r.id === item.id)) {
+              requests.push(item);
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+  memoryFriendRequests = cleanExpiredFriendRequests(requests);
+  return memoryFriendRequests;
+}
+
+function saveFriendRequests(requests: FriendRequestRecord[]) {
+  memoryFriendRequests = requests;
+  const payload = JSON.stringify(requests, null, 2);
+  const writeTarget = (filePath: string) => {
+    try {
+      const dir = path.dirname(filePath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(filePath, payload, 'utf-8');
+    } catch {}
+  };
+  writeTarget(FRIEND_REQUESTS_FILE);
+  if (!isTest) {
+    if (ROOT_SERVER_DATA) writeTarget(path.join(ROOT_SERVER_DATA, 'friend_requests.json'));
+    writeTarget(path.join(process.cwd(), 'api', 'server-data', 'friend_requests.json'));
+    writeTarget(path.join(appDir, 'server-data', 'friend_requests.json'));
+  }
+  if (isCloudflareConfigured()) {
+    putCloudflareKV('fairshare_friend_requests', requests).catch(() => {});
+  }
+}
+
+function getUserFriendQuota(userIdOrUsername: string): UserFriendQuota {
+  const key = String(userIdOrUsername || '').trim().toLowerCase();
+  let quota = memoryUserFriendQuotas.get(key);
+  if (!quota) {
+    quota = {
+      dailySentTimestamps: [],
+      phantomAttemptsTimestamps: [],
+    };
+    memoryUserFriendQuotas.set(key, quota);
+  }
+  const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
+  quota.dailySentTimestamps = quota.dailySentTimestamps.filter((t) => t > oneDayAgo);
+  quota.phantomAttemptsTimestamps = quota.phantomAttemptsTimestamps.filter((t) => t > oneDayAgo);
+  return quota;
+}
 const BUNDLED_USERS_FILE = fs.existsSync(path.join(ROOT_SERVER_DATA, 'users.json'))
   ? path.join(ROOT_SERVER_DATA, 'users.json')
   : path.join(appDir, 'server-data', 'users.json');
@@ -2243,8 +2354,9 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   activeResolvingTransactions.clear();
   activeEditingTransactions.clear();
   recentlyResolvedTransactions.clear();
-  recentlyEditedTransactions.clear();
   activeRegistrationLocks.clear();
+  memoryFriendRequests = [];
+  memoryUserFriendQuotas.clear();
 
   // Restore seed testUserA / testUserB credentials if changed in password tests
   try {
@@ -7384,6 +7496,360 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
     return res.json({ success: true, users: matches });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في البحث' });
+  }
+});
+
+// 5.5 FRIEND REQUEST SYSTEM (Anti-Enumeration Honeypot, 48-Hour TTL, Daily Quotas & Immutability)
+app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res) => {
+  try {
+    const isAr = (req.headers['accept-language'] || '').includes('ar');
+    const { senderUserId, senderUsername, senderName, senderAvatar, targetUsername } = req.body;
+
+    const cleanSender = String(senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanTarget = String(targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+
+    if (!cleanSender || !cleanTarget) {
+      return res.status(400).json({
+        success: false,
+        error: isAr ? 'اسم المستخدم مطلوب' : 'Target username is required',
+      });
+    }
+
+    if (cleanSender === cleanTarget) {
+      return res.status(400).json({
+        success: false,
+        error: isAr ? 'لا يمكنك إرسال طلب صداقة لنفسك' : 'You cannot send a friend request to yourself',
+      });
+    }
+
+    const quota = getUserFriendQuota(senderUserId || cleanSender);
+    const now = Date.now();
+
+    // 1. Check if user is currently banned from sending requests
+    if (quota.bannedUntil && quota.bannedUntil > now) {
+      const remainingMinutes = Math.ceil((quota.bannedUntil - now) / 60000);
+      return res.status(429).json({
+        success: false,
+        isBanned: true,
+        bannedRemainingMinutes: remainingMinutes,
+        error: isAr
+          ? `تم حظرك مؤقتاً من إرسال طلبات الصداقة لتكرار المحاولات العشوائية. يرجى الانتظار ${remainingMinutes} دقيقة.`
+          : `Temporarily banned from sending friend requests due to repeated invalid attempts. Wait ${remainingMinutes} minutes.`,
+      });
+    }
+
+    // 2. Check Daily Quota (Max 15 requests per 24 hours)
+    if (quota.dailySentTimestamps.length >= 15) {
+      return res.status(429).json({
+        success: false,
+        dailyQuotaExceeded: true,
+        error: isAr
+          ? 'وصلت للحد الأقصى اليومي لطلبات الصداقة (15 طلباً). يرجى المحاولة غداً.'
+          : 'Daily friend request limit reached (15 requests). Please try tomorrow.',
+      });
+    }
+
+    // 3. Check if target user exists in server
+    const users = getUsers();
+    const targetUser = users.find(
+      (u) => String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanTarget
+    );
+
+    // HONEYPOT & ANTI-ENUMERATION:
+    // If target user DOES NOT EXIST in the server:
+    if (!targetUser) {
+      quota.phantomAttemptsTimestamps.push(now);
+      // If 5 or more phantom attempts in 24 hours -> 24h ban!
+      if (quota.phantomAttemptsTimestamps.length >= 5) {
+        quota.bannedUntil = now + 24 * 60 * 60 * 1000; // 24 hour ban
+      }
+      // Return 200 OK fake success so attackers cannot enumerate valid usernames
+      return res.json({
+        success: true,
+        fakeSuccess: true,
+        message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
+      });
+    }
+
+    // Target user exists!
+    const requests = getFriendRequests();
+
+    // Check if already friends
+    const alreadyAccepted = requests.some(
+      (r) =>
+        r.status === 'ACCEPTED' &&
+        ((r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanSender &&
+          r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanTarget) ||
+         (r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanTarget &&
+          r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanSender))
+    );
+    if (alreadyAccepted) {
+      return res.status(400).json({
+        success: false,
+        alreadyFriends: true,
+        error: isAr
+          ? `@${cleanTarget} موجود بالفعل في قائمة أصدقائك.`
+          : `@${cleanTarget} is already in your friends list.`,
+      });
+    }
+
+    // Check if there is already a pending request
+    const existingPending = requests.find(
+      (r) =>
+        r.status === 'PENDING' &&
+        r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanSender &&
+        r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanTarget
+    );
+    if (existingPending) {
+      return res.status(409).json({
+        success: false,
+        duplicatePending: true,
+        error: isAr
+          ? 'يوجد طلب صداقة معلق بالفعل لهذا المستخدم بانتظار موافقته.'
+          : 'A pending friend request already exists for this user.',
+      });
+    }
+
+    // Check if reverse pending request exists (target sent to sender) -> auto accept!
+    const reversePending = requests.find(
+      (r) =>
+        r.status === 'PENDING' &&
+        r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanTarget &&
+        r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanSender
+    );
+    if (reversePending) {
+      reversePending.status = 'ACCEPTED';
+      saveFriendRequests(requests);
+      return res.json({
+        success: true,
+        autoAccepted: true,
+        message: isAr
+          ? `تم قبول طلب الصداقة المتبادل مع @${cleanTarget} بنجاح!`
+          : `Mutual friend request with @${cleanTarget} accepted!`,
+        request: reversePending,
+      });
+    }
+
+    // Create fresh friend request with strict 48h TTL
+    const createdAtIso = new Date(now).toISOString();
+    const expiresAtIso = new Date(now + 48 * 60 * 60 * 1000).toISOString();
+
+    const newRequest: FriendRequestRecord = {
+      id: `freq_${now}_${Math.random().toString(36).substring(2, 8)}`,
+      senderId: senderUserId || cleanSender,
+      senderUsername: cleanSender,
+      senderName: senderName || cleanSender,
+      senderAvatar: senderAvatar || 'bg-emerald-500',
+      targetUsername: cleanTarget,
+      targetUserId: targetUser.id,
+      createdAt: createdAtIso,
+      expiresAt: expiresAtIso,
+      status: 'PENDING',
+    };
+
+    requests.push(newRequest);
+    saveFriendRequests(requests);
+    quota.dailySentTimestamps.push(now);
+
+    return res.json({
+      success: true,
+      message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
+      request: newRequest,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Error sending friend request' });
+  }
+});
+
+app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
+  try {
+    const rawUsername = String(req.query.username || req.headers['x-username'] || '').trim().toLowerCase().replace(/^@+/, '');
+    const rawUserId = String(req.query.userId || req.headers['x-user-id'] || '').trim().toLowerCase();
+
+    if (!rawUsername && !rawUserId) {
+      return res.status(400).json({ success: false, error: 'Username or userId is required' });
+    }
+
+    const requests = getFriendRequests(); // cleans expired requests silently
+    const incoming = requests.filter(
+      (r) =>
+        r.status === 'PENDING' &&
+        (r.targetUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
+         (rawUserId && r.targetUserId && r.targetUserId.toLowerCase() === rawUserId))
+    );
+    const outgoing = requests.filter(
+      (r) =>
+        r.status === 'PENDING' &&
+        (r.senderUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
+         (rawUserId && r.senderId && r.senderId.toLowerCase() === rawUserId))
+    );
+
+    return res.json({
+      success: true,
+      incoming,
+      outgoing,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Error fetching friend requests' });
+  }
+});
+
+app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
+  try {
+    const isAr = (req.headers['accept-language'] || '').includes('ar');
+    const { requestId, action, username, userId } = req.body;
+
+    if (!requestId || !action) {
+      return res.status(400).json({ success: false, error: 'requestId and action are required' });
+    }
+
+    const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanId = String(userId || '').trim().toLowerCase();
+
+    const requests = getFriendRequests();
+    const reqItem = requests.find((r) => r.id === requestId);
+
+    if (!reqItem) {
+      return res.status(404).json({
+        success: false,
+        error: isAr ? 'طلب الصداقة غير موجود أو انتهت صلاحيته' : 'Friend request not found or expired',
+      });
+    }
+
+    // Verify recipient authorization
+    const isTarget =
+      reqItem.targetUsername.toLowerCase().replace(/^@+/, '') === cleanUser ||
+      (cleanId && reqItem.targetUserId && reqItem.targetUserId.toLowerCase() === cleanId);
+
+    if (!isTarget) {
+      return res.status(403).json({
+        success: false,
+        error: isAr ? 'غير مصرح لك بالرد على هذا الطلب' : 'Unauthorized to respond to this friend request',
+      });
+    }
+
+    if (action === 'ACCEPT') {
+      reqItem.status = 'ACCEPTED';
+      saveFriendRequests(requests);
+
+      const users = getUsers();
+      const senderUser = users.find(
+        (u) => u.username.toLowerCase().replace(/^@+/, '') === reqItem.senderUsername.toLowerCase().replace(/^@+/, '')
+      );
+      const targetUser = users.find(
+        (u) => u.username.toLowerCase().replace(/^@+/, '') === reqItem.targetUsername.toLowerCase().replace(/^@+/, '')
+      );
+
+      // Bilateral Ledger Auto-Sync: ensure mutual contact exists in server ledgers
+      try {
+        const ledgers = getLedgers();
+        const nowIso = new Date().toISOString();
+
+        if (targetUser) {
+          for (const key of Object.keys(ledgers)) {
+            if (key.startsWith(`${targetUser.id}_`) && key.endsWith('_ONLINE')) {
+              const entry = ledgers[key];
+              if (entry && Array.isArray(entry.contacts)) {
+                const hasSender = entry.contacts.some(
+                  (c: any) => c.name?.toLowerCase().replace(/^@+/, '') === reqItem.senderUsername.toLowerCase().replace(/^@+/, '')
+                );
+                if (!hasSender) {
+                  entry.contacts.push({
+                    id: `c-online-${reqItem.senderUsername}`,
+                    name: `@${reqItem.senderUsername}`,
+                    phone: senderUser?.phone || '',
+                    avatarColor: reqItem.senderAvatar || 'bg-emerald-500',
+                    notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+                    createdAt: nowIso,
+                    netBalanceUSD: 0,
+                    totalGivenUSD: 0,
+                    totalPaidUSD: 0,
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        if (senderUser) {
+          for (const key of Object.keys(ledgers)) {
+            if (key.startsWith(`${senderUser.id}_`) && key.endsWith('_ONLINE')) {
+              const entry = ledgers[key];
+              if (entry && Array.isArray(entry.contacts)) {
+                const hasTarget = entry.contacts.some(
+                  (c: any) => c.name?.toLowerCase().replace(/^@+/, '') === reqItem.targetUsername.toLowerCase().replace(/^@+/, '')
+                );
+                if (!hasTarget) {
+                  entry.contacts.push({
+                    id: `c-online-${reqItem.targetUsername}`,
+                    name: `@${reqItem.targetUsername}`,
+                    phone: targetUser?.phone || '',
+                    avatarColor: targetUser?.avatarColor || 'bg-indigo-500',
+                    notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+                    createdAt: nowIso,
+                    netBalanceUSD: 0,
+                    totalGivenUSD: 0,
+                    totalPaidUSD: 0,
+                  });
+                }
+              }
+            }
+          }
+        }
+        saveLedgers(ledgers);
+      } catch {}
+
+      return res.json({
+        success: true,
+        action: 'ACCEPTED',
+        message: isAr ? 'تم قبول طلب الصداقة بنجاح' : 'Friend request accepted successfully',
+        friendContact: {
+          id: `c-online-${reqItem.senderUsername}`,
+          name: `@${reqItem.senderUsername}`,
+          phone: senderUser?.phone || '',
+          avatarColor: reqItem.senderAvatar || 'bg-emerald-500',
+          notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+          isOnline: true,
+          userId: reqItem.senderId,
+          username: reqItem.senderUsername,
+        },
+      });
+    } else {
+      // Reject: delete
+      reqItem.status = 'REJECTED';
+      const updated = requests.filter((r) => r.id !== requestId);
+      saveFriendRequests(updated);
+
+      return res.json({
+        success: true,
+        action: 'REJECTED',
+        message: isAr ? 'تم تجاهل طلب الصداقة' : 'Friend request dismissed',
+      });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Error responding to friend request' });
+  }
+});
+
+app.get(['/api/friends/status', '/friends/status'], (req, res) => {
+  try {
+    const rawUsername = String(req.query.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const quota = getUserFriendQuota(rawUsername);
+    const now = Date.now();
+    const isBanned = Boolean(quota.bannedUntil && quota.bannedUntil > now);
+    const bannedRemainingMinutes = isBanned ? Math.ceil((quota.bannedUntil! - now) / 60000) : 0;
+    const remainingDailyQuota = Math.max(0, 15 - quota.dailySentTimestamps.length);
+
+    return res.json({
+      success: true,
+      remainingDailyQuota,
+      dailyQuotaTotal: 15,
+      isBanned,
+      bannedRemainingMinutes,
+      phantomAttemptsCount: quota.phantomAttemptsTimestamps.length,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Error fetching status' });
   }
 });
 

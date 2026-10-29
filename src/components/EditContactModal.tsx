@@ -72,6 +72,8 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
     onClose();
   };
 
+  const isOnlineContact = Boolean(isOnline && contact?.name.trim().startsWith('@'));
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in-50 duration-150">
       <div className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4">
@@ -95,22 +97,39 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-3.5">
-          {/* Name */}
+          {/* Name / Official Username */}
           <div>
-            <label className="block text-xs font-semibold text-slate-500 dark:text-zinc-400 mb-1">
-              {t.contactName}
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-slate-500 dark:text-zinc-400">
+                {isOnlineContact ? (isArabic ? 'اسم المستخدم الموثق (بالسيرفر)' : 'Verified Username (Server)') : t.contactName}
+              </label>
+              {isOnlineContact && (
+                <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold flex items-center gap-1">
+                  🔒 {isArabic ? 'مقفل بالسيرفر' : 'Locked'}
+                </span>
+              )}
+            </div>
             <div className="relative flex items-center">
               <User className={`absolute ${isArabic ? 'right-3' : 'left-3'} w-4 h-4 text-slate-400 dark:text-zinc-400`} />
               <input
                 type="text"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => !isOnlineContact && setName(e.target.value)}
+                readOnly={isOnlineContact}
                 placeholder={t.contactPlaceholder}
-                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-emerald-500 font-medium`}
+                className={`w-full ${isArabic ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-emerald-500 font-medium ${
+                  isOnlineContact ? 'bg-slate-100/70 dark:bg-zinc-900 text-slate-500 dark:text-zinc-400 cursor-not-allowed select-none font-mono' : ''
+                }`}
                 required
               />
             </div>
+            {isOnlineContact && (
+              <p className="text-[10px] text-slate-500 dark:text-zinc-500 mt-1 leading-tight">
+                {isArabic
+                  ? '🔒 اسم المستخدم الرسمي مقفل ومربوط بالهوية المشفرة بالسيرفر لمنع انتقال الديون أو الخلط المالي.'
+                  : '🔒 Official username is locked to protect bilateral financial integrity.'}
+              </p>
+            )}
           </div>
 
           {/* Phone */}
@@ -197,11 +216,19 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
               <span>{isArabic ? 'نقل إلى غرفة الأرشيف (حفظ السجل)' : 'Move to Archive Room'}</span>
             </button>
 
-            {/* In OFFLINE mode only: Full freedom to delete contact directly */}
+            {/* In OFFLINE mode only: Delete contact only if balance is settled (0.00) */}
             {!isOnline && onDeleteContact && (
               <button
                 type="button"
                 onClick={() => {
+                  if (Math.abs(contact.netBalanceUSD || 0) > 0.01) {
+                    setDeleteError(
+                      isArabic
+                        ? `⚠️ لا يمكن حذف جهة اتصال لها أو عليها رصيد قائم (${contact.netBalanceUSD > 0 ? `مدين لك: ${contact.netBalanceUSD}` : `أنت مدين له: ${Math.abs(contact.netBalanceUSD)}`} USD). يجب تصفية وسداد الرصيد بالكامل ليصبح 0.00 أولاً.`
+                        : `⚠️ Cannot delete contact with active debt balance (${contact.netBalanceUSD} USD). Balance must be fully settled (0.00) first.`
+                    );
+                    return;
+                  }
                   onDeleteContact(contact.id);
                   onClose();
                 }}

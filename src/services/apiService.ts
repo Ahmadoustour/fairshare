@@ -2452,4 +2452,123 @@ export const apiService = {
       inFlightStepUpTokens.delete(stepUpToken);
     }
   },
+
+  /**
+   * Send Friend Request with 48-Hour TTL and Anti-Enumeration Protection
+   */
+  async sendFriendRequest(params: {
+    senderUserId?: string;
+    senderUsername: string;
+    senderName?: string;
+    senderAvatar?: string;
+    targetUsername: string;
+  }): Promise<{
+    success: boolean;
+    message?: string;
+    error?: string;
+    fakeSuccess?: boolean;
+    alreadyFriends?: boolean;
+    duplicatePending?: boolean;
+    autoAccepted?: boolean;
+    dailyQuotaExceeded?: boolean;
+    isBanned?: boolean;
+    bannedRemainingMinutes?: number;
+    request?: any;
+  }> {
+    try {
+      const res = await fetch('/api/friends/send-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json();
+      return data;
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر إرسال طلب الصداقة' };
+    }
+  },
+
+  /**
+   * Get Pending Friend Requests (Incoming & Outgoing with 48h TTL)
+   */
+  async getFriendRequests(username: string, userId?: string): Promise<{
+    success: boolean;
+    incoming: any[];
+    outgoing: any[];
+    error?: string;
+  }> {
+    try {
+      const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
+      const res = await fetch(`/api/friends/requests?${query.toString()}`, {
+        method: 'GET',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json();
+      return {
+        success: Boolean(data?.success),
+        incoming: data?.incoming || [],
+        outgoing: data?.outgoing || [],
+      };
+    } catch (err: any) {
+      return { success: false, incoming: [], outgoing: [], error: err?.message };
+    }
+  },
+
+  /**
+   * Respond to Friend Request (Accept or Reject)
+   */
+  async respondFriendRequest(params: {
+    requestId: string;
+    action: 'ACCEPT' | 'REJECT';
+    username: string;
+    userId?: string;
+  }): Promise<{
+    success: boolean;
+    action?: 'ACCEPT' | 'REJECT';
+    message?: string;
+    friendContact?: any;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/friends/respond', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json();
+      return data;
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر الرد على طلب الصداقة' };
+    }
+  },
+
+  /**
+   * Get Friend System Quota & Ban Status
+   */
+  async getFriendStatus(username: string): Promise<{
+    success: boolean;
+    remainingDailyQuota: number;
+    dailyQuotaTotal: number;
+    isBanned: boolean;
+    bannedRemainingMinutes?: number;
+    phantomAttemptsCount?: number;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/friends/status?username=${encodeURIComponent(username)}`, {
+        method: 'GET',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json();
+      return data;
+    } catch (err: any) {
+      return {
+        success: false,
+        remainingDailyQuota: 15,
+        dailyQuotaTotal: 15,
+        isBanned: false,
+        error: err?.message,
+      };
+    }
+  },
 };
