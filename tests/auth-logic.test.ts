@@ -1789,6 +1789,17 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(succeedChange.body.inCoolDown).toBe(true);
       expect(succeedChange.body.coolDownHours).toBe(24);
 
+      // Verify old password fails login (HTTP 401) and new password logs in successfully (HTTP 200)
+      const loginFailOld2 = await request(server)
+        .post('/api/auth/login')
+        .send({ identifier: verifiedTarget.email, password: brandNewPass });
+      expect(loginFailOld2.status).toBe(401);
+
+      const loginSuccessNew2 = await request(server)
+        .post('/api/auth/login')
+        .send({ identifier: verifiedTarget.email, password: 'EvenNewerPassword2026!' });
+      expect(loginSuccessNew2.status).toBe(200);
+
       // After 2nd change, trying brandNewPass as old password now fails with 401
       const failBrandNewPass = await request(server)
         .post('/api/auth/change-password')
@@ -3429,6 +3440,20 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       expect(check2.status).toBe(401);
       expect(check2.body.sessionRevoked).toBe(true);
+
+      // Verify old password fails login (401) and new password logs in successfully (200)
+      const failRevokeOldLog = await request(server).post('/api/auth/login').send({
+        identifier: uRevoke,
+        password: passOriginal,
+      });
+      expect(failRevokeOldLog.status).toBe(401);
+
+      const succRevokeNewLog = await request(server).post('/api/auth/login').send({
+        identifier: uRevoke,
+        password: passNew,
+      });
+      expect(succRevokeNewLog.status).toBe(200);
+      expect(succRevokeNewLog.body.token).toBeTruthy();
     });
 
     it('prevents OTP replay attack (already used OTP cannot be reused)', async () => {
@@ -5478,6 +5503,14 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         password: subFromOld1.password,
       });
       expect(sub1OldPassLogin.status).toBe(401);
+
+      // Verify login with new password succeeds (HTTP 200)
+      const sub1NewPassLogin = await request(server).post('/api/auth/login').send({
+        identifier: subFromOld1.username,
+        password: sub1NewPass,
+      });
+      expect(sub1NewPassLogin.status).toBe(200);
+      expect(sub1NewPassLogin.body.token).toBeTruthy();
       // Additional comprehensive checks for Permutation 1
       const sub1CaseLogin = await request(server).post('/api/auth/login').send({
         identifier: subFromOld1.username,
@@ -5998,11 +6031,27 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: reg4BNewPass,
       });
       expect(reg4BChg.status).toBe(200);
+
+      // Verify old password before change fails (HTTP 401)
+      const reg4BLoginOld = await request(server).post('/api/auth/login').send({
+        identifier: `perm4_ben_${pSuffix}`,
+        password: 'Password123!',
+      });
+      expect(reg4BLoginOld.status).toBe(401);
+
+      // Verify login with new password succeeds via email (HTTP 200)
       const reg4BLoginNew = await request(server).post('/api/auth/login').send({
         identifier: regUser4A.email,
         password: reg4BNewPass,
       });
       expect(reg4BLoginNew.status).toBe(200);
+
+      // Verify login with new password succeeds via username (HTTP 200)
+      const reg4BLoginNewU = await request(server).post('/api/auth/login').send({
+        identifier: `perm4_ben_${pSuffix}`,
+        password: reg4BNewPass,
+      });
+      expect(reg4BLoginNewU.status).toBe(200);
 
       // Additional comprehensive checks for Permutation 4
       const p4CaseLogin = await request(server).post('/api/auth/login').send({
@@ -6409,6 +6458,18 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(succNewLogin.status).toBe(200);
       const regToken = succNewLogin.body.token;
 
+      // Password History Guard: Reusing recent password (in last 3) is strictly rejected (HTTP 400)
+      const reuseHistW1 = await request(server).post('/api/auth/change-password').send({
+        userId: regGridId,
+        username: regGridUser.username,
+        email: regGridUser.email,
+        oldPassword: 'BrandNew#RegPass2026!',
+        newPassword: regGridUser.password, // Reusing previous password
+        confirmPassword: regGridUser.password,
+      });
+      expect(reuseHistW1.status).toBe(400);
+      expect(reuseHistW1.body.error).toMatch(/آخر 3 كلمات مرور/i);
+
       // Suggestion 2: Password Reset via Email OTP
       const verOtp = await request(server).post('/api/auth/send-verification-otp').send({ email: regGridUser.email, userId: regGridId });
       const verCode = await fetchTestOtp(regGridUser.email, verOtp.body?.code);
@@ -6441,6 +6502,20 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         password: 'ResetDone#RegPass2026!',
       });
       expect(loginAfterReset.status).toBe(200);
+
+      // Password History Guard on Reset OTP: Reusing recent password is rejected (HTTP 400)
+      await request(server).post('/api/test/reset');
+      const rstHistOtpW1 = await request(server).post('/api/auth/send-reset-otp').send({ email: regGridUser.email, userId: regGridId });
+      const rstHistCodeW1 = await fetchTestOtp(regGridUser.email, rstHistOtpW1.body?.code);
+      const reuseResetHistW1 = await request(server).post('/api/auth/reset-password-with-otp').send({
+        email: regGridUser.email,
+        userId: regGridId,
+        otp: rstHistCodeW1,
+        newPassword: 'BrandNew#RegPass2026!', // in last 3 history!
+        confirmPassword: 'BrandNew#RegPass2026!',
+      });
+      expect(reuseResetHistW1.status).toBe(400);
+      expect(reuseResetHistW1.body.error).toMatch(/آخر 3 كلمات مرور/i);
 
       // Suggestion 3: 2FA / TOTP Lifecycle (Setup, Verify/Enable, and Disable)
       const regTotp = await request(server).post('/api/auth/2fa/setup').send({ userId: regGridId });
@@ -6559,6 +6634,18 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
       expect(succNewLogin.status).toBe(200);
 
+      // Password History Guard for Sub-Account: Reusing recent password (in last 3) is strictly rejected (HTTP 400)
+      const reuseHistW2 = await request(server).post('/api/auth/change-password').send({
+        userId: subGridUser.id,
+        username: subGridUser.username,
+        email: subGridUser.email,
+        oldPassword: 'BrandNew#SubPass2026!',
+        newPassword: subGridUser.password, // Reusing previous password
+        confirmPassword: subGridUser.password,
+      });
+      expect(reuseHistW2.status).toBe(400);
+      expect(reuseHistW2.body.error).toMatch(/آخر 3 كلمات مرور/i);
+
       // Suggestion 2: Password Reset via Email OTP for sub-account
       const verOtp = await request(server).post('/api/auth/send-verification-otp').send({ email: subGridUser.email, userId: subGridUser.id });
       const verCode = await fetchTestOtp(subGridUser.email, verOtp.body?.code);
@@ -6592,6 +6679,20 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
       expect(loginAfterReset.status).toBe(200);
       const subCurrentToken = loginAfterReset.body.token;
+
+      // Password History Guard on Reset OTP for Sub-Account: Reusing recent password is rejected (HTTP 400)
+      await request(server).post('/api/test/reset');
+      const rstHistOtpW2 = await request(server).post('/api/auth/send-reset-otp').send({ email: subGridUser.email, userId: subGridUser.id });
+      const rstHistCodeW2 = await fetchTestOtp(subGridUser.email, rstHistOtpW2.body?.code);
+      const reuseResetHistW2 = await request(server).post('/api/auth/reset-password-with-otp').send({
+        email: subGridUser.email,
+        userId: subGridUser.id,
+        otp: rstHistCodeW2,
+        newPassword: 'BrandNew#SubPass2026!', // in last 3 history!
+        confirmPassword: 'BrandNew#SubPass2026!',
+      });
+      expect(reuseResetHistW2.status).toBe(400);
+      expect(reuseResetHistW2.body.error).toMatch(/آخر 3 كلمات مرور/i);
 
       // Suggestion 3: 2FA / TOTP Lifecycle for sub-account
       const subTotp = await request(server).post('/api/auth/2fa/setup').send({ userId: subGridUser.id });
@@ -6737,6 +6838,59 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(failResetOldA.status).toBe(401);
       const succResetNewA = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: subA.username, password: 'ResetDone#Sub3APass!' });
       expect(succResetNewA.status).toBe(200);
+
+      // Password History Guard on Reset OTP for Sub A: Reusing recent password is rejected (HTTP 400)
+      await request(server).post('/api/test/reset');
+      const rstHistOtp3A = await request(server).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email: subA.email, userId: subA.id });
+      const rstHistCode3A = await fetchTestOtp(subA.email, rstHistOtp3A.body?.code);
+      const reuseResetHist3A = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+        email: subA.email,
+        userId: subA.id,
+        otp: rstHistCode3A,
+        newPassword: 'BrandNew#Sub3APass!', // in last 3 history!
+        confirmPassword: 'BrandNew#Sub3APass!',
+      });
+      expect(reuseResetHist3A.status).toBe(400);
+      expect(reuseResetHist3A.body.error).toMatch(/آخر 3 كلمات مرور/i);
+
+      // Way 3 - Suggestion 2 (Part B): Password Reset via Email OTP for Sub B
+      const verOtpB = await request(server).post('/api/auth/send-verification-otp').set('x-bypass-cooldown', 'true').send({ email: subB.email, userId: subB.id });
+      const verCodeB = await fetchTestOtp(subB.email, verOtpB.body?.code);
+      await request(server).post('/api/auth/confirm-verify-email-otp').set('x-bypass-cooldown', 'true').send({ email: subB.email, userId: subB.id, otp: verCodeB });
+
+      const resetOtpResB = await request(server).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email: subB.email, userId: subB.id });
+      expect(resetOtpResB.status).toBe(200);
+      const resetCodeB = await fetchTestOtp(subB.email, resetOtpResB.body?.code);
+      expect(resetCodeB).toBeTruthy();
+
+      const resetConfirmResB = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+        email: subB.email,
+        userId: subB.id,
+        otp: resetCodeB,
+        newPassword: 'ResetDone#Sub3BPass!',
+        confirmPassword: 'ResetDone#Sub3BPass!',
+      });
+      expect(resetConfirmResB.status).toBe(200);
+
+      // Verify Sub B old password fails (401) and new reset password succeeds (200)
+      const failResetOldB = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: subB.username, password: 'BrandNew#Sub3BPass!' });
+      expect(failResetOldB.status).toBe(401);
+      const succResetNewB = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: subB.username, password: 'ResetDone#Sub3BPass!' });
+      expect(succResetNewB.status).toBe(200);
+
+      // Password History Guard on Reset OTP for Sub B: Reusing recent password is rejected (HTTP 400)
+      await request(server).post('/api/test/reset');
+      const rstHistOtp3B = await request(server).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email: subB.email, userId: subB.id });
+      const rstHistCode3B = await fetchTestOtp(subB.email, rstHistOtp3B.body?.code);
+      const reuseResetHist3B = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+        email: subB.email,
+        userId: subB.id,
+        otp: rstHistCode3B,
+        newPassword: 'BrandNew#Sub3BPass!', // in last 3 history!
+        confirmPassword: 'BrandNew#Sub3BPass!',
+      });
+      expect(reuseResetHist3B.status).toBe(400);
+      expect(reuseResetHist3B.body.error).toMatch(/آخر 3 كلمات مرور/i);
 
       // Suggestion 3: 2FA Setup strictly isolated and unique
       const totpA = await request(server).post('/api/auth/2fa/setup').send({ userId: subA.id });
@@ -6940,6 +7094,59 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(failResetOldReg4.status).toBe(401);
       const succResetNewReg4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: regUser.username, password: 'ResetDone#Reg4Pass!' });
       expect(succResetNewReg4.status).toBe(200);
+
+      // Password History Guard on Reset OTP for Reg User: Reusing recent password is rejected (HTTP 400)
+      await request(server).post('/api/test/reset');
+      const rstHistOtp4Reg = await request(server).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email: regUser.email, userId: regId });
+      const rstHistCode4Reg = await fetchTestOtp(regUser.email, rstHistOtp4Reg.body?.code);
+      const reuseResetHist4Reg = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+        email: regUser.email,
+        userId: regId,
+        otp: rstHistCode4Reg,
+        newPassword: 'BrandNew#Reg4Pass!', // in last 3 history!
+        confirmPassword: 'BrandNew#Reg4Pass!',
+      });
+      expect(reuseResetHist4Reg.status).toBe(400);
+      expect(reuseResetHist4Reg.body.error).toMatch(/آخر 3 كلمات مرور/i);
+
+      // Way 4 - Suggestion 2 (Part B): Password Reset via Email OTP for Sub-Account User
+      const verOtpSub4 = await request(server).post('/api/auth/send-verification-otp').set('x-bypass-cooldown', 'true').send({ email: subUser.email, userId: subUser.id });
+      const verCodeSub4 = await fetchTestOtp(subUser.email, verOtpSub4.body?.code);
+      await request(server).post('/api/auth/confirm-verify-email-otp').set('x-bypass-cooldown', 'true').send({ email: subUser.email, userId: subUser.id, otp: verCodeSub4 });
+
+      const resetOtpSub4 = await request(server).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email: subUser.email, userId: subUser.id });
+      expect(resetOtpSub4.status).toBe(200);
+      const resetCodeSub4 = await fetchTestOtp(subUser.email, resetOtpSub4.body?.code);
+      expect(resetCodeSub4).toBeTruthy();
+
+      const resetConfirmSub4 = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+        email: subUser.email,
+        userId: subUser.id,
+        otp: resetCodeSub4,
+        newPassword: 'ResetDone#Sub4Pass!',
+        confirmPassword: 'ResetDone#Sub4Pass!',
+      });
+      expect(resetConfirmSub4.status).toBe(200);
+
+      // Verify Sub User old password fails (401) and new reset password succeeds (200)
+      const failResetOldSub4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: subUser.username, password: 'BrandNew#Sub4Pass!' });
+      expect(failResetOldSub4.status).toBe(401);
+      const succResetNewSub4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: subUser.username, password: 'ResetDone#Sub4Pass!' });
+      expect(succResetNewSub4.status).toBe(200);
+
+      // Password History Guard on Reset OTP for Sub User: Reusing recent password is rejected (HTTP 400)
+      await request(server).post('/api/test/reset');
+      const rstHistOtp4Sub = await request(server).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email: subUser.email, userId: subUser.id });
+      const rstHistCode4Sub = await fetchTestOtp(subUser.email, rstHistOtp4Sub.body?.code);
+      const reuseResetHist4Sub = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
+        email: subUser.email,
+        userId: subUser.id,
+        otp: rstHistCode4Sub,
+        newPassword: 'BrandNew#Sub4Pass!', // in last 3 history!
+        confirmPassword: 'BrandNew#Sub4Pass!',
+      });
+      expect(reuseResetHist4Sub.status).toBe(400);
+      expect(reuseResetHist4Sub.body.error).toMatch(/آخر 3 كلمات مرور/i);
 
       // Suggestion 4: Cross-Origin Cloud Vault Ledger Backups
       const backupReg = await request(server).post('/api/sync/backup').send({
@@ -11298,6 +11505,99 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         // Resurrected initial password P1 logs in successfully
         const succP1Resurrected = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: pwd });
         expect(succP1Resurrected.status).toBe(200);
+
+        // 10. Gmail Direct Password Change via Old Password (/api/auth/change-password):
+        // Enforce 3-password history guard (rejection of last 3 passwords) and acceptance of 1st password on 4th cycle rotation:
+        // Current password is pwd (P1).
+        // Cycle 1: Direct change to P_Chg2
+        const pChg2 = 'PChg2#GmailSecret2026!';
+        const chg2Res = await request(server).post('/api/auth/change-password').set('x-bypass-cooldown', 'true').send({
+          userId: uidA,
+          username: userA,
+          email: emailDotted,
+          oldPassword: pwd,
+          newPassword: pChg2,
+          confirmPassword: pChg2,
+        });
+        expect(chg2Res.status).toBe(200);
+        // Login: Old pwd rejected (401), new pChg2 accepted (200)
+        const failChgOldP1 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: pwd });
+        expect(failChgOldP1.status).toBe(401);
+        const succChgNewP2 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: pChg2 });
+        expect(succChgNewP2.status).toBe(200);
+
+        // Attempting to reuse initial password pwd (in last 3) -> rejected (400)
+        const reuseChgP1Attempt = await request(server).post('/api/auth/change-password').set('x-bypass-cooldown', 'true').send({
+          userId: uidA,
+          username: userA,
+          email: emailDotted,
+          oldPassword: pChg2,
+          newPassword: pwd,
+          confirmPassword: pwd,
+        });
+        expect(reuseChgP1Attempt.status).toBe(400);
+        expect(reuseChgP1Attempt.body.error).toMatch(/آخر 3 كلمات مرور/i);
+
+        // Cycle 2: Direct change to P_Chg3
+        const pChg3 = 'PChg3#GmailSecret2026!';
+        const chg3Res = await request(server).post('/api/auth/change-password').set('x-bypass-cooldown', 'true').send({
+          userId: uidA,
+          username: userA,
+          email: emailDotted,
+          oldPassword: pChg2,
+          newPassword: pChg3,
+          confirmPassword: pChg3,
+        });
+        expect(chg3Res.status).toBe(200);
+        const failChgOldP2 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: pChg2 });
+        expect(failChgOldP2.status).toBe(401);
+        const succChgNewP3 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: pChg3 });
+        expect(succChgNewP3.status).toBe(200);
+
+        // Attempting to reuse pChg2 (in last 3) -> rejected (400)
+        const reuseChgP2Attempt = await request(server).post('/api/auth/change-password').set('x-bypass-cooldown', 'true').send({
+          userId: uidA,
+          username: userA,
+          email: emailDotted,
+          oldPassword: pChg3,
+          newPassword: pChg2,
+          confirmPassword: pChg2,
+        });
+        expect(reuseChgP2Attempt.status).toBe(400);
+        expect(reuseChgP2Attempt.body.error).toMatch(/آخر 3 كلمات مرور/i);
+
+        // Cycle 3: Direct change to P_Chg4 (pushes pwd out of last 3 history)
+        const pChg4 = 'PChg4#GmailSecret2026!';
+        const chg4Res = await request(server).post('/api/auth/change-password').set('x-bypass-cooldown', 'true').send({
+          userId: uidA,
+          username: userA,
+          email: emailDotted,
+          oldPassword: pChg3,
+          newPassword: pChg4,
+          confirmPassword: pChg4,
+        });
+        expect(chg4Res.status).toBe(200);
+        const failChgOldP3 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: pChg3 });
+        expect(failChgOldP3.status).toBe(401);
+        const succChgNewP4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: pChg4 });
+        expect(succChgNewP4.status).toBe(200);
+
+        // Cycle 4: Direct change back to initial password pwd on 4th cycle -> MUST SUCCEED (HTTP 200)!
+        const chgCycle4Res = await request(server).post('/api/auth/change-password').set('x-bypass-cooldown', 'true').send({
+          userId: uidA,
+          username: userA,
+          email: emailDotted,
+          oldPassword: pChg4,
+          newPassword: pwd,
+          confirmPassword: pwd,
+        });
+        expect(chgCycle4Res.status).toBe(200);
+        expect(chgCycle4Res.body.success).toBe(true);
+
+        const failChgOldP4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: pChg4 });
+        expect(failChgOldP4.status).toBe(401);
+        const succChgResurrectedP1 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: emailDotted, password: pwd });
+        expect(succChgResurrectedP1.status).toBe(200);
       });
 
       // 7. Rate-Limit 60-Second Cooldown Dot-Bypass Attempt

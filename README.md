@@ -4,8 +4,8 @@
 
 ![CI Status](https://img.shields.io/badge/GitHub%20Actions-CI%20Passing-brightgreen?style=for-the-badge&logo=githubactions)
 ![Jest Tests](https://img.shields.io/badge/Jest%20Tests-427%20Passed-success?style=for-the-badge&logo=jest)
-![Live Bot Tests](https://img.shields.io/badge/Live%20Bot%20Tests-2025%20Passed-success?style=for-the-badge&logo=robot)
-![Total Tests](https://img.shields.io/badge/Total%20Tests-2452%2F2452%20(100%25)-emerald?style=for-the-badge)
+![Live Bot Tests](https://img.shields.io/badge/Live%20Bot%20Tests-2057%20Passed-success?style=for-the-badge&logo=robot)
+![Total Tests](https://img.shields.io/badge/Total%20Tests-2484%2F2484%20(100%25)-emerald?style=for-the-badge)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Strict%200%20Errors-blue?style=for-the-badge&logo=typescript)
 
 **منظومة إدارة المصاريف والديون المشتركة الذكية مع بروتوكول الفحص المالي الحي الصارم**
@@ -23,14 +23,14 @@
 | الحزمة | النوع | العدد | نسبة النجاح | البيئة والهدف |
 | :--- | :--- | :--- | :--- | :--- |
 | **Jest Unit & Integration Suite** | تجريبي وتكاملي | **427 فحصاً** | 100% (427 / 427) | فحص دورة حياة الديون، الفلاتر الثلاثية، التمديد، القفل الذري، صمود خادم البريد، والتسويات. |
-| **Live Bot End-to-End Suite** | بوت حي مباشر على السيرفر | **2025 فحصاً** | 100% (2025 / 2025) | محاكاة تفاعلية حية كاملة لكافة العمليات المالية عبر مصفوفة الطرق الـ 4، الأمان اللحظي، والـ CDN. |
-| **الإجمالي الكلي (Total)** | **شامل وتراكمي** | **2,452 فحصاً** | **100% نجاح تام** | صفر أخطاء منطقية، صفر تسريب، ومنع مطلق لأي انزياح أو تضارب مالي. |
+| **Live Bot End-to-End Suite** | بوت حي مباشر على السيرفر | **2057 فحصاً** | 100% (2057 / 2057) | محاكاة تفاعلية حية كاملة لكافة العمليات المالية عبر مصفوفة الطرق الـ 4، الأمان اللحظي، والـ CDN. |
+| **الإجمالي الكلي (Total)** | **شامل وتراكمي** | **2,484 فحصاً** | **100% نجاح تام** | صفر أخطاء منطقية، صفر تسريب، ومنع مطلق لأي انزياح أو تضارب مالي. |
 
 ---
 
 ## 🌐 مصفوفة الطرق الأربعة (The 4-Way Universal Interaction Matrix)
 
-تُجرى كافة الحركات المالية والفحوصات الـ **2025 الحية** عبر 4 مسارات تفاعل متناظرة ومختبرة:
+تُجرى كافة الحركات المالية والفحوصات الـ **2057 الحية** عبر 4 مسارات تفاعل متناظرة ومختبرة:
 
 1. **الطريقة الأولى (Way 1 - أونلاين ↔ أونلاين):** دائن بحساب سحابي موثق ↔ مدين بحساب سحابي موثق.
 2. **الطريقة الثانية (Way 2 - فرعي محلي ↔ فرعي محلي):** دائن بخزينة محلية أوفلاين ↔ مدين بخزينة محلية أوفلاين.
@@ -56,7 +56,7 @@ npm run lint
 # 2. تشغيل حزمة اختبارات Jest التجريبية (427 Tests)
 npm test
 
-# 3. تشغيل بوت الفحوصات الحية الشامل (2025 Live Tests)
+# 3. تشغيل بوت الفحوصات الحية الشامل (2057 Live Tests)
 # (تأكد من تشغيل الخادم أولاً عبر npm run dev في منفذ 3000)
 node scripts/test-live-bot.js http://localhost:3000
 ```
@@ -70,4 +70,4 @@ node scripts/test-live-bot.js http://localhost:3000
 2. بناء المشروع للتأكد من خلوه من أي مشاكل تجميع (`npm run build`).
 3. تشغيل حزمة **Jest Suite (427 Tests)**.
 4. تشغيل الخادم محلياً وفحص استجابته الحية (`http://localhost:3000/api/health`).
-5. إطلاق البوت الحي **Live Bot (2025 Tests)** والتحقق من اجتياز 100% من الفحوصات بنجاح.
+5. إطلاق البوت الحي **Live Bot (2057 Tests)** والتحقق من اجتياز 100% من الفحوصات بنجاح.
