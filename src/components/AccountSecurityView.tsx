@@ -1575,58 +1575,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
             </div>
 
             {isEditingProfile ? (
-              <form onSubmit={handleSaveProfile} className="space-y-3.5 pt-1 animate-in fade-in">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    {isArabic ? 'الاسم المعروض' : 'Display Name'}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={50}
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-semibold"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {isArabic ? 'رقم الهاتف (7-15 رقماً)' : 'Phone (7-15 digits)'}
-                    </label>
-                    <input
-                      type="tel"
-                      maxLength={20}
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+961..."
-                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {isArabic ? 'العمر (8-100)' : 'Age (8-100)'}
-                    </label>
-                    <input
-                      type="number"
-                      min="8"
-                      max="100"
-                      value={age}
-                      onChange={(e) => setAge(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
-                </div>
-
-                {/* Profile Photo Upload Section */}
-                <div className="space-y-2 pt-1 pb-2 border-y border-slate-200/80 dark:border-slate-800">
+              <form onSubmit={handleSaveProfile} className="space-y-4 pt-1 animate-in fade-in">
+                {/* Profile Photo Upload Section (Top of form) */}
+                <div className="space-y-2 pb-3 border-b border-slate-200/80 dark:border-slate-800">
                   <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
                     {isArabic ? 'صورة الملف الشخصي (البروفايل)' : 'Profile Photo'}
                   </label>
                   <div className="flex items-center gap-3">
-                    <div className="w-13 h-13 rounded-2xl p-0.5 border-2 border-emerald-500/40 relative overflow-hidden flex items-center justify-center bg-slate-100 dark:bg-slate-800 flex-shrink-0">
+                    <div className="w-14 h-14 rounded-2xl p-0.5 border-2 border-emerald-500/40 relative overflow-hidden flex items-center justify-center bg-slate-100 dark:bg-slate-800 flex-shrink-0 shadow-xs">
                       {avatarImage ? (
                         <img
                           src={avatarImage}
@@ -1667,24 +1623,70 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       )}
                     </div>
                   </div>
+
+                  {/* Avatar Color Theme (Initials background color) */}
+                  <div className="space-y-1.5 pt-2">
+                    <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+                      {isArabic ? 'لون الرمز الافتراضي' : 'Default Color Theme'}
+                    </label>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {AVATAR_COLORS.map((col) => (
+                        <button
+                          key={col}
+                          type="button"
+                          onClick={() => setAvatarColor(col)}
+                          className={`w-7 h-7 rounded-xl bg-gradient-to-br ${col} cursor-pointer transition-transform ${
+                            avatarColor === col ? 'scale-115 ring-2 ring-emerald-500' : 'opacity-70 hover:opacity-100'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 </div>
 
-                {/* Avatar Color Picker (Fallback initials background) */}
-                <div className="space-y-1.5 pt-1">
+                {/* Display Name (Underneath photo) */}
+                <div className="space-y-1">
                   <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    {isArabic ? 'لون الرمز الافتراضي' : 'Default Color Theme'}
+                    {isArabic ? 'الاسم المعروض' : 'Display Name'}
                   </label>
-                  <div className="flex items-center gap-2">
-                    {AVATAR_COLORS.map((col) => (
-                      <button
-                        key={col}
-                        type="button"
-                        onClick={() => setAvatarColor(col)}
-                        className={`w-7 h-7 rounded-xl bg-gradient-to-br ${col} cursor-pointer transition-transform ${
-                          avatarColor === col ? 'scale-115 ring-2 ring-emerald-500' : 'opacity-70 hover:opacity-100'
-                        }`}
-                      />
-                    ))}
+                  <input
+                    type="text"
+                    required
+                    maxLength={50}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-semibold"
+                  />
+                </div>
+
+                {/* Phone and Age */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {isArabic ? 'رقم الهاتف (7-15 رقماً)' : 'Phone (7-15 digits)'}
+                    </label>
+                    <input
+                      type="tel"
+                      maxLength={20}
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="+961..."
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {isArabic ? 'العمر (8-100)' : 'Age (8-100)'}
+                    </label>
+                    <input
+                      type="number"
+                      min="8"
+                      max="100"
+                      value={age}
+                      onChange={(e) => setAge(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
+                    />
                   </div>
                 </div>
 
