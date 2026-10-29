@@ -34,7 +34,7 @@ import { DebtExtensionModal } from './components/DebtExtensionModal';
 import { DebtReductionModal } from './components/DebtReductionModal';
 import { ProfessionalReminderModal } from './components/ProfessionalReminderModal';
 import { NotificationCenterModal } from './components/NotificationCenterModal';
-import { ArchiveRoomModal } from './components/ArchiveRoomModal';
+import { ArchiveView } from './components/ArchiveView';
 
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
@@ -136,7 +136,6 @@ export default function App() {
   const [debtExtensionModalTx, setDebtExtensionModalTx] = useState<Transaction | null>(null);
   const [reminderModalTx, setReminderModalTx] = useState<Transaction | null>(null);
   const [debtReductionModalTx, setDebtReductionModalTx] = useState<Transaction | null>(null);
-  const [isArchiveRoomOpen, setIsArchiveRoomOpen] = useState(false);
 
   const archivedContacts = useMemo(
     () => (contacts || []).filter((c) => Boolean(c.isArchived)),
@@ -3909,7 +3908,20 @@ export default function App() {
             />
           )}
 
-          {/* TAB 3: Dedicated Account & Security Screen */}
+          {/* TAB 3: Financial Archive Page */}
+          {activeTab === 'ARCHIVE' && (
+            <ArchiveView
+              archivedContacts={archivedContacts}
+              transactions={transactions}
+              currencyCode={currencyCode}
+              lang={lang}
+              onRestoreContact={handleRestoreContact}
+              activeSyncMode={activeAccount.mode}
+              onNavigateBack={() => setActiveTab('CONTACTS')}
+            />
+          )}
+
+          {/* TAB 4: Dedicated Account & Security Screen */}
           {activeTab === 'ACCOUNT_SECURITY' && (
             <AccountSecurityView
               authUser={authUser}
@@ -4004,9 +4016,7 @@ export default function App() {
           setQuickInputPrefill({ contactName: '', sign: '+' });
           setIsQuickInputOpen(true);
         }}
-        onOpenArchive={() => setIsArchiveRoomOpen(true)}
         archivedCount={archivedContacts.length}
-        isArchiveOpen={isArchiveRoomOpen}
         lang={lang}
         pendingCount={incomingPendingCount}
       />
@@ -4179,18 +4189,6 @@ export default function App() {
           }}
         />
       )}
-
-      {/* Financial Archive Room Modal (accessible globally from BottomTabBar) */}
-      <ArchiveRoomModal
-        isOpen={isArchiveRoomOpen}
-        onClose={() => setIsArchiveRoomOpen(false)}
-        archivedContacts={archivedContacts}
-        transactions={transactions}
-        currencyCode={currencyCode}
-        lang={lang}
-        onRestoreContact={handleRestoreContact}
-        activeSyncMode={activeAccount.mode}
-      />
 
     </div>
   );

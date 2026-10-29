@@ -8,15 +8,13 @@ import {
 } from 'lucide-react';
 import { Language, TRANSLATIONS } from '../utils/translations';
 
-export type MainTab = 'CONTACTS' | 'FEED' | 'ACCOUNT_SECURITY';
+export type MainTab = 'CONTACTS' | 'FEED' | 'ARCHIVE' | 'ACCOUNT_SECURITY';
 
 interface BottomTabBarProps {
   activeTab: MainTab;
   onTabChange: (tab: MainTab) => void;
   onOpenQuickInput: () => void;
-  onOpenArchive: () => void;
   archivedCount?: number;
-  isArchiveOpen?: boolean;
   lang: Language;
   pendingCount?: number;
 }
@@ -25,9 +23,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
   activeTab,
   onTabChange,
   onOpenQuickInput,
-  onOpenArchive,
   archivedCount = 0,
-  isArchiveOpen = false,
   lang,
   pendingCount = 0,
 }) => {
@@ -42,14 +38,14 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           type="button"
           onClick={() => onTabChange('CONTACTS')}
           className={`flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all cursor-pointer ${
-            activeTab === 'CONTACTS' && !isArchiveOpen
+            activeTab === 'CONTACTS'
               ? 'text-slate-950 dark:text-white font-bold'
               : 'text-slate-500 dark:text-zinc-500 hover:text-slate-800 dark:hover:text-zinc-300 font-medium'
           }`}
         >
           <Users2
             className={`w-5 h-5 ${
-              activeTab === 'CONTACTS' && !isArchiveOpen
+              activeTab === 'CONTACTS'
                 ? 'text-emerald-600 dark:text-emerald-400 stroke-[2.4]'
                 : 'text-slate-400 dark:text-zinc-500'
             }`}
@@ -62,7 +58,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           type="button"
           onClick={() => onTabChange('FEED')}
           className={`relative flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all cursor-pointer ${
-            activeTab === 'FEED' && !isArchiveOpen
+            activeTab === 'FEED'
               ? 'text-slate-950 dark:text-white font-bold'
               : 'text-slate-500 dark:text-zinc-500 hover:text-slate-800 dark:hover:text-zinc-300 font-medium'
           }`}
@@ -70,7 +66,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           <div className="relative">
             <Receipt
               className={`w-5 h-5 ${
-                activeTab === 'FEED' && !isArchiveOpen
+                activeTab === 'FEED'
                   ? 'text-emerald-600 dark:text-emerald-400 stroke-[2.4]'
                   : 'text-slate-400 dark:text-zinc-500'
               }`}
@@ -84,13 +80,13 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           <span className="text-[10px] sm:text-[11px] tracking-tight whitespace-nowrap">{t.activityLog}</span>
         </button>
 
-        {/* Archive Button: Situated between Transactions Log (FEED) and Quick Input Plus Button */}
+        {/* Tab 3: Archive Room Page (Between Transactions Log and Quick Input Plus Button) */}
         <button
           type="button"
-          onClick={onOpenArchive}
+          onClick={() => onTabChange('ARCHIVE')}
           className={`relative flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all cursor-pointer ${
-            isArchiveOpen
-              ? 'text-amber-600 dark:text-amber-400 font-bold'
+            activeTab === 'ARCHIVE'
+              ? 'text-slate-950 dark:text-white font-bold'
               : 'text-slate-500 dark:text-zinc-500 hover:text-slate-800 dark:hover:text-zinc-300 font-medium'
           }`}
           title={isArabic ? 'غرفة الأرشيف' : 'Archive Room'}
@@ -98,8 +94,8 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           <div className="relative">
             <Archive
               className={`w-5 h-5 ${
-                isArchiveOpen
-                  ? 'text-amber-600 dark:text-amber-400 stroke-[2.4]'
+                activeTab === 'ARCHIVE'
+                  ? 'text-emerald-600 dark:text-emerald-400 stroke-[2.4]'
                   : 'text-slate-400 dark:text-zinc-500'
               }`}
             />
@@ -134,14 +130,14 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           type="button"
           onClick={() => onTabChange('ACCOUNT_SECURITY')}
           className={`flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all cursor-pointer ${
-            activeTab === 'ACCOUNT_SECURITY' && !isArchiveOpen
+            activeTab === 'ACCOUNT_SECURITY'
               ? 'text-slate-950 dark:text-white font-bold'
               : 'text-slate-500 dark:text-zinc-500 hover:text-slate-800 dark:hover:text-zinc-300 font-medium'
           }`}
         >
           <ShieldCheck
             className={`w-5 h-5 ${
-              activeTab === 'ACCOUNT_SECURITY' && !isArchiveOpen
+              activeTab === 'ACCOUNT_SECURITY'
                 ? 'text-emerald-600 dark:text-emerald-400 stroke-[2.4]'
                 : 'text-slate-400 dark:text-zinc-500'
             }`}
@@ -154,5 +150,3 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
     </div>
   );
 };
-
-
