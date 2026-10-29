@@ -230,11 +230,21 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
       }
       case 'TRANSACTION_REJECTED': {
         const cName = item.meta?.contactName || '';
+        const isCancel = Boolean(
+          item.title?.includes('إلغاء') ||
+          item.title?.toLowerCase().includes('cancel') ||
+          item.message?.includes('ملغاة') ||
+          item.message?.toLowerCase().includes('cancel')
+        );
         return {
-          title: arabicMode ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
+          title: arabicMode
+            ? (isCancel ? '✕ تم إلغاء المعاملة' : '✕ تم رفض المعاملة المالية')
+            : (isCancel ? '✕ Transaction Cancelled' : '✕ Transaction Rejected'),
           message: arabicMode
-            ? (cName ? `قام الطرف الآخر برفض المعاملة المالية مع ${cName}.` : item.message)
-            : (cName ? `Transaction with ${cName} was rejected by counterparty.` : item.message),
+            ? item.message || (cName ? `تم رفض المعاملة المالية مع ${cName}.` : 'المعاملة مرفوضة.')
+            : (isCancel
+                ? (cName ? `Pending transaction with ${cName} was cancelled.` : 'Transaction cancelled.')
+                : (cName ? `Transaction with ${cName} was rejected by counterparty.` : item.message)),
         };
       }
       case 'TRANSACTION_PENDING': {
@@ -329,7 +339,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         if (contact && amt) {
           if (isOverdueCreditor) {
             msg = arabicMode
-              ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amt}). يمكنك الآن إرسال تنبيه احترافي بلطف أو تمديد الوقت.`
+              ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amt}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`
               : `Debt of (${amt}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`;
           } else {
             msg = arabicMode
@@ -641,7 +651,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                         className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
                       >
                         <Send className="w-3 h-3" />
-                        <span>{isArabic ? 'إرسال تنبيه احترافي بلطف 🔔' : 'Send Polite Reminder 🔔'}</span>
+                        <span>{isArabic ? 'إرسال تذكير بالسداد 🔔' : 'Send Payment Reminder 🔔'}</span>
                       </button>
                     ) : null}
                   </div>

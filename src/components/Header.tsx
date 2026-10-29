@@ -22,6 +22,7 @@ import {
   UserPlus,
   LogIn,
   ChevronDown,
+  Clock,
 } from 'lucide-react';
 import { CurrencyCode, Transaction, Contact, UserAccount } from '../types';
 import {
@@ -105,6 +106,20 @@ export const Header: React.FC<HeaderProps> = ({
   let netDebtPositionUSD = 0; // Positive = you owe people; Negative = people owe you
   contacts.forEach((c) => {
     netDebtPositionUSD += (c.netBalanceUSD ?? 0);
+  });
+
+  // Calculate pending net debts waiting for confirmation/approval
+  let pendingNetDebtUSD = 0;
+  transactions.forEach((tx) => {
+    if (tx.status === 'PENDING_APPROVAL' && !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE') {
+      const baseAmt = Math.abs(tx.signedAmount || 0);
+      const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, tx.originalCurrency || 'USD') : baseAmt;
+      if (tx.signedAmount > 0) {
+        pendingNetDebtUSD += effAmt;
+      } else {
+        pendingNetDebtUSD -= effAmt;
+      }
+    }
   });
 
   // Calculate total cash inflows and outflows strictly from physical cash movements (direct income/expenses), ignoring pending/unapproved debts
@@ -469,7 +484,19 @@ export const Header: React.FC<HeaderProps> = ({
                   : t.allSettled}
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 leading-relaxed">
+            {/* Pending Net Debts (Waiting for counterparty approval) */}
+            {Math.abs(pendingNetDebtUSD) > 0.01 && (
+              <div className="flex items-center gap-1.5 mt-2 py-1 px-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-300">
+                <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 animate-pulse flex-shrink-0" />
+                <span className="font-medium">
+                  {isArabic ? 'صافي الديون المعلقة (بانتظار الموافقة):' : 'Pending Net Debts (Awaiting Approval):'}
+                </span>
+                <span className="font-mono font-bold">
+                  {hideBalances ? '••••' : formatCurrencyValue(pendingNetDebtUSD, currentCurrency, isArabic)}
+                </span>
+              </div>
+            )}
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1.5 leading-relaxed">
               {isArabic
                 ? 'الحركات المسجلة مع الأشخاص: الكاش المستلم يزيد الدين، والكاش المدفوع يسدده.'
                 : 'Transactions recorded with people: received cash increases debt, paid cash reduces it.'}

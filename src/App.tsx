@@ -2364,9 +2364,13 @@ export default function App() {
       return t;
     });
 
+    const updatedContacts = recalculateContactBalances(contacts, updatedTxs);
+    setContacts(updatedContacts);
+    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contacts, updatedTxs);
+    syncCurrentLedger(updatedContacts, updatedTxs, settings.currentWalletCashUSD);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       try {
@@ -2707,8 +2711,8 @@ export default function App() {
           ...tx,
           status: 'REJECTED' as const,
           canceledBy: isSenderCancelling ? (authUser?.username || activeAccount.name) : undefined,
-          rejectedBy: authUser?.username || activeAccount.name,
-          rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by sender') : (isArabic ? 'مرفوضة من الطرف الآخر' : 'Rejected by counterparty')),
+          rejectedBy: isSenderCancelling ? undefined : (authUser?.username || activeAccount.name),
+          rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you') : (isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you')),
         };
       }
     });
@@ -2719,19 +2723,21 @@ export default function App() {
 
     setTransactions(updated);
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContacts, updated);
+    syncCurrentLedger(updatedContacts, updated, settings.currentWalletCashUSD);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
-      const senderUser = targetTx?.senderUsername || targetTx?.contactName?.replace(/^@/, '');
-      if (senderUser) {
+      const counterTarget = isSenderCancelling
+        ? (targetTx?.targetUsername || targetTx?.contactName?.replace(/^@/, '') || '')
+        : (targetTx?.senderUsername || targetTx?.contactName?.replace(/^@/, '') || '');
+      if (counterTarget) {
         apiService.respondOnlineTransaction({
           responderUsername: authUser.username,
-          senderUsername: senderUser,
-          actionType,
+          senderUsername: isSenderCancelling ? authUser.username : counterTarget,
+          actionType: isSenderCancelling ? 'CANCEL' : actionType,
           transactionId: txId,
           amount: Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0),
           currency: targetTx?.originalCurrency || currencyCode,
-          reason,
+          reason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by sender') : undefined),
         });
       }
     }
@@ -2823,7 +2829,9 @@ export default function App() {
         ? (isArabic
             ? '✓ تم تأكيد صحة المعاملة رسمياً، وأصبح السجل موثقاً وغير قابل للحذف!'
             : 'Transaction verified and permanently locked!')
-        : (isArabic ? 'تم إلغاء ورفض المعاملة' : 'Transaction rejected')
+        : isSenderCancelling
+        ? (isArabic ? '✓ تم إلغاء المعاملة المعلقة بنجاح' : '✓ Pending transaction cancelled successfully')
+        : (isArabic ? 'تم رفض المعاملة' : 'Transaction rejected')
     );
   };
 

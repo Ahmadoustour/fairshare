@@ -7924,14 +7924,20 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             tx.isImmutable = isConfirmed;
             if (reason) tx.rejectionReason = reason;
             if (!isConfirmed) {
-              const isCanceller = cleanResponder === cleanSender;
+              const txSenderClean = String(foundTargetTx?.senderUsername || tx.senderUsername || cleanSender).toLowerCase().replace(/^@+/, '');
+              const isCanceller =
+                actionType === 'CANCEL' ||
+                cleanResponder === cleanSender ||
+                cleanResponder === txSenderClean ||
+                (reason && /ملغاة|cancel/i.test(String(reason)));
+
               if (isCanceller) {
                 tx.canceledBy = cleanResponder;
                 tx.rejectedBy = cleanResponder;
-                if (!reason) tx.rejectionReason = 'ملغاة بواسطة صاحب المعاملة';
+                tx.rejectionReason = reason || 'ملغاة بواسطة صاحب المعاملة';
               } else {
                 tx.rejectedBy = cleanResponder;
-                if (!reason) tx.rejectionReason = 'مرفوضة من الطرف الآخر';
+                tx.rejectionReason = reason || 'مرفوضة من الطرف الآخر';
               }
             }
             matched = true;
@@ -7963,11 +7969,77 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     try {
       updateLedgerTransaction(responderUser, false);
       updateLedgerTransaction(senderUser, true);
+
+      // Also ensure any other user ledger containing this transaction is updated
+      const otherUsername = String(
+        foundTargetTx?.targetUsername && foundTargetTx.targetUsername.toLowerCase().replace(/^@+/, '') !== cleanResponder
+          ? foundTargetTx.targetUsername
+          : foundTargetTx?.senderUsername && foundTargetTx.senderUsername.toLowerCase().replace(/^@+/, '') !== cleanResponder
+          ? foundTargetTx.senderUsername
+          : foundTargetTx?.contactName?.replace(/^@+/, '') || ''
+      ).trim().toLowerCase().replace(/^@+/, '');
+      const otherUser = otherUsername ? users.find((u) => u.username.toLowerCase() === otherUsername) : undefined;
+      if (otherUser && otherUser.id !== responderUser?.id && otherUser.id !== senderUser?.id) {
+        updateLedgerTransaction(otherUser, false);
+      }
+
+      // Universal sweep across all ledgers to eliminate any orphaned or desynchronized transaction copies
+      const txSenderClean = String(foundTargetTx?.senderUsername || cleanSender).toLowerCase().replace(/^@+/, '');
+      const isCancelledBySender =
+        actionType === 'CANCEL' ||
+        cleanResponder === cleanSender ||
+        cleanResponder === txSenderClean ||
+        (reason && /ملغاة|cancel/i.test(String(reason)));
+
+      for (const [, entry] of Object.entries(ledgers)) {
+        if (!Array.isArray(entry.transactions)) continue;
+        let matched = false;
+        for (const tx of entry.transactions) {
+          const isMatch =
+            tx.id === transactionId ||
+            tx.originalTxId === transactionId ||
+            (foundTargetTx?.originalTxId && (tx.id === foundTargetTx.originalTxId || tx.originalTxId === foundTargetTx.originalTxId)) ||
+            (foundTargetTx?.id && (tx.id === foundTargetTx.id || tx.originalTxId === foundTargetTx.id));
+          if (isMatch && tx.status !== finalStatus) {
+            tx.status = finalStatus;
+            tx.confirmedBy = cleanResponder;
+            tx.isImmutable = isConfirmed;
+            if (reason) tx.rejectionReason = reason;
+            if (!isConfirmed) {
+              if (isCancelledBySender) {
+                tx.canceledBy = cleanResponder;
+                tx.rejectedBy = cleanResponder;
+                tx.rejectionReason = reason || 'ملغاة بواسطة صاحب المعاملة';
+              } else {
+                tx.rejectedBy = cleanResponder;
+                tx.rejectionReason = reason || 'مرفوضة من الطرف الآخر';
+              }
+            }
+            matched = true;
+          }
+        }
+        if (matched) {
+          entry.updatedAt = new Date().toISOString();
+        }
+      }
+
       saveLedgers(ledgers);
 
       // 2. Send email notification if registered
-      const isCancelledBySender = cleanResponder === cleanSender;
-      if (senderUser && senderUser.email && !isCancelledBySender) {
+      if (isCancelledBySender) {
+        // Find counterparty to notify them of cancellation
+        const counterTarget = otherUsername || (cleanSender !== cleanResponder ? cleanSender : '');
+        const recipientUser = counterTarget ? users.find((u) => u.username?.toLowerCase() === counterTarget) : null;
+        if (recipientUser && recipientUser.email && recipientUser.username?.toLowerCase() !== cleanResponder) {
+          await sendEmailOtp(
+            recipientUser.email,
+            `✕ تم إلغاء المعاملة المعلقة من قبل @${cleanResponder}`,
+            'ملغاة من المرسل',
+            `قام @${cleanResponder} بإلغاء المعاملة المالية المعلقة رقم (${transactionId || ''}).`,
+            `Transaction cancelled by @${cleanResponder}`
+          ).catch(() => {});
+        }
+      } else if (senderUser && senderUser.email && !isCancelledBySender) {
         await sendEmailOtp(
           senderUser.email,
           isConfirmed
@@ -7978,15 +8050,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             ? `قام @${cleanResponder} بمراجعة المعاملة المالية معك (${amount || ''} ${currency || ''}) وتأكيد صحتها رسمياً! أصبحت المعاملة موثقة في السيرفر وغير قابلة للحذف.`
             : `قام @${cleanResponder} برفض المعاملة المالية رقم (${transactionId || ''})${reason ? `، والسبب: "${reason}"` : ''}.`,
           `Transaction response from @${cleanResponder}: ${actionType}`
-        );
-      } else if (responderUser && responderUser.email && isCancelledBySender && cleanSender !== cleanResponder) {
-        await sendEmailOtp(
-          responderUser.email,
-          `✕ قام @${cleanSender} بإلغاء المعاملة المالية المعلقة`,
-          'ملغاة',
-          `قام @${cleanSender} بإلغاء المعاملة المالية المعلقة (${transactionId || ''}).`,
-          `Transaction cancelled by @${cleanSender}`
-        );
+        ).catch(() => {});
       }
 
       return res.json({

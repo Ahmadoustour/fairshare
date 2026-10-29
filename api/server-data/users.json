@@ -1,1 +1,591 @@
-[]
+[
+  {
+    "id": "usr_1793289226714_7whj",
+    "username": "hop7a_main_2267107a",
+    "email": "hop7a_e6_2267107a@gmail.com",
+    "passwordHash": "Chain7A#Pass!2026",
+    "passwordHistory": [
+      "Chain7A#Pass!2026"
+    ],
+    "name": "Seven Hop Main",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:46.714Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "hop7a_e7_2267107a@gmail.com",
+      "hop7a_e5_2267107a@gmail.com"
+    ],
+    "parentUserId": "usr_1793289226714_7whj"
+  },
+  {
+    "id": "usr_1793289226905_u5e1",
+    "username": "newreg_e1_2267107a",
+    "email": "hop7a_e1_2267107a@gmail.com",
+    "passwordHash": "Chain7A#Pass!2026",
+    "passwordHistory": [
+      "Chain7A#Pass!2026"
+    ],
+    "name": "New Reg Using 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:46.905Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793289226911_t17k",
+    "username": "acclist_e2_2267107a",
+    "email": "hop7a_e2_2267107a@gmail.com",
+    "passwordHash": "Chain7A#Pass!2026",
+    "passwordHistory": [
+      "Chain7A#Pass!2026"
+    ],
+    "name": "Accounts List Using 2",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:46.911Z",
+    "emailVerified": false,
+    "parentUserId": "usr_1793289226714_7whj"
+  },
+  {
+    "id": "usr_1793289226925_lgi2",
+    "username": "other_reg_2267107a",
+    "email": "hop7a_e3_2267107a@gmail.com",
+    "passwordHash": "Chain7A#Pass!2026",
+    "passwordHistory": [
+      "Chain7A#Pass!2026"
+    ],
+    "name": "Other Reg User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:46.925Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "other_init_2267107a@gmail.com"
+    ]
+  },
+  {
+    "id": "usr_1793289227049_vs0z",
+    "username": "hop7b_par_2270447b",
+    "email": "hop7b_e3_2270447b@gmail.com",
+    "passwordHash": "Chain7B#Pass!2026",
+    "passwordHistory": [
+      "Chain7B#Pass!2026"
+    ],
+    "name": "Parent Owner 7B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.049Z",
+    "emailVerified": true,
+    "parentUserId": "usr_1793289227049_vs0z",
+    "previousEmails": [
+      "hop7b_par_init_2270447b@gmail.com"
+    ]
+  },
+  {
+    "id": "usr_1793289227061_kjco",
+    "username": "hop7b_sub_2270447b",
+    "email": "hop7b_e6_2270447b@gmail.com",
+    "passwordHash": "Chain7B#Pass!2026",
+    "passwordHistory": [
+      "Chain7B#Pass!2026"
+    ],
+    "name": "Sub Account 7B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.061Z",
+    "emailVerified": true,
+    "parentUserId": "usr_1793289227049_vs0z",
+    "previousEmails": [
+      "hop7b_e7_2270447b@gmail.com",
+      "hop7b_e5_2270447b@gmail.com"
+    ]
+  },
+  {
+    "id": "usr_1793289227243_zsx9",
+    "username": "newreg_7b1_2270447b",
+    "email": "hop7b_e1_2270447b@gmail.com",
+    "passwordHash": "Chain7B#Pass!2026",
+    "passwordHistory": [
+      "Chain7B#Pass!2026"
+    ],
+    "name": "New Reg From Sub 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.243Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793289227250_0y78",
+    "username": "newlist_7b2_2270447b",
+    "email": "hop7b_e2_2270447b@gmail.com",
+    "passwordHash": "Chain7B#Pass!2026",
+    "passwordHistory": [
+      "Chain7B#Pass!2026"
+    ],
+    "name": "New List From Sub 2",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.250Z",
+    "emailVerified": false,
+    "parentUserId": "usr_1793289227049_vs0z"
+  },
+  {
+    "id": "usr_1793289227389_y985",
+    "username": "hop123_main_2273847a",
+    "email": "test_hop123_a2_2273847a@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Origin A Main",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.389Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "test_hop123_a3_2273847a@gmail.com"
+    ],
+    "parentUserId": "usr_1793289227389_y985"
+  },
+  {
+    "id": "usr_1793289227478_hjvd",
+    "username": "new_reg1_2273847a",
+    "email": "test_hop123_a1_2273847a@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "AuthScreen User With Email 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.478Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793289227487_14ip",
+    "username": "ext_user_2273847a",
+    "email": "test_ext_init_2273847a@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "External User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.487Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793289227554_ht8q",
+    "username": "par_b_2275497b",
+    "email": "test_hop123_b3_2275497b@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Parent User B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.554Z",
+    "emailVerified": true,
+    "parentUserId": "usr_1793289227554_ht8q",
+    "previousEmails": [
+      "test_par_init_2275497b@gmail.com"
+    ],
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289227554_ht8q_1793289227836",
+        "createdAt": 1793289227836,
+        "lastActiveAt": 1793289227836,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "usr_1793289227788_8hvd",
+    "username": "new_b1_2275497b",
+    "email": "test_hop123_b1_2275497b@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "AuthScreen User With Sub Email 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.788Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289227788_8hvd_1793289227796",
+        "createdAt": 1793289227796,
+        "lastActiveAt": 1793289227796,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "usr_1793289227889_5pgv",
+    "username": "inv8_w1_u1_2278838w1",
+    "email": "test_inv8_w1_e2_2278838w1@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Online User W1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.889Z",
+    "emailVerified": true,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289227889_5pgv_1793289227898",
+        "createdAt": 1793289227898,
+        "lastActiveAt": 1793289227898,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289227889_5pgv_1793289227936",
+        "createdAt": 1793289227936,
+        "lastActiveAt": 1793289227936,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "previousEmails": []
+  },
+  {
+    "id": "usr_1793289227961_28rh",
+    "username": "inv8_w1_u2_2278838w1",
+    "email": "test_inv8_w1_e1_2278838w1@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Browser 2 Lawful Registrant",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.961Z",
+    "emailVerified": false
+  },
+  {
+    "id": "sub1_2279688w2",
+    "username": "sub1_u_2279688w2",
+    "email": "test_inv8_w2_e2_2279688w2@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Sub 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:47.974Z",
+    "emailVerified": false,
+    "parentUserId": "owner1_2279688w2",
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_sub1_2279688w2_1793289227988",
+        "createdAt": 1793289227988,
+        "lastActiveAt": 1793289227988,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_sub1_2279688w2_1793289228026",
+        "createdAt": 1793289228026,
+        "lastActiveAt": 1793289228026,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "previousEmails": [
+      "test_inv8_w2_e1_2279688w2@gmail.com"
+    ]
+  },
+  {
+    "id": "sub3_2280478w3",
+    "username": "sub3_u_2280478w3",
+    "email": "test_inv8_w3_e2_2280478w3@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Sub Account 3",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:48.052Z",
+    "emailVerified": false,
+    "parentUserId": "owner3_2280478w3",
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_sub3_2280478w3_1793289228064",
+        "createdAt": 1793289228064,
+        "lastActiveAt": 1793289228064,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_sub3_2280478w3_1793289228094",
+        "createdAt": 1793289228094,
+        "lastActiveAt": 1793289228094,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "previousEmails": []
+  },
+  {
+    "id": "usr_1793289228111_xufg",
+    "username": "b2_reg_2280478w3",
+    "email": "test_inv8_w3_e1_2280478w3@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Browser 2 Lawful User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:48.111Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793289228121_q26v",
+    "username": "inv8_w4_online_2281168w4",
+    "email": "test_inv8_w4_e2_2281168w4@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Online User 4",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:48.121Z",
+    "emailVerified": true,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289228121_q26v_1793289228127",
+        "createdAt": 1793289228127,
+        "lastActiveAt": 1793289228127,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289228121_q26v_1793289228158",
+        "createdAt": 1793289228158,
+        "lastActiveAt": 1793289228158,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "previousEmails": [
+      "test_inv8_w4_e1_2281168w4@gmail.com"
+    ]
+  },
+  {
+    "id": "usr_1793289228194_7k4z",
+    "username": "inv9_on_2281889e1",
+    "email": "inv9_on_2_2281889e1@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Online 9",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:48.194Z",
+    "emailVerified": true,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289228194_7k4z_1793289228199",
+        "createdAt": 1793289228199,
+        "lastActiveAt": 1793289228199,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289228194_7k4z_1793289228234",
+        "createdAt": 1793289228234,
+        "lastActiveAt": 1793289228234,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "previousEmails": [
+      "inv9_on_1_2281889e1@gmail.com"
+    ]
+  },
+  {
+    "id": "acc_inv9_sub_2281889e1",
+    "username": "inv9_sub_2281889e1",
+    "email": "inv9_sub_2_2281889e1@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Sub 9",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:48.240Z",
+    "emailVerified": false,
+    "parentUserId": "owner_inv9_2281889e1",
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_inv9_sub_2281889e1_1793289228251",
+        "createdAt": 1793289228251,
+        "lastActiveAt": 1793289228251,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_inv9_sub_2281889e1_1793289228275",
+        "createdAt": 1793289228275,
+        "lastActiveAt": 1793289228275,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "previousEmails": [
+      "inv9_sub_1_2281889e1@gmail.com"
+    ]
+  },
+  {
+    "id": "usr_1793289228285_ycnw",
+    "username": "inv9_case_on_2282809e2",
+    "email": "inv9.on.mixed.2282809e2@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Case Online User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:48.285Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "inv9_case_on1_2282809e2@gmail.com"
+    ],
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289228285_ycnw_1793289228312",
+        "createdAt": 1793289228312,
+        "lastActiveAt": 1793289228312,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289228285_ycnw_1793289228319",
+        "createdAt": 1793289228319,
+        "lastActiveAt": 1793289228319,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "acc_inv9_sub_case_2282809e2",
+    "username": "inv9_case_sub_2282809e2",
+    "email": "inv9.sub.mixed.2282809e2@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Sub Case B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:48.338Z",
+    "emailVerified": false,
+    "parentUserId": "owner_inv9_b_2282809e2",
+    "previousEmails": [
+      "inv9_case_sub1_2282809e2@gmail.com"
+    ],
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_inv9_sub_case_2282809e2_1793289228365",
+        "createdAt": 1793289228365,
+        "lastActiveAt": 1793289228365,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_inv9_sub_case_2282809e2_1793289228371",
+        "createdAt": 1793289228371,
+        "lastActiveAt": 1793289228371,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "usr_1793289228390_e0tu",
+    "username": "inv9_ab_on_2283859e3",
+    "email": "inv9_ab_on1_2283859e3@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Abandon Online User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:48.390Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1793289228390_e0tu_1793289228405",
+        "createdAt": 1793289228405,
+        "lastActiveAt": 1793289228405,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "acc_inv9_sub_ab_2283859e3",
+    "username": "inv9_ab_sub_2283859e3",
+    "email": "inv9_ab_sub1_2283859e3@gmail.com",
+    "passwordHash": "TestPass#123!2026",
+    "passwordHistory": [
+      "TestPass#123!2026"
+    ],
+    "name": "Abandon Sub User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-29T15:53:48.419Z",
+    "emailVerified": false,
+    "parentUserId": "owner_inv9_ab_2283859e3",
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_inv9_sub_ab_2283859e3_1793289228440",
+        "createdAt": 1793289228440,
+        "lastActiveAt": 1793289228440,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  }
+]

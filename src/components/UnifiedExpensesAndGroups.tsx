@@ -598,225 +598,227 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           : 'border-slate-200/90 dark:border-zinc-800/80 hover:border-slate-300 dark:hover:border-zinc-700/80'
                       }`}
                     >
-                      {/* Main Row */}
-                      <div className="p-3.5 flex items-center justify-between gap-3">
-                        {/* Avatar & Phrase */}
-                        <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <div
-                            className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border ${
-                              isIncome
-                                ? 'bg-emerald-50 border-emerald-200 text-emerald-600 dark:bg-zinc-850 dark:border-zinc-750 dark:text-emerald-400'
-                                : isExpense
-                                ? 'bg-rose-50 border-rose-200 text-rose-600 dark:bg-zinc-850 dark:border-zinc-750 dark:text-rose-400'
-                                : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-zinc-850 dark:border-zinc-750 dark:text-zinc-200'
-                            }`}
-                          >
-                            {isIncome ? (
-                              <Coins className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                            ) : isExpense ? (
-                              <Receipt className="w-4 h-4 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
-                            ) : (
-                              tx.contactName.charAt(0).toUpperCase()
-                            )}
+                      {/* Main Card Header */}
+                      <div className="p-3.5 space-y-2">
+                        {/* Top Row: User Avatar, Name & Direction on start, Amount & Expand on end */}
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div
+                              className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border ${
+                                isIncome
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-600 dark:bg-zinc-850 dark:border-zinc-750 dark:text-emerald-400'
+                                  : isExpense
+                                  ? 'bg-rose-50 border-rose-200 text-rose-600 dark:bg-zinc-850 dark:border-zinc-750 dark:text-rose-400'
+                                  : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-zinc-850 dark:border-zinc-750 dark:text-zinc-200'
+                              }`}
+                            >
+                              {isIncome ? (
+                                <Coins className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                              ) : isExpense ? (
+                                <Receipt className="w-4 h-4 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
+                              ) : (
+                                tx.contactName.charAt(0).toUpperCase()
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
+                                <span className="text-sm font-bold text-slate-900 dark:text-zinc-100 truncate">
+                                  <bdi>{tx.contactName}</bdi>
+                                </span>
+                                <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium truncate flex-shrink-0">
+                                  {isDirect
+                                    ? (isIncome ? (isArabic ? '• عوائد كاش (+)' : '• Cash Income (+)') : (isArabic ? '• مصاريف كاش (-)' : '• Cash Expense (-)'))
+                                    : (isCredit
+                                        ? (isArabic ? '• أعطاك (أنت مدين له)' : '• Gave you (You owe)')
+                                        : (isArabic ? '• دفعت له (هو مدين لك)' : '• You paid (Owes you)'))}
+                                </span>
+                              </div>
+
+                              {tx.note && !isExpanded && (
+                                <p className="text-[11px] text-slate-500 dark:text-zinc-400 italic line-clamp-1 mt-0.5">
+                                  <bdi>"{tx.note}"</bdi>
+                                </p>
+                              )}
+                            </div>
                           </div>
 
-                          <div className="min-w-0 flex-1">
-                            {/* Contact Name & Flow direction */}
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-sm font-bold text-slate-900 dark:text-zinc-100">
-                                <bdi>{tx.contactName}</bdi>
-                              </span>
-                              <span className="text-xs text-slate-500 dark:text-zinc-400 font-medium">
-                                {isDirect
-                                  ? (isIncome ? (isArabic ? '• عوائد كاش (+)' : '• Cash Income (+)') : (isArabic ? '• مصاريف كاش (-)' : '• Cash Expense (-)'))
-                                  : (isCredit
-                                      ? (isArabic ? '• أعطاك (أنت مدين له)' : '• Gave you (You owe)')
-                                      : (isArabic ? '• دفعت له (هو مدين لك)' : '• You paid (Owes you)'))}
-                              </span>
-                            </div>
-
-                            {/* Clean Badges Row */}
-                            <div className="flex items-center gap-1.5 mt-1.5 text-xs text-slate-500 dark:text-zinc-400 flex-wrap">
-                              {/* Currency / Payment method */}
-                              <span
-                                className={`inline-flex items-center gap-1 text-[10px] sm:text-[11px] px-2 py-0.5 rounded-md font-semibold border ${
-                                  isCredit
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-zinc-850 dark:text-emerald-400 dark:border-zinc-750'
-                                    : 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-zinc-850 dark:text-rose-400 dark:border-zinc-750'
+                          {/* Right: Amount Badge & Expand Chevron */}
+                          <div className="flex items-center gap-2 flex-shrink-0">
+                            <div className="flex flex-col items-end flex-shrink-0">
+                              <div
+                                className={`px-2.5 py-1 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs tabular-nums ${
+                                  tx.status === 'REJECTED'
+                                    ? 'bg-slate-100 text-slate-400 border-slate-200 line-through dark:bg-slate-800 dark:text-slate-500'
+                                    : isCredit
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
+                                    : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                                 }`}
                               >
-                                {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
-                              </span>
-
-                              {/* Category tag */}
-                              {(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [tx.category]).map((tag, idx) => (
-                                <span
-                                  key={idx}
-                                  className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-850 text-slate-600 dark:text-zinc-400 font-medium border border-slate-200 dark:border-zinc-800"
-                                >
-                                  <Tag className="w-2.5 h-2.5 text-slate-500 dark:text-zinc-500" />
-                                  <span>{translateCategory(tag, lang)}</span>
+                                {isCredit ? (
+                                  <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                                ) : (
+                                  <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
+                                )}
+                                <span>
+                                  {hideBalances
+                                    ? '••••'
+                                    : `${isCredit ? '+' : '-'}${formatTransactionInCurrency(tx, currencyCode, isArabic)}`}
                                 </span>
-                              ))}
-
-                              {/* Multi-Currency Settlement Rate Option */}
-                              {tx.settlementRateType && (
-                                <span
-                                  className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-md border ${
-                                    tx.settlementRateType === 'FIXED_AT_CREATION'
-                                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
-                                      : 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20'
-                                  }`}
-                                  title={
-                                    tx.settlementRateType === 'FIXED_AT_CREATION'
-                                      ? (isArabic ? 'اتفاق السداد: مثبت بسعر تاريخ الإنشاء' : 'Fixed at creation rate')
-                                      : (isArabic ? 'اتفاق السداد: سعر الصرف وقت السداد الفعلي' : 'Floating market rate on payment')
-                                  }
-                                >
-                                  <span>{tx.settlementRateType === 'FIXED_AT_CREATION' ? '🔒' : '📈'}</span>
-                                  <span>
-                                    {tx.settlementRateType === 'FIXED_AT_CREATION'
-                                      ? (isArabic ? 'سعر مثبت' : 'Fixed Rate')
-                                      : (isArabic ? 'سعر عائم' : 'Floating Rate')}
-                                  </span>
+                              </div>
+                              {tx.originalCurrency && tx.originalCurrency !== currencyCode && (
+                                <span className="text-[9px] text-slate-500 dark:text-zinc-400 font-mono mt-0.5 whitespace-nowrap tabular-nums">
+                                  {isArabic ? 'الأصل: ' : 'Orig: '}
+                                  {formatRawInCurrency(tx.originalAmount || Math.abs(tx.signedAmount), tx.originalCurrency, isArabic)}
                                 </span>
                               )}
-
-                              {/* Online Status Badges */}
-                              {tx.mode === 'ONLINE' && (
-                                <>
-                                  {tx.status === 'PENDING_APPROVAL' && (
-                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-md">
-                                      <Clock className="w-2.5 h-2.5 animate-pulse" />
-                                      <span>{isArabic ? 'بانتظار التأكيد' : 'Pending'}</span>
-                                    </span>
-                                  )}
-                                  {tx.status === 'CONFIRMED' && (
-                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
-                                      <ShieldCheck className="w-2.5 h-2.5" />
-                                      <span>{isArabic ? 'موثق أونلاين' : 'Verified'}</span>
-                                    </span>
-                                  )}
-                                </>
-                              )}
-
-                              {/* Rejected / Cancelled Badge with accurate identity attribution */}
-                              {tx.status === 'REJECTED' && (() => {
-                                const myClean = (currentUsername || '').replace(/^@+/, '').toLowerCase();
-                                const rejectedClean = (tx.rejectedBy || '').replace(/^@+/, '').toLowerCase();
-                                const canceledClean = (tx.canceledBy || '').replace(/^@+/, '').toLowerCase();
-                                const senderClean = (tx.senderUsername || '').replace(/^@+/, '').toLowerCase();
-                                const wasCancelledByMe = Boolean(canceledClean && canceledClean === myClean) || (senderClean === myClean && (tx.rejectionReason?.includes('ملغاة') || canceledClean));
-                                const wasRejectedByMe = Boolean(rejectedClean && rejectedClean === myClean);
-                                const isCancellation = Boolean(tx.canceledBy || tx.rejectionReason?.includes('ملغاة') || tx.rejectionReason?.includes('Canceled'));
-
-                                let badgeText = isArabic ? 'مرفوضة' : 'Rejected';
-                                if (wasCancelledByMe) {
-                                  badgeText = isArabic ? 'ملغاة بواسطتك' : 'Cancelled by you';
-                                } else if (isCancellation) {
-                                  badgeText = isArabic ? 'ملغاة من المرسل' : 'Cancelled by sender';
-                                } else if (wasRejectedByMe) {
-                                  badgeText = isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you';
-                                } else {
-                                  badgeText = isArabic ? 'مرفوضة من الطرف الآخر' : 'Rejected by counterparty';
-                                }
-
-                                return (
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
-                                    <XCircle className="w-2.5 h-2.5" />
-                                    <span>{badgeText}</span>
+                              {!tx.isDirectCashflow &&
+                                !tx.settled &&
+                                tx.status !== 'REJECTED' &&
+                                tx.remainingAmount !== undefined &&
+                                tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount)) && (
+                                  <span className="text-[9px] text-amber-600 dark:text-amber-400 font-mono font-bold mt-0.5 whitespace-nowrap tabular-nums">
+                                    {hideBalances
+                                      ? '••••'
+                                      : `${isArabic ? 'المتبقي: ' : 'Rem: '}${formatRawInCurrency(
+                                          tx.remainingAmount,
+                                          tx.originalCurrency || currencyCode,
+                                          isArabic
+                                        )}`}
                                   </span>
-                                );
-                              })()}
-
-                              {/* Debt Due Date / Remaining Time Badge (for debts with dueDate) */}
-                              {!tx.isDirectCashflow && tx.dueDate && !tx.settled && tx.status !== 'REJECTED' && (() => {
-                                const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
-                                const hasExtension = tx.extensionHistory && tx.extensionHistory.some((h) => h.status !== 'REJECTED');
-                                return (
-                                  <div className="flex items-center gap-1 flex-wrap">
-                                    <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border shadow-xs ${dueInfo.badgeColor}`}>
-                                      <Clock className="w-2.5 h-2.5" />
-                                      <span>{dueInfo.text}</span>
-                                    </span>
-                                    {hasExtension && (
-                                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
-                                        <Calendar className="w-2.5 h-2.5" />
-                                        <span>{isArabic ? `مُمَدَّد (${new Date(tx.dueDate).toLocaleDateString('ar-SA')})` : `Extended (${new Date(tx.dueDate).toLocaleDateString()})`}</span>
-                                      </span>
-                                    )}
-                                  </div>
-                                );
-                              })()}
+                                )}
                             </div>
 
-                            {/* Clean Note row */}
-                            {tx.note && !isExpanded && (
-                              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 italic line-clamp-1">
-                                <bdi>"{tx.note}"</bdi>
-                              </p>
-                            )}
+                            <div
+                              className="p-1 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors flex items-center justify-center"
+                              title={isExpanded ? (isArabic ? 'طي التفاصيل' : 'Collapse details') : (isArabic ? 'عرض التفاصيل كاملة' : 'View full details')}
+                            >
+                              {isExpanded ? (
+                                <ChevronUp className="w-4 h-4 text-slate-600 dark:text-zinc-300 stroke-[2.2]" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4 text-slate-400 dark:text-zinc-500 stroke-[2]" />
+                              )}
+                            </div>
                           </div>
                         </div>
 
-                        {/* Right: Amount Badge & Expand Chevron (Clean, spacious, uncrowded) */}
-                        <div className="flex items-center gap-2.5 flex-shrink-0">
-                          {/* Amount Badge */}
-                          <div className="flex flex-col items-end flex-shrink-0">
-                            <div
-                              className={`px-2.5 py-1.5 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs tabular-nums ${
-                                tx.status === 'REJECTED'
-                                  ? 'bg-slate-100 text-slate-400 border-slate-200 line-through dark:bg-slate-800 dark:text-slate-500'
-                                  : isCredit
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
-                                  : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
-                              }`}
+                        {/* Badges Row - Clean, spaced, wrap naturally */}
+                        <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400 flex-wrap pt-0.5">
+                          {/* Currency / Payment method */}
+                          <span
+                            className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md font-semibold border ${
+                              isCredit
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-zinc-850 dark:text-emerald-400 dark:border-zinc-750'
+                                : 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-zinc-850 dark:text-rose-400 dark:border-zinc-750'
+                            }`}
+                          >
+                            {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
+                          </span>
+
+                          {/* Category tag */}
+                          {(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [tx.category]).map((tag, idx) => (
+                            <span
+                              key={idx}
+                              className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-850 text-slate-600 dark:text-zinc-400 font-medium border border-slate-200 dark:border-zinc-800"
                             >
-                              {isCredit ? (
-                                <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                              ) : (
-                                <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
-                              )}
+                              <Tag className="w-2.5 h-2.5 text-slate-500 dark:text-zinc-500" />
+                              <span>{translateCategory(tag, lang)}</span>
+                            </span>
+                          ))}
+
+                          {/* Multi-Currency Settlement Rate Option */}
+                          {tx.settlementRateType && (
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-md border ${
+                                tx.settlementRateType === 'FIXED_AT_CREATION'
+                                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
+                                  : 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20'
+                              }`}
+                              title={
+                                tx.settlementRateType === 'FIXED_AT_CREATION'
+                                  ? (isArabic ? 'اتفاق السداد: مثبت بسعر تاريخ الإنشاء' : 'Fixed at creation rate')
+                                  : (isArabic ? 'اتفاق السداد: سعر الصرف وقت السداد الفعلي' : 'Floating market rate on payment')
+                              }
+                            >
+                              <span>{tx.settlementRateType === 'FIXED_AT_CREATION' ? '🔒' : '📈'}</span>
                               <span>
-                                {hideBalances
-                                  ? '••••'
-                                  : `${isCredit ? '+' : '-'}${formatTransactionInCurrency(tx, currencyCode, isArabic)}`}
+                                {tx.settlementRateType === 'FIXED_AT_CREATION'
+                                  ? (isArabic ? 'سعر مثبت' : 'Fixed Rate')
+                                  : (isArabic ? 'سعر عائم' : 'Floating Rate')}
                               </span>
-                            </div>
-                            {tx.originalCurrency && tx.originalCurrency !== currencyCode && (
-                              <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-mono mt-0.5 whitespace-nowrap tabular-nums">
-                                {isArabic ? 'الأصل: ' : 'Orig: '}
-                                {formatRawInCurrency(tx.originalAmount || Math.abs(tx.signedAmount), tx.originalCurrency, isArabic)}
-                              </span>
-                            )}
-                            {!tx.isDirectCashflow &&
-                              !tx.settled &&
-                              tx.status !== 'REJECTED' &&
-                              tx.remainingAmount !== undefined &&
-                              tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount)) && (
-                                <span className="text-[10px] text-amber-600 dark:text-amber-400 font-mono font-bold mt-0.5 whitespace-nowrap tabular-nums">
-                                  {hideBalances
-                                    ? '••••'
-                                    : `${isArabic ? 'المتبقي: ' : 'Rem: '}${formatRawInCurrency(
-                                        tx.remainingAmount,
-                                        tx.originalCurrency || currencyCode,
-                                        isArabic
-                                      )}`}
+                            </span>
+                          )}
+
+                          {/* Online Status Badges */}
+                          {tx.mode === 'ONLINE' && (
+                            <>
+                              {tx.status === 'PENDING_APPROVAL' && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-md">
+                                  <Clock className="w-2.5 h-2.5 animate-pulse" />
+                                  <span>{isArabic ? 'بانتظار التأكيد' : 'Pending'}</span>
                                 </span>
                               )}
-                          </div>
+                              {tx.status === 'CONFIRMED' && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
+                                  <ShieldCheck className="w-2.5 h-2.5" />
+                                  <span>{isArabic ? 'موثق أونلاين' : 'Verified'}</span>
+                                </span>
+                              )}
+                            </>
+                          )}
 
-                          {/* Expand Arrow Indicator */}
-                          <div
-                            className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors flex items-center justify-center"
-                            title={isExpanded ? (isArabic ? 'طي التفاصيل' : 'Collapse details') : (isArabic ? 'عرض التفاصيل كاملة' : 'View full details')}
-                          >
-                            {isExpanded ? (
-                              <ChevronUp className="w-4 h-4 text-slate-600 dark:text-zinc-300 stroke-[2.2]" />
-                            ) : (
-                              <ChevronDown className="w-4 h-4 text-slate-400 dark:text-zinc-500 stroke-[2]" />
-                            )}
-                          </div>
+                          {/* Rejected / Cancelled Badge with accurate identity attribution */}
+                          {tx.status === 'REJECTED' && (() => {
+                            const myClean = (currentUsername || '').replace(/^@+/, '').toLowerCase();
+                            const rejectedClean = (tx.rejectedBy || '').replace(/^@+/, '').toLowerCase();
+                            const canceledClean = (tx.canceledBy || '').replace(/^@+/, '').toLowerCase();
+                            const senderClean = (tx.senderUsername || '').replace(/^@+/, '').toLowerCase();
+                            const isCancellation = Boolean(
+                              canceledClean ||
+                              (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
+                            );
+                            const wasCancelledByMe = isCancellation && (canceledClean === myClean || senderClean === myClean);
+                            const wasRejectedByMe = !isCancellation && rejectedClean === myClean;
+                            const wasCancelledBySender = isCancellation && !wasCancelledByMe;
+
+                            let badgeText = isArabic ? 'مرفوضة' : 'Rejected';
+                            if (wasCancelledByMe) {
+                              badgeText = isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you';
+                            } else if (wasCancelledBySender) {
+                              badgeText = isArabic ? 'ملغاة من المرسل' : 'Cancelled by sender';
+                            } else if (wasRejectedByMe) {
+                              badgeText = isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you';
+                            } else {
+                              badgeText = isArabic ? 'مرفوضة من الطرف الآخر' : 'Rejected by counterparty';
+                            }
+
+                            return (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
+                                <XCircle className="w-2.5 h-2.5" />
+                                <span>{badgeText}</span>
+                              </span>
+                            );
+                          })()}
+
+                          {/* Debt Due Date / Remaining Time Badge (for debts with dueDate) */}
+                          {!tx.isDirectCashflow && tx.dueDate && !tx.settled && tx.status !== 'REJECTED' && (() => {
+                            const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
+                            const hasExtension = tx.extensionHistory && tx.extensionHistory.some((h) => h.status !== 'REJECTED');
+                            return (
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border shadow-xs ${dueInfo.badgeColor}`}>
+                                  <Clock className="w-2.5 h-2.5" />
+                                  <span>{dueInfo.text}</span>
+                                </span>
+                                {hasExtension && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                    <Calendar className="w-2.5 h-2.5" />
+                                    <span>{isArabic ? `مُمَدَّد` : `Extended`}</span>
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
 

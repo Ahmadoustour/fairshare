@@ -1852,7 +1852,7 @@ export const apiService = {
   async respondOnlineTransaction(params: {
     responderUsername: string;
     senderUsername: string;
-    actionType: 'CONFIRM' | 'REJECT';
+    actionType: 'CONFIRM' | 'REJECT' | 'CANCEL';
     transactionId: string;
     amount?: number;
     currency?: string;
