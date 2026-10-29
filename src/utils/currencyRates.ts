@@ -172,16 +172,10 @@ let lastRatesUpdatedTimestamp: number | null = (() => {
   return null;
 })();
 
-let manualRates: Record<string, number> = (() => {
-  try {
-    const raw = localStorage.getItem(MANUAL_RATES_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') return parsed;
-    }
-  } catch {}
-  return {};
-})();
+// Clean up any legacy manual rates key from local storage to ensure strictly real rates are used
+try {
+  localStorage.removeItem(MANUAL_RATES_KEY);
+} catch {}
 
 let dynamicRates: Record<string, number> = (() => {
   try {
@@ -238,29 +232,17 @@ export function getStaleRatesWarning(isArabic: boolean = false): string {
 }
 
 /**
- * Sets a custom manual exchange rate to prevent financial disputes during internet outages.
+ * Safely resets any custom manual rates to ensure standard real rates are always used.
  */
-export function setCustomManualRate(currency: CurrencyCode, rateFromUSD: number): void {
-  if (rateFromUSD > 0) {
-    manualRates[currency] = rateFromUSD;
-    try {
-      localStorage.setItem(MANUAL_RATES_KEY, JSON.stringify(manualRates));
-    } catch {}
-  }
+export function setCustomManualRate(_currency: CurrencyCode, _rateFromUSD: number): void {
+  // Manual rate customization is deprecated and disabled in favor of real market rates
 }
 
-/**
- * Gets currently configured custom manual exchange rates.
- */
 export function getCustomManualRates(): Record<string, number> {
-  return { ...manualRates };
+  return {};
 }
 
-/**
- * Resets custom manual exchange rates back to default.
- */
 export function resetCustomManualRates(): void {
-  manualRates = {};
   try {
     localStorage.removeItem(MANUAL_RATES_KEY);
   } catch {}
@@ -299,9 +281,6 @@ export async function syncRealExchangeRates(): Promise<{ success: boolean; date?
  */
 export function getExchangeRateFromUSD(code: CurrencyCode): number {
   if (code === 'USD') return 1.0;
-  if (manualRates[code] && manualRates[code] > 0) {
-    return manualRates[code];
-  }
   if (dynamicRates[code] && dynamicRates[code] > 0) {
     if (code === 'LBP' && dynamicRates[code] < 15000) {
       return 89500;
