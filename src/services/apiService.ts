@@ -1857,14 +1857,24 @@ export const apiService = {
     amount?: number;
     currency?: string;
     reason?: string;
-  }): Promise<{ success: boolean; message?: string; finalStatus?: string }> {
+  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string }> {
     try {
       const res = await fetch('/api/transactions/respond-online', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      return await res.json();
+      const data = await res.json();
+      if (res.status === 409 || data?.conflict) {
+        return {
+          ...data,
+          success: false,
+          conflict: true,
+          error: data?.error || 'Conflict',
+          message: data?.error || data?.message,
+        };
+      }
+      return data;
     } catch (err: any) {
       return { success: false, message: 'تعذر إرسال تأكيد المعاملة' };
     }

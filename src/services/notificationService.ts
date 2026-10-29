@@ -194,6 +194,27 @@ class NotificationService {
     this.dispatchUpdateEvent();
   }
 
+  removePendingNotifications(transactionId: string, accountId?: string): void {
+    if (!transactionId) return;
+    const list = this.getNotifications(accountId);
+    const updated = list.filter(
+      (n) =>
+        !(
+          (n.transactionId === transactionId || n.id === transactionId) &&
+          (n.type === 'TRANSACTION_PENDING' || n.type === 'DEBT_MODIFICATION_REQUESTED')
+        )
+    );
+    if (updated.length !== list.length) {
+      try {
+        const storage = this.getStorage();
+        if (storage) {
+          storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
+        }
+      } catch {}
+      this.dispatchUpdateEvent();
+    }
+  }
+
   clearAll(accountId?: string): void {
     try {
       const storage = this.getStorage();

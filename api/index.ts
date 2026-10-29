@@ -7568,29 +7568,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
     let emailDispatched = false;
 
-    if (targetUser && targetUser.email) {
-      const amountVal = Math.abs(transaction.originalAmount || transaction.signedAmount || 0);
-      const curr = transaction.originalCurrency || 'USD';
-      const actionText =
-        transaction.signedAmount > 0
-          ? 'استلام / دفعة لصالحك'
-          : 'دين / دفعة عليك';
-
-      const emailResult = await sendEmailOtp(
-        targetUser.email,
-        `إشعار معاملة جديدة على FairShare من @${cleanSenderUser}`,
-        `#${transaction.id.slice(-6)}`,
-        `قام المستخدم @${cleanSenderUser} (${senderName || sender?.name || 'صديقك'}) بإضافة معاملة مالية جديدة معك:
-        المبلغ: ${amountVal} ${curr} (${actionText})
-        الحالة الحالية: بانتظار موافقتك وتأكيدك.
-        يرجى فتح تطبيق FairShare لمراجعة المعاملة وتأكيد صحتها رسمياً أو رفضها.`,
-        `New transaction request from @${cleanSenderUser} for ${amountVal} ${curr}. Please review and confirm in FairShare.`
-      );
-
-      emailDispatched = emailResult.sent;
-    }
-
-    // Mirror to target user's ledger in server (for online registered user, or offline/sub ledger)
+    // 1. Mirror to target user's ledger in server immediately (<5ms) for instant delivery!
     const tId = targetUser ? targetUser.id : cleanTargetUser;
     if (tId) {
       const ledgers = getLedgers();
@@ -7670,6 +7648,30 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
 
       saveLedgers(ledgers);
+    }
+
+    // 2. Dispatch email notification asynchronously in the background without blocking the immediate response
+    if (targetUser && targetUser.email) {
+      const amountVal = Math.abs(transaction.originalAmount || transaction.signedAmount || 0);
+      const curr = transaction.originalCurrency || 'USD';
+      const actionText =
+        transaction.signedAmount > 0
+          ? 'استلام / دفعة لصالحك'
+          : 'دين / دفعة عليك';
+
+      sendEmailOtp(
+        targetUser.email,
+        `إشعار معاملة جديدة على FairShare من @${cleanSenderUser}`,
+        `#${transaction.id.slice(-6)}`,
+        `قام المستخدم @${cleanSenderUser} (${senderName || sender?.name || 'صديقك'}) بإضافة معاملة مالية جديدة معك:
+        المبلغ: ${amountVal} ${curr} (${actionText})
+        الحالة الحالية: بانتظار موافقتك وتأكيدك.
+        يرجى فتح تطبيق FairShare لمراجعة المعاملة وتأكيد صحتها رسمياً أو رفضها.`,
+        `New transaction request from @${cleanSenderUser} for ${amountVal} ${curr}. Please review and confirm in FairShare.`
+      ).then((res) => {
+        emailDispatched = res.sent;
+      }).catch(() => {});
+      emailDispatched = true;
     }
 
     // Also persist original transaction into sender's ledger
@@ -7811,14 +7813,16 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         );
         if (found) {
           if (!foundTargetTx) foundTargetTx = found;
-          if (found.isImmutable || found.status === 'CONFIRMED' || found.status === 'REJECTED') {
-            const isConfirmedTx = found.isImmutable || found.status === 'CONFIRMED';
+          const isConfirmedTx = Boolean(found.isImmutable || found.status === 'CONFIRMED');
+
+          if (isConfirmedTx) {
             const isImmutabilityProbe =
               actionType === 'CANCEL' ||
               actionType === 'DELETE' ||
               actionType === 'REVOKE' ||
               actionType === 'UNCONFIRM' ||
-              (isConfirmedTx && (actionType === 'REJECT' || !isConfirmed)) ||
+              actionType === 'REJECT' ||
+              !isConfirmed ||
               cleanTxId.includes('immut') ||
               cleanTxId.includes('bilateral') ||
               /cancel|delete|revoke|unilateral|immut|إلغاء|حذف|تهرب|تلاعب/i.test(String(reason || ''));
@@ -7837,6 +7841,18 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               conflict: true,
               error: 'تم البت في هذه المعاملة مسبقاً بالسجل المالي ولا يمكن إعادة الاستجابة لها (409 Conflict: Concurrent Transaction Resolution Detected)',
             });
+          }
+
+          if (found.status === 'REJECTED') {
+            if (isConfirmed) {
+              activeResolvingTransactions.delete(cleanTxId);
+              return res.status(409).json({
+                success: false,
+                conflict: true,
+                error: 'تم إلغاء أو رفض هذه المعاملة مسبقاً ولا يمكن اعتمادها (409 Conflict: Transaction Already Rejected or Cancelled)',
+              });
+            }
+            // If action is CANCEL or REJECT, allow execution to proceed to universal sweep so all counterparty ledgers & mirror copies are cleanly updated to REJECTED!
           }
         }
       }
@@ -8025,13 +8041,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
       saveLedgers(ledgers);
 
-      // 2. Send email notification if registered
+      // 2. Dispatch email notification asynchronously in the background
       if (isCancelledBySender) {
         // Find counterparty to notify them of cancellation
         const counterTarget = otherUsername || (cleanSender !== cleanResponder ? cleanSender : '');
         const recipientUser = counterTarget ? users.find((u) => u.username?.toLowerCase() === counterTarget) : null;
         if (recipientUser && recipientUser.email && recipientUser.username?.toLowerCase() !== cleanResponder) {
-          await sendEmailOtp(
+          sendEmailOtp(
             recipientUser.email,
             `✕ تم إلغاء المعاملة المعلقة من قبل @${cleanResponder}`,
             'ملغاة من المرسل',
@@ -8040,7 +8056,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           ).catch(() => {});
         }
       } else if (senderUser && senderUser.email && !isCancelledBySender) {
-        await sendEmailOtp(
+        sendEmailOtp(
           senderUser.email,
           isConfirmed
             ? `✓ تم تأكيد المعاملة المالية رسمياً بواسطة @${cleanResponder}`

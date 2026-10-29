@@ -7511,6 +7511,110 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(cookieHeader).toContain('fairshare_auth_token=test_secret_token_123');
         expect(cookieHeader).toContain('Path=/');
       });
+
+      test('22.5: Sender cancels pending transaction -> counterparty mirrored transaction is swept to REJECTED without 403 and pending notification is removed', async () => {
+        const testTs = Date.now();
+        const userA = { username: `snd_${testTs}`, email: `snd_${testTs}@example.com` };
+        const userB = { username: `rcv_${testTs}`, email: `rcv_${testTs}@example.com` };
+
+        // 1. Register both users via register-init
+        const regA = await request(app).post('/api/auth/register-init').send({
+          name: 'Sender User',
+          username: userA.username,
+          email: userA.email,
+          password: 'Password123!',
+        });
+        const userIdA = regA.body.user.id;
+
+        const regB = await request(app).post('/api/auth/register-init').send({
+          name: 'Receiver User',
+          username: userB.username,
+          email: userB.email,
+          password: 'Password123!',
+        });
+        const userIdB = regB.body.user.id;
+
+        // 2. Sender creates an online debt transaction to Receiver
+        const txId = `tx_cancel_verify_${testTs}`;
+        const createRes = await request(app).post('/api/transactions/create-online').send({
+          senderUserId: userIdA,
+          senderUsername: userA.username,
+          targetUsername: userB.username,
+          transaction: {
+            id: txId,
+            contactName: userB.username,
+            targetUsername: userB.username,
+            senderUsername: userA.username,
+            signedAmount: 250,
+            originalAmount: 250,
+            originalCurrency: 'USD',
+            status: 'PENDING_APPROVAL',
+            mode: 'ONLINE',
+          },
+        });
+        expect(createRes.status).toBe(200);
+
+        // Verify receiver's ledger initially has the pending mirrored transaction
+        const rcvLedgerBefore = await request(app).post('/api/sync/restore').send({
+          userId: userIdB,
+          mode: 'ONLINE',
+        });
+        expect(rcvLedgerBefore.body.transactions.some((t: any) =>
+          (t.originalTxId === txId || t.id === txId) && t.status === 'PENDING_APPROVAL'
+        )).toBe(true);
+
+        // 3. Sender marks it locally as REJECTED and backs up (simulating client flow)
+        await request(app).post('/api/sync/backup').send({
+          userId: userIdA,
+          mode: 'ONLINE',
+          transactions: [{
+            id: txId,
+            contactName: userB.username,
+            targetUsername: userB.username,
+            senderUsername: userA.username,
+            signedAmount: 250,
+            originalAmount: 250,
+            originalCurrency: 'USD',
+            status: 'REJECTED',
+            mode: 'ONLINE',
+            canceledBy: userA.username,
+            rejectionReason: 'ملغاة بواسطة المرسل',
+          }],
+        });
+
+        // 4. Sender executes respond-online with CANCEL action
+        const cancelRes = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: userA.username,
+          senderUsername: userA.username,
+          actionType: 'CANCEL',
+          transactionId: txId,
+          reason: 'ملغاة بواسطة المرسل',
+        });
+        expect(cancelRes.status).toBe(200);
+        expect(cancelRes.body.finalStatus).toBe('REJECTED');
+
+        // 5. Verify receiver's ledger now has the transaction status swept to REJECTED (no longer PENDING_APPROVAL)
+        const rcvLedgerAfter = await request(app).post('/api/sync/restore').send({
+          userId: userIdB,
+          mode: 'ONLINE',
+        });
+        const rcvTx = rcvLedgerAfter.body.transactions.find((t: any) => t.originalTxId === txId || t.id === txId);
+        expect(rcvTx).toBeDefined();
+        expect(rcvTx.status).toBe('REJECTED');
+        expect(rcvTx.rejectionReason).toContain('ملغاة');
+
+        // 6. Verify notification removal helper cleans up pending notifications
+        notificationService.addNotification({
+          type: 'TRANSACTION_PENDING',
+          title: 'Pending Test',
+          message: 'Waiting',
+          transactionId: txId,
+        }, userIdB);
+        expect(notificationService.getNotifications(userIdB).some((n) => n.transactionId === txId)).toBe(true);
+
+        notificationService.removePendingNotifications(txId, userIdB);
+        expect(notificationService.getNotifications(userIdB).some((n) => n.transactionId === txId)).toBe(false);
+      });
     });
 
   afterAll(async () => {

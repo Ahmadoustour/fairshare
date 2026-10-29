@@ -43,6 +43,16 @@ import { areEmailsEqual } from './utils/canonicalEmail';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
 
+const broadcastRealtimeSync = () => {
+  try {
+    if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel('fairshare_realtime_sync');
+      channel.postMessage({ ts: Date.now() });
+      channel.close();
+    }
+  } catch {}
+};
+
 export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => {
     const session = apiService.getCurrentSession();
@@ -698,18 +708,21 @@ export default function App() {
     }
   };
 
-  // Background sync for online mode to receive transactions and status updates in real time
+  // Background fast-sync for online mode to receive transactions and status updates in real time
   useEffect(() => {
     if (activeAccount.mode !== 'ONLINE' || !authUser || !authUser.emailVerified || !isNetworkOnline) return;
 
-    const interval = setInterval(async () => {
-      if (!isNetworkOnline) return;
-      const res = await apiService.restoreLedger({
-        userId: authUser.id,
-        accountId: activeAccount.id,
-        mode: 'ONLINE',
-      });
-      if (res.success) {
+    let isSyncing = false;
+    const pollLedger = async () => {
+      if (!isNetworkOnline || isSyncing) return;
+      isSyncing = true;
+      try {
+        const res = await apiService.restoreLedger({
+          userId: authUser.id,
+          accountId: activeAccount.id,
+          mode: 'ONLINE',
+        });
+        if (res.success) {
         if (typeof res.walletCash === 'number' && res.walletCash !== settings.currentWalletCashUSD) {
           storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
           setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash! }));
@@ -778,6 +791,12 @@ export default function App() {
 
               // 2. Transaction Rejected or Cancelled (Filter out if acted upon by current user themselves!)
               else if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'REJECTED') {
+                // Immediately remove any pending notification for this transaction so the receiver sees it dismissed
+                notificationService.removePendingNotifications(ntx.id, activeAccount.id);
+                if (ntx.originalTxId) {
+                  notificationService.removePendingNotifications(ntx.originalTxId, activeAccount.id);
+                }
+
                 const currentUsername = authUser?.username?.replace(/^@/, '').toLowerCase();
                 const senderUser = (ntx.senderUsername || '').replace(/^@/, '').toLowerCase();
                 const rejectedBy = (ntx.rejectedBy || ntx.canceledBy || match.rejectedBy || match.canceledBy || '')
@@ -1030,9 +1049,37 @@ export default function App() {
           }
         }
       }
-    }, 4500);
+    } catch {} finally {
+      isSyncing = false;
+    }
+    };
 
-    return () => clearInterval(interval);
+    // Fast polling: 1500ms when tab is active/visible
+    const interval = setInterval(pollLedger, 1500);
+
+    const handleFocus = () => { pollLedger(); };
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        pollLedger();
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        channel = new BroadcastChannel('fairshare_realtime_sync');
+        channel.onmessage = () => { pollLedger(); };
+      }
+    } catch {}
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (channel) channel.close();
+    };
   }, [activeAccount.mode, activeAccount.id, authUser, transactions, settings.language]);
 
   useEffect(() => {
@@ -1069,6 +1116,18 @@ export default function App() {
   const t = TRANSLATIONS[lang];
   const currencyCode = settings.currency || 'USD';
 
+  const broadcastRealtimeSync = () => {
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel('fairshare_realtime_sync');
+        bc.postMessage({ type: 'SYNC_NOW', timestamp: Date.now() });
+        setTimeout(() => {
+          try { bc.close(); } catch {}
+        }, 100);
+      }
+    } catch {}
+  };
+
   const syncCurrentLedger = (
     updatedContacts: Contact[] = contacts,
     updatedTransactions: Transaction[] = transactions,
@@ -1088,6 +1147,7 @@ export default function App() {
         secondaryCurrency: currentSettings.secondaryCurrency || 'LBP',
       }).catch((e) => console.warn('[Backup ledger warning]', e));
     }
+    broadcastRealtimeSync();
   };
 
   const syncUserAccounts = (updatedAccounts: UserAccount[], overrideUserId?: string) => {
@@ -2738,12 +2798,52 @@ export default function App() {
           amount: Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0),
           currency: targetTx?.originalCurrency || currencyCode,
           reason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by sender') : undefined),
-        });
+        }).then((res) => {
+          if (res && res.conflict && actionType === 'CONFIRM') {
+            // Counterparty had already cancelled the transaction before this confirmation attempt!
+            const currentAccTxs = storageService.getTransactions(activeAccount.id, activeAccount.mode);
+            const revertedTxs = currentAccTxs.map((t) => {
+              if (t.id === txId || t.originalTxId === txId) {
+                return {
+                  ...t,
+                  status: 'REJECTED' as const,
+                  isImmutable: false,
+                  rejectionReason: isArabic ? 'ملغاة من قِبل الطرف الآخر قبل الموافقة' : 'Cancelled by counterparty before confirmation',
+                };
+              }
+              return t;
+            });
+            const revertedContacts = recalculateContactBalances(contacts, revertedTxs);
+            setContacts(revertedContacts);
+            storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
+            setTransactions(revertedTxs);
+            storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
+            syncCurrentLedger(revertedContacts, revertedTxs);
+            notificationService.removePendingNotifications(txId, activeAccount.id);
+            if (targetTx?.originalTxId) {
+              notificationService.removePendingNotifications(targetTx.originalTxId, activeAccount.id);
+            }
+            showToast(
+              isArabic
+                ? '⚠️ تعذر التأكيد: قام الطرف الآخر بإلغاء المعاملة قبل قليل، وتم تحديث السجل كمعاملة ملغاة!'
+                : '⚠️ Cannot confirm: Transaction was cancelled by counterparty moments ago!'
+            );
+            broadcastRealtimeSync();
+          } else {
+            broadcastRealtimeSync();
+          }
+        }).catch(() => {});
       }
     }
 
     if (actionType === 'REJECT') {
       if (isSenderCancelling) {
+        // Clear out any pending notification for this transaction
+        notificationService.removePendingNotifications(txId, activeAccount.id);
+        if (targetTx?.originalTxId) {
+          notificationService.removePendingNotifications(targetTx.originalTxId, activeAccount.id);
+        }
+
         notificationService.addNotification({
           type: 'TRANSACTION_REJECTED',
           title: isArabic ? '✕ تم إلغاء المعاملة المعلقة' : '✕ Transaction Cancelled',
@@ -2753,6 +2853,36 @@ export default function App() {
           transactionId: txId,
           meta: { contactName: targetTx?.contactName },
         }, activeAccount.id);
+
+        // Sweep all other local profiles / sub-accounts on this device so the pending request does not linger
+        storageService.getAccounts().forEach((acc) => {
+          if (acc.id === activeAccount.id) return;
+          const accTxs = storageService.getTransactions(acc.id, acc.mode);
+          let accTxsChanged = false;
+          const updatedAccTxs = accTxs.map((t) => {
+            const isMatch =
+              t.id === txId ||
+              t.originalTxId === txId ||
+              (targetTx?.originalTxId && (t.id === targetTx.originalTxId || t.originalTxId === targetTx.originalTxId));
+            if (isMatch && t.status === 'PENDING_APPROVAL') {
+              accTxsChanged = true;
+              return {
+                ...t,
+                status: 'REJECTED' as const,
+                canceledBy: authUser?.username || activeAccount.name,
+                rejectionReason: reason || (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by sender'),
+              };
+            }
+            return t;
+          });
+          if (accTxsChanged) {
+            storageService.saveTransactions(updatedAccTxs, acc.id, acc.mode);
+          }
+          notificationService.removePendingNotifications(txId, acc.id);
+          if (targetTx?.originalTxId) {
+            notificationService.removePendingNotifications(targetTx.originalTxId, acc.id);
+          }
+        });
 
         const counterAccount = accounts.find((a) => a.name.toLowerCase() === senderClean || a.id.toLowerCase() === senderClean);
         if (counterAccount && counterAccount.id !== activeAccount.id) {
@@ -4047,8 +4177,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Smart In-App Direct Notification Banner for Online Approvals */}
-        {activeAccount.mode === 'ONLINE' && authUser && authUser.emailVerified && isNetworkOnline && (
+        {/* Smart In-App Direct Notification Banner for Online Approvals - Displayed strictly on Transactions Log page */}
+        {activeTab === 'FEED' && activeAccount.mode === 'ONLINE' && authUser && authUser.emailVerified && isNetworkOnline && (
           <PendingOnlineBanner
             transactions={transactions}
             authUser={authUser}
