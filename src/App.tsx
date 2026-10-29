@@ -3,7 +3,7 @@
  * Full Cross-Platform Implementation: Exact Wallet Cash, Contact Search, Custom Category, Accurate Localization
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Contact, Transaction, Group, CurrencyCode, NetBalance, Language, UserAccount, AppSyncMode } from './types';
 import { storageService, AppSettings, SecurityConfig } from './services/storageService';
 import { offlineVaultService } from './services/offlineVaultService';
@@ -34,6 +34,7 @@ import { DebtExtensionModal } from './components/DebtExtensionModal';
 import { DebtReductionModal } from './components/DebtReductionModal';
 import { ProfessionalReminderModal } from './components/ProfessionalReminderModal';
 import { NotificationCenterModal } from './components/NotificationCenterModal';
+import { ArchiveRoomModal } from './components/ArchiveRoomModal';
 
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
@@ -135,6 +136,12 @@ export default function App() {
   const [debtExtensionModalTx, setDebtExtensionModalTx] = useState<Transaction | null>(null);
   const [reminderModalTx, setReminderModalTx] = useState<Transaction | null>(null);
   const [debtReductionModalTx, setDebtReductionModalTx] = useState<Transaction | null>(null);
+  const [isArchiveRoomOpen, setIsArchiveRoomOpen] = useState(false);
+
+  const archivedContacts = useMemo(
+    () => (contacts || []).filter((c) => Boolean(c.isArchived)),
+    [contacts]
+  );
 
 
   // Sync notifications whenever active account changes or notifications event triggers
@@ -3997,6 +4004,9 @@ export default function App() {
           setQuickInputPrefill({ contactName: '', sign: '+' });
           setIsQuickInputOpen(true);
         }}
+        onOpenArchive={() => setIsArchiveRoomOpen(true)}
+        archivedCount={archivedContacts.length}
+        isArchiveOpen={isArchiveRoomOpen}
         lang={lang}
         pendingCount={incomingPendingCount}
       />
@@ -4169,6 +4179,18 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Financial Archive Room Modal (accessible globally from BottomTabBar) */}
+      <ArchiveRoomModal
+        isOpen={isArchiveRoomOpen}
+        onClose={() => setIsArchiveRoomOpen(false)}
+        archivedContacts={archivedContacts}
+        transactions={transactions}
+        currencyCode={currencyCode}
+        lang={lang}
+        onRestoreContact={handleRestoreContact}
+        activeSyncMode={activeAccount.mode}
+      />
 
     </div>
   );

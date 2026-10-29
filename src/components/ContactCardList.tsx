@@ -11,6 +11,7 @@ import {
   User,
   Edit2,
   Clock,
+  Archive,
 } from 'lucide-react';
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency, getPaymentMethodPhrase } from '../utils/currencyRates';
@@ -18,8 +19,6 @@ import { getRemainingTimeText } from '../services/notificationService';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { SettleConfirmModal } from './SettleConfirmModal';
 import { EditContactModal } from './EditContactModal';
-import { ArchiveRoomModal } from './ArchiveRoomModal';
-import { Archive } from 'lucide-react';
 import { formatLocalDate } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
 
@@ -73,10 +72,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
   // Edit contact modal
   const [contactToEdit, setContactToEdit] = useState<Contact | null>(null);
-  const [isArchiveRoomOpen, setIsArchiveRoomOpen] = useState(false);
 
   const activeContacts = useMemo(() => contacts.filter((c) => !c.isArchived), [contacts]);
-  const archivedContacts = useMemo(() => contacts.filter((c) => c.isArchived), [contacts]);
 
   const toggleExpand = (contactId: string) => {
     setExpandedContactId((prev) => (prev === contactId ? null : contactId));
@@ -153,7 +150,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
   return (
     <div className="space-y-3.5">
-      {/* Header with Title, Archive Room and Add Contact */}
+      {/* Header with Title and Add Contact */}
       <div className="flex items-center justify-between gap-2 px-1">
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider truncate">
@@ -163,29 +160,13 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             {t.contactsSubtitle}
           </p>
         </div>
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-          {(activeSyncMode === 'ONLINE' || archivedContacts.length > 0) && (
-            <button
-              type="button"
-              onClick={() => setIsArchiveRoomOpen(true)}
-              className="px-2 sm:px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95 flex-shrink-0"
-              title={isArabic ? 'فتح غرفة الأرشيف المالي' : 'Open Financial Archive Room'}
-            >
-              <Archive className="w-3.5 h-3.5 stroke-[2.2] flex-shrink-0" />
-              <span>{isArabic ? 'الأرشيف' : 'Archive'}</span>
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-500/25 font-mono font-bold">
-                {archivedContacts.length}
-              </span>
-            </button>
-          )}
-          <button
-            onClick={onAddNewContact}
-            className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-800 dark:hover:bg-zinc-750 text-[11px] sm:text-xs font-semibold dark:text-zinc-200 border border-slate-900 dark:border-zinc-700/80 flex items-center gap-1.5 transition-colors flex-shrink-0 shadow-xs whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5 text-emerald-400 stroke-[2.2] flex-shrink-0" />
-            <span>{isArabic ? 'إضافة شخص' : t.newContact}</span>
-          </button>
-        </div>
+        <button
+          onClick={onAddNewContact}
+          className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-800 dark:hover:bg-zinc-750 text-xs font-semibold dark:text-zinc-200 border border-slate-900 dark:border-zinc-700/80 flex items-center gap-1.5 transition-colors flex-shrink-0 shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5 text-emerald-400 stroke-[2.2] flex-shrink-0" />
+          <span>{isArabic ? 'إضافة شخص' : t.newContact}</span>
+        </button>
       </div>
 
       {/* SEARCH BAR FOR CONTACTS */}
@@ -527,20 +508,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           setContactToEdit(null);
         }}
         lang={lang}
-        activeSyncMode={activeSyncMode}
-      />
-
-      {/* Archive Room Modal */}
-      <ArchiveRoomModal
-        isOpen={isArchiveRoomOpen}
-        onClose={() => setIsArchiveRoomOpen(false)}
-        archivedContacts={archivedContacts}
-        transactions={transactions}
-        currencyCode={currencyCode}
-        lang={lang}
-        onRestoreContact={(id) => {
-          onRestoreContact?.(id);
-        }}
         activeSyncMode={activeSyncMode}
       />
     </div>
