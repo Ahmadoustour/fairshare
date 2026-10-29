@@ -776,31 +776,58 @@ export default function App() {
                 );
               }
 
-              // 2. Transaction Rejected (Filter out if rejected by current user themselves!)
+              // 2. Transaction Rejected or Cancelled (Filter out if acted upon by current user themselves!)
               else if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'REJECTED') {
                 const currentUsername = authUser?.username?.replace(/^@/, '').toLowerCase();
+                const senderUser = (ntx.senderUsername || '').replace(/^@/, '').toLowerCase();
                 const rejectedBy = (ntx.rejectedBy || ntx.canceledBy || match.rejectedBy || match.canceledBy || '')
                   .replace(/^@/, '')
                   .toLowerCase();
-                const wasRejectedByMe = Boolean(rejectedBy && currentUsername && rejectedBy === currentUsername);
+                const isCancellation = Boolean(
+                  ntx.canceledBy ||
+                  (ntx.rejectionReason && (ntx.rejectionReason.includes('ملغاة') || ntx.rejectionReason.includes('Cancel')))
+                );
+                const wasActionByMe = Boolean(
+                  (rejectedBy && currentUsername && rejectedBy === currentUsername) ||
+                  (isCancellation && currentUsername && senderUser && currentUsername === senderUser)
+                );
 
-                if (!wasRejectedByMe) {
-                  notificationService.addNotification({
-                    type: 'TRANSACTION_REJECTED',
-                    title: isArabic ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
-                    message: isArabic
-                      ? `قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`
-                      : `Transaction rejected by counterparty${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`,
-                    transactionId: ntx.id,
-                    meta: {
-                      contactName: ntx.contactName,
-                    },
-                  }, activeAccount.id);
-                  showToast(
-                    settings.language === 'ar'
-                      ? `✕ قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
-                      : `✕ Transaction rejected by counterparty`
-                  );
+                if (!wasActionByMe) {
+                  if (isCancellation) {
+                    notificationService.addNotification({
+                      type: 'TRANSACTION_REJECTED',
+                      title: isArabic ? '✕ تم إلغاء المعاملة المعلقة' : '✕ Transaction Cancelled',
+                      message: isArabic
+                        ? `قام @${ntx.senderUsername || ntx.contactName} بإلغاء المعاملة المالية المعلقة.`
+                        : `Pending transaction was cancelled by @${ntx.senderUsername || ntx.contactName}.`,
+                      transactionId: ntx.id,
+                      meta: {
+                        contactName: ntx.contactName,
+                      },
+                    }, activeAccount.id);
+                    showToast(
+                      settings.language === 'ar'
+                        ? `✕ قام @${ntx.senderUsername || ntx.contactName} بإلغاء المعاملة المعلقة`
+                        : `✕ Transaction cancelled by sender`
+                    );
+                  } else {
+                    notificationService.addNotification({
+                      type: 'TRANSACTION_REJECTED',
+                      title: isArabic ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
+                      message: isArabic
+                        ? `قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`
+                        : `Transaction rejected by counterparty${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`,
+                      transactionId: ntx.id,
+                      meta: {
+                        contactName: ntx.contactName,
+                      },
+                    }, activeAccount.id);
+                    showToast(
+                      settings.language === 'ar'
+                        ? `✕ قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
+                        : `✕ Transaction rejected by counterparty`
+                    );
+                  }
                 }
               }
 
@@ -1206,6 +1233,13 @@ export default function App() {
     const updatedTxs = [newTx, ...transactions];
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+
+    // Recalculate contact net debt balances strictly from confirmed debts: pending transactions stay 0!
+    if (!isDirect) {
+      currentContacts = recalculateContactBalances(currentContacts, updatedTxs);
+      setContacts(currentContacts);
+      storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
+    }
 
     // CRITICAL USER FIX: Wallet Cash ("الأموال التي عندك") ONLY changes when direct income/expense happens!
     // Debts do NOT change wallet cash until an actual physical settlement/payment takes place!
@@ -2167,49 +2201,6 @@ export default function App() {
             ? updates.newReasons
             : tx.reasons;
 
-        let updatedContacts = [...contacts];
-        if (Math.abs(deltaBaseUsdSigned) > 0) {
-          updatedContacts = contacts.map((c) => {
-            const isMatch =
-              (tx.contactId && c.id === tx.contactId) ||
-              c.name.toLowerCase().replace(/^@/, '') === tx.contactName.toLowerCase().replace(/^@/, '');
-            if (!isMatch) return c;
-            // If isCreditor: debt increase (delta > 0) makes netBalanceUSD more negative (-delta); debt decrease (delta < 0) makes netBalanceUSD less negative (-delta = +|delta|)
-            const netAdjustment = isCreditor ? -deltaBaseUsdSigned : deltaBaseUsdSigned;
-            return {
-              ...c,
-              netBalanceUSD: Math.round(((c.netBalanceUSD || 0) + netAdjustment) * 100) / 100,
-              totalPaidUSD:
-                isCreditor && deltaBaseUsdSigned > 0
-                  ? Math.round(((c.totalPaidUSD || 0) + deltaBaseUsdSigned) * 100) / 100
-                  : c.totalPaidUSD,
-              totalGivenUSD:
-                !isCreditor && deltaBaseUsdSigned > 0
-                  ? Math.round(((c.totalGivenUSD || 0) + deltaBaseUsdSigned) * 100) / 100
-                  : c.totalGivenUSD,
-            };
-          });
-          setContacts(updatedContacts);
-          storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
-        }
-
-        // In Offline mode, if debt amount changed, also keep wallet cash coherent with physical cash movement if increase
-        let updatedWalletCash = settings.currentWalletCashUSD ?? 0;
-        if (isOfflineMode && Math.abs(deltaAmt) > 0.001) {
-          const walletDelta = convertBetweenCurrencies(Math.abs(deltaAmt), txCurr, walletCurr);
-          // Creditor gave more (+deltaAmt) -> cash goes down; Debtor received more (+deltaAmt) -> cash goes up
-          const signedCashShift = isCreditor
-            ? (deltaAmt > 0 ? -walletDelta : walletDelta)
-            : (deltaAmt > 0 ? walletDelta : -walletDelta);
-          updatedWalletCash = isZeroDec
-            ? Math.round(updatedWalletCash + signedCashShift)
-            : Math.round((updatedWalletCash + signedCashShift) * 100) / 100;
-          const nextSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
-          setSettings(nextSettings);
-          storageService.saveSettings(nextSettings);
-          storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
-        }
-
         const updatedTxs = transactions.map((t) => {
           if (t.id !== tx.id) return t;
           const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
@@ -2241,9 +2232,14 @@ export default function App() {
           return nextT;
         });
 
+        // Recalculate contact net debt balances with 100% precision from active confirmed debts
+        const updatedContacts = recalculateContactBalances(contacts, updatedTxs);
+        setContacts(updatedContacts);
+        storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
         setTransactions(updatedTxs);
         storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-        syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash);
+        syncCurrentLedger(updatedContacts, updatedTxs);
 
         if (activeAccount.mode === 'ONLINE' && authUser) {
           const counterparty = (tx.targetUsername || tx.senderUsername || tx.contactName || '').replace(/^@/, '');
@@ -2424,31 +2420,6 @@ export default function App() {
       const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
       const deltaBaseUsdSigned = convertToBase(Math.abs(modDelta), txCurr) * (modDelta >= 0 ? 1 : -1);
 
-      let updatedContacts = [...contacts];
-      if (Math.abs(deltaBaseUsdSigned) > 0) {
-        updatedContacts = contacts.map((c) => {
-          const isMatch =
-            (tx.contactId && c.id === tx.contactId) ||
-            c.name.toLowerCase().replace(/^@/, '') === tx.contactName.toLowerCase().replace(/^@/, '');
-          if (!isMatch) return c;
-          const netAdjustment = isCreditor ? -deltaBaseUsdSigned : deltaBaseUsdSigned;
-          return {
-            ...c,
-            netBalanceUSD: Math.round(((c.netBalanceUSD || 0) + netAdjustment) * 100) / 100,
-            totalPaidUSD:
-              isCreditor && deltaBaseUsdSigned > 0
-                ? Math.round(((c.totalPaidUSD || 0) + deltaBaseUsdSigned) * 100) / 100
-                : c.totalPaidUSD,
-            totalGivenUSD:
-              !isCreditor && deltaBaseUsdSigned > 0
-                ? Math.round(((c.totalGivenUSD || 0) + deltaBaseUsdSigned) * 100) / 100
-                : c.totalGivenUSD,
-          };
-        });
-        setContacts(updatedContacts);
-        storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
-      }
-
       const updatedTxs = transactions.map((t) => {
         if (t.id !== tx.id) return t;
         const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
@@ -2483,6 +2454,10 @@ export default function App() {
         delete nextT.pendingAmountModification;
         return nextT;
       });
+
+      const updatedContacts = recalculateContactBalances(contacts, updatedTxs);
+      setContacts(updatedContacts);
+      storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
       setTransactions(updatedTxs);
       storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
@@ -2666,10 +2641,6 @@ export default function App() {
         return {
           ...t,
           negotiationCount: newRounds,
-          originalAmount: proposedAmount,
-          remainingAmount: proposedAmount,
-          originalCurrency: currency,
-          signedAmount: isCreditor ? -Math.abs(baseUsd) : Math.abs(baseUsd),
           pendingAmountModification: pendingMod,
         };
       }
@@ -2718,6 +2689,10 @@ export default function App() {
     let updatedContacts = [...contacts];
     const targetTx = transactions.find((t) => t.id === txId);
 
+    const currentClean = (authUser?.username || activeAccount.name || '').replace(/^@/, '').toLowerCase();
+    const senderClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+    const isSenderCancelling = currentClean === senderClean || Boolean(reason && (reason.includes('ملغاة') || reason.includes('Cancel')));
+
     const updated = transactions.map((tx) => {
       if (tx.id !== txId) return tx;
       if (actionType === 'CONFIRM') {
@@ -2731,17 +2706,16 @@ export default function App() {
         return {
           ...tx,
           status: 'REJECTED' as const,
+          canceledBy: isSenderCancelling ? (authUser?.username || activeAccount.name) : undefined,
           rejectedBy: authUser?.username || activeAccount.name,
-          rejectionReason: reason,
+          rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by sender') : (isArabic ? 'مرفوضة من الطرف الآخر' : 'Rejected by counterparty')),
         };
       }
     });
 
-    if (actionType === 'CONFIRM') {
-      updatedContacts = recalculateContactBalances(updatedContacts, updated);
-      setContacts(updatedContacts);
-      storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
-    }
+    updatedContacts = recalculateContactBalances(updatedContacts, updated);
+    setContacts(updatedContacts);
+    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     setTransactions(updated);
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
@@ -2763,28 +2737,52 @@ export default function App() {
     }
 
     if (actionType === 'REJECT') {
-      notificationService.addNotification({
-        type: 'TRANSACTION_REJECTED',
-        title: isArabic ? '✕ قمت برفض المعاملة المالية' : '✕ You Rejected Transaction',
-        message: isArabic
-          ? `قمت برفض المعاملة المالية مع ${targetTx?.contactName || ''}${reason ? `: "${reason}"` : ''}.`
-          : `You rejected transaction with ${targetTx?.contactName || ''}${reason ? `: "${reason}"` : ''}.`,
-        transactionId: txId,
-        meta: { contactName: targetTx?.contactName },
-      }, activeAccount.id);
-
-      const senderUser = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
-      const counterAccount = accounts.find((a) => a.name.toLowerCase() === senderUser || a.id.toLowerCase() === senderUser);
-      if (counterAccount && counterAccount.id !== activeAccount.id) {
+      if (isSenderCancelling) {
         notificationService.addNotification({
           type: 'TRANSACTION_REJECTED',
-          title: isArabic ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
+          title: isArabic ? '✕ تم إلغاء المعاملة المعلقة' : '✕ Transaction Cancelled',
           message: isArabic
-            ? `قام ${activeAccount.name} برفض المعاملة المالية${reason ? `: "${reason}"` : ''}.`
-            : `Transaction was rejected by ${activeAccount.name}${reason ? `: "${reason}"` : ''}.`,
+            ? `قمت بإلغاء المعاملة المالية المعلقة مع ${targetTx?.contactName || ''}.`
+            : `You cancelled the pending transaction with ${targetTx?.contactName || ''}.`,
           transactionId: txId,
-          meta: { contactName: activeAccount.name },
-        }, counterAccount.id);
+          meta: { contactName: targetTx?.contactName },
+        }, activeAccount.id);
+
+        const counterAccount = accounts.find((a) => a.name.toLowerCase() === senderClean || a.id.toLowerCase() === senderClean);
+        if (counterAccount && counterAccount.id !== activeAccount.id) {
+          notificationService.addNotification({
+            type: 'TRANSACTION_REJECTED',
+            title: isArabic ? '✕ تم إلغاء المعاملة من صاحبها' : '✕ Transaction Cancelled by Sender',
+            message: isArabic
+              ? `قام @${activeAccount.name} بإلغاء المعاملة المالية المعلقة.`
+              : `Pending transaction was cancelled by @${activeAccount.name}.`,
+            transactionId: txId,
+            meta: { contactName: activeAccount.name },
+          }, counterAccount.id);
+        }
+      } else {
+        notificationService.addNotification({
+          type: 'TRANSACTION_REJECTED',
+          title: isArabic ? '✕ قمت برفض المعاملة المالية' : '✕ You Rejected Transaction',
+          message: isArabic
+            ? `قمت برفض المعاملة المالية مع ${targetTx?.contactName || ''}${reason ? `: "${reason}"` : ''}.`
+            : `You rejected transaction with ${targetTx?.contactName || ''}${reason ? `: "${reason}"` : ''}.`,
+          transactionId: txId,
+          meta: { contactName: targetTx?.contactName },
+        }, activeAccount.id);
+
+        const counterAccount = accounts.find((a) => a.name.toLowerCase() === senderClean || a.id.toLowerCase() === senderClean);
+        if (counterAccount && counterAccount.id !== activeAccount.id) {
+          notificationService.addNotification({
+            type: 'TRANSACTION_REJECTED',
+            title: isArabic ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
+            message: isArabic
+              ? `قام ${activeAccount.name} برفض المعاملة المالية${reason ? `: "${reason}"` : ''}.`
+              : `Transaction was rejected by ${activeAccount.name}${reason ? `: "${reason}"` : ''}.`,
+            transactionId: txId,
+            meta: { contactName: activeAccount.name },
+          }, counterAccount.id);
+        }
       }
     } else if (actionType === 'CONFIRM') {
       notificationService.addNotification({
@@ -3143,8 +3141,16 @@ export default function App() {
 
   const handleRecordReminderSent = (txId: string) => {
     const targetTx = transactions.find((t) => t.id === txId);
+    const nowIso = new Date().toISOString();
     const updatedTxs = transactions.map((t) =>
-      t.id === txId ? { ...t, dueDateReminderSent: true } : t
+      t.id === txId
+        ? {
+            ...t,
+            dueDateReminderSent: true,
+            reminderCount: (t.reminderCount || 0) + 1,
+            lastReminderSentAt: nowIso,
+          }
+        : t
     );
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
@@ -3157,10 +3163,10 @@ export default function App() {
 
     notificationService.addNotification({
       type: 'DEBT_REMINDER_RECEIVED',
-      title: isArabic ? '🔔 تم إرسال تنبيه احترافي بالسداد' : '🔔 Reminder Notice Sent',
+      title: isArabic ? '🔔 تم إرسال تذكير بالسداد' : '🔔 Payment Reminder Sent',
       message: isArabic
-        ? `تم إرسال تنبيه احترافي بلطف إلى ${targetTx?.contactName || ''} بخصوص سداد الدين المستحق.`
-        : `A polite payment reminder notice was sent to ${targetTx?.contactName || ''}.`,
+        ? `تم إرسال تذكير بلطف إلى ${targetTx?.contactName || ''} بخصوص سداد الدين المستحق.`
+        : `A polite payment reminder was sent to ${targetTx?.contactName || ''}.`,
       transactionId: txId,
       meta: {
         contactName: targetTx?.contactName,
@@ -3169,7 +3175,7 @@ export default function App() {
       },
     }, activeAccount.id);
 
-    showToast(isArabic ? '✓ تم تسجيل إرسال التنبيه' : 'Reminder recorded');
+    showToast(isArabic ? '✓ تم إرسال التذكير بنجاح' : 'Reminder sent successfully');
   };
 
   // Point 10: Creditor Debt Reduction & Full Waiver (Unilateral Creditor Action)

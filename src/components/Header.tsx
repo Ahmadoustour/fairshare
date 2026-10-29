@@ -107,14 +107,17 @@ export const Header: React.FC<HeaderProps> = ({
     netDebtPositionUSD += (c.netBalanceUSD ?? 0);
   });
 
-  // Calculate total cash inflows and outflows across all transactions (including direct income and expenses)
+  // Calculate total cash inflows and outflows strictly from physical cash movements (direct income/expenses), ignoring pending/unapproved debts
   let totalCashInflowUSD = 0;
   let totalCashOutflowUSD = 0;
   transactions.forEach((tx) => {
-    if (tx.signedAmount > 0) {
-      totalCashInflowUSD += tx.signedAmount;
-    } else {
-      totalCashOutflowUSD += Math.abs(tx.signedAmount);
+    if (tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL') return;
+    if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') {
+      if (tx.signedAmount > 0) {
+        totalCashInflowUSD += tx.signedAmount;
+      } else {
+        totalCashOutflowUSD += Math.abs(tx.signedAmount);
+      }
     }
   });
 

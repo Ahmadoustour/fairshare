@@ -7924,7 +7924,15 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             tx.isImmutable = isConfirmed;
             if (reason) tx.rejectionReason = reason;
             if (!isConfirmed) {
-              tx.rejectedBy = cleanResponder;
+              const isCanceller = cleanResponder === cleanSender;
+              if (isCanceller) {
+                tx.canceledBy = cleanResponder;
+                tx.rejectedBy = cleanResponder;
+                if (!reason) tx.rejectionReason = 'ملغاة بواسطة صاحب المعاملة';
+              } else {
+                tx.rejectedBy = cleanResponder;
+                if (!reason) tx.rejectionReason = 'مرفوضة من الطرف الآخر';
+              }
             }
             matched = true;
 
@@ -7957,8 +7965,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       updateLedgerTransaction(senderUser, true);
       saveLedgers(ledgers);
 
-      // 2. Send email notification to sender if registered
-      if (senderUser && senderUser.email) {
+      // 2. Send email notification if registered
+      const isCancelledBySender = cleanResponder === cleanSender;
+      if (senderUser && senderUser.email && !isCancelledBySender) {
         await sendEmailOtp(
           senderUser.email,
           isConfirmed
@@ -7970,6 +7979,14 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             : `قام @${cleanResponder} برفض المعاملة المالية رقم (${transactionId || ''})${reason ? `، والسبب: "${reason}"` : ''}.`,
           `Transaction response from @${cleanResponder}: ${actionType}`
         );
+      } else if (responderUser && responderUser.email && isCancelledBySender && cleanSender !== cleanResponder) {
+        await sendEmailOtp(
+          responderUser.email,
+          `✕ قام @${cleanSender} بإلغاء المعاملة المالية المعلقة`,
+          'ملغاة',
+          `قام @${cleanSender} بإلغاء المعاملة المالية المعلقة (${transactionId || ''}).`,
+          `Transaction cancelled by @${cleanSender}`
+        );
       }
 
       return res.json({
@@ -7977,6 +7994,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         finalStatus,
         message: isConfirmed
           ? `تم توثيق المعاملة وتحديث السجلات رسمياً للمستخدمين @${cleanSender} و @${cleanResponder}`
+          : isCancelledBySender
+          ? `تم إلغاء المعاملة المعلقة بنجاح`
           : `تم تسجيل رفض المعاملة وتحديث السجلات`,
       });
     } finally {
@@ -8300,15 +8319,16 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const cooldownKey = transactionId ? String(transactionId).trim() : `${cleanSender}_to_${cleanTarget}`;
     const nowMs = Date.now();
-    const cooldownMs = isAuthorizedTest ? 30000 : 60 * 60 * 1000;
+    const cooldownMs = isAuthorizedTest ? 30000 : 24 * 60 * 60 * 1000; // Strictly once every 24 hours
     const lastSentMem = reminderCooldownMap.get(cooldownKey);
     const lastSentLedger = matchedTargetTx?.lastReminderSentAt ? new Date(matchedTargetTx.lastReminderSentAt).getTime() : 0;
     const lastSent = Math.max(lastSentMem || 0, lastSentLedger || 0);
 
     if (!bypassCooldown && lastSent && nowMs - lastSent < cooldownMs) {
+      const hoursRemaining = Math.max(1, Math.ceil((cooldownMs - (nowMs - lastSent)) / (60 * 60 * 1000)));
       return res.status(429).json({
         success: false,
-        error: 'تم إرسال تذكير مؤخراً لهذا الدين، يرجى الانتظار قليلاً قبل إرسال تذكير جديد منعاً للتكرار الإلزامي',
+        error: `تم إرسال تذكير مؤخراً لهذا الدين. يُسمح بإرسال تذكير واحد كل 24 ساعة (المتبقي: ${hoursRemaining} ساعة). يرجى الانتظار قليلاً قبل إعادة المحاولة.`,
       });
     }
 

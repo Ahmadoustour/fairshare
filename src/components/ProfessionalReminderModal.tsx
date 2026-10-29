@@ -30,6 +30,7 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
   const [reminderTone, setReminderTone] = useState<'FORMAL' | 'FRIENDLY' | 'BRIEF'>('FORMAL');
   const [copied, setCopied] = useState(false);
   const [sentOnline, setSentOnline] = useState(false);
+  const [isConfirmingSend, setIsConfirmingSend] = useState(false);
 
   if (!isOpen || !transaction) return null;
 
@@ -61,7 +62,7 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
       if (reminderTone === 'FRIENDLY') {
         return `السلام عليكم يا ${contactName} يا غالي،\n\nأتمنى تكون بأفضل حال. حبيت أذكرك بلطف بخصوص مبلغ (${formattedAmount})${dueDateFormatted ? ` اللي كان موعده ${dueDateFormatted}` : ''}.\n\nخبرني إذا ناسبك نسدد أو حابب نمدد المهلة بكل سرور وبدون أي إحراج، تسلم يا طيب! 👍`;
       }
-      return `تذكير مهني بلطف: حان موعد استحقاق مبلغ (${formattedAmount}) لصالح حساب ${contactName}${dueDateFormatted ? ` (تاريخ الاستحقاق: ${dueDateFormatted})` : ''}. نرجو السداد أو التمديد. شاكرين تعاونكم.`;
+      return `تذكير بلطف: حان موعد استحقاق مبلغ (${formattedAmount}) لصالح حساب ${contactName}${dueDateFormatted ? ` (تاريخ الاستحقاق: ${dueDateFormatted})` : ''}. نرجو السداد أو التمديد عند تيسر الأمر.`;
     } else {
       if (reminderTone === 'FORMAL') {
         return `Dear ${contactName},\n\nThis is a polite reminder regarding the scheduled debt settlement of ${formattedAmount}${dueDateFormatted ? ` which was due on ${dueDateFormatted}` : ''} for "${transaction.note || transaction.category}".\n\nPlease let us know once settled, or feel free to request an extension if needed.\n\nWarm regards,\nSent via FairShare`;
@@ -79,16 +80,16 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
   const maxReminders = 3;
   const isMaxRemindersReached = reminderCount >= maxReminders;
   const lastSentTime = transaction.lastReminderSentAt ? new Date(transaction.lastReminderSentAt).getTime() : 0;
-  const cooldownMs = 60 * 60 * 1000; // 1 hour
+  // Strictly once every 24 hours per transaction
+  const cooldownMs = 24 * 60 * 60 * 1000;
   const isUnderCooldown = !isMaxRemindersReached && lastSentTime > 0 && Date.now() - lastSentTime < cooldownMs;
-  const cooldownMinutesLeft = Math.ceil((cooldownMs - (Date.now() - lastSentTime)) / (60 * 1000));
+  const cooldownHoursLeft = Math.max(1, Math.ceil((cooldownMs - (Date.now() - lastSentTime)) / (60 * 60 * 1000)));
 
   const handleCopy = () => {
     if (isMaxRemindersReached) return;
     if (navigator.clipboard) {
       navigator.clipboard.writeText(messageText);
       setCopied(true);
-      onRecordReminderSent(transaction.id);
       setTimeout(() => setCopied(false), 2500);
     }
   };
@@ -99,8 +100,14 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
       ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(messageText)}`
       : `https://api.whatsapp.com/send?text=${encodeURIComponent(messageText)}`;
 
-  const handleSendOnline = () => {
+  const handleInitiateSend = () => {
     if (isMaxRemindersReached || isUnderCooldown) return;
+    setIsConfirmingSend(true);
+  };
+
+  const handleExecuteConfirmedSend = () => {
+    if (isMaxRemindersReached || isUnderCooldown) return;
+    setIsConfirmingSend(false);
     if (onSendOnlineReminder) {
       onSendOnlineReminder(transaction, messageText);
       setSentOnline(true);
@@ -123,10 +130,10 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {isArabic ? 'إرسال تذكير بالسداد' : 'Send Payment Reminder'}
+                {isArabic ? 'تذكير بالسداد' : 'Payment Reminder'}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isArabic ? 'تذكير مهذب وراقٍ للمدين بموعد ومبلغ السداد' : 'Polite, ready-to-share payment reminder'}
+                {isArabic ? 'إرسال تذكير مهذب وراقٍ للمدين (مرة كل 24 ساعة كحد أقصى)' : 'Polite payment reminder (once every 24h max)'}
               </p>
             </div>
           </div>
@@ -147,8 +154,8 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
               <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               <span className="font-semibold text-blue-900 dark:text-blue-200">
                 {isArabic
-                  ? `عدد التذكيرات المرسلة: (${reminderCount} من ${maxReminders})`
-                  : `Reminders Sent: (${reminderCount} of ${maxReminders})`}
+                  ? `التذكيرات المرسلة: (${reminderCount} من أصل ${maxReminders} كحد أقصى)`
+                  : `Reminders Sent: (${reminderCount} of ${maxReminders} max)`}
               </span>
             </div>
             <span
@@ -177,16 +184,22 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
           )}
 
           {isUnderCooldown && (
-            <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-800 dark:text-blue-200 text-xs">
-              {isArabic
-                ? `⏳ مهلة الانتظار بين التذكيرات: يرجى الانتظار (${cooldownMinutesLeft} دقيقة متبقية) قبل إرسال تذكير جديد لتفادي الإزعاج.`
-                : `⏳ Cooldown active: please wait ${cooldownMinutesLeft} minute(s) before sending another reminder.`}
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs space-y-1">
+              <p className="font-bold">
+                {isArabic ? '⏳ مهلة الـ 24 ساعة نشطة:' : '⏳ 24h Cooldown Active:'}
+              </p>
+              <p>
+                {isArabic
+                  ? `تم إرسال تذكير مؤخراً لهذا الدين. منعاً للإزعاج، يُسمح بإرسال تذكير واحد كل 24 ساعة (المتبقي: ${cooldownHoursLeft} ساعة).`
+                  : `A reminder was recently sent. Only one reminder every 24 hours is allowed (${cooldownHoursLeft}h remaining).`}
+              </p>
             </div>
           )}
+
           {/* Tone Selector Tabs */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-              {isArabic ? 'اختر صيغة التنبيه المناسبة:' : 'Select Reminder Tone:'}
+              {isArabic ? 'اختر صيغة التذكير:' : 'Select Reminder Tone:'}
             </label>
             <div className="grid grid-cols-3 gap-2">
               <button
@@ -232,6 +245,37 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
             </div>
           </div>
 
+          {/* Explicit Confirmation Dialog before sending */}
+          {isConfirmingSend && (
+            <div className="p-4 rounded-2xl bg-amber-500/15 border-2 border-amber-500/40 text-amber-900 dark:text-amber-100 space-y-3 animate-in zoom-in-95 duration-150">
+              <div className="flex items-center gap-2 font-bold text-xs">
+                <Bell className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <span>{isArabic ? 'تأكيد إرسال التذكير بالسداد' : 'Confirm Sending Reminder'}</span>
+              </div>
+              <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+                {isArabic
+                  ? `هل أنت متأكد من رغبتك في إرسال هذا التذكير إلى @${contactName} الآن؟ سيتم تسجيل التذكير ولن تتمكن من إرسال تذكير آخر إلا بعد مرور 24 ساعة كاملة.`
+                  : `Are you sure you want to send this payment reminder to @${contactName} now? You will not be able to send another reminder for 24 hours.`}
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleExecuteConfirmedSend}
+                  className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-all cursor-pointer"
+                >
+                  {isArabic ? 'نعم، تأكيد وإرسال التذكير' : 'Yes, Send Reminder'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsConfirmingSend(false)}
+                  className="px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs transition-all cursor-pointer"
+                >
+                  {isArabic ? 'تراجع' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Action Buttons */}
           <div className="space-y-2 pt-1">
             <div className="grid grid-cols-2 gap-2">
@@ -265,10 +309,10 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
               </a>
             </div>
 
-            {isOnlineMode && onSendOnlineReminder && (
+            {isOnlineMode && onSendOnlineReminder && !isConfirmingSend && (
               <button
                 type="button"
-                onClick={handleSendOnline}
+                onClick={handleInitiateSend}
                 disabled={isMaxRemindersReached || isUnderCooldown}
                 className={`w-full py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-md ${
                   isMaxRemindersReached || isUnderCooldown
@@ -279,7 +323,7 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
                 {sentOnline ? (
                   <>
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>{isArabic ? 'تم إرسال الإشعار أونلاين بنجاح!' : 'Online Notification Sent!'}</span>
+                    <span>{isArabic ? 'تم إرسال التذكير بنجاح!' : 'Reminder Sent!'}</span>
                   </>
                 ) : (
                   <>
@@ -291,11 +335,11 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
                           : 'Max Reminders Reached (3)'
                         : isUnderCooldown
                         ? isArabic
-                          ? `انتظر ${cooldownMinutesLeft} دقيقة قبل التذكير التالي`
-                          : `Wait ${cooldownMinutesLeft} min before next reminder`
+                          ? `انتظر ${cooldownHoursLeft} ساعة للتذكير القادم`
+                          : `Wait ${cooldownHoursLeft}h before next reminder`
                         : isArabic
-                        ? 'إرسال إشعار مباشر أونلاين للمدين'
-                        : 'Send In-App Online Reminder'}
+                        ? 'إرسال تذكير مباشر أونلاين للمدين 🔔'
+                        : 'Send In-App Payment Reminder 🔔'}
                     </span>
                   </>
                 )}

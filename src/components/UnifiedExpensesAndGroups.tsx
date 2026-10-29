@@ -621,21 +621,25 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           </div>
 
                           <div className="min-w-0 flex-1">
-                            {/* Full phrase */}
+                            {/* Contact Name & Flow direction */}
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className={`text-sm font-semibold text-slate-900 dark:text-zinc-100 ${
-                                  isExpanded ? 'break-words' : 'truncate max-w-[220px] sm:max-w-none'
-                                }`}
-                              >
-                                {interp.humanReadablePhrase}
+                              <span className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                                <bdi>{tx.contactName}</bdi>
+                              </span>
+                              <span className="text-xs text-slate-500 dark:text-zinc-400 font-medium">
+                                {isDirect
+                                  ? (isIncome ? (isArabic ? '• عوائد كاش (+)' : '• Cash Income (+)') : (isArabic ? '• مصاريف كاش (-)' : '• Cash Expense (-)'))
+                                  : (isCredit
+                                      ? (isArabic ? '• أعطاك (أنت مدين له)' : '• Gave you (You owe)')
+                                      : (isArabic ? '• دفعت له (هو مدين لك)' : '• You paid (Owes you)'))}
                               </span>
                             </div>
 
-                            {/* Category & Payment Method & Note snippet */}
-                            <div className="flex items-center gap-1.5 mt-1 text-xs text-slate-500 dark:text-zinc-400 flex-wrap">
+                            {/* Clean Badges Row */}
+                            <div className="flex items-center gap-1.5 mt-1.5 text-xs text-slate-500 dark:text-zinc-400 flex-wrap">
+                              {/* Currency / Payment method */}
                               <span
-                                className={`inline-flex items-center gap-1 text-[10px] sm:text-[11px] px-2 py-0.5 rounded-md font-medium border ${
+                                className={`inline-flex items-center gap-1 text-[10px] sm:text-[11px] px-2 py-0.5 rounded-md font-semibold border ${
                                   isCredit
                                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-zinc-850 dark:text-emerald-400 dark:border-zinc-750'
                                     : 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-zinc-850 dark:text-rose-400 dark:border-zinc-750'
@@ -644,23 +648,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
                               </span>
 
-                              {isDirect && (
-                                <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-850 text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-750 font-medium">
-                                  {isIncome ? t.incomesPill : t.expensesPill}
-                                </span>
-                              )}
-
+                              {/* Category tag */}
                               {(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [tx.category]).map((tag, idx) => (
                                 <span
                                   key={idx}
-                                  className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-850 text-slate-600 dark:text-zinc-400 font-medium border border-slate-200 dark:border-zinc-800"
+                                  className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-850 text-slate-600 dark:text-zinc-400 font-medium border border-slate-200 dark:border-zinc-800"
                                 >
                                   <Tag className="w-2.5 h-2.5 text-slate-500 dark:text-zinc-500" />
                                   <span>{translateCategory(tag, lang)}</span>
                                 </span>
                               ))}
 
-                              {/* Multi-Currency Settlement Rate Option (Point 6) */}
+                              {/* Multi-Currency Settlement Rate Option */}
                               {tx.settlementRateType && (
                                 <span
                                   className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-md border ${
@@ -687,30 +686,48 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               {tx.mode === 'ONLINE' && (
                                 <>
                                   {tx.status === 'PENDING_APPROVAL' && (
-                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded-md">
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-md">
                                       <Clock className="w-2.5 h-2.5 animate-pulse" />
                                       <span>{isArabic ? 'بانتظار التأكيد' : 'Pending'}</span>
                                     </span>
                                   )}
                                   {tx.status === 'CONFIRMED' && (
-                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 rounded-md">
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                                       <ShieldCheck className="w-2.5 h-2.5" />
                                       <span>{isArabic ? 'موثق أونلاين' : 'Verified'}</span>
                                     </span>
                                   )}
-                                  {tx.status === 'REJECTED' && (
-                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-1.5 py-0.5 rounded-md">
-                                      <XCircle className="w-2.5 h-2.5" />
-                                      <span>{isArabic ? 'مرفوضة من الطرفين' : 'Rejected by Both Parties'}</span>
-                                      {tx.rejectionReason && (
-                                        <span className="font-normal opacity-85 max-w-[140px] truncate">
-                                          ({tx.rejectionReason})
-                                        </span>
-                                      )}
-                                    </span>
-                                  )}
                                 </>
                               )}
+
+                              {/* Rejected / Cancelled Badge with accurate identity attribution */}
+                              {tx.status === 'REJECTED' && (() => {
+                                const myClean = (currentUsername || '').replace(/^@+/, '').toLowerCase();
+                                const rejectedClean = (tx.rejectedBy || '').replace(/^@+/, '').toLowerCase();
+                                const canceledClean = (tx.canceledBy || '').replace(/^@+/, '').toLowerCase();
+                                const senderClean = (tx.senderUsername || '').replace(/^@+/, '').toLowerCase();
+                                const wasCancelledByMe = Boolean(canceledClean && canceledClean === myClean) || (senderClean === myClean && (tx.rejectionReason?.includes('ملغاة') || canceledClean));
+                                const wasRejectedByMe = Boolean(rejectedClean && rejectedClean === myClean);
+                                const isCancellation = Boolean(tx.canceledBy || tx.rejectionReason?.includes('ملغاة') || tx.rejectionReason?.includes('Canceled'));
+
+                                let badgeText = isArabic ? 'مرفوضة' : 'Rejected';
+                                if (wasCancelledByMe) {
+                                  badgeText = isArabic ? 'ملغاة بواسطتك' : 'Cancelled by you';
+                                } else if (isCancellation) {
+                                  badgeText = isArabic ? 'ملغاة من المرسل' : 'Cancelled by sender';
+                                } else if (wasRejectedByMe) {
+                                  badgeText = isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you';
+                                } else {
+                                  badgeText = isArabic ? 'مرفوضة من الطرف الآخر' : 'Rejected by counterparty';
+                                }
+
+                                return (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
+                                    <XCircle className="w-2.5 h-2.5" />
+                                    <span>{badgeText}</span>
+                                  </span>
+                                );
+                              })()}
 
                               {/* Debt Due Date / Remaining Time Badge (for debts with dueDate) */}
                               {!tx.isDirectCashflow && tx.dueDate && !tx.settled && tx.status !== 'REJECTED' && (() => {
@@ -728,22 +745,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         <span>{isArabic ? `مُمَدَّد (${new Date(tx.dueDate).toLocaleDateString('ar-SA')})` : `Extended (${new Date(tx.dueDate).toLocaleDateString()})`}</span>
                                       </span>
                                     )}
-                                    {tx.lastExtensionStatus === 'REJECTED' && (
-                                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
-                                        <XCircle className="w-2.5 h-2.5" />
-                                        <span>{isArabic ? 'رُفِض التمديد' : 'Extension Rejected'}</span>
-                                      </span>
-                                    )}
                                   </div>
                                 );
                               })()}
-
-                              {tx.note && !isExpanded && (
-                                <span className="text-slate-500 dark:text-zinc-500 truncate italic max-w-[150px]">
-                                  "{tx.note}"
-                                </span>
-                              )}
                             </div>
+
+                            {/* Clean Note row */}
+                            {tx.note && !isExpanded && (
+                              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 italic line-clamp-1">
+                                <bdi>"{tx.note}"</bdi>
+                              </p>
+                            )}
                           </div>
                         </div>
 
@@ -1210,17 +1222,28 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   {tx.signedAmount < 0 ? (() => {
                                     const remCount = tx.reminderCount || 0;
                                     const isMaxReminders = remCount >= 3;
+                                    const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
+                                    const cooldownMs = 24 * 60 * 60 * 1000;
+                                    const isUnderCooldown = !isMaxReminders && lastSent > 0 && Date.now() - lastSent < cooldownMs;
+                                    const hoursLeft = Math.max(1, Math.ceil((cooldownMs - (Date.now() - lastSent)) / (60 * 60 * 1000)));
+
                                     return (
                                       <button
                                         type="button"
-                                        disabled={isMaxReminders}
+                                        disabled={isMaxReminders || isUnderCooldown}
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          if (!isMaxReminders) onOpenReminderModal?.(tx);
+                                          if (!isMaxReminders && !isUnderCooldown) onOpenReminderModal?.(tx);
                                         }}
-                                        title={isMaxReminders ? (isArabic ? 'تم استنفاد الحد الأقصى للتذكيرات (3/3)' : 'Max reminders reached (3/3)') : undefined}
-                                        className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs ${
+                                        title={
                                           isMaxReminders
+                                            ? (isArabic ? 'تم استنفاد الحد الأقصى للتذكيرات (3/3)' : 'Max reminders reached (3/3)')
+                                            : isUnderCooldown
+                                            ? (isArabic ? `تذكير بالسداد متاح بعد ${hoursLeft} ساعة (مرة واحدة كل 24 ساعة)` : `Available in ${hoursLeft}h (once per 24h)`)
+                                            : undefined
+                                        }
+                                        className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs ${
+                                          isMaxReminders || isUnderCooldown
                                             ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
                                             : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
                                         }`}
@@ -1229,6 +1252,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         <span>
                                           {isMaxReminders
                                             ? (isArabic ? 'التذكيرات (3/3)' : 'Reminders (3/3)')
+                                            : isUnderCooldown
+                                            ? (isArabic ? `تذكير (بعد ${hoursLeft} س) ⏳` : `Reminder in ${hoursLeft}h ⏳`)
                                             : (isArabic ? `تذكير بالسداد (${remCount}/3) 🔔` : `Reminder (${remCount}/3) 🔔`)}
                                         </span>
                                       </button>
@@ -1254,11 +1279,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     </button>
                                   )}
 
-                                  {/* Debt Amount Edit / Negotiation Button (Strict Bilateral Max 3 Rounds Cap) */}
-                                  {tx.pendingAmountModification?.status !== 'PENDING' && (() => {
+                                  {/* Debt Amount Edit / Negotiation Button for Confirmed Debts (Strict Bilateral Max 3 Rounds Cap) */}
+                                  {tx.status !== 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
                                     const negRounds = tx.negotiationCount ?? (tx.amountModificationHistory ? tx.amountModificationHistory.length : 0);
                                     const isMaxNegotiations = negRounds >= 3;
-                                    const isPendingOnline = tx.status === 'PENDING_APPROVAL' && activeSyncMode === 'ONLINE';
 
                                     return (
                                       <div className="col-span-2 pt-1">
@@ -1268,7 +1292,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             if (isMaxNegotiations) return;
-                                            if (isPendingOnline && onOpenNegotiateModal) {
+                                            if (onOpenNegotiateModal) {
                                               onOpenNegotiateModal(tx);
                                             } else {
                                               handleStartEditPending(tx);
@@ -1285,9 +1309,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           <span>
                                             {isMaxNegotiations
                                               ? (isArabic ? 'تم استنفاد جولات التفاوض والتعديل (3/3)' : 'Max negotiations reached (3/3)')
-                                              : tx.status === 'PENDING_APPROVAL'
-                                              ? (isArabic ? `مفاوضة على المبلغ (${negRounds}/3)` : `Negotiate Amount (${negRounds}/3)`)
-                                              : (isArabic ? `تعديل مبلغ الدين (${negRounds}/3)` : `Modify Debt Amount (${negRounds}/3)`)}
+                                              : (isArabic ? `تعديل / مفاوضة على المبلغ (${negRounds}/3)` : `Modify / Negotiate Amount (${negRounds}/3)`)}
                                           </span>
                                         </button>
                                       </div>
