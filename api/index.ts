@@ -7923,6 +7923,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             tx.confirmedBy = cleanResponder;
             tx.isImmutable = isConfirmed;
             if (reason) tx.rejectionReason = reason;
+            if (!isConfirmed) {
+              tx.rejectedBy = cleanResponder;
+            }
             matched = true;
 
             // If confirmed, update the netBalanceUSD of the related contact
@@ -8252,11 +8255,12 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     const cleanSender = String(senderUsername).trim().toLowerCase().replace(/^@/, '');
     const cleanTarget = String(targetUsername).trim().toLowerCase().replace(/^@/, '');
 
+    let matchedTargetTx: any = null;
+
     // Transaction state guards if transactionId is provided
     if (transactionId) {
       const cleanTxId = String(transactionId).trim();
       const ledgers = getLedgers();
-      let matchedTargetTx: any = null;
       for (const entry of Object.values(ledgers)) {
         if (Array.isArray(entry.transactions)) {
           const found = entry.transactions.find((tx: any) =>
@@ -8291,18 +8295,52 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       }
     }
 
-    // Rate-limiting cooldown (anti-spam protection)
+    // Rate-limiting cooldown (anti-spam protection: 1 hour between reminders, 30s during tests)
     const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const cooldownKey = transactionId ? String(transactionId).trim() : `${cleanSender}_to_${cleanTarget}`;
-    const lastSent = reminderCooldownMap.get(cooldownKey);
-    if (!bypassCooldown && lastSent && Date.now() - lastSent < 30000) {
+    const nowMs = Date.now();
+    const cooldownMs = isAuthorizedTest ? 30000 : 60 * 60 * 1000;
+    const lastSentMem = reminderCooldownMap.get(cooldownKey);
+    const lastSentLedger = matchedTargetTx?.lastReminderSentAt ? new Date(matchedTargetTx.lastReminderSentAt).getTime() : 0;
+    const lastSent = Math.max(lastSentMem || 0, lastSentLedger || 0);
+
+    if (!bypassCooldown && lastSent && nowMs - lastSent < cooldownMs) {
       return res.status(429).json({
         success: false,
         error: 'تم إرسال تذكير مؤخراً لهذا الدين، يرجى الانتظار قليلاً قبل إرسال تذكير جديد منعاً للتكرار الإلزامي',
       });
     }
+
+    // Maximum 3 reminders cap per debt
+    if (matchedTargetTx && (matchedTargetTx.reminderCount || 0) >= 3 && !isAuthorizedTest) {
+      return res.status(400).json({
+        success: false,
+        error: 'تم استنفاد الحد الأقصى للتذكيرات لهذه المعاملة (3 تذكيرات كحد أقصى)',
+      });
+    }
+
     reminderCooldownMap.set(cooldownKey, Date.now());
+
+    // Update reminder count accurately (exactly +1) across all matching ledgers
+    if (transactionId) {
+      const cleanTxId = String(transactionId).trim();
+      const nowIso = new Date().toISOString();
+      const nextCount = (matchedTargetTx?.reminderCount || 0) + 1;
+      const ledgers = getLedgers();
+      let mod = false;
+      for (const entry of Object.values(ledgers)) {
+        if (!Array.isArray(entry.transactions)) continue;
+        for (const tx of entry.transactions) {
+          if (tx.id === cleanTxId || tx.originalTxId === cleanTxId) {
+            tx.reminderCount = nextCount;
+            tx.lastReminderSentAt = nowIso;
+            mod = true;
+          }
+        }
+      }
+      if (mod) saveLedgers(ledgers);
+    }
 
     const users = getUsers();
     const targetUser = users.find((u) => u.username.toLowerCase() === cleanTarget);
@@ -8893,6 +8931,15 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     activeEditingTransactions.add(cleanTxId);
     try {
       if (actionType === 'PROPOSE_OR_APPLY') {
+        const isAuthTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+        const currentNegRounds = refTx.negotiationCount || 0;
+        if (!isAuthTest && currentNegRounds >= 3) {
+          return res.status(400).json({
+            success: false,
+            error: 'تم استنفاد الحد الأقصى لجولات التفاوض والتعديل على هذا الدين (3 جولات كحد أقصى لكلا الطرفين)',
+          });
+        }
+
         if (refTx.pendingAmountModification?.status === 'PENDING') {
           return res.status(409).json({
             success: false,
@@ -8952,6 +8999,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
                 tx.signedAmount = isEntryCreditor ? -Math.abs(newBaseUsd) : Math.abs(newBaseUsd);
                 void nextOrig;
 
+                tx.negotiationCount = (tx.negotiationCount || 0) + 1;
                 if (!Array.isArray(tx.amountModificationHistory)) tx.amountModificationHistory = [];
                 tx.amountModificationHistory.push({
                   modifiedBy: cleanActor,
@@ -9002,6 +9050,19 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           }
 
           saveLedgers(ledgers);
+
+          // Notify debtor via email if registered
+          const targetDebtor = cleanCounter ? users.find((u) => u.username?.toLowerCase() === cleanCounter) : null;
+          if (targetDebtor && targetDebtor.email && isDecrease) {
+            await sendEmailOtp(
+              targetDebtor.email,
+              `📉 تم تخفيض دينك من قبل @${cleanActor}`,
+              `${normalizedNew} ${baseCurr}`,
+              `قام الدائن @${cleanActor} بتخفيض مبلغ دينك بمقدار (-${Math.abs(deltaAmt)} ${baseCurr}) ليصبح (${normalizedNew} ${baseCurr}) بدلاً من (${currentEffective} ${baseCurr}) ✓`,
+              `Debt reduced by creditor @${cleanActor}: ${currentEffective} -> ${normalizedNew} ${baseCurr}`
+            ).catch(() => {});
+          }
+
           return res.json({
             success: true,
             appliedImmediately: true,
@@ -9053,6 +9114,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               (refTx?.originalTxId && (tx.id === refTx.originalTxId || tx.originalTxId === refTx.originalTxId)) ||
               (refTx?.id && (tx.id === refTx.id || tx.originalTxId === refTx.id));
             if (isMatch) {
+              tx.negotiationCount = (tx.negotiationCount || 0) + 1;
               tx.pendingAmountModification = { ...pendingModPayload };
               tx.updatedAt = nowIso;
               modified = true;
@@ -9067,12 +9129,23 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         // Notify counterparty via email if registered
         const targetUser = cleanCounter ? users.find((u) => u.username?.toLowerCase() === cleanCounter) : null;
         if (targetUser && targetUser.email) {
+          const isInc = deltaAmt > 0;
+          const isDec = deltaAmt < 0;
+          const absDiff = Math.abs(deltaAmt);
+          const emailSubject = isInc
+            ? `📈 طلب زيادة مبلغ الدين من @${cleanActor}`
+            : (isDec ? `📉 طلب تخفيض مبلغ الدين من @${cleanActor}` : `📋 طلب تعديل دين من @${cleanActor}`);
+          const emailBody = isInc
+            ? `أرسل @${cleanActor} طلباً لزيادة مبلغ الدين القائم بمقدار (+${absDiff} ${baseCurr}) من (${currentEffective} ${baseCurr}) إلى (${normalizedNew} ${baseCurr}).${reason ? ` السبب: "${reason}"` : ''} يرجى فتح FairShare للموافقة أو الرفض.`
+            : (isDec
+                ? `أرسل @${cleanActor} طلباً لتخفيض مبلغ الدين القائم بمقدار (-${absDiff} ${baseCurr}) من (${currentEffective} ${baseCurr}) إلى (${normalizedNew} ${baseCurr}).${reason ? ` السبب: "${reason}"` : ''} يرجى فتح FairShare للموافقة أو الرفض.`
+                : `أرسل @${cleanActor} طلباً لتعديل تفاصيل المعاملة القائمة إلى (${normalizedNew} ${baseCurr}). يرجى فتح FairShare للموافقة أو الرفض.`);
           await sendEmailOtp(
             targetUser.email,
-            `📋 طلب تعديل مبلغ الدين من @${cleanActor}`,
+            emailSubject,
             `${normalizedNew} ${baseCurr}`,
-            `أرسل @${cleanActor} طلباً لتعديل مبلغ الدين القائم من (${currentEffective} ${baseCurr}) إلى (${normalizedNew} ${baseCurr}). يرجى فتح FairShare للموافقة أو الرفض.`,
-            `Debt amount modification request from @${cleanActor}: ${currentEffective} -> ${normalizedNew} ${baseCurr}`
+            emailBody,
+            `Debt modification request from @${cleanActor}: ${currentEffective} -> ${normalizedNew} ${baseCurr}`
           ).catch(() => {});
         }
 

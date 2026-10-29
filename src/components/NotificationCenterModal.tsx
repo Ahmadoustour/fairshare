@@ -88,7 +88,10 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         n.type === 'DEBT_EXTENSION_REQUESTED' ||
         n.type === 'DEBT_EXTENSION_ACCEPTED' ||
         n.type === 'DEBT_EXTENSION_REJECTED' ||
-        n.type === 'DEBT_EXTENDED'
+        n.type === 'DEBT_EXTENDED' ||
+        n.type === 'DEBT_MODIFICATION_REQUESTED' ||
+        n.type === 'DEBT_MODIFICATION_ACCEPTED' ||
+        n.type === 'DEBT_MODIFICATION_REJECTED'
       );
     }
     if (filter === 'SECURITY') {
@@ -123,9 +126,13 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
       case 'DEBT_EXTENDED':
         return <Calendar className="w-4 h-4 text-blue-500" />;
       case 'DEBT_EXTENSION_ACCEPTED':
+      case 'DEBT_MODIFICATION_ACCEPTED':
         return <CheckCircle2 className="w-4 h-4 text-emerald-500" />;
       case 'DEBT_EXTENSION_REJECTED':
+      case 'DEBT_MODIFICATION_REJECTED':
         return <XCircle className="w-4 h-4 text-rose-500" />;
+      case 'DEBT_MODIFICATION_REQUESTED':
+        return <Coins className="w-4 h-4 text-blue-500" />;
       case 'SECURITY_EMAIL_CHANGED':
       case 'SECURITY_PASSWORD_CHANGED':
         return <ShieldAlert className="w-4 h-4 text-amber-500" />;

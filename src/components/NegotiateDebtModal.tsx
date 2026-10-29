@@ -1,0 +1,260 @@
+import React, { useState } from 'react';
+import { X, Scale, ArrowRightLeft, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Transaction, CurrencyCode } from '../types';
+import { formatRawInCurrency } from '../utils/currencyRates';
+import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
+
+interface NegotiateDebtModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  transaction: Transaction | null;
+  currencyCode: CurrencyCode;
+  lang: Language;
+  onProposeNegotiation: (
+    tx: Transaction,
+    proposedAmount: number,
+    currency: CurrencyCode,
+    reason?: string
+  ) => void;
+  currentUsername?: string;
+}
+
+export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
+  isOpen,
+  onClose,
+  transaction,
+  currencyCode,
+  lang,
+  onProposeNegotiation,
+  currentUsername,
+}) => {
+  const isArabic = lang === 'ar';
+  const t = TRANSLATIONS[lang];
+
+  const currentAmt = transaction
+    ? Number(transaction.originalAmount ?? Math.abs(transaction.signedAmount || 0))
+    : 0;
+  const currentCurr = (transaction?.originalCurrency || currencyCode) as CurrencyCode;
+
+  const [proposedAmount, setProposedAmount] = useState<string>(() => String(currentAmt || ''));
+  const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCode>(currentCurr);
+  const [negotiationNote, setNegotiationNote] = useState<string>('');
+  const [errorMessage, setErrorMessage] = useState<string>('');
+
+  if (!isOpen || !transaction) return null;
+
+  // Calculate current negotiation round
+  const existingRounds = Number(
+    transaction.negotiationCount ??
+    (Array.isArray(transaction.amountModificationHistory) ? transaction.amountModificationHistory.length : 0)
+  );
+  const MAX_ROUNDS = 3;
+  const isLimitReached = existingRounds >= MAX_ROUNDS;
+  const currentRound = Math.min(existingRounds + 1, MAX_ROUNDS);
+
+  const cleanMyUser = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
+  const otherParty = (
+    transaction.senderUsername && transaction.senderUsername.toLowerCase().replace(/^@+/, '') !== cleanMyUser
+      ? transaction.senderUsername
+      : transaction.targetUsername || transaction.contactName
+  ).replace(/^@+/, '');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage('');
+
+    if (isLimitReached) {
+      setErrorMessage(
+        isArabic
+          ? 'تم الوصول إلى الحد الأقصى للمفاوضات (3 مرات كحد أقصى لكلا الطرفين). يرجى إما قبول المعاملة أو رفضها.'
+          : 'Maximum negotiation limit reached (3 times max for both parties). Please accept or reject.'
+      );
+      return;
+    }
+
+    const val = parseFloat(proposedAmount);
+    if (isNaN(val) || val <= 0) {
+      setErrorMessage(
+        isArabic
+          ? 'يرجى إدخال مبلغ صحيح أكبر من الصفر'
+          : 'Please enter a valid amount greater than zero'
+      );
+      return;
+    }
+
+    if (Math.abs(val - currentAmt) < 0.0001 && selectedCurrency === currentCurr) {
+      setErrorMessage(
+        isArabic
+          ? 'المبلغ المقترح يطابق المبلغ الحالي، يرجى إدخال المبلغ الجديد الذي تود التفاوض عليه'
+          : 'Proposed amount equals current amount. Please enter your new negotiated amount.'
+      );
+      return;
+    }
+
+    onProposeNegotiation(transaction, val, selectedCurrency, negotiationNote.trim() || undefined);
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+      <div
+        dir={isArabic ? 'rtl' : 'ltr'}
+        className="w-full max-w-md bg-white dark:bg-[#121721] rounded-3xl border border-slate-200/90 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-200"
+      >
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between bg-slate-50/50 dark:bg-[#0D1118]/50">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-2xl bg-blue-500/10 dark:bg-blue-500/15 border border-blue-500/20 flex items-center justify-center text-blue-600 dark:text-blue-400">
+              <Scale className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {isArabic ? 'مفاوضة على مبلغ الدين' : 'Negotiate Debt Amount'}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {isArabic ? `اقتراح تعديل المبلغ مع @${otherParty}` : `Propose amount change with @${otherParty}`}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Content */}
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {/* Round Indicator Badge */}
+          <div className="p-3 rounded-2xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-800/40 flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2">
+              <ArrowRightLeft className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <span className="font-semibold text-blue-900 dark:text-blue-200">
+                {isArabic
+                  ? `جولة التفاوض: (${existingRounds} من أصل ${MAX_ROUNDS} كحد أقصى)`
+                  : `Negotiation Round: (${existingRounds} of ${MAX_ROUNDS} max)`}
+              </span>
+            </div>
+            <span
+              className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                isLimitReached
+                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+                  : 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30'
+              }`}
+            >
+              {isLimitReached
+                ? isArabic
+                  ? 'استُنفدت الجولات'
+                  : 'Limit Reached'
+                : isArabic
+                ? `متبقي ${MAX_ROUNDS - existingRounds}`
+                : `${MAX_ROUNDS - existingRounds} left`}
+            </span>
+          </div>
+
+          {/* Current Amount Display */}
+          <div className="p-3.5 rounded-2xl bg-slate-100/70 dark:bg-[#161C28] border border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+            <span className="text-xs text-slate-600 dark:text-zinc-400 font-medium">
+              {isArabic ? 'المبلغ الحالي المسجل:' : 'Current Listed Amount:'}
+            </span>
+            <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
+              {formatRawInCurrency(currentAmt, currentCurr, isArabic)}
+            </span>
+          </div>
+
+          {isLimitReached ? (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs space-y-2">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <span>
+                  {isArabic ? 'تم الوصول للحد الأقصى (3 تعديلات)' : 'Negotiation Limit Reached (3)'}
+                </span>
+              </div>
+              <p className="leading-relaxed">
+                {isArabic
+                  ? 'لقد تم استخدام 3 جولات تفاوض وتعديل سابقة لهذه المعاملة من قبل الطرفين. للحفاظ على الاستقرار المالي ومنع النزاع المفتوح، يجب الآن إما قبول المعاملة بالمبلغ الحالي أو رفضها نهائياً.'
+                  : '3 modification/negotiation rounds have already occurred between both parties. To prevent endless dispute, you must now either accept the current amount or reject the transaction.'}
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Proposed Amount Input */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                  {isArabic ? 'المبلغ المقترح للتفاوض:' : 'New Proposed Amount:'}
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    step="any"
+                    value={proposedAmount}
+                    onChange={(e) => setProposedAmount(e.target.value)}
+                    placeholder="0.00"
+                    autoFocus
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#121721] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-mono text-base font-bold focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                  />
+                  <div className="absolute top-1/2 -translate-y-1/2 end-3 text-xs font-mono font-bold text-slate-500 dark:text-slate-400">
+                    {selectedCurrency}
+                  </div>
+                </div>
+              </div>
+
+              {/* Reason / Note Input */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                  {isArabic ? 'سبب التعديل أو رسالة للطرف الآخر (اختياري):' : 'Reason / Note for Counterparty (optional):'}
+                </label>
+                <textarea
+                  value={negotiationNote}
+                  onChange={(e) => setNegotiationNote(e.target.value)}
+                  placeholder={
+                    isArabic
+                      ? 'مثال: خصم تكلفة وجبة الغداء، أو الاتفاق كان على 25 دولار...'
+                      : 'e.g. Lunch expense deduction, or agreed amount was $25...'
+                  }
+                  rows={2}
+                  className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-[#121721] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-blue-500 resize-none"
+                />
+              </div>
+
+              {errorMessage && (
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  <span>{errorMessage}</span>
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Action Buttons */}
+          <div className="pt-2 flex items-center gap-2">
+            {!isLimitReached && (
+              <button
+                type="submit"
+                className="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-blue-600/20 transition-all cursor-pointer"
+              >
+                <ArrowRightLeft className="w-4 h-4" />
+                <span>
+                  {isArabic
+                    ? `إرسال عرض التفاوض (${currentRound}/3)`
+                    : `Send Negotiation Proposal (${currentRound}/3)`}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className={`${
+                isLimitReached ? 'w-full' : 'px-4'
+              } py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-300 font-bold text-xs transition-all cursor-pointer`}
+            >
+              {isArabic ? 'إغلاق' : 'Close'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

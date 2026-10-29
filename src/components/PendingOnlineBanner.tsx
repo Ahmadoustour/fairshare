@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
   ShieldAlert,
   Send,
+  Scale,
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatTransactionInCurrency } from '../utils/currencyRates';
@@ -21,6 +22,7 @@ interface PendingOnlineBannerProps {
   lang: Language;
   onVerifyTransaction: (tx: Transaction, action: 'CONFIRM' | 'REJECT') => void;
   onRespondDebtModification?: (tx: Transaction, action: 'ACCEPT' | 'REJECT' | 'CANCEL') => void;
+  onOpenNegotiateModal?: (tx: Transaction) => void;
 }
 
 export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
@@ -30,6 +32,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
   lang,
   onVerifyTransaction,
   onRespondDebtModification,
+  onOpenNegotiateModal,
 }) => {
   const isArabic = lang === 'ar';
   const myUsername = authUser?.username?.toLowerCase().trim();
@@ -134,25 +137,64 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
               </div>
             </div>
 
-            {/* Smart 1-Click Action Buttons */}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onVerifyTransaction(tx, 'CONFIRM')}
-                className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>{isArabic ? 'قبول واعتماد المعاملة' : 'Accept & Verify'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onVerifyTransaction(tx, 'REJECT')}
-                className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer"
-              >
-                <XCircle className="w-4 h-4" />
-                <span>{isArabic ? 'رفض' : 'Reject'}</span>
-              </button>
-            </div>
+            {/* 3 Action Buttons: Accept, Negotiate (Max 3 rounds), Reject */}
+            {(() => {
+              const rounds = Number(
+                tx.negotiationCount ??
+                (Array.isArray(tx.amountModificationHistory) ? tx.amountModificationHistory.length : 0)
+              );
+              const maxRounds = 3;
+              const canNegotiate = rounds < maxRounds;
+
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onVerifyTransaction(tx, 'CONFIRM')}
+                    className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{isArabic ? 'قبول واعتماد' : 'Accept & Verify'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenNegotiateModal?.(tx)}
+                    disabled={!canNegotiate}
+                    title={
+                      canNegotiate
+                        ? (isArabic ? `اقتراح تعديل المبلغ (الجولة ${rounds + 1} من ${maxRounds})` : 'Negotiate amount')
+                        : (isArabic ? 'تم استنفاد جولات التفاوض (3/3)' : 'Negotiation limit reached')
+                    }
+                    className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
+                      canNegotiate
+                        ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30'
+                        : 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
+                    }`}
+                  >
+                    <Scale className="w-4 h-4" />
+                    <span>
+                      {canNegotiate
+                        ? isArabic
+                          ? `مفاوضة (${maxRounds - rounds} متبقية)`
+                          : `Negotiate (${maxRounds - rounds} left)`
+                        : isArabic
+                        ? 'المفاوضة مكتملة (3/3)'
+                        : 'Max Negotiated (3/3)'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onVerifyTransaction(tx, 'REJECT')}
+                    className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer"
+                  >
+                    <XCircle className="w-4 h-4" />
+                    <span>{isArabic ? 'رفض' : 'Reject'}</span>
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         );
       })}
@@ -177,8 +219,8 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 <span className="text-xs font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
                   <BellRing className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                   {isArabic
-                    ? `طلب ${isIncrease ? 'زيادة' : 'تعديل'} مبلغ دين قائم`
-                    : 'Incoming Debt Amount Modification'}
+                    ? (isIncrease ? '📈 طلب زيادة مبلغ الدين' : '📉 طلب تخفيض مبلغ الدين')
+                    : (isIncrease ? '📈 Debt Increase Request' : '📉 Debt Reduction Request')}
                 </span>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-800 dark:text-blue-200 font-bold border border-blue-500/30">
@@ -192,11 +234,13 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   {isArabic ? `من المستخدم: @${requester}` : `From: @${requester}`}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                  {pm.reason || (isArabic ? 'طلب تعديل مبلغ الدين القائم' : 'Debt modification request')}
+                  {pm.reason || (isArabic
+                    ? (isIncrease ? 'طلب زيادة المبلغ القائم' : 'طلب تخفيض المبلغ القائم')
+                    : (isIncrease ? 'Debt increase request' : 'Debt reduction request'))}
                 </p>
               </div>
               <div className="px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/30 flex-shrink-0">
-                {pm.previousAmount} ← {pm.newAmount} {pm.currency}
+                {pm.previousAmount} ← {pm.newAmount} {pm.currency} ({isIncrease ? `+${pm.deltaAmount}` : `${pm.deltaAmount}`} {pm.currency})
               </div>
             </div>
 

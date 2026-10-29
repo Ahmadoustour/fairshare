@@ -23,6 +23,7 @@ import {
   Filter,
   X,
   HeartHandshake,
+  Scale,
 } from 'lucide-react';
 import { Transaction, CurrencyCode, AppSyncMode } from '../types';
 import { getRemainingTimeText } from '../services/notificationService';
@@ -70,6 +71,7 @@ interface UnifiedExpensesAndGroupsProps {
     tx: Transaction,
     action: 'ACCEPT' | 'REJECT' | 'CANCEL'
   ) => void;
+  onOpenNegotiateModal?: (tx: Transaction) => void;
 }
 
 export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> = ({
@@ -90,6 +92,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   highlightedTxId,
   onEditPendingTransaction,
   onRespondDebtModification,
+  onOpenNegotiateModal,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -744,8 +747,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           </div>
                         </div>
 
-                        {/* Right: Badge, Share, Delete, and Expand Chevron Arrow */}
-                        <div className="flex items-center gap-2 flex-shrink-0">
+                        {/* Right: Amount Badge & Expand Chevron (Clean, spacious, uncrowded) */}
+                        <div className="flex items-center gap-2.5 flex-shrink-0">
                           {/* Amount Badge */}
                           <div className="flex flex-col items-end flex-shrink-0">
                             <div
@@ -791,92 +794,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               )}
                           </div>
 
-                          {/* WhatsApp Per-Transaction Direct Share */}
-                          <a
-                            href={generateTransactionWhatsAppUrl(tx, tx.contactName, isArabic)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            title={isArabic ? 'مشاركة المعاملة عبر واتساب' : 'Share via WhatsApp'}
-                            className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-lg transition-colors flex items-center justify-center cursor-pointer"
-                          >
-                            <Share2 className="w-4 h-4" />
-                          </a>
-
-                          {/* Quick Copy Receipt */}
-                          <button
-                            type="button"
-                            onClick={(e) => handleShareReceipt(tx, e)}
-                            title={t.copyReceipt}
-                            className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
-                          >
-                            {copiedTxId === tx.id ? (
-                              <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-                            ) : (
-                              <Copy className="w-4 h-4" />
-                            )}
-                          </button>
-                          
-                          {/* Direct Cashflow (Income/Expense): Editable & Deletable in BOTH Online & Offline modes.
-                              Debts: Strictly non-deletable for both parties (Creditor & Debtor)! */}
-                          {(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleStartEditPending(tx);
-                                }}
-                                title={isArabic ? 'تعديل العوائد / المصاريف' : 'Edit Income / Expense'}
-                                className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
-                              >
-                                <Edit2 className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => handleDeleteClick(tx, e)}
-                                title={t.deleteTx}
-                                className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              {!tx.settled && tx.status !== 'REJECTED' && tx.pendingAmountModification?.status !== 'PENDING' && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleStartEditPending(tx);
-                                  }}
-                                  title={
-                                    isArabic
-                                      ? 'تعديل مبلغ الدين القائم (الزيادة تُرسل كطلب موافقة، وتخفيض الدائن يُطبق فوراً)'
-                                      : 'Modify Debt Amount'
-                                  }
-                                  className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
-                                >
-                                  <Edit2 className="w-4 h-4" />
-                                </button>
-                              )}
-                              <span
-                                title={
-                                  isArabic
-                                    ? 'معاملة دين محصنة - مستحيل الحذف لكلا الطرفين لحماية الحقوق المالية'
-                                    : 'Protected debt record - non-deletable for both parties'
-                                }
-                                className="p-1.5 text-amber-600 dark:text-amber-400 flex items-center justify-center cursor-help"
-                              >
-                                <Lock className="w-4 h-4" />
-                              </span>
-                            </>
-                          )}
-
                           {/* Expand Arrow Indicator */}
-                          <button
-                            type="button"
-                            className="p-1 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors"
+                          <div
+                            className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors flex items-center justify-center"
                             title={isExpanded ? (isArabic ? 'طي التفاصيل' : 'Collapse details') : (isArabic ? 'عرض التفاصيل كاملة' : 'View full details')}
                           >
                             {isExpanded ? (
@@ -884,7 +804,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             ) : (
                               <ChevronDown className="w-4 h-4 text-slate-400 dark:text-zinc-500 stroke-[2]" />
                             )}
-                          </button>
+                          </div>
                         </div>
                       </div>
 
@@ -930,36 +850,80 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           );
                         }
 
-                        // Recipient / Counterparty view: Has direct Accept or Reject action
+                        // Recipient / Counterparty view: Has direct Accept, Negotiate (Max 3 rounds), or Reject action
+                        const negotiationRounds = Number(
+                          tx.negotiationCount ??
+                          (Array.isArray(tx.amountModificationHistory) ? tx.amountModificationHistory.length : 0)
+                        );
+                        const maxNegotiations = 3;
+                        const canNegotiate = negotiationRounds < maxNegotiations;
+
                         return (
-                          <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
-                            <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300 font-semibold min-w-0">
-                              <Clock className="w-3.5 h-3.5 animate-pulse text-amber-600 dark:text-amber-400 flex-shrink-0" />
-                              <span className="truncate">
-                                {isArabic
-                                  ? `طلب وارد من @${counterName} - بانتظار موافقتك`
-                                  : `Incoming request from @${counterName} - awaiting your action`}
+                          <div className="mx-3.5 mb-3 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2 animate-in fade-in duration-150">
+                            <div className="flex items-center justify-between gap-1.5 text-xs text-amber-800 dark:text-amber-200 font-semibold min-w-0">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <Clock className="w-3.5 h-3.5 animate-pulse text-amber-600 dark:text-amber-400 flex-shrink-0" />
+                                <span className="truncate">
+                                  {isArabic
+                                    ? `طلب وارد من @${counterName} - بانتظار موافقتك`
+                                    : `Incoming request from @${counterName} - awaiting your action`}
+                                </span>
+                              </div>
+                              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-200 flex-shrink-0">
+                                {isArabic ? `مفاوضات: ${negotiationRounds}/${maxNegotiations}` : `Rounds: ${negotiationRounds}/${maxNegotiations}`}
                               </span>
                             </div>
-                            <div className="flex items-center gap-1.5 flex-shrink-0">
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onVerifyTransaction?.(tx, 'CONFIRM');
                                 }}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer"
+                                className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 <span>{isArabic ? 'قبول واعتماد' : 'Accept'}</span>
                               </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenNegotiateModal?.(tx);
+                                }}
+                                disabled={!canNegotiate}
+                                title={
+                                  canNegotiate
+                                    ? (isArabic ? `اقتراح تعديل المبلغ (الجولة ${negotiationRounds + 1} من ${maxNegotiations})` : 'Negotiate amount')
+                                    : (isArabic ? 'تم استنفاد جولات التفاوض (3/3)' : 'Negotiation limit reached')
+                                }
+                                className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
+                                  canNegotiate
+                                    ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30'
+                                    : 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
+                                }`}
+                              >
+                                <Scale className="w-3.5 h-3.5" />
+                                <span>
+                                  {canNegotiate
+                                    ? isArabic
+                                      ? `مفاوضة (${maxNegotiations - negotiationRounds} متبقية)`
+                                      : `Negotiate (${maxNegotiations - negotiationRounds} left)`
+                                    : isArabic
+                                    ? 'المفاوضة مكتملة (3/3)'
+                                    : 'Max Negotiated (3/3)'}
+                                </span>
+                              </button>
+
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onVerifyTransaction?.(tx, 'REJECT');
                                 }}
-                                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer"
+                                className="py-2 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
                                 <span>{isArabic ? 'رفض' : 'Reject'}</span>
@@ -1243,19 +1207,33 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     </button>
                                   )}
 
-                                  {tx.signedAmount < 0 ? (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onOpenReminderModal?.(tx);
-                                      }}
-                                      className="py-2 px-3 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
-                                    >
-                                      <Bell className="w-3.5 h-3.5" />
-                                      <span>{isArabic ? 'تنبيه احترافي 🔔' : 'Send Reminder 🔔'}</span>
-                                    </button>
-                                  ) : (
+                                  {tx.signedAmount < 0 ? (() => {
+                                    const remCount = tx.reminderCount || 0;
+                                    const isMaxReminders = remCount >= 3;
+                                    return (
+                                      <button
+                                        type="button"
+                                        disabled={isMaxReminders}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (!isMaxReminders) onOpenReminderModal?.(tx);
+                                        }}
+                                        title={isMaxReminders ? (isArabic ? 'تم استنفاد الحد الأقصى للتذكيرات (3/3)' : 'Max reminders reached (3/3)') : undefined}
+                                        className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs ${
+                                          isMaxReminders
+                                            ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
+                                            : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
+                                        }`}
+                                      >
+                                        <Bell className="w-3.5 h-3.5" />
+                                        <span>
+                                          {isMaxReminders
+                                            ? (isArabic ? 'التذكيرات (3/3)' : 'Reminders (3/3)')
+                                            : (isArabic ? `تذكير بالسداد (${remCount}/3) 🔔` : `Reminder (${remCount}/3) 🔔`)}
+                                        </span>
+                                      </button>
+                                    );
+                                  })() : (
                                     <div className="text-[11px] text-slate-400 flex items-center justify-center font-medium">
                                       {isArabic ? 'مدين للمعاملة' : 'Debtor on entry'}
                                     </div>
@@ -1276,26 +1254,45 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     </button>
                                   )}
 
-                                  {/* Debt Amount Edit Button (Pending OR Confirmed Active Debt) */}
-                                  {tx.pendingAmountModification?.status !== 'PENDING' && (
-                                    <div className="col-span-2 pt-1">
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleStartEditPending(tx);
-                                        }}
-                                        className="w-full py-2 px-3 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                                      >
-                                        <Edit2 className="w-3.5 h-3.5" />
-                                        <span>
-                                          {tx.status === 'PENDING_APPROVAL'
-                                            ? (isArabic ? 'تعديل طلب الدين المعلق والوسوم' : 'Edit Pending Debt & Tags')
-                                            : (isArabic ? 'تعديل مبلغ الدين القائم والوسوم' : 'Modify Active Debt Amount & Tags')}
-                                        </span>
-                                      </button>
-                                    </div>
-                                  )}
+                                  {/* Debt Amount Edit / Negotiation Button (Strict Bilateral Max 3 Rounds Cap) */}
+                                  {tx.pendingAmountModification?.status !== 'PENDING' && (() => {
+                                    const negRounds = tx.negotiationCount ?? (tx.amountModificationHistory ? tx.amountModificationHistory.length : 0);
+                                    const isMaxNegotiations = negRounds >= 3;
+                                    const isPendingOnline = tx.status === 'PENDING_APPROVAL' && activeSyncMode === 'ONLINE';
+
+                                    return (
+                                      <div className="col-span-2 pt-1">
+                                        <button
+                                          type="button"
+                                          disabled={isMaxNegotiations}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (isMaxNegotiations) return;
+                                            if (isPendingOnline && onOpenNegotiateModal) {
+                                              onOpenNegotiateModal(tx);
+                                            } else {
+                                              handleStartEditPending(tx);
+                                            }
+                                          }}
+                                          title={isMaxNegotiations ? (isArabic ? 'تم الوصول للحد الأقصى لجولات التعديل والمفاوضة (3/3)' : 'Max modification rounds reached (3/3)') : undefined}
+                                          className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                                            isMaxNegotiations
+                                              ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
+                                              : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
+                                          }`}
+                                        >
+                                          <Scale className="w-3.5 h-3.5" />
+                                          <span>
+                                            {isMaxNegotiations
+                                              ? (isArabic ? 'تم استنفاد جولات التفاوض والتعديل (3/3)' : 'Max negotiations reached (3/3)')
+                                              : tx.status === 'PENDING_APPROVAL'
+                                              ? (isArabic ? `مفاوضة على المبلغ (${negRounds}/3)` : `Negotiate Amount (${negRounds}/3)`)
+                                              : (isArabic ? `تعديل مبلغ الدين (${negRounds}/3)` : `Modify Debt Amount (${negRounds}/3)`)}
+                                          </span>
+                                        </button>
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
                               )}
 
@@ -1509,6 +1506,56 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               </button>
                             </div>
                           )}
+
+                          {/* Quick Actions Toolbar in Expanded View (WhatsApp Share, Copy Receipt, Delete) */}
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-zinc-800/60">
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const waUrl = generateTransactionWhatsAppUrl(tx, currencyCode, isArabic);
+                                  window.open(waUrl, '_blank', 'noopener,noreferrer');
+                                }}
+                                className="p-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                title={isArabic ? 'مشاركة عبر واتساب' : 'Share via WhatsApp'}
+                              >
+                                <Share2 className="w-3.5 h-3.5" />
+                                <span>{isArabic ? 'واتساب' : 'WhatsApp'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => handleShareReceipt(tx, e)}
+                                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                title={isArabic ? 'نسخ الإيصال' : 'Copy Receipt'}
+                              >
+                                {copiedTxId === tx.id ? (
+                                  <>
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                                    <span className="text-emerald-600 dark:text-emerald-400">{isArabic ? 'تم النسخ!' : 'Copied!'}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    <span>{isArabic ? 'نسخ الإيصال' : 'Copy'}</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+
+                            {(!tx.isImmutable && tx.status !== 'CONFIRMED') && (
+                              <button
+                                type="button"
+                                onClick={(e) => handleDeleteClick(tx, e)}
+                                className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                title={isArabic ? 'إلغاء أو حذف المعاملة' : 'Cancel or Delete'}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{isArabic ? 'إلغاء / حذف' : 'Delete'}</span>
+                              </button>
+                            )}
+                          </div>
 
                           {/* Date, Time, and Category Info */}
                           <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-slate-200/80 dark:border-zinc-800/60 text-slate-500 dark:text-zinc-400">

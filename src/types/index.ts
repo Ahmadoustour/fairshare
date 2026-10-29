@@ -113,6 +113,11 @@ export interface Transaction {
     reason?: string;
     status: 'APPLIED_DIRECTLY' | 'ACCEPTED' | 'REJECTED';
   }>;
+  rejectedBy?: string;
+  canceledBy?: string;
+  reminderCount?: number; // Max 3 reminders per debt
+  lastReminderSentAt?: string; // Timestamp of last reminder sent for rate limiting
+  negotiationCount?: number; // Max 3 negotiation rounds between both parties
 }
 
 export type NotificationType =
