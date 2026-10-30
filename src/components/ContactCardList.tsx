@@ -181,14 +181,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
               )}
             </button>
           )}
-
-          <button
-            onClick={onAddNewContact}
-            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-800 dark:hover:bg-zinc-750 text-xs font-semibold dark:text-zinc-200 border border-slate-900 dark:border-zinc-700/80 flex items-center gap-1.5 transition-colors flex-shrink-0 shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 text-emerald-400 stroke-[2.2] flex-shrink-0" />
-            <span>{isArabic ? 'إضافة شخص' : t.newContact}</span>
-          </button>
         </div>
       </div>
 

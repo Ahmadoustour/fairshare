@@ -107,7 +107,19 @@ class NotificationService {
       const raw = storage.getItem(key);
       if (!raw) return [];
       const list = JSON.parse(raw);
-      return Array.isArray(list) ? list : [];
+      if (!Array.isArray(list)) return [];
+
+      // Retain notifications for at least 7 days (1 week) unless explicitly deleted by user
+      const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const valid = list.filter((n) => {
+        const time = new Date(n.createdAt).getTime();
+        return isNaN(time) || time >= oneWeekAgo;
+      });
+
+      if (valid.length !== list.length) {
+        storage.setItem(key, JSON.stringify(valid));
+      }
+      return valid;
     } catch {
       return [];
     }
@@ -194,25 +206,9 @@ class NotificationService {
     this.dispatchUpdateEvent();
   }
 
-  removePendingNotifications(transactionId: string, accountId?: string): void {
-    if (!transactionId) return;
-    const list = this.getNotifications(accountId);
-    const updated = list.filter(
-      (n) =>
-        !(
-          (n.transactionId === transactionId || n.id === transactionId) &&
-          (n.type === 'TRANSACTION_PENDING' || n.type === 'DEBT_MODIFICATION_REQUESTED')
-        )
-    );
-    if (updated.length !== list.length) {
-      try {
-        const storage = this.getStorage();
-        if (storage) {
-          storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
-        }
-      } catch {}
-      this.dispatchUpdateEvent();
-    }
+  removePendingNotifications(_transactionId: string, _accountId?: string): void {
+    // Retain notifications: Online notifications must never disappear automatically.
+    // They are preserved in the user's notification center until explicitly deleted by the user or 7 days expire.
   }
 
   clearAll(accountId?: string): void {

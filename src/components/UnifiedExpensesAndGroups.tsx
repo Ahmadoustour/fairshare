@@ -227,6 +227,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       // Overdue debts (فائتة الأجل / متأخرة)
       if (filterType === 'OVERDUE' && !isOverdueTx(tx, now)) return false;
 
+      // Online Mode: Exclude incoming pending transactions that are already displayed in PendingOnlineBanner at the top
+      if (activeSyncMode === 'ONLINE' && tx.status === 'PENDING_APPROVAL') {
+        const myClean = currentUsername?.toLowerCase().trim().replace(/^@+/, '');
+        const isIncomingPending = Boolean(
+          (myClean && tx.targetUsername && tx.targetUsername.toLowerCase().replace(/^@+/, '') === myClean) ||
+          (myClean && tx.senderUsername && tx.senderUsername.toLowerCase().replace(/^@+/, '') !== myClean) ||
+          (tx.note && tx.note.includes('[من @'))
+        );
+        if (isIncomingPending) {
+          return false;
+        }
+      }
+
         if (selectedCurrencyFilter !== 'ALL') {
           const txCurr = tx.originalCurrency || currencyCode;
           if (txCurr !== selectedCurrencyFilter) return false;

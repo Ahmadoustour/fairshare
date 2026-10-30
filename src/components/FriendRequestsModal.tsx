@@ -337,10 +337,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                       </div>
                     </div>
 
-                    <p className="text-[10px] text-slate-500 dark:text-zinc-500 leading-tight">
-                      {isArabic
-                        ? '🔒 طلب صداقة موثق بالسيرفر. لن يتمكن الطرفان من تسجيل ديون مشتركة إلا بعد القبول.'
-                        : '🔒 Verified online friend request. Debt registration is enabled upon mutual acceptance.'}
+                    <p className="text-xs font-semibold text-slate-700 dark:text-zinc-300 leading-tight">
+                      {isArabic ? 'قام أحد بطلب صداقتك' : 'Someone sent you a friend request'}
                     </p>
 
                     {/* Action Buttons */}
@@ -423,19 +421,6 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           {/* TAB 3: SEND NEW REQUEST */}
           {activeTab === 'SEND' && (
             <div className="space-y-3.5">
-              {/* Daily Quota Info Banner */}
-              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-900/70 border border-slate-200 dark:border-zinc-800 flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <Shield className="w-4 h-4 text-emerald-500 flex-shrink-0" />
-                  <span className="text-slate-600 dark:text-zinc-400 font-medium">
-                    {isArabic ? 'رصيد طلباتك اليومية:' : 'Your daily quota:'}
-                  </span>
-                </div>
-                <span className="font-mono font-bold text-slate-900 dark:text-white bg-white dark:bg-zinc-800 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-zinc-700">
-                  {quotaStatus.remainingDailyQuota} / {quotaStatus.dailyQuotaTotal}
-                </span>
-              </div>
-
               {/* Ban Warning if triggered */}
               {quotaStatus.isBanned && (
                 <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-start gap-2 text-rose-600 dark:text-rose-400 text-xs">
@@ -451,7 +436,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
               <form onSubmit={handleSendRequest} className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-zinc-400 mb-1">
-                    {isArabic ? 'اسم المستخدم المستهدف (بالسيرفر):' : 'Target Username:'}
+                    {isArabic ? 'اسم المعرف (@username):' : 'Username (@username):'}
                   </label>
                   <div className="relative flex items-center">
                     <span className="absolute left-3 text-slate-400 font-mono text-sm font-bold">@</span>
@@ -467,15 +452,12 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-800 dark:text-amber-300 space-y-1">
-                  <p className="font-semibold flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span>{isArabic ? 'مهلة الحذف التلقائي الصامت: 48 ساعة' : 'Silent 48h Auto-Expiration'}</span>
-                  </p>
-                  <p className="text-[10px] leading-relaxed text-amber-700/90 dark:text-amber-400/90">
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-1.5 font-medium">
+                  <Clock className="w-3.5 h-3.5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+                  <p className="leading-snug">
                     {isArabic
-                      ? 'إذا لم يقبل الطرف الآخر الطلب خلال 48 ساعة، سيتم حذفه تلقائياً بهدوء دون أي إزعاج.'
-                      : 'If not accepted within 48h, the request is purged automatically with no alert.'}
+                      ? 'إذا لم يقبل الطرف الآخر الطلب خلال 48 ساعة، سيتم حذفه تلقائياً.'
+                      : 'If not accepted within 48h, the request is purged automatically.'}
                   </p>
                 </div>
 

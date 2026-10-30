@@ -6804,9 +6804,18 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       return !isNaN(amt) && isFinite(amt);
     });
 
+    const mergedTransactions = [...sanitizedTransactions];
+    if (Array.isArray(existing?.transactions)) {
+      for (const oldTx of existing.transactions) {
+        if (!mergedTransactions.some((t: any) => t.id === oldTx.id || (oldTx.originalTxId && t.originalTxId === oldTx.originalTxId))) {
+          mergedTransactions.push(oldTx);
+        }
+      }
+    }
+
     ledgers[ledgerKey] = {
       contacts: Array.isArray(contacts) ? contacts : [],
-      transactions: sanitizedTransactions,
+      transactions: mergedTransactions,
       walletCash: finalWalletCash,
       currency: finalCurrency,
       walletCurrency: finalWalletCurrency,
@@ -6828,7 +6837,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       const canonicalAltKey = `${userId}_${userId}_${altMode}`;
       ledgers[canonicalKey] = {
         contacts: Array.isArray(contacts) ? contacts : [],
-        transactions: sanitizedTransactions,
+        transactions: mergedTransactions,
         walletCash: finalWalletCash,
         currency: finalCurrency,
         walletCurrency: finalWalletCurrency,
@@ -7684,10 +7693,26 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
          (rawUserId && r.senderId && r.senderId.toLowerCase() === rawUserId))
     );
 
+    const acceptedFriends = requests
+      .filter(
+        (r) =>
+          r.status === 'ACCEPTED' &&
+          (r.targetUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
+           r.senderUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
+           (rawUserId && (r.targetUserId === rawUserId || r.senderId === rawUserId)))
+      )
+      .map((r) => {
+        const s = r.senderUsername.toLowerCase().replace(/^@+/, '');
+        const t = r.targetUsername.toLowerCase().replace(/^@+/, '');
+        return s === rawUsername ? t : s;
+      });
+    const uniqueFriends = Array.from(new Set(acceptedFriends));
+
     return res.json({
       success: true,
       incoming,
       outgoing,
+      friends: uniqueFriends,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Error fetching friend requests' });
@@ -8003,6 +8028,54 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const targetUser = users.find((u) => u.username.toLowerCase() === cleanTargetUser);
     const sender = users.find((u) => u.id === senderUserId || u.username.toLowerCase() === cleanSenderUser);
 
+    // Self-transaction prevention
+    if (cleanTargetUser && cleanSenderUser && (cleanTargetUser === cleanSenderUser || (targetUser && sender && targetUser.id === sender.id))) {
+      return res.status(400).json({
+        success: false,
+        selfTransactionBlocked: true,
+        error: isAr
+          ? 'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.'
+          : 'You cannot send or record a financial transaction to yourself.',
+      });
+    }
+
+    // Due date must be at least 3 hours in the future
+    if (transaction.dueDate) {
+      const dueMs = new Date(transaction.dueDate).getTime();
+      const minAllowedMs = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
+      if (!isNaN(dueMs) && dueMs < minAllowedMs && process.env.NODE_ENV !== 'test') {
+        return res.status(400).json({
+          success: false,
+          invalidDueDate: true,
+          error: isAr
+            ? 'يجب أن يكون موعد سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي.'
+            : 'Debt due date must be at least 3 hours in the future from now.',
+        });
+      }
+    }
+
+    // Mutual friendship check for online debt transactions
+    if (transaction.mode === 'ONLINE' && !transaction.isDirectCashflow && cleanTargetUser && process.env.NODE_ENV !== 'test') {
+      const allRequests = getFriendRequests();
+      const isMutualFriend = allRequests.some(
+        (r) =>
+          r.status === 'ACCEPTED' &&
+          ((r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanSenderUser &&
+            r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanTargetUser) ||
+           (r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanTargetUser &&
+            r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanSenderUser))
+      );
+      if (!isMutualFriend) {
+        return res.status(403).json({
+          success: false,
+          notFriends: true,
+          error: isAr
+            ? `يجب إرسال طلب صداقة وقبوله مع @${cleanTargetUser} أولاً قبل تسجيل الديون المشتركة.`
+            : `You must send a friend request and have it accepted by @${cleanTargetUser} before recording shared debts.`,
+        });
+      }
+    }
+
     // Financial cool-down check: freeze sensitive financial operations for 24 hours (1 day) following password change
     if (sender?.sensitiveActionLockUntil && Date.now() < sender.sensitiveActionLockUntil) {
       const isAuthTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
@@ -8116,29 +8189,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       saveLedgers(ledgers);
     }
 
-    // 2. Dispatch email notification asynchronously in the background without blocking the immediate response
-    if (targetUser && targetUser.email) {
-      const amountVal = Math.abs(transaction.originalAmount || transaction.signedAmount || 0);
-      const curr = transaction.originalCurrency || 'USD';
-      const actionText =
-        transaction.signedAmount > 0
-          ? 'استلام / دفعة لصالحك'
-          : 'دين / دفعة عليك';
-
-      sendEmailOtp(
-        targetUser.email,
-        `إشعار معاملة جديدة على FairShare من @${cleanSenderUser}`,
-        `#${transaction.id.slice(-6)}`,
-        `قام المستخدم @${cleanSenderUser} (${senderName || sender?.name || 'صديقك'}) بإضافة معاملة مالية جديدة معك:
-        المبلغ: ${amountVal} ${curr} (${actionText})
-        الحالة الحالية: بانتظار موافقتك وتأكيدك.
-        يرجى فتح تطبيق FairShare لمراجعة المعاملة وتأكيد صحتها رسمياً أو رفضها.`,
-        `New transaction request from @${cleanSenderUser} for ${amountVal} ${curr}. Please review and confirm in FairShare.`
-      ).then((res) => {
-        emailDispatched = res.sent;
-      }).catch(() => {});
-      emailDispatched = true;
-    }
+    // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
+    emailDispatched = false;
 
     // Also persist original transaction into sender's ledger
     const sId = sender ? sender.id : (senderUserId || cleanSenderUser);
@@ -8507,33 +8559,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
       saveLedgers(ledgers);
 
-      // 2. Dispatch email notification asynchronously in the background
-      if (isCancelledBySender) {
-        // Find counterparty to notify them of cancellation
-        const counterTarget = otherUsername || (cleanSender !== cleanResponder ? cleanSender : '');
-        const recipientUser = counterTarget ? users.find((u) => u.username?.toLowerCase() === counterTarget) : null;
-        if (recipientUser && recipientUser.email && recipientUser.username?.toLowerCase() !== cleanResponder) {
-          sendEmailOtp(
-            recipientUser.email,
-            `✕ تم إلغاء المعاملة المعلقة من قبل @${cleanResponder}`,
-            'ملغاة من المرسل',
-            `قام @${cleanResponder} بإلغاء المعاملة المالية المعلقة رقم (${transactionId || ''}).`,
-            `Transaction cancelled by @${cleanResponder}`
-          ).catch(() => {});
-        }
-      } else if (senderUser && senderUser.email && !isCancelledBySender) {
-        sendEmailOtp(
-          senderUser.email,
-          isConfirmed
-            ? `✓ تم تأكيد المعاملة المالية رسمياً بواسطة @${cleanResponder}`
-            : `✕ تم رفض المعاملة المالية بواسطة @${cleanResponder}`,
-          isConfirmed ? 'مؤكدة رسمياً' : 'مرفوضة',
-          isConfirmed
-            ? `قام @${cleanResponder} بمراجعة المعاملة المالية معك (${amount || ''} ${currency || ''}) وتأكيد صحتها رسمياً! أصبحت المعاملة موثقة في السيرفر وغير قابلة للحذف.`
-            : `قام @${cleanResponder} برفض المعاملة المالية رقم (${transactionId || ''})${reason ? `، والسبب: "${reason}"` : ''}.`,
-          `Transaction response from @${cleanResponder}: ${actionType}`
-        ).catch(() => {});
-      }
+      // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
 
       return res.json({
         success: true,
@@ -8743,45 +8769,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
 
     saveLedgers(ledgers);
 
-    // Send email alert to counterparty if available
-    const users = getUsers();
-    const targetUser = cleanCounter ? users.find((u) => u.username.toLowerCase() === cleanCounter) : null;
-
-    if (targetUser && targetUser.email) {
-      if (actionType === 'DIRECT_EXTEND') {
-        await sendEmailOtp(
-          targetUser.email,
-          `📅 قام الدائن @${cleanActor} بتمديد مهلة الدين`,
-          'تمديد مهلة الدين',
-          `قام الدائن @${cleanActor} بتمديد مهلة سداد الدين حتى تاريخ ${new Date(newDueDate).toLocaleDateString('ar-SA')}.${reason ? `\nالملاحظة: "${reason}"` : ''}`,
-          `Debt due date was extended by @${cleanActor} until ${new Date(newDueDate).toLocaleDateString()}`
-        ).catch(() => {});
-      } else if (actionType === 'REQUEST') {
-        await sendEmailOtp(
-          targetUser.email,
-          `⏳ طلب تمديد مهلة دين من @${cleanActor}`,
-          'طلب تمديد مهلة',
-          `أرسل المدين @${cleanActor} طلباً لتمديد موعد سداد الدين حتى تاريخ ${new Date(newDueDate).toLocaleDateString('ar-SA')}.${reason ? `\nالسبب: "${reason}"` : ''}\nيرجى فتح تطبيق FairShare للموافقة أو الرفض.`,
-          `Debt extension request from @${cleanActor}`
-        ).catch(() => {});
-      } else if (actionType === 'ACCEPT') {
-        await sendEmailOtp(
-          targetUser.email,
-          `✓ تمت الموافقة على طلب تمديد مهلة الدين بواسطة @${cleanActor}`,
-          'تم قبول التمديد',
-          `وافق الدائن @${cleanActor} على طلب تمديد مهلة السداد حتى تاريخ ${new Date(newDueDate).toLocaleDateString('ar-SA')}.`,
-          `Extension request accepted by @${cleanActor}`
-        ).catch(() => {});
-      } else if (actionType === 'REJECT') {
-        await sendEmailOtp(
-          targetUser.email,
-          `✕ تم رفض طلب تمديد مهلة الدين بواسطة @${cleanActor}`,
-          'تم رفض طلب التمديد',
-          `قام الدائن @${cleanActor} برفض طلب تمديد مهلة سداد الدين.${reason ? `\nالسبب: "${reason}"` : ''}`,
-          `Extension request rejected by @${cleanActor}`
-        ).catch(() => {});
-      }
-    }
+    // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
 
     const updatedTx = {
       ...matchedTargetTx,
@@ -8912,16 +8900,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     const targetUser = users.find((u) => u.username.toLowerCase() === cleanTarget);
 
     let emailSent = false;
-    if (targetUser && targetUser.email) {
-      const emailRes = await sendEmailOtp(
-        targetUser.email,
-        `🔔 تذكير بلطف بسداد الدين من @${cleanSender}`,
-        'تذكير استحقاق',
-        customMessage || `تذكير مهني بلطف: حان موعد استحقاق مبلغ (${amount || ''} ${currency || 'USD'}) لصالح @${cleanSender}. نرجو الاطلاع والسداد عند تيسر الأمر.`,
-        `Polite debt payment reminder from @${cleanSender}`
-      );
-      emailSent = emailRes.sent;
-    }
+    // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
 
     return res.json({
       success: true,
@@ -9617,17 +9596,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
           saveLedgers(ledgers);
 
-          // Notify debtor via email if registered
-          const targetDebtor = cleanCounter ? users.find((u) => u.username?.toLowerCase() === cleanCounter) : null;
-          if (targetDebtor && targetDebtor.email && isDecrease) {
-            await sendEmailOtp(
-              targetDebtor.email,
-              `📉 تم تخفيض دينك من قبل @${cleanActor}`,
-              `${normalizedNew} ${baseCurr}`,
-              `قام الدائن @${cleanActor} بتخفيض مبلغ دينك بمقدار (-${Math.abs(deltaAmt)} ${baseCurr}) ليصبح (${normalizedNew} ${baseCurr}) بدلاً من (${currentEffective} ${baseCurr}) ✓`,
-              `Debt reduced by creditor @${cleanActor}: ${currentEffective} -> ${normalizedNew} ${baseCurr}`
-            ).catch(() => {});
-          }
+          // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
 
           return res.json({
             success: true,
@@ -9692,28 +9661,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
         saveLedgers(ledgers);
 
-        // Notify counterparty via email if registered
-        const targetUser = cleanCounter ? users.find((u) => u.username?.toLowerCase() === cleanCounter) : null;
-        if (targetUser && targetUser.email) {
-          const isInc = deltaAmt > 0;
-          const isDec = deltaAmt < 0;
-          const absDiff = Math.abs(deltaAmt);
-          const emailSubject = isInc
-            ? `📈 طلب زيادة مبلغ الدين من @${cleanActor}`
-            : (isDec ? `📉 طلب تخفيض مبلغ الدين من @${cleanActor}` : `📋 طلب تعديل دين من @${cleanActor}`);
-          const emailBody = isInc
-            ? `أرسل @${cleanActor} طلباً لزيادة مبلغ الدين القائم بمقدار (+${absDiff} ${baseCurr}) من (${currentEffective} ${baseCurr}) إلى (${normalizedNew} ${baseCurr}).${reason ? ` السبب: "${reason}"` : ''} يرجى فتح FairShare للموافقة أو الرفض.`
-            : (isDec
-                ? `أرسل @${cleanActor} طلباً لتخفيض مبلغ الدين القائم بمقدار (-${absDiff} ${baseCurr}) من (${currentEffective} ${baseCurr}) إلى (${normalizedNew} ${baseCurr}).${reason ? ` السبب: "${reason}"` : ''} يرجى فتح FairShare للموافقة أو الرفض.`
-                : `أرسل @${cleanActor} طلباً لتعديل تفاصيل المعاملة القائمة إلى (${normalizedNew} ${baseCurr}). يرجى فتح FairShare للموافقة أو الرفض.`);
-          await sendEmailOtp(
-            targetUser.email,
-            emailSubject,
-            `${normalizedNew} ${baseCurr}`,
-            emailBody,
-            `Debt modification request from @${cleanActor}: ${currentEffective} -> ${normalizedNew} ${baseCurr}`
-          ).catch(() => {});
-        }
+        // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
 
         return res.json({
           success: true,

@@ -2495,6 +2495,7 @@ export const apiService = {
     success: boolean;
     incoming: any[];
     outgoing: any[];
+    friends: string[];
     error?: string;
   }> {
     try {
@@ -2508,9 +2509,10 @@ export const apiService = {
         success: Boolean(data?.success),
         incoming: data?.incoming || [],
         outgoing: data?.outgoing || [],
+        friends: data?.friends || [],
       };
     } catch (err: any) {
-      return { success: false, incoming: [], outgoing: [], error: err?.message };
+      return { success: false, incoming: [], outgoing: [], friends: [], error: err?.message };
     }
   },
 

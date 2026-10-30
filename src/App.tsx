@@ -151,17 +151,50 @@ export default function App() {
   const [negotiateModalTx, setNegotiateModalTx] = useState<Transaction | null>(null);
   const [isFriendRequestsOpen, setIsFriendRequestsOpen] = useState(false);
   const [friendRequestsCount, setFriendRequestsCount] = useState<number>(0);
+  const [acceptedFriends, setAcceptedFriends] = useState<string[]>([]);
 
-  // Sync Friend Requests Count for Online User
+  // Sync Friend Requests Count & In-App Notifications for Online User
   useEffect(() => {
     if (activeAccount.mode === 'ONLINE' && authUser?.username) {
-      apiService.getFriendRequests(authUser.username, authUser.id).then((res) => {
-        if (res.success) {
-          setFriendRequestsCount(res.incoming.length);
-        }
-      }).catch(() => {});
+      const syncFriends = () => {
+        apiService.getFriendRequests(authUser.username, authUser.id).then((res: any) => {
+          if (res && res.success) {
+            setFriendRequestsCount(Array.isArray(res.incoming) ? res.incoming.length : 0);
+            if (Array.isArray(res.friends)) {
+              setAcceptedFriends(res.friends);
+            }
+            // Push in-app notifications for incoming friend requests
+            if (Array.isArray(res.incoming)) {
+              res.incoming.forEach((req: any) => {
+                const notifId = `req_${req.id}`;
+                const existingList = notificationService.getNotifications(activeAccount.id);
+                const alreadyNotified = existingList.some((n) => n.id === notifId);
+                if (!alreadyNotified) {
+                  notificationService.addNotification({
+                    id: notifId,
+                    type: 'FRIEND_REQUEST_RECEIVED',
+                    title: isArabic ? 'قام أحد بطلب صداقتك' : 'Someone sent you a friend request',
+                    message: isArabic
+                      ? `قام @${req.senderUsername} بإرسال طلب صداقة لك.`
+                      : `@${req.senderUsername} sent you a friend request.`,
+                    createdAt: req.createdAt || new Date().toISOString(),
+                    accountId: activeAccount.id,
+                    meta: {
+                      counterUsername: req.senderUsername,
+                    },
+                  }, activeAccount.id);
+                }
+              });
+            }
+          }
+        }).catch(() => {});
+      };
+
+      syncFriends();
+      const friendInterval = setInterval(syncFriends, 3000);
+      return () => clearInterval(friendInterval);
     }
-  }, [activeAccount.mode, authUser?.username, activeTab, isFriendRequestsOpen]);
+  }, [activeAccount.mode, authUser?.username, authUser?.id, activeTab, isFriendRequestsOpen, isArabic, activeAccount.id]);
 
   const archivedContacts = useMemo(
     () => (contacts || []).filter((c) => Boolean(c.isArchived)),
@@ -4389,32 +4422,7 @@ export default function App() {
         initialContactName={quickInputPrefill.contactName}
         initialSign={quickInputPrefill.sign}
         activeSyncMode={activeAccount.mode}
-      />
-
-      {/* New Contact Creation Modal */}
-      <NewContactModal
-        isOpen={isNewContactOpen}
-        onClose={() => setIsNewContactOpen(false)}
-        onAddContact={(newContact) => {
-          if (activeAccount.mode === 'ONLINE' && !isNetworkOnline) {
-            showToast(
-              isArabic
-                ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لإضافة جهات الاتصال'
-                : '⚠️ Online mode requires an active connection (4G or Wi-Fi) to add contacts'
-            );
-            return;
-          }
-          const updated = [...contacts, newContact];
-          setContacts(updated);
-          storageService.saveContacts(updated, activeAccount.id, activeAccount.mode);
-          syncCurrentLedger(updated, transactions, settings.currentWalletCashUSD);
-          showToast(
-            isArabic ? `تمت إضافة ${newContact.name}` : `Added ${newContact.name}`
-          );
-        }}
-        lang={lang}
-        contacts={contacts}
-        activeSyncMode={activeAccount.mode}
+        acceptedFriends={acceptedFriends}
       />
 
       {/* Friend Requests & Verified Connections Modal */}

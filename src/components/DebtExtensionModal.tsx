@@ -104,8 +104,13 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
     }
 
     const selectedTime = new Date(newDueDate).getTime();
-    if (isNaN(selectedTime) || selectedTime <= Date.now()) {
-      setError(isArabic ? 'يجب أن يكون الموعد الجديد في المستقبل' : 'New due date must be in the future');
+    const minAllowedTime = Date.now() + 3 * 3600 * 1000 - 60000;
+    if (isNaN(selectedTime) || selectedTime < minAllowedTime) {
+      setError(
+        isArabic
+          ? 'يجب أن يكون أجل سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي'
+          : 'New due date must be at least 3 hours into the future'
+      );
       return;
     }
 
@@ -259,6 +264,7 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
               <input
                 type="datetime-local"
                 value={newDueDate}
+                min={new Date(Date.now() + 3 * 3600 * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}
                 onChange={(e) => {
                   setNewDueDate(e.target.value);
                   setError(null);
