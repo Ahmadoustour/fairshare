@@ -112,22 +112,44 @@ export const Header: React.FC<HeaderProps> = ({
     netDebtPositionUSD += (c.netBalanceUSD ?? 0);
   });
 
-  // Calculate pending net debts waiting for confirmation/approval (strictly deduplicated by canonical key)
+  // Calculate pending net debts waiting for confirmation/approval (strictly deduplicated so multiple revisions never accumulate)
   let pendingNetDebtUSD = 0;
-  const seenPendingKeys = new Set<string>();
+  const seenPendingTxKeys = new Set<string>();
+  const peerPendingMap = new Map<string, Transaction>();
+
   transactions.forEach((tx) => {
     if (tx.status === 'PENDING_APPROVAL' && !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE') {
       const canonicalKey = tx.originalTxId || tx.id;
-      if (!canonicalKey || seenPendingKeys.has(canonicalKey)) return;
-      seenPendingKeys.add(canonicalKey);
+      if (!canonicalKey || seenPendingTxKeys.has(canonicalKey)) return;
+      seenPendingTxKeys.add(canonicalKey);
+      if (tx.id) seenPendingTxKeys.add(tx.id);
+      if (tx.originalTxId) seenPendingTxKeys.add(tx.originalTxId);
 
-      const baseAmt = Math.abs(tx.signedAmount || 0);
-      const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, tx.originalCurrency || 'USD') : baseAmt;
-      if (tx.signedAmount > 0) {
-        pendingNetDebtUSD += effAmt;
+      // Group by peer contact so that if multiple pending debt edits/revisions between the same two users exist, only the newest revision is taken
+      const peerKey = String(tx.targetUsername || tx.contactName || tx.contactId || '').toLowerCase().trim().replace(/^@+/, '');
+      const existingPeerTx = peerKey ? peerPendingMap.get(peerKey) : null;
+      if (existingPeerTx) {
+        const isTxNewer = Boolean(
+          tx.updatedAt && (!existingPeerTx.updatedAt || new Date(tx.updatedAt).getTime() > new Date(existingPeerTx.updatedAt).getTime())
+        );
+        if (isTxNewer) {
+          peerPendingMap.set(peerKey, tx);
+        }
+      } else if (peerKey) {
+        peerPendingMap.set(peerKey, tx);
       } else {
-        pendingNetDebtUSD -= effAmt;
+        peerPendingMap.set(canonicalKey, tx);
       }
+    }
+  });
+
+  peerPendingMap.forEach((tx) => {
+    const baseAmt = Math.abs(tx.signedAmount || 0);
+    const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, tx.originalCurrency || 'USD') : baseAmt;
+    if (tx.signedAmount > 0) {
+      pendingNetDebtUSD += effAmt;
+    } else {
+      pendingNetDebtUSD -= effAmt;
     }
   });
 

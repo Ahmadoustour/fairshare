@@ -393,8 +393,8 @@ class NotificationService {
     const now = Date.now();
 
     for (const tx of transactions) {
-      // Only debt transactions with due date and not settled
-      if (!tx.dueDate || tx.settled || tx.isDirectCashflow || tx.signedAmount === 0 || tx.status === 'REJECTED') {
+      // Only debt transactions with due date and not settled, and already confirmed by counterparty
+      if (!tx.dueDate || tx.settled || tx.isDirectCashflow || tx.signedAmount === 0 || tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL') {
         continue;
       }
 

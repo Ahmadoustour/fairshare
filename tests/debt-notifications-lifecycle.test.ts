@@ -7752,6 +7752,132 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(recvTxs[0].signedAmount).toBe(69);
         expect(recvTxs[0].status).toBe('CONFIRMED');
       });
+
+      test('Invariant 22.7: Unapproved debts in PENDING_APPROVAL status strictly NEVER trigger DEBT_DUE_SOON or DEBT_EXPIRED notifications', async () => {
+        const testAccId = `acc_pending_deadlines_${Date.now()}`;
+        const pastDate = new Date(Date.now() - 3600 * 1000).toISOString();
+        const dueSoonDate = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+
+        const transactions: any[] = [
+          {
+            id: 'tx_pending_overdue',
+            contactName: 'Counterparty Pending',
+            signedAmount: -100, // You are creditor (they owe you)
+            originalAmount: 100,
+            originalCurrency: 'USD',
+            dueDate: pastDate,
+            status: 'PENDING_APPROVAL',
+            mode: 'ONLINE',
+          },
+          {
+            id: 'tx_pending_duesoon',
+            contactName: 'Counterparty Pending 2',
+            signedAmount: 150, // You are debtor (you owe them)
+            originalAmount: 150,
+            originalCurrency: 'USD',
+            dueDate: dueSoonDate,
+            status: 'PENDING_APPROVAL',
+            mode: 'ONLINE',
+          },
+        ];
+
+        notificationService.checkDebtDeadlines(transactions, testAccId, 'testuser', true);
+        const notifs = notificationService.getNotifications(testAccId);
+
+        // Neither overdue nor due-soon notifications should ever be generated for PENDING_APPROVAL debts!
+        expect(notifs.some((n) => n.type === 'DEBT_EXPIRED' || n.type === 'DEBT_DUE_SOON')).toBe(false);
+        expect(notifs.length).toBe(0);
+
+        // If the same transactions become CONFIRMED, they trigger alerts as expected
+        const confirmedTxs = transactions.map((t) => ({ ...t, status: 'CONFIRMED' }));
+        notificationService.checkDebtDeadlines(confirmedTxs, testAccId, 'testuser', true);
+        const confirmedNotifs = notificationService.getNotifications(testAccId);
+        expect(confirmedNotifs.some((n) => n.type === 'DEBT_EXPIRED')).toBe(true);
+        expect(confirmedNotifs.some((n) => n.type === 'DEBT_DUE_SOON')).toBe(true);
+      });
+
+      test('Invariant 22.8: Editing pending debt updates server notifications with new amount and currency in real time', async () => {
+        const pTs = Date.now();
+        const uSender = `sender_rev_${pTs}`;
+        const uReceiver = `recv_rev_${pTs}`;
+
+        // 1. Register users and accept friendship
+        const regA = await request(app).post('/api/auth/register-init').send({
+          name: 'Sender User',
+          username: uSender,
+          email: `${uSender}@example.com`,
+          password: 'Password123!',
+        });
+        const regB = await request(app).post('/api/auth/register-init').send({
+          name: 'Receiver User',
+          username: uReceiver,
+          email: `${uReceiver}@example.com`,
+          password: 'Password123!',
+        });
+        const sObj = regA.body.user;
+        const rObj = regB.body.user;
+
+        await request(app).post('/api/friends/request').send({
+          senderUsername: uSender,
+          targetUsername: uReceiver,
+        });
+        await request(app).post('/api/friends/respond').send({
+          responderUsername: uReceiver,
+          senderUsername: uSender,
+          action: 'ACCEPT',
+        });
+
+        // 2. Create online pending debt of 50 USD
+        const txId = `tx_rev_test_${pTs}`;
+        await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: sObj.id,
+          senderUsername: uSender,
+          senderName: sObj.name,
+          targetUsername: uReceiver,
+          transaction: {
+            id: txId,
+            contactName: `@${uReceiver}`,
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            category: 'General',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            status: 'PENDING_APPROVAL',
+            mode: 'ONLINE',
+          },
+        });
+
+        // Verify initial pending notification for receiver has amount 50
+        const notifRes1 = await request(app).post('/api/notifications/poll').send({
+          username: uReceiver,
+          userId: rObj.id,
+        });
+        expect(notifRes1.status).toBe(200);
+        const pendNotif1 = notifRes1.body.notifications.find((n: any) => n.id === `txpend_${txId}`);
+        expect(pendNotif1).toBeDefined();
+        expect(pendNotif1.meta?.amount).toBe(50);
+
+        // 3. Edit pending transaction to 69 USD
+        const editRes = await request(app).post('/api/transactions/edit-pending').send({
+          transactionId: txId,
+          senderUsername: uSender,
+          newAmount: 69,
+          newCurrency: 'USD',
+        });
+        expect(editRes.status).toBe(200);
+
+        // 4. Verify notification is updated to 69 without duplicates
+        const notifRes2 = await request(app).post('/api/notifications/poll').send({
+          username: uReceiver,
+          userId: rObj.id,
+        });
+        expect(notifRes2.status).toBe(200);
+        const pendNotifs = notifRes2.body.notifications.filter((n: any) => n.id === `txpend_${txId}`);
+        expect(pendNotifs.length).toBe(1);
+        expect(pendNotifs[0].meta?.amount).toBe(69);
+        expect(pendNotifs[0].message).toContain('69 USD');
+      });
     });
 
   afterAll(async () => {

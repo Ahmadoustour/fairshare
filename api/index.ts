@@ -7218,13 +7218,21 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           if (!stx || !stx.id) continue;
           const stxSender = String(stx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
           const stxTarget = String(stx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
-          const isRelatedToMe = Boolean(
-            (myUsername && (stxSender === myUsername || stxTarget === myUsername)) ||
-            (myId && (stx.userId === myId || stx.targetUserId === myId || (stx.contactId && stx.contactId.includes(myId))))
+          // Incoming only: only pull transactions where the current user is the TARGET (recipient), never mirrored transactions where user is sender
+          const isTargetedToMe = Boolean(
+            (myUsername && stxTarget === myUsername && stxSender !== myUsername) ||
+            (myId && stx.targetUserId === myId && stx.userId !== myId)
           );
-          if (isRelatedToMe && stx.status === 'PENDING_APPROVAL') {
+          if (isTargetedToMe && stx.status === 'PENDING_APPROVAL') {
             const canonicalKey = stx.originalTxId || stx.id;
-            if (!serverExistingTxs.some((x) => (x.originalTxId || x.id) === canonicalKey)) {
+            const existsAlready = serverExistingTxs.some((x) =>
+              x.id === stx.id ||
+              x.id === stx.originalTxId ||
+              x.originalTxId === stx.id ||
+              (stx.originalTxId && x.originalTxId === stx.originalTxId) ||
+              (x.originalTxId || x.id) === canonicalKey
+            );
+            if (!existsAlready) {
               serverExistingTxs.push(stx);
             }
           }
@@ -7238,7 +7246,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         (stx) =>
           stx.id === clientTx.id ||
           (clientTx.originalTxId && (stx.id === clientTx.originalTxId || stx.originalTxId === clientTx.originalTxId)) ||
-          (stx.originalTxId && stx.originalTxId === clientTx.id)
+          (stx.originalTxId && (stx.originalTxId === clientTx.id || stx.originalTxId === clientTx.originalTxId))
       );
       if (serverMatch) {
         const serverFinalized = serverMatch.status === 'CONFIRMED' || serverMatch.status === 'REJECTED';
@@ -7269,8 +7277,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       const alreadyInMerged = mergedTransactions.some(
         (t: any) =>
           t.id === oldTx.id ||
+          t.id === oldTx.originalTxId ||
+          t.originalTxId === oldTx.id ||
           (oldTx.originalTxId && (t.originalTxId === oldTx.originalTxId || t.id === oldTx.originalTxId)) ||
-          (t.originalTxId && t.originalTxId === oldTx.id)
+          (t.originalTxId && (t.originalTxId === oldTx.id || t.id === oldTx.originalTxId))
       );
       if (!alreadyInMerged) {
         mergedTransactions.push(oldTx);
@@ -7503,13 +7513,21 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (ptx && ptx.status === 'PENDING_APPROVAL') {
             const sUser = String(ptx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
             const tUser = String(ptx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
-            const isRelated = Boolean(
-              (myUsername && (sUser === myUsername || tUser === myUsername)) ||
-              (myId && (ptx.userId === myId || ptx.targetUserId === myId || (ptx.contactId && ptx.contactId.includes(myId))))
+            // Only pull incoming debts directed TO me, never pull mirrored copies of my own outgoing debts
+            const isTargetedToMe = Boolean(
+              (myUsername && tUser === myUsername && sUser !== myUsername) ||
+              (myId && ptx.targetUserId === myId && ptx.userId !== myId)
             );
-            if (isRelated) {
+            if (isTargetedToMe) {
               const cKey = ptx.originalTxId || ptx.id;
-              if (!pendingIncoming.some((x) => (x.originalTxId || x.id) === cKey)) {
+              const existsInIncoming = pendingIncoming.some((x) =>
+                x.id === ptx.id ||
+                x.id === ptx.originalTxId ||
+                x.originalTxId === ptx.id ||
+                (ptx.originalTxId && x.originalTxId === ptx.originalTxId) ||
+                (x.originalTxId || x.id) === cKey
+              );
+              if (!existsInIncoming) {
                 pendingIncoming.push(ptx);
               }
             }
@@ -7532,7 +7550,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         if (!Array.isArray(entry.transactions)) entry.transactions = [];
         for (const ptx of pendingIncoming) {
           const cKey = ptx.originalTxId || ptx.id;
-          if (!entry.transactions.some((t: any) => (t.originalTxId || t.id) === cKey)) {
+          const exists = entry.transactions.some((t: any) =>
+            t.id === ptx.id ||
+            t.id === ptx.originalTxId ||
+            t.originalTxId === ptx.id ||
+            (ptx.originalTxId && t.originalTxId === ptx.originalTxId) ||
+            (t.originalTxId || t.id) === cKey
+          );
+          if (!exists) {
             entry.transactions.unshift(ptx);
           }
         }
@@ -9170,10 +9195,28 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       });
     }
 
-    const updateLedgerTransaction = (userObj: ServerUser | undefined, isSender: boolean) => {
-      if (!userObj) return;
+    const updateLedgerTransaction = (userObj: ServerUser | undefined, isSender: boolean, targetUsername?: string) => {
+      const matchPrefixes = new Set<string>();
+      if (userObj?.id) matchPrefixes.add(userObj.id.toLowerCase());
+      if (userObj?.username) matchPrefixes.add(userObj.username.toLowerCase());
+      if (targetUsername) matchPrefixes.add(targetUsername.toLowerCase().replace(/^@+/, ''));
+      if (isSender) {
+        if (cleanSender) matchPrefixes.add(cleanSender);
+        if (foundTargetTx?.senderUserId) matchPrefixes.add(String(foundTargetTx.senderUserId).toLowerCase());
+        if (foundTargetTx?.senderUsername) matchPrefixes.add(String(foundTargetTx.senderUsername).toLowerCase().replace(/^@+/, ''));
+      } else {
+        if (cleanResponder) matchPrefixes.add(cleanResponder);
+        if (foundTargetTx?.targetUserId) matchPrefixes.add(String(foundTargetTx.targetUserId).toLowerCase());
+        if (foundTargetTx?.targetUsername) matchPrefixes.add(String(foundTargetTx.targetUsername).toLowerCase().replace(/^@+/, ''));
+      }
+      if (matchPrefixes.size === 0) return;
+
       for (const [key, entry] of Object.entries(ledgers)) {
-        if (!key.startsWith(`${userObj.id}_`) || !Array.isArray(entry.transactions)) continue;
+        const keyLower = key.toLowerCase();
+        const matchesKey = Array.from(matchPrefixes).some(
+          (p) => keyLower.startsWith(`${p}_`) || (entry.userId && String(entry.userId).toLowerCase() === p)
+        );
+        if (!matchesKey || !Array.isArray(entry.transactions)) continue;
         let matched = false;
         for (const tx of entry.transactions) {
           const isMatch =
@@ -9215,6 +9258,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 const cClean = String(contact.name || '').toLowerCase().replace(/^@+/, '');
                 const isContactMatch =
                   cClean === counterName ||
+                  cClean === cleanSender ||
+                  cClean === cleanResponder ||
                   cClean.includes(counterName) ||
                   counterName.includes(cClean);
                 if (!isContactMatch) continue;
@@ -9235,7 +9280,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                     tClean === cClean ||
                     tClean.includes(cClean) ||
                     cClean.includes(tClean) ||
-                    tClean === counterName;
+                    tClean === counterName ||
+                    tClean === cleanSender ||
+                    tClean === cleanResponder;
 
                   if (!tMatch) continue;
                   seenKeys.add(cKey);
@@ -9260,8 +9307,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     };
 
     try {
-      updateLedgerTransaction(responderUser, false);
-      updateLedgerTransaction(senderUser, true);
+      updateLedgerTransaction(responderUser, false, cleanResponder);
+      updateLedgerTransaction(senderUser, true, cleanSender);
 
       // Also ensure any other user ledger containing this transaction is updated
       const otherUsername = String(
@@ -9273,7 +9320,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       ).trim().toLowerCase().replace(/^@+/, '');
       const otherUser = otherUsername ? users.find((u) => u.username.toLowerCase() === otherUsername) : undefined;
       if (otherUser && otherUser.id !== responderUser?.id && otherUser.id !== senderUser?.id) {
-        updateLedgerTransaction(otherUser, false);
+        updateLedgerTransaction(otherUser, false, otherUsername);
+      } else if (otherUsername && otherUsername !== cleanResponder && otherUsername !== cleanSender) {
+        updateLedgerTransaction(undefined, false, otherUsername);
       }
 
       // Universal sweep across all ledgers to eliminate any orphaned or desynchronized transaction copies
@@ -9313,6 +9362,51 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           }
         }
         if (matched) {
+          if (isConfirmed && Array.isArray(entry.contacts)) {
+            for (const contact of entry.contacts) {
+              const cClean = String(contact.name || '').toLowerCase().replace(/^@+/, '');
+              const isContactMatch =
+                cClean === cleanSender ||
+                cClean === cleanResponder ||
+                cClean.includes(cleanSender) ||
+                cClean.includes(cleanResponder) ||
+                cleanSender.includes(cClean) ||
+                cleanResponder.includes(cClean);
+              if (!isContactMatch) continue;
+
+              const seenKeys = new Set<string>();
+              let recalculatedNet = 0;
+              let recalculatedGiven = 0;
+              let recalculatedPaid = 0;
+
+              for (const t of entry.transactions) {
+                if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow) continue;
+                const cKey = t.originalTxId || t.id;
+                if (!cKey || seenKeys.has(cKey)) continue;
+
+                const tClean = String(t.contactName || t.targetUsername || t.senderUsername || '').toLowerCase().replace(/^@+/, '');
+                const tMatch =
+                  (t.contactId && t.contactId === contact.id) ||
+                  tClean === cClean ||
+                  tClean.includes(cClean) ||
+                  cClean.includes(tClean) ||
+                  tClean === cleanSender ||
+                  tClean === cleanResponder;
+
+                if (!tMatch) continue;
+                seenKeys.add(cKey);
+
+                const sAmt = Number(t.signedAmount || 0);
+                recalculatedNet += sAmt;
+                if (sAmt > 0) recalculatedGiven += sAmt;
+                else if (sAmt < 0) recalculatedPaid += Math.abs(sAmt);
+              }
+
+              contact.netBalanceUSD = Math.round(recalculatedNet * 100) / 100;
+              contact.totalGivenUSD = Math.round(recalculatedGiven * 100) / 100;
+              contact.totalPaidUSD = Math.round(recalculatedPaid * 100) / 100;
+            }
+          }
           entry.updatedAt = new Date().toISOString();
         }
       }
@@ -9944,6 +10038,41 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       }
 
       saveLedgers(ledgers);
+
+      // Also update any pending server notifications for this transaction in notificationsStore
+      try {
+        const notifStore = getNotificationsStore();
+        let notifModified = false;
+        const targetCurr = String(newCurrency || targetTx.originalCurrency || 'USD').toUpperCase();
+        const displayAmt = newAmount !== undefined ? Number(newAmount) : targetTx.originalAmount;
+        const matchIds = new Set([
+          `txpend_${cleanTxId}`,
+          targetTx?.id ? `txpend_${targetTx.id}` : '',
+          targetTx?.originalTxId ? `txpend_${targetTx.originalTxId}` : '',
+        ].filter(Boolean));
+
+        for (const [uKey, items] of Object.entries(notifStore.itemsByUser)) {
+          if (!Array.isArray(items)) continue;
+          for (const item of items) {
+            if (item && (matchIds.has(item.id) || (item.transactionId && (item.transactionId === cleanTxId || item.transactionId === targetTx?.id || item.transactionId === targetTx?.originalTxId)))) {
+              if (item.type === 'TRANSACTION_PENDING') {
+                if (newAmount !== undefined) {
+                  item.message = `أرسل لك @${cleanSender} معاملة جديدة بمبلغ (${displayAmt} ${targetCurr}). يرجى المراجعة والقبول أو الرفض.`;
+                  if (!item.meta) item.meta = {};
+                  item.meta.amount = displayAmt;
+                  item.meta.currency = targetCurr;
+                }
+                item.timestamp = new Date().toISOString();
+                notifModified = true;
+              }
+            }
+          }
+        }
+        if (notifModified) {
+          saveNotificationsStore(notifStore);
+        }
+      } catch {}
+
       return res.json({
         success: true,
         updatedCount,

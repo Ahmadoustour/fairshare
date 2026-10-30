@@ -178,26 +178,42 @@ export default function App() {
 
   const deduplicateLedgerTransactions = (txList: Transaction[]): Transaction[] => {
     if (!Array.isArray(txList) || txList.length <= 1) return txList || [];
-    const byCanonicalKey = new Map<string, Transaction>();
+    const result: Transaction[] = [];
+
     for (const tx of txList) {
       if (!tx || !tx.id) continue;
-      const canonicalKey = tx.originalTxId || tx.id;
-      const existing = byCanonicalKey.get(canonicalKey);
-      if (!existing) {
-        byCanonicalKey.set(canonicalKey, tx);
+      const matchIndex = result.findIndex((existing) =>
+        existing.id === tx.id ||
+        (tx.originalTxId && (existing.id === tx.originalTxId || existing.originalTxId === tx.originalTxId)) ||
+        (existing.originalTxId && existing.originalTxId === tx.id)
+      );
+
+      if (matchIndex === -1) {
+        result.push(tx);
       } else {
+        const existing = result[matchIndex];
+        const existingFinal = existing.status === 'CONFIRMED' || existing.status === 'REJECTED';
         const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
-        const existingPending = existing.status === 'PENDING_APPROVAL';
-        const txNewer = Boolean(
-          tx.updatedAt &&
-          (!existing.updatedAt || new Date(tx.updatedAt).getTime() > new Date(existing.updatedAt).getTime())
-        );
-        if ((txFinal && existingPending) || txNewer) {
-          byCanonicalKey.set(canonicalKey, tx);
+
+        if (txFinal && !existingFinal) {
+          // Finalized confirmation strictly supersedes pending
+          result[matchIndex] = tx;
+        } else if (!txFinal && existingFinal) {
+          // Do not allow pending duplicate to overwrite confirmed record
+          continue;
+        } else {
+          // Both final or both pending: keep newest revision
+          const txNewer = Boolean(
+            tx.updatedAt &&
+            (!existing.updatedAt || new Date(tx.updatedAt).getTime() > new Date(existing.updatedAt).getTime())
+          );
+          if (txNewer) {
+            result[matchIndex] = tx;
+          }
         }
       }
     }
-    return Array.from(byCanonicalKey.values());
+    return result;
   };
 
   // Sync Friend Requests Count & Persistent Server Notifications for Online User
@@ -907,13 +923,20 @@ export default function App() {
 
           if (res.hasData && Array.isArray(res.transactions)) {
             const newTxs = deduplicateLedgerTransactions(res.transactions);
+            const findMatch = (target: Transaction) =>
+              currentTxs.find((otx) =>
+                otx.id === target.id ||
+                (target.originalTxId && (otx.id === target.originalTxId || otx.originalTxId === target.originalTxId)) ||
+                (otx.originalTxId && otx.originalTxId === target.id)
+              );
+
             const lengthChanged = newTxs.length !== currentTxs.length;
             const statusChanged = newTxs.some((ntx) => {
-              const match = currentTxs.find((otx) => otx.id === ntx.id);
+              const match = findMatch(ntx);
               return match && match.status !== ntx.status;
             });
             const extChanged = newTxs.some((ntx) => {
-              const match = currentTxs.find((otx) => otx.id === ntx.id);
+              const match = findMatch(ntx);
               return (
                 match &&
                 (ntx.dueDate !== match.dueDate ||
@@ -922,7 +945,7 @@ export default function App() {
               );
             });
             const repaymentOrContentChanged = newTxs.some((ntx) => {
-              const match = currentTxs.find((otx) => otx.id === ntx.id);
+              const match = findMatch(ntx);
               return (
                 match &&
                 (Boolean(ntx.settled) !== Boolean(match.settled) ||
@@ -942,7 +965,7 @@ export default function App() {
 
             if (lengthChanged || statusChanged || extChanged || repaymentOrContentChanged) {
               newTxs.forEach((ntx) => {
-                const match = currentTxs.find((otx) => otx.id === ntx.id);
+                const match = findMatch(ntx);
                 const canonicalTxKey = ntx.originalTxId || ntx.id;
 
                 // 1. Transaction Confirmed
