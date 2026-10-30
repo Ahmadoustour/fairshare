@@ -161,28 +161,36 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return !isNaN(dueTime) && dueTime < now;
   };
 
-  // Counts for filter pills (excluding archived records and incoming pending approvals already shown in PendingOnlineBanner)
+  // Counts for filter pills (excluding archived records and incoming pending approvals/negotiations already shown in PendingOnlineBanner)
   const activeTransactions = useMemo(
     () =>
       (transactions || []).filter((t) => {
         if (!t || !t.id || t.isArchived) return false;
-        if (activeSyncMode === 'ONLINE' && !t.isDirectCashflow && t.status === 'PENDING_APPROVAL') {
+        if (activeSyncMode === 'ONLINE' && !t.isDirectCashflow) {
           const myClean = currentUsername?.toLowerCase().trim().replace(/^@+/, '');
+
+          // 1. Incoming pending debt amount modification / negotiation:
+          // PendingOnlineBanner already renders this at the top of the feed. Exclude here to prevent double rendering!
           if (t.pendingAmountModification?.status === 'PENDING') {
             const reqBy = (t.pendingAmountModification.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
-            // If counterparty sent this negotiation, PendingOnlineBanner already renders it at the top
-            if (myClean && reqBy && reqBy !== myClean) return false;
-            // If I sent the negotiation, keep the card visible with its outgoing pending modification status
-            return true;
+            if (!myClean || !reqBy || reqBy !== myClean) {
+              return false;
+            }
           }
-          const targetClean = t.targetUsername?.toLowerCase().trim().replace(/^@+/, '');
-          const senderClean = t.senderUsername?.toLowerCase().trim().replace(/^@+/, '');
-          const isIncomingPending = Boolean(
-            (myClean && targetClean && targetClean === myClean) ||
-            (myClean && senderClean && senderClean !== myClean) ||
-            (!senderClean && t.note && t.note.includes('[من @'))
-          );
-          if (isIncomingPending) return false;
+
+          // 2. Incoming pending approval transaction:
+          // PendingOnlineBanner already renders this at the top of the feed. Exclude here to prevent double rendering!
+          if (t.status === 'PENDING_APPROVAL') {
+            const targetClean = t.targetUsername?.toLowerCase().trim().replace(/^@+/, '');
+            const senderClean = t.senderUsername?.toLowerCase().trim().replace(/^@+/, '');
+            const isIncomingPending = Boolean(
+              (myClean && targetClean && targetClean === myClean) ||
+              (myClean && senderClean && senderClean !== myClean) ||
+              (!senderClean && t.note && t.note.includes('[من @')) ||
+              (!senderClean && !targetClean && t.signedAmount > 0)
+            );
+            if (isIncomingPending) return false;
+          }
         }
         return true;
       }),

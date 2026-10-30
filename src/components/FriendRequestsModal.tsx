@@ -114,10 +114,11 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           bannedRemainingMinutes: statusData.bannedRemainingMinutes,
         });
       }
-    } catch {}
-    if (seq === fetchSeqRef.current) {
+    } catch {} finally {
+      if (seq === fetchSeqRef.current) {
+        setIsLoading(false);
+      }
       isFetchingRef.current = false;
-      setIsLoading(false);
     }
   };
 

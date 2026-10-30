@@ -436,7 +436,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       : undefined;
 
     // Self-Transaction Guard: Prevent sending or recording transaction to oneself in ALL modes
-    const curSessionUsername = (apiService.getCurrentSession()?.user?.username || '').replace(/^@+/, '').toLowerCase().trim();
+    const curSession = apiService.getCurrentSession();
+    const curSessionId = (curSession?.user?.id || '').toLowerCase().trim();
+    const curSessionEmail = (curSession?.user?.email || '').toLowerCase().trim();
+    const curSessionUsername = (curSession?.user?.username || '').replace(/^@+/, '').toLowerCase().trim();
     const curPropUsername = (currentUsername || '').replace(/^@+/, '').toLowerCase().trim();
     const curAccName = (currentAccountName || '').replace(/^@+/, '').toLowerCase().trim();
     const finalCleanTarget = (finalTargetUser || name).replace(/^@+/, '').toLowerCase().trim();
@@ -444,6 +447,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       !isDirect &&
       finalCleanTarget &&
       ((curSessionUsername && curSessionUsername === finalCleanTarget) ||
+        (curSessionId && curSessionId === finalCleanTarget) ||
+        (curSessionEmail && curSessionEmail === finalCleanTarget) ||
+        (curSessionEmail && curSessionEmail.split('@')[0] === finalCleanTarget) ||
         (curPropUsername && curPropUsername === finalCleanTarget) ||
         (curAccName && curAccName !== 'حسابي' && curAccName !== 'my account' && curAccName === finalCleanTarget))
     ) {

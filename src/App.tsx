@@ -177,7 +177,7 @@ export default function App() {
     const byCanonicalKey = new Map<string, Transaction>();
     for (const tx of txList) {
       if (!tx || !tx.id) continue;
-      const canonicalKey = tx.originalTxId ? `orig_${tx.originalTxId}` : `id_${tx.id}`;
+      const canonicalKey = tx.originalTxId || tx.id;
       const existing = byCanonicalKey.get(canonicalKey);
       if (!existing) {
         byCanonicalKey.set(canonicalKey, tx);
@@ -259,6 +259,8 @@ export default function App() {
               });
             }
           }
+          // Immediately update notification UI state in real time
+          setNotifications(notificationService.getNotifications(activeAccount.id));
         } catch {} finally {
           isSyncingFriends = false;
         }
@@ -1323,13 +1325,18 @@ export default function App() {
     const targetUserClean = !isDirect
       ? (txData.targetUsername || txData.contactName || '').replace(/^@+/, '').trim().toLowerCase()
       : '';
+    const myIdClean = (authUser?.id || activeAccount.id || '').trim().toLowerCase();
+    const myEmailClean = (authUser?.email || activeAccount.email || '').trim().toLowerCase();
     const myUserClean = (authUser?.username || activeAccount.username || '').replace(/^@+/, '').trim().toLowerCase();
     const myAccountNameClean = (activeAccount.name || '').replace(/^@+/, '').trim().toLowerCase();
     if (
       !isDirect &&
       targetUserClean &&
       ((myUserClean && targetUserClean === myUserClean) ||
-        (myAccountNameClean && targetUserClean === myAccountNameClean))
+        (myIdClean && targetUserClean === myIdClean) ||
+        (myEmailClean && targetUserClean === myEmailClean) ||
+        (myEmailClean && targetUserClean === myEmailClean.split('@')[0]) ||
+        (myAccountNameClean && myAccountNameClean !== 'حسابي' && myAccountNameClean !== 'my account' && targetUserClean === myAccountNameClean))
     ) {
       showToast(isArabic ? '⚠️ لا يمكن إرسال أو تسجيل معاملة دين لنفسك!' : '⚠️ You cannot send or record a debt transaction to yourself!');
       return;

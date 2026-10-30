@@ -7403,7 +7403,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (Array.isArray(cand.transactions)) {
             for (const tx of cand.transactions) {
               if (!tx || !tx.id) continue;
-              const canonicalTxKey = tx.originalTxId ? `orig_${tx.originalTxId}` : `id_${tx.id}`;
+              const canonicalTxKey = tx.originalTxId || tx.id;
               const prev = mergedTxMap.get(canonicalTxKey);
               if (!prev) {
                 mergedTxMap.set(canonicalTxKey, tx);
@@ -7433,6 +7433,43 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           contacts: mergedContactsList,
           transactions: Array.from(mergedTxMap.values()),
         };
+      }
+    } else if (isSpecificSubAccount && currentMode === 'ONLINE') {
+      // Ensure incoming pending online transactions targeted to this user are never lost when querying a sub-account
+      const primaryKeys = [`${userId}_${userId}_ONLINE`, `${userId}_acc_current_ONLINE`, `${userId}_acc_main_ONLINE`];
+      const pendingIncoming: any[] = [];
+      for (const pk of primaryKeys) {
+        const pCand = ledgers[pk];
+        if (pCand && Array.isArray(pCand.transactions)) {
+          for (const ptx of pCand.transactions) {
+            if (ptx && ptx.status === 'PENDING_APPROVAL') {
+              const cKey = ptx.originalTxId || ptx.id;
+              if (!pendingIncoming.some((x) => (x.originalTxId || x.id) === cKey)) {
+                pendingIncoming.push(ptx);
+              }
+            }
+          }
+        }
+      }
+      if (pendingIncoming.length > 0) {
+        if (!entry) {
+          entry = {
+            contacts: [],
+            transactions: [],
+            walletCash: 0,
+            currency: 'USD',
+            walletCurrency: 'USD',
+            secondaryCurrency: 'LBP',
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        if (!Array.isArray(entry.transactions)) entry.transactions = [];
+        for (const ptx of pendingIncoming) {
+          const cKey = ptx.originalTxId || ptx.id;
+          if (!entry.transactions.some((t: any) => (t.originalTxId || t.id) === cKey)) {
+            entry.transactions.unshift(ptx);
+          }
+        }
       }
     }
 
@@ -8618,12 +8655,19 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     // Self-transaction prevention (username, userId, or canonical email match)
     if (
       cleanTargetUser &&
-      cleanSenderUser &&
-      (cleanTargetUser === cleanSenderUser ||
-        (targetUser &&
-          sender &&
-          (targetUser.id === sender.id ||
-            (targetUser.email && sender.email && areEmailsEqual(targetUser.email, sender.email)))))
+      (
+        (cleanSenderUser && cleanTargetUser === cleanSenderUser) ||
+        (sender && (
+          (sender.username && sender.username.toLowerCase().replace(/^@+/, '') === cleanTargetUser) ||
+          (sender.id && sender.id.toLowerCase() === cleanTargetUser) ||
+          (sender.email && sender.email.toLowerCase() === cleanTargetUser)
+        )) ||
+        (targetUser && sender && (
+          targetUser.id === sender.id ||
+          (targetUser.email && sender.email && areEmailsEqual(targetUser.email, sender.email)) ||
+          targetUser.username.toLowerCase().replace(/^@+/, '') === sender.username.toLowerCase().replace(/^@+/, '')
+        ))
+      )
     ) {
       return res.status(400).json({
         success: false,
