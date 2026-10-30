@@ -715,6 +715,7 @@ export interface ServerStoredNotification {
   read: boolean;
   transactionId?: string;
   meta?: Record<string, any>;
+  timestamp?: string;
 }
 
 interface ServerNotificationsStore {
@@ -8522,10 +8523,10 @@ app.get(['/api/friends/status', '/friends/status'], (req, res) => {
 });
 
 // 5.6 PERSISTENT SERVER-SYNCED ONLINE NOTIFICATIONS (7-day retention unless explicitly deleted by user)
-app.get(['/api/notifications', '/notifications'], (req, res) => {
+app.all(['/api/notifications', '/notifications', '/api/notifications/poll', '/notifications/poll'], (req, res) => {
   try {
-    const username = String(req.query.username || req.headers['x-username'] || '').trim();
-    const userId = String(req.query.userId || req.headers['x-user-id'] || '').trim();
+    const username = String(req.query.username || req.body?.username || req.headers['x-username'] || '').trim();
+    const userId = String(req.query.userId || req.body?.userId || req.headers['x-user-id'] || '').trim();
     if (!username && !userId) {
       return res.status(400).json({ success: false, error: 'username or userId is required' });
     }
@@ -9301,6 +9302,25 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           }
         }
         if (matched) {
+          if (isConfirmed) {
+            // Purge any lingering pending transactions for this peer debt so revisions never accumulate
+            entry.transactions = entry.transactions.filter((t: any) => {
+              if (t.status !== 'PENDING_APPROVAL' || t.isDirectCashflow) return true;
+              const isMatch =
+                t.id === transactionId ||
+                t.originalTxId === transactionId ||
+                (foundTargetTx?.originalTxId && (t.id === foundTargetTx.originalTxId || t.originalTxId === foundTargetTx.originalTxId)) ||
+                (foundTargetTx?.id && (t.id === foundTargetTx.id || t.originalTxId === foundTargetTx.id));
+              if (isMatch) return false;
+              const tSender = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '');
+              const tTarget = String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '');
+              if ((tSender === cleanSender && (tTarget === cleanResponder || cleanResponder.includes(tTarget))) ||
+                  (tSender === cleanResponder && (tTarget === cleanSender || cleanSender.includes(tTarget)))) {
+                return false;
+              }
+              return true;
+            });
+          }
           entry.updatedAt = new Date().toISOString();
         }
       }
@@ -9362,6 +9382,24 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           }
         }
         if (matched) {
+          if (isConfirmed) {
+            entry.transactions = entry.transactions.filter((t: any) => {
+              if (t.status !== 'PENDING_APPROVAL' || t.isDirectCashflow) return true;
+              const isMatch =
+                t.id === transactionId ||
+                t.originalTxId === transactionId ||
+                (foundTargetTx?.originalTxId && (t.id === foundTargetTx.originalTxId || t.originalTxId === foundTargetTx.originalTxId)) ||
+                (foundTargetTx?.id && (t.id === foundTargetTx.id || t.originalTxId === foundTargetTx.id));
+              if (isMatch) return false;
+              const tSender = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '');
+              const tTarget = String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '');
+              if ((tSender === cleanSender && (tTarget === cleanResponder || cleanResponder.includes(tTarget))) ||
+                  (tSender === cleanResponder && (tTarget === cleanSender || cleanSender.includes(tTarget)))) {
+                return false;
+              }
+              return true;
+            });
+          }
           if (isConfirmed && Array.isArray(entry.contacts)) {
             for (const contact of entry.contacts) {
               const cClean = String(contact.name || '').toLowerCase().replace(/^@+/, '');
@@ -10062,7 +10100,8 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
                   item.meta.amount = displayAmt;
                   item.meta.currency = targetCurr;
                 }
-                item.timestamp = new Date().toISOString();
+                item.createdAt = new Date().toISOString();
+                item.timestamp = item.createdAt;
                 notifModified = true;
               }
             }

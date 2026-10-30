@@ -390,11 +390,40 @@ class NotificationService {
       }
     } catch {}
 
+    // Prune any existing premature deadline alerts (DEBT_DUE_SOON, DEBT_EXPIRED) for transactions that are NOT CONFIRMED!
+    const unconfirmedTxIdSet = new Set<string>();
+    transactions.forEach((tx) => {
+      if (tx.status !== 'CONFIRMED') {
+        if (tx.id) unconfirmedTxIdSet.add(tx.id);
+        if (tx.originalTxId) unconfirmedTxIdSet.add(tx.originalTxId);
+      }
+    });
+
+    if (unconfirmedTxIdSet.size > 0) {
+      const allNotifs = this.getNotifications(accountId);
+      const filtered = allNotifs.filter((n) => {
+        if ((n.type === 'DEBT_DUE_SOON' || n.type === 'DEBT_EXPIRED') && n.transactionId && unconfirmedTxIdSet.has(n.transactionId)) {
+          return false;
+        }
+        return true;
+      });
+      if (filtered.length !== allNotifs.length) {
+        try {
+          const storage = this.getStorage();
+          if (storage) {
+            storage.setItem(this.getStorageKey(accountId), JSON.stringify(filtered));
+          }
+        } catch {}
+        this.dispatchUpdateEvent();
+      }
+    }
+
     const now = Date.now();
 
     for (const tx of transactions) {
-      // Only debt transactions with due date and not settled, and already confirmed by counterparty
-      if (!tx.dueDate || tx.settled || tx.isDirectCashflow || tx.signedAmount === 0 || tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL') {
+      // STRICT REQUIREMENT: Only debt transactions that are ALREADY CONFIRMED by the counterparty can trigger deadline reminders!
+      // Debts that are pending approval (status !== 'CONFIRMED') MUST NEVER trigger deadline alerts!
+      if (tx.status !== 'CONFIRMED' || !tx.dueDate || tx.settled || tx.isDirectCashflow || tx.signedAmount === 0) {
         continue;
       }
 

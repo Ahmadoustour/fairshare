@@ -182,11 +182,40 @@ export default function App() {
 
     for (const tx of txList) {
       if (!tx || !tx.id) continue;
-      const matchIndex = result.findIndex((existing) =>
-        existing.id === tx.id ||
-        (tx.originalTxId && (existing.id === tx.originalTxId || existing.originalTxId === tx.originalTxId)) ||
-        (existing.originalTxId && existing.originalTxId === tx.id)
-      );
+      const txTargetClean = String(tx.targetUsername || tx.contactName || '').toLowerCase().trim().replace(/^@+/, '');
+      const txSenderClean = String(tx.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
+
+      const matchIndex = result.findIndex((existing) => {
+        // Direct ID or OriginalTxId equivalence
+        if (
+          existing.id === tx.id ||
+          (tx.originalTxId && (existing.id === tx.originalTxId || existing.originalTxId === tx.originalTxId)) ||
+          (existing.originalTxId && (existing.originalTxId === tx.id || existing.originalTxId === tx.originalTxId)) ||
+          (tx.id && existing.id && (tx.id.includes(existing.id) || existing.id.includes(tx.id)))
+        ) {
+          return true;
+        }
+
+        // Bilateral debt lifecycle equivalence: if both are pending debts between the same parties, they represent revisions of the same debt
+        if (!tx.isDirectCashflow && !existing.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE' && existing.flowType !== 'INCOME' && existing.flowType !== 'EXPENSE') {
+          const exTargetClean = String(existing.targetUsername || existing.contactName || '').toLowerCase().trim().replace(/^@+/, '');
+          const exSenderClean = String(existing.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
+
+          const isSamePeerDebt =
+            (txTargetClean && exTargetClean && (txTargetClean === exTargetClean || txTargetClean.includes(exTargetClean) || exTargetClean.includes(txTargetClean))) ||
+            (tx.contactId && existing.contactId && tx.contactId === existing.contactId);
+
+          if (isSamePeerDebt) {
+            // If one is CONFIRMED and the other is PENDING_APPROVAL, or both are PENDING_APPROVAL: match!
+            const eitherPending = existing.status === 'PENDING_APPROVAL' || tx.status === 'PENDING_APPROVAL';
+            if (eitherPending) {
+              return true;
+            }
+          }
+        }
+
+        return false;
+      });
 
       if (matchIndex === -1) {
         result.push(tx);
@@ -203,17 +232,45 @@ export default function App() {
           continue;
         } else {
           // Both final or both pending: keep newest revision
-          const txNewer = Boolean(
-            tx.updatedAt &&
-            (!existing.updatedAt || new Date(tx.updatedAt).getTime() > new Date(existing.updatedAt).getTime())
-          );
-          if (txNewer) {
+          const txTime = tx.updatedAt ? new Date(tx.updatedAt).getTime() : (tx.date ? new Date(tx.date).getTime() : 0);
+          const exTime = existing.updatedAt ? new Date(existing.updatedAt).getTime() : (existing.date ? new Date(existing.date).getTime() : 0);
+          if (txTime >= exTime) {
             result[matchIndex] = tx;
           }
         }
       }
     }
-    return result;
+
+    // Post-pass: If any debt is CONFIRMED, purge any leftover PENDING_APPROVAL draft for that debt or peer
+    const confirmedTxKeySet = new Set<string>();
+    const confirmedPeerSet = new Set<string>();
+
+    for (const t of result) {
+      if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
+        if (t.id) confirmedTxKeySet.add(t.id);
+        if (t.originalTxId) confirmedTxKeySet.add(t.originalTxId);
+        const p1 = String(t.targetUsername || '').toLowerCase().trim().replace(/^@+/, '');
+        const p2 = String(t.contactName || '').toLowerCase().trim().replace(/^@+/, '');
+        if (p1) confirmedPeerSet.add(p1);
+        if (p2) confirmedPeerSet.add(p2);
+        if (t.contactId) confirmedPeerSet.add(t.contactId.toLowerCase().trim());
+      }
+    }
+
+    return result.filter((t) => {
+      if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
+        if (confirmedTxKeySet.has(t.id) || (t.originalTxId && confirmedTxKeySet.has(t.originalTxId))) {
+          return false;
+        }
+        const p1 = String(t.targetUsername || '').toLowerCase().trim().replace(/^@+/, '');
+        const p2 = String(t.contactName || '').toLowerCase().trim().replace(/^@+/, '');
+        const cId = t.contactId ? t.contactId.toLowerCase().trim() : '';
+        if ((p1 && confirmedPeerSet.has(p1)) || (p2 && confirmedPeerSet.has(p2)) || (cId && confirmedPeerSet.has(cId))) {
+          return false;
+        }
+      }
+      return true;
+    });
   };
 
   // Sync Friend Requests Count & Persistent Server Notifications for Online User
@@ -2687,11 +2744,14 @@ export default function App() {
     }
 
     const editPendingIso = new Date().toISOString();
-    const updatedTxs = transactions.map((t) => {
       const isTarget =
         t.id === tx.id ||
         (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
-        (t.originalTxId && t.originalTxId === tx.id);
+        (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId)) ||
+        (tx.id && t.id && (tx.id.includes(t.id) || t.id.includes(tx.id))) ||
+        (!t.isDirectCashflow && t.status === 'PENDING_APPROVAL' &&
+          String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '') ===
+          String(tx.targetUsername || tx.contactName || '').toLowerCase().replace(/^@+/, ''));
       if (isTarget) {
         const isNegative = (t.signedAmount || 0) < 0;
         const targetCurrency = (updates.newCurrency || t.originalCurrency || settings.currency || 'USD') as CurrencyCode;

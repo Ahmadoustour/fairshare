@@ -117,28 +117,83 @@ export const Header: React.FC<HeaderProps> = ({
   const seenPendingTxKeys = new Set<string>();
   const peerPendingMap = new Map<string, Transaction>();
 
+  // 1. Gather all confirmed transaction IDs and confirmed peer identifiers
+  const confirmedTxKeys = new Set<string>();
+  const confirmedPeerKeys = new Set<string>();
+
+  transactions.forEach((tx) => {
+    if (tx.status === 'CONFIRMED' && !tx.settled && !tx.isDirectCashflow) {
+      if (tx.id) confirmedTxKeys.add(tx.id);
+      if (tx.originalTxId) confirmedTxKeys.add(tx.originalTxId);
+      const peerA = String(tx.targetUsername || '').toLowerCase().trim().replace(/^@+/, '');
+      const peerB = String(tx.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
+      const peerC = String(tx.contactName || '').toLowerCase().trim().replace(/^@+/, '');
+      if (peerA) confirmedPeerKeys.add(peerA);
+      if (peerB) confirmedPeerKeys.add(peerB);
+      if (peerC) confirmedPeerKeys.add(peerC);
+      if (tx.contactId) confirmedPeerKeys.add(tx.contactId.toLowerCase().trim());
+    }
+  });
+
   transactions.forEach((tx) => {
     if (tx.status === 'PENDING_APPROVAL' && !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE') {
       const canonicalKey = tx.originalTxId || tx.id;
       if (!canonicalKey || seenPendingTxKeys.has(canonicalKey)) return;
+
+      // If this transaction or its original ID has already been confirmed, it is no longer pending!
+      if (
+        confirmedTxKeys.has(canonicalKey) ||
+        (tx.id && confirmedTxKeys.has(tx.id)) ||
+        (tx.originalTxId && confirmedTxKeys.has(tx.originalTxId))
+      ) {
+        return;
+      }
+
+      // Canonical peer normalization: map peer through contacts list or normalize target/sender/contactName
+      const targetClean = String(tx.targetUsername || '').toLowerCase().trim().replace(/^@+/, '');
+      const senderClean = String(tx.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
+      const contactNameClean = String(tx.contactName || '').toLowerCase().trim().replace(/^@+/, '');
+      const contactIdClean = String(tx.contactId || '').toLowerCase().trim();
+
+      const matchedContact = contacts.find((c) => {
+        const cName = String(c.name || '').toLowerCase().trim().replace(/^@+/, '');
+        return (
+          (contactIdClean && c.id.toLowerCase() === contactIdClean) ||
+          (targetClean && (cName === targetClean || cName.includes(targetClean) || targetClean.includes(cName))) ||
+          (contactNameClean && (cName === contactNameClean || cName.includes(contactNameClean) || contactNameClean.includes(cName)))
+        );
+      });
+
+      const peerKey = matchedContact
+        ? matchedContact.id.toLowerCase().trim()
+        : (targetClean || contactNameClean || contactIdClean || senderClean || canonicalKey);
+
+      // If a confirmed debt already exists for this peer, skip any pending draft for this peer
+      if (
+        confirmedPeerKeys.has(peerKey) ||
+        (targetClean && confirmedPeerKeys.has(targetClean)) ||
+        (contactNameClean && confirmedPeerKeys.has(contactNameClean)) ||
+        (contactIdClean && confirmedPeerKeys.has(contactIdClean))
+      ) {
+        return;
+      }
+
       seenPendingTxKeys.add(canonicalKey);
       if (tx.id) seenPendingTxKeys.add(tx.id);
       if (tx.originalTxId) seenPendingTxKeys.add(tx.originalTxId);
 
-      // Group by peer contact so that if multiple pending debt edits/revisions between the same two users exist, only the newest revision is taken
-      const peerKey = String(tx.targetUsername || tx.contactName || tx.contactId || '').toLowerCase().trim().replace(/^@+/, '');
-      const existingPeerTx = peerKey ? peerPendingMap.get(peerKey) : null;
+      // Group by peer contact so that if multiple pending debt edits/revisions between the same two users exist, ONLY the single newest revision is taken
+      const existingPeerTx = peerPendingMap.get(peerKey);
       if (existingPeerTx) {
-        const isTxNewer = Boolean(
-          tx.updatedAt && (!existingPeerTx.updatedAt || new Date(tx.updatedAt).getTime() > new Date(existingPeerTx.updatedAt).getTime())
-        );
-        if (isTxNewer) {
+        const txTime = tx.updatedAt ? new Date(tx.updatedAt).getTime() : (tx.date ? new Date(tx.date).getTime() : 0);
+        const existingTime = existingPeerTx.updatedAt
+          ? new Date(existingPeerTx.updatedAt).getTime()
+          : (existingPeerTx.date ? new Date(existingPeerTx.date).getTime() : 0);
+        if (txTime >= existingTime) {
           peerPendingMap.set(peerKey, tx);
         }
-      } else if (peerKey) {
-        peerPendingMap.set(peerKey, tx);
       } else {
-        peerPendingMap.set(canonicalKey, tx);
+        peerPendingMap.set(peerKey, tx);
       }
     }
   });
