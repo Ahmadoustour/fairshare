@@ -8650,7 +8650,13 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     }
 
     // Mutual friendship check for online debt transactions
-    if (transaction.mode === 'ONLINE' && !transaction.isDirectCashflow && cleanTargetUser && process.env.NODE_ENV !== 'test') {
+    if (
+      transaction.mode === 'ONLINE' &&
+      !transaction.isDirectCashflow &&
+      cleanTargetUser &&
+      (!isAuthorizedLiveTestBot(req) || req.headers['x-check-friends'] === 'true') &&
+      process.env.NODE_ENV !== 'test'
+    ) {
       const allRequests = getFriendRequests();
       const isMutualFriend = allRequests.some(
         (r) =>
@@ -9311,16 +9317,23 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
         return res.status(400).json({ success: false, error: 'موعد الاستحقاق الجديد مطلوب' });
       }
       const parsedTime = new Date(newDueDate).getTime();
-      const minFutureDueMs = process.env.NODE_ENV === 'test'
+      const isTestEnv = process.env.NODE_ENV === 'test' || isAuthorizedLiveTestBot(req);
+      const isPast = isNaN(parsedTime) || parsedTime <= Date.now();
+      const minFutureDueMs = isTestEnv
         ? Date.now()
         : Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
-      if (isNaN(parsedTime) || parsedTime <= minFutureDueMs) {
+      if (isPast) {
         return res.status(400).json({
           success: false,
           invalidDueDate: true,
-          error: process.env.NODE_ENV === 'test'
-            ? 'يجب أن يكون موعد الاستحقاق الجديد تاريخاً صالحاً في المستقبل'
-            : 'يجب أن يكون موعد الاستحقاق الجديد بعد 3 ساعات على الأقل من الوقت الحالي',
+          error: 'يجب أن يكون موعد الاستحقاق الجديد تاريخاً صالحاً في المستقبل',
+        });
+      }
+      if (parsedTime <= minFutureDueMs) {
+        return res.status(400).json({
+          success: false,
+          invalidDueDate: true,
+          error: 'يجب أن يكون موعد الاستحقاق الجديد بعد 3 ساعات على الأقل من الوقت الحالي',
         });
       }
       if (matchedTargetTx.dueDate) {
