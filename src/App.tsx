@@ -4433,6 +4433,13 @@ export default function App() {
             setIsAuthModalOpen(true);
           }}
           onNavigateToAccountSecurity={() => setActiveTab('ACCOUNT_SECURITY')}
+          onOpenAddContact={() => setIsAddContactModalOpen(true)}
+          onOpenFriendRequests={
+            activeAccount.mode === 'ONLINE' && authUser?.username
+              ? () => setIsFriendRequestsOpen(true)
+              : undefined
+          }
+          friendRequestsCount={activeAccount.mode === 'ONLINE' ? friendRequestsCount : 0}
         />
 
         {/* Unverified Account Warning Banner */}
@@ -4521,6 +4528,7 @@ export default function App() {
               onOpenQuickInputForContact={handleOpenQuickInputForContact}
               onUpdateContact={handleUpdateContact}
               onAddContact={handleAddContact}
+              onOpenAddContactModal={() => setIsAddContactModalOpen(true)}
               onArchiveContact={handleArchiveContact}
               onRestoreContact={handleRestoreContact}
               onDeleteContact={handleDeleteContact}
@@ -4714,11 +4722,13 @@ export default function App() {
           onAddContact={(newC) => {
             handleAddContact(newC);
             setIsAddContactModalOpen(false);
-            setQuickInputPrefill((prev) => ({
-              ...prev,
-              contactName: newC.name,
-            }));
-            setIsQuickInputOpen(true);
+            if (quickInputPrefill.contactName) {
+              setQuickInputPrefill((prev) => ({
+                ...prev,
+                contactName: newC.name,
+              }));
+              setIsQuickInputOpen(true);
+            }
           }}
           lang={lang}
           existingContactNames={contacts.map((c) => c.name)}

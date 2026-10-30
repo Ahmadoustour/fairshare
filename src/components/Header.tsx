@@ -20,6 +20,9 @@ import {
   AlertTriangle,
   User,
   UserPlus,
+  Users,
+  Wifi,
+  WifiOff,
   LogIn,
   ChevronDown,
   Clock,
@@ -65,6 +68,9 @@ interface HeaderProps {
   onSwitchAccount?: (id: string) => void;
   onOpenAddAccount?: (mode?: 'LOGIN' | 'REGISTER') => void;
   onNavigateToAccountSecurity?: () => void;
+  onOpenAddContact?: () => void;
+  onOpenFriendRequests?: () => void;
+  friendRequestsCount?: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -93,6 +99,9 @@ export const Header: React.FC<HeaderProps> = ({
   onSwitchAccount,
   onOpenAddAccount,
   onNavigateToAccountSecurity,
+  onOpenAddContact,
+  onOpenFriendRequests,
+  friendRequestsCount = 0,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -172,23 +181,77 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="space-y-4">
       {/* Top Navbar */}
       <div className="flex items-center justify-between gap-1 sm:gap-2 pb-1.5 border-b border-slate-200/80 dark:border-slate-800/80">
-        {/* Brand Logo & Name */}
+        {/* Brand Logo, Name & Active Account Status */}
         <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0 min-w-0">
           <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-xl bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400 flex-shrink-0 shadow-xs">
             <Scale className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.2]" />
           </div>
           <div className="min-w-0">
-            <h1 className="text-sm sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
-              {t.appName}
-            </h1>
+            <div className="flex items-center gap-1.5">
+              <h1 className="text-sm sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+                {t.appName}
+              </h1>
+              {activeAccount && (
+                <button
+                  type="button"
+                  onClick={onNavigateToAccountSecurity}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer ${
+                    activeAccount.mode === 'ONLINE'
+                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-750'
+                  }`}
+                  title={isArabic ? `الحساب: ${activeAccount.name} (${activeAccount.mode === 'ONLINE' ? 'أونلاين' : 'أوفلاين'})` : `Account: ${activeAccount.name}`}
+                >
+                  {activeAccount.mode === 'ONLINE' ? (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  ) : (
+                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
+                  )}
+                  <span className="max-w-[60px] truncate">{formatAccountName(activeAccount.name, lang)}</span>
+                  <span className="text-[9px] font-mono opacity-80 uppercase">
+                    {activeAccount.mode === 'ONLINE' ? (isArabic ? 'أونلاين' : 'ON') : (isArabic ? 'أوفلاين' : 'OFF')}
+                  </span>
+                </button>
+              )}
+            </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium hidden sm:block">
               {t.tagline}
             </p>
           </div>
         </div>
 
-        {/* Right Controls: Notification Bell, Privacy Eye, Theme, Language & Currency */}
+        {/* Right Controls: Add Contact (Offline) / Friend Requests (Online), Notification Bell, Privacy Eye, Theme, Language & Currency */}
         <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
+          {/* OFFLINE MODE ONLY: Prominent Add Contact Button */}
+          {activeAccount?.mode !== 'ONLINE' && onOpenAddContact && (
+            <button
+              type="button"
+              onClick={onOpenAddContact}
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 shadow-xs transition-all active:scale-95 flex-shrink-0 cursor-pointer"
+              title={isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}
+            >
+              <UserPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.4]" />
+              <span className="hidden xs:inline">{isArabic ? 'إضافة شخص' : 'Add Contact'}</span>
+            </button>
+          )}
+
+          {/* ONLINE MODE ONLY: Friend Requests Button */}
+          {activeAccount?.mode === 'ONLINE' && onOpenFriendRequests && (
+            <button
+              type="button"
+              onClick={onOpenFriendRequests}
+              className="relative h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs flex-shrink-0 active:scale-95 cursor-pointer"
+              title={isArabic ? 'طلبات الصداقة' : 'Friend Requests'}
+            >
+              <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+              <span className="hidden xs:inline">{isArabic ? 'طلبات الصداقة' : 'Friend Requests'}</span>
+              {friendRequestsCount > 0 && (
+                <span className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[9px] font-bold flex items-center justify-center font-mono animate-pulse">
+                  {friendRequestsCount > 9 ? '9+' : friendRequestsCount}
+                </span>
+              )}
+            </button>
+          )}
           {/* Notification Bell Button */}
           {onOpenNotifications && (
             <button

@@ -704,7 +704,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   {isArabic ? '+ طلبات الصداقة' : '+ Friend Requests'}
                 </button>
               )}
-              {entryMode === 'DEBT' && activeSyncMode === 'OFFLINE' && onOpenAddContact && (
+              {entryMode === 'DEBT' && activeSyncMode !== 'ONLINE' && onOpenAddContact && (
                 <button
                   type="button"
                   onClick={() => {

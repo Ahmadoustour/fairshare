@@ -34,6 +34,7 @@ interface ContactCardListProps {
   onOpenQuickInputForContact: (contactName: string, defaultSign: '+' | '-') => void;
   onUpdateContact: (updatedContact: Contact) => void;
   onAddContact?: (newContact: { name: string; phone?: string; notes?: string; avatarColor?: string }) => void;
+  onOpenAddContactModal?: () => void;
   onArchiveContact?: (id: string) => void;
   onRestoreContact?: (id: string) => void;
   onDeleteContact?: (id: string) => void;
@@ -53,6 +54,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   onOpenQuickInputForContact,
   onUpdateContact,
   onAddContact,
+  onOpenAddContactModal,
   onArchiveContact,
   onRestoreContact,
   onDeleteContact,
@@ -189,7 +191,13 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           ) : (
             <button
               type="button"
-              onClick={() => setIsAddContactOpen(true)}
+              onClick={() => {
+                if (onOpenAddContactModal) {
+                  onOpenAddContactModal();
+                } else {
+                  setIsAddContactOpen(true);
+                }
+              }}
               className="relative px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm hover:shadow whitespace-nowrap active:scale-95 cursor-pointer"
               title={isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}
             >
@@ -233,7 +241,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setIsAddContactOpen(true);
+                      if (onOpenAddContactModal) {
+                        onOpenAddContactModal();
+                      } else {
+                        setIsAddContactOpen(true);
+                      }
                     }}
                     className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
                   >
@@ -275,7 +287,13 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 </p>
                 <button
                   type="button"
-                  onClick={() => setIsAddContactOpen(true)}
+                  onClick={() => {
+                    if (onOpenAddContactModal) {
+                      onOpenAddContactModal();
+                    } else {
+                      setIsAddContactOpen(true);
+                    }
+                  }}
                   className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
                 >
                   <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
