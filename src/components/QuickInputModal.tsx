@@ -265,10 +265,30 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   }, [contacts, contactInput]);
 
   const filteredFriends = useMemo(() => {
+    const curSession = apiService.getCurrentSession();
+    const curSessionUsername = (curSession?.user?.username || '').replace(/^@+/, '').toLowerCase().trim();
+    const curPropUsername = (currentUsername || '').replace(/^@+/, '').toLowerCase().trim();
+    const curSessionId = (curSession?.user?.id || '').toLowerCase().trim();
+    const curEmail = (curSession?.user?.email || '').toLowerCase().trim();
+    const curAccount = (currentAccountName || '').toLowerCase().trim().replace(/^@+/, '');
+
     const q = contactInput.replace(/^@/, '').toLowerCase().trim();
-    if (!q) return onlineFriends;
-    return onlineFriends.filter((f) => f.toLowerCase().includes(q));
-  }, [onlineFriends, contactInput]);
+    return onlineFriends.filter((f) => {
+      const cleanF = f.toLowerCase().trim().replace(/^@+/, '');
+      if (!cleanF) return false;
+      if (
+        cleanF === curSessionUsername ||
+        cleanF === curPropUsername ||
+        cleanF === curSessionId ||
+        cleanF === curEmail ||
+        (curAccount && curAccount !== 'حسابي' && curAccount !== 'my account' && cleanF === curAccount)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return cleanF.includes(q);
+    });
+  }, [onlineFriends, contactInput, currentUsername, currentAccountName]);
 
   const handleAmountChange = (val: string) => {
     setDuplicateWarning(null);
@@ -1094,17 +1114,28 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               </div>
 
               {/* Preset Chips */}
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-5 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setDebtDueDate('')}
-                  className={`py-1.5 px-2 rounded-xl text-xs font-semibold border transition-all text-center cursor-pointer ${
+                  className={`py-1.5 px-1 rounded-xl text-[11px] font-semibold border transition-all text-center cursor-pointer ${
                     !debtDueDate
                       ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
                       : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-800'
                   }`}
                 >
-                  {isArabic ? 'بدون أجل' : 'No Deadline'}
+                  {isArabic ? 'بدون أجل' : 'None'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = new Date(Date.now() + 3 * 3600 * 1000);
+                    const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+                    setDebtDueDate(iso);
+                  }}
+                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                >
+                  {isArabic ? '+3 ساعات' : '+3 Hours'}
                 </button>
                 <button
                   type="button"
@@ -1113,7 +1144,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
                     setDebtDueDate(iso);
                   }}
-                  className="py-1.5 px-2 rounded-xl text-xs font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
                 >
                   {isArabic ? '+3 أيام' : '+3 Days'}
                 </button>
@@ -1124,7 +1155,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
                     setDebtDueDate(iso);
                   }}
-                  className="py-1.5 px-2 rounded-xl text-xs font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
                 >
                   {isArabic ? '+أسبوع' : '+1 Week'}
                 </button>
@@ -1135,7 +1166,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
                     setDebtDueDate(iso);
                   }}
-                  className="py-1.5 px-2 rounded-xl text-xs font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
                 >
                   {isArabic ? '+شهر' : '+1 Month'}
                 </button>

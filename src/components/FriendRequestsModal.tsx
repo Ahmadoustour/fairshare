@@ -529,7 +529,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                   <p className="leading-snug">
                     {isArabic
                       ? 'إذا لم يقبل الطرف الآخر الطلب خلال 48 ساعة، سيتم حذفه تلقائياً.'
-                      : 'If not accepted within 48h, the request is purged automatically.'}
+                      : 'If the other party does not accept the request within 48 hours, it will be automatically deleted.'}
                   </p>
                 </div>
 

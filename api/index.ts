@@ -848,64 +848,95 @@ function saveNotificationsStore(store: ServerNotificationsStore) {
   }
 }
 
-function resolveNotificationUsername(username?: string, userId?: string): string {
+function resolveAllNotificationKeys(username?: string, userId?: string): string[] {
   const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
-  if (cleanUser) return cleanUser;
   const cleanId = String(userId || '').trim().toLowerCase();
-  if (!cleanId) return '';
+  const keys = new Set<string>();
+  if (cleanUser) keys.add(cleanUser);
+  if (cleanId) keys.add(cleanId);
   try {
-    const matched = getUsers().find((u) => String(u.id || '').trim().toLowerCase() === cleanId);
-    if (matched?.username) return String(matched.username).trim().toLowerCase().replace(/^@+/, '');
+    const users = getUsers();
+    const matched = users.find((u) =>
+      (cleanId && String(u.id || '').trim().toLowerCase() === cleanId) ||
+      (cleanUser && String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser)
+    );
+    if (matched) {
+      if (matched.username) keys.add(String(matched.username).trim().toLowerCase().replace(/^@+/, ''));
+      if (matched.id) keys.add(String(matched.id).trim().toLowerCase());
+    }
   } catch {}
-  return cleanId;
+  return Array.from(keys).filter(Boolean);
 }
 
-function pushServerNotification(targetUsername: string, notif: Omit<ServerStoredNotification, 'createdAt' | 'read'> & { createdAt?: string; read?: boolean }) {
-  const uKey = String(targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
-  if (!uKey || !notif.id) return;
+function resolveNotificationUsername(username?: string, userId?: string): string {
+  const all = resolveAllNotificationKeys(username, userId);
+  return all[0] || '';
+}
+
+function pushServerNotification(targetIdentifier: string, notif: Omit<ServerStoredNotification, 'createdAt' | 'read'> & { createdAt?: string; read?: boolean }) {
+  const clean = String(targetIdentifier || '').trim().toLowerCase().replace(/^@+/, '');
+  if (!clean || !notif.id) return;
+
+  const targetKeys = resolveAllNotificationKeys(clean, clean);
+  if (targetKeys.length === 0) targetKeys.push(clean);
+
   const store = getNotificationsStore();
-  const deletedMap = store.deletedIdsByUser[uKey] || {};
-  if (deletedMap[notif.id]) return;
-
   const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
-  const list = (store.itemsByUser[uKey] || []).filter((item) => {
-    const ts = new Date(item.createdAt).getTime();
-    return !deletedMap[item.id] && (isNaN(ts) || ts >= cutoff);
-  });
+  let changed = false;
 
-  if (!list.some((item) => item.id === notif.id)) {
-    list.unshift({
-      id: notif.id,
-      type: notif.type,
-      title: notif.title,
-      message: notif.message,
-      createdAt: notif.createdAt || new Date().toISOString(),
-      read: Boolean(notif.read),
-      transactionId: notif.transactionId,
-      meta: notif.meta,
+  for (const uKey of targetKeys) {
+    const deletedMap = store.deletedIdsByUser[uKey] || {};
+    if (deletedMap[notif.id]) continue;
+
+    const list = (store.itemsByUser[uKey] || []).filter((item) => {
+      const ts = new Date(item.createdAt).getTime();
+      return !deletedMap[item.id] && (isNaN(ts) || ts >= cutoff);
     });
-    store.itemsByUser[uKey] = list.slice(0, 150);
+
+    if (!list.some((item) => item.id === notif.id)) {
+      list.unshift({
+        id: notif.id,
+        type: notif.type,
+        title: notif.title,
+        message: notif.message,
+        createdAt: notif.createdAt || new Date().toISOString(),
+        read: Boolean(notif.read),
+        transactionId: notif.transactionId,
+        meta: notif.meta,
+      });
+      store.itemsByUser[uKey] = list.slice(0, 150);
+      changed = true;
+    }
+  }
+
+  if (changed) {
     saveNotificationsStore(store);
   }
 }
 
 function getUserServerNotifications(username?: string, userId?: string): ServerStoredNotification[] {
-  const uKey = resolveNotificationUsername(username, userId);
-  if (!uKey) return [];
+  const keys = resolveAllNotificationKeys(username, userId);
+  if (keys.length === 0) return [];
   const store = getNotificationsStore();
-  const deletedMap = store.deletedIdsByUser[uKey] || {};
   const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
-  const rawList = store.itemsByUser[uKey] || [];
-  const valid = rawList.filter((item) => {
-    if (!item || !item.id || deletedMap[item.id]) return false;
-    const ts = new Date(item.createdAt).getTime();
-    return isNaN(ts) || ts >= cutoff;
-  });
-  if (valid.length !== rawList.length) {
-    store.itemsByUser[uKey] = valid;
-    saveNotificationsStore(store);
+  const combinedMap = new Map<string, ServerStoredNotification>();
+
+  for (const uKey of keys) {
+    const deletedMap = store.deletedIdsByUser[uKey] || {};
+    const rawList = store.itemsByUser[uKey] || [];
+    for (const item of rawList) {
+      if (!item || !item.id || deletedMap[item.id]) continue;
+      const ts = new Date(item.createdAt).getTime();
+      if (!isNaN(ts) && ts < cutoff) continue;
+      if (!combinedMap.has(item.id)) {
+        combinedMap.set(item.id, item);
+      }
+    }
   }
-  return valid;
+
+  return Array.from(combinedMap.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
 }
 
 function cleanExpiredFriendRequests(list: FriendRequestRecord[]): FriendRequestRecord[] {
@@ -7178,6 +7209,29 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
+    if (currentMode === 'ONLINE') {
+      const myUsername = (user?.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const myId = String(userId || '').trim().toLowerCase();
+      for (const [k, lEntry] of Object.entries(ledgers)) {
+        if (!k.endsWith('_ONLINE') || k.endsWith('_accounts_list') || !Array.isArray(lEntry?.transactions)) continue;
+        for (const stx of lEntry.transactions) {
+          if (!stx || !stx.id) continue;
+          const stxSender = String(stx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+          const stxTarget = String(stx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+          const isRelatedToMe = Boolean(
+            (myUsername && (stxSender === myUsername || stxTarget === myUsername)) ||
+            (myId && (stx.userId === myId || stx.targetUserId === myId || (stx.contactId && stx.contactId.includes(myId))))
+          );
+          if (isRelatedToMe && stx.status === 'PENDING_APPROVAL') {
+            const canonicalKey = stx.originalTxId || stx.id;
+            if (!serverExistingTxs.some((x) => (x.originalTxId || x.id) === canonicalKey)) {
+              serverExistingTxs.push(stx);
+            }
+          }
+        }
+      }
+    }
+
     const mergedTransactions: any[] = [];
     for (const clientTx of sanitizedTransactions) {
       const serverMatch = serverExistingTxs.find(
@@ -7434,15 +7488,26 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           transactions: Array.from(mergedTxMap.values()),
         };
       }
-    } else if (isSpecificSubAccount && currentMode === 'ONLINE') {
-      // Ensure incoming pending online transactions targeted to this user are never lost when querying a sub-account
-      const primaryKeys = [`${userId}_${userId}_ONLINE`, `${userId}_acc_current_ONLINE`, `${userId}_acc_main_ONLINE`];
+    }
+
+    if (currentMode === 'ONLINE') {
+      const users = getUsers();
+      const currentUser = users.find((u) => u.id === userId);
+      const myUsername = (currentUser?.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const myId = String(userId || '').trim().toLowerCase();
       const pendingIncoming: any[] = [];
-      for (const pk of primaryKeys) {
-        const pCand = ledgers[pk];
-        if (pCand && Array.isArray(pCand.transactions)) {
-          for (const ptx of pCand.transactions) {
-            if (ptx && ptx.status === 'PENDING_APPROVAL') {
+
+      for (const [pk, pCand] of Object.entries(ledgers)) {
+        if (!pk.endsWith('_ONLINE') || pk.endsWith('_accounts_list') || !Array.isArray(pCand?.transactions)) continue;
+        for (const ptx of pCand.transactions) {
+          if (ptx && ptx.status === 'PENDING_APPROVAL') {
+            const sUser = String(ptx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+            const tUser = String(ptx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+            const isRelated = Boolean(
+              (myUsername && (sUser === myUsername || tUser === myUsername)) ||
+              (myId && (ptx.userId === myId || ptx.targetUserId === myId || (ptx.contactId && ptx.contactId.includes(myId))))
+            );
+            if (isRelated) {
               const cKey = ptx.originalTxId || ptx.id;
               if (!pendingIncoming.some((x) => (x.originalTxId || x.id) === cKey)) {
                 pendingIncoming.push(ptx);
@@ -7451,6 +7516,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           }
         }
       }
+
       if (pendingIncoming.length > 0) {
         if (!entry) {
           entry = {
@@ -8448,18 +8514,20 @@ app.get(['/api/notifications', '/notifications'], (req, res) => {
 app.post(['/api/notifications/read', '/notifications/read'], (req, res) => {
   try {
     const { username, userId, notificationId, markAll } = req.body || {};
-    const uKey = resolveNotificationUsername(username, userId);
-    if (!uKey) {
+    const keys = resolveAllNotificationKeys(username, userId);
+    if (keys.length === 0) {
       return res.status(400).json({ success: false, error: 'username or userId is required' });
     }
     const store = getNotificationsStore();
-    const list = store.itemsByUser[uKey] || [];
     let changed = false;
-    for (const item of list) {
-      if (markAll || (notificationId && item.id === notificationId)) {
-        if (!item.read) {
-          item.read = true;
-          changed = true;
+    for (const uKey of keys) {
+      const list = store.itemsByUser[uKey] || [];
+      for (const item of list) {
+        if (markAll || (notificationId && item.id === notificationId)) {
+          if (!item.read) {
+            item.read = true;
+            changed = true;
+          }
         }
       }
     }
@@ -8473,29 +8541,27 @@ app.post(['/api/notifications/read', '/notifications/read'], (req, res) => {
 app.post(['/api/notifications/delete', '/notifications/delete'], (req, res) => {
   try {
     const { username, userId, notificationId, clearAll } = req.body || {};
-    const uKey = resolveNotificationUsername(username, userId);
-    if (!uKey) {
+    const keys = resolveAllNotificationKeys(username, userId);
+    if (keys.length === 0) {
       return res.status(400).json({ success: false, error: 'username or userId is required' });
     }
     const store = getNotificationsStore();
-    if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
     const now = Date.now();
-    const currentList = store.itemsByUser[uKey] || [];
+    for (const uKey of keys) {
+      if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
+      const currentList = store.itemsByUser[uKey] || [];
 
-    if (clearAll) {
-      for (const item of currentList) {
-        if (item?.id) store.deletedIdsByUser[uKey][item.id] = now;
+      if (clearAll) {
+        for (const item of currentList) {
+          if (item?.id) store.deletedIdsByUser[uKey][item.id] = now;
+        }
+        store.itemsByUser[uKey] = [];
+      } else if (notificationId) {
+        store.deletedIdsByUser[uKey][String(notificationId)] = now;
+        store.itemsByUser[uKey] = currentList.filter((item) => item.id !== notificationId);
       }
-      store.itemsByUser[uKey] = [];
-      saveNotificationsStore(store);
-      return res.json({ success: true });
     }
-
-    if (notificationId) {
-      store.deletedIdsByUser[uKey][String(notificationId)] = now;
-      store.itemsByUser[uKey] = currentList.filter((item) => item.id !== notificationId);
-      saveNotificationsStore(store);
-    }
+    saveNotificationsStore(store);
     return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message });

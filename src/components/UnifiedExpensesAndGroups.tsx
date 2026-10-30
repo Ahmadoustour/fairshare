@@ -167,7 +167,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       (transactions || []).filter((t) => {
         if (!t || !t.id || t.isArchived) return false;
         if (activeSyncMode === 'ONLINE' && !t.isDirectCashflow) {
-          const myClean = currentUsername?.toLowerCase().trim().replace(/^@+/, '');
+          const myClean = (
+            currentUsername ||
+            (typeof window !== 'undefined'
+              ? JSON.parse(localStorage.getItem('fairshare_auth_session') || '{}')?.user?.username
+              : '') ||
+            ''
+          ).toLowerCase().trim().replace(/^@+/, '');
 
           // 1. Incoming pending debt amount modification / negotiation:
           // PendingOnlineBanner already renders this at the top of the feed. Exclude here to prevent double rendering!
@@ -181,15 +187,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           // 2. Incoming pending approval transaction:
           // PendingOnlineBanner already renders this at the top of the feed. Exclude here to prevent double rendering!
           if (t.status === 'PENDING_APPROVAL') {
-            const targetClean = t.targetUsername?.toLowerCase().trim().replace(/^@+/, '');
             const senderClean = t.senderUsername?.toLowerCase().trim().replace(/^@+/, '');
-            const isIncomingPending = Boolean(
-              (myClean && targetClean && targetClean === myClean) ||
-              (myClean && senderClean && senderClean !== myClean) ||
-              (!senderClean && t.note && t.note.includes('[من @')) ||
-              (!senderClean && !targetClean && t.signedAmount > 0)
-            );
-            if (isIncomingPending) return false;
+            const isSender = Boolean(myClean && senderClean && senderClean === myClean);
+            if (!isSender) return false;
           }
         }
         return true;
@@ -918,87 +918,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           );
                         }
 
-                        // Recipient / Counterparty view: Has direct Accept, Negotiate (Max 3 rounds), or Reject action
-                        const negotiationRounds = Number(
-                          tx.negotiationCount ??
-                          (Array.isArray(tx.amountModificationHistory) ? tx.amountModificationHistory.length : 0)
-                        );
-                        const maxNegotiations = 3;
-                        const canNegotiate = negotiationRounds < maxNegotiations;
-
-                        return (
-                          <div className="mx-3.5 mb-3 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2 animate-in fade-in duration-150">
-                            <div className="flex items-center justify-between gap-1.5 text-xs text-amber-800 dark:text-amber-200 font-semibold min-w-0">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <Clock className="w-3.5 h-3.5 animate-pulse text-amber-600 dark:text-amber-400 flex-shrink-0" />
-                                <span className="truncate">
-                                  {isArabic
-                                    ? `طلب وارد من @${counterName} - بانتظار موافقتك`
-                                    : `Incoming request from @${counterName} - awaiting your action`}
-                                </span>
-                              </div>
-                              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-200 flex-shrink-0">
-                                {isArabic ? `مفاوضات: ${negotiationRounds}/${maxNegotiations}` : `Rounds: ${negotiationRounds}/${maxNegotiations}`}
-                              </span>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onVerifyTransaction?.(tx, 'CONFIRM');
-                                }}
-                                className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>{isArabic ? 'قبول واعتماد' : 'Accept'}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onOpenNegotiateModal?.(tx);
-                                }}
-                                disabled={!canNegotiate}
-                                title={
-                                  canNegotiate
-                                    ? (isArabic ? `اقتراح تعديل المبلغ (الجولة ${negotiationRounds + 1} من ${maxNegotiations})` : 'Negotiate amount')
-                                    : (isArabic ? 'تم استنفاد جولات التفاوض (3/3)' : 'Negotiation limit reached')
-                                }
-                                className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
-                                  canNegotiate
-                                    ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30'
-                                    : 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
-                                }`}
-                              >
-                                <Scale className="w-3.5 h-3.5" />
-                                <span>
-                                  {canNegotiate
-                                    ? isArabic
-                                      ? `مفاوضة (${maxNegotiations - negotiationRounds} متبقية)`
-                                      : `Negotiate (${maxNegotiations - negotiationRounds} left)`
-                                    : isArabic
-                                    ? 'المفاوضة مكتملة (3/3)'
-                                    : 'Max Negotiated (3/3)'}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onVerifyTransaction?.(tx, 'REJECT');
-                                }}
-                                className="py-2 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                                <span>{isArabic ? 'رفض' : 'Reject'}</span>
-                              </button>
-                            </div>
-                          </div>
-                        );
+                        // Recipient / Counterparty view:
+                        // PendingOnlineBanner at the top of the Transactions page already displays this with full Accept, Negotiate, and Reject actions.
+                        // We return null here to ensure the incoming transaction is NEVER displayed twice on the page!
+                        return null;
                       })()}
 
                       {/* PENDING DEBT EXTENSION ACTION BANNER */}
