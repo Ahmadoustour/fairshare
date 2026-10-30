@@ -104,14 +104,23 @@ export const Header: React.FC<HeaderProps> = ({
 
   // 1. Calculate persistent Net Debt Position from contacts (debts only!)
   let netDebtPositionUSD = 0; // Positive = you owe people; Negative = people owe you
+  const seenContactNames = new Set<string>();
   contacts.forEach((c) => {
+    const cClean = String(c.name || '').toLowerCase().replace(/^@+/, '').trim();
+    if (cClean && seenContactNames.has(cClean)) return;
+    if (cClean) seenContactNames.add(cClean);
     netDebtPositionUSD += (c.netBalanceUSD ?? 0);
   });
 
-  // Calculate pending net debts waiting for confirmation/approval
+  // Calculate pending net debts waiting for confirmation/approval (strictly deduplicated by canonical key)
   let pendingNetDebtUSD = 0;
+  const seenPendingKeys = new Set<string>();
   transactions.forEach((tx) => {
     if (tx.status === 'PENDING_APPROVAL' && !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE') {
+      const canonicalKey = tx.originalTxId || tx.id;
+      if (!canonicalKey || seenPendingKeys.has(canonicalKey)) return;
+      seenPendingKeys.add(canonicalKey);
+
       const baseAmt = Math.abs(tx.signedAmount || 0);
       const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, tx.originalCurrency || 'USD') : baseAmt;
       if (tx.signedAmount > 0) {

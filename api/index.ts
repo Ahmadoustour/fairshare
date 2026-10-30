@@ -7312,7 +7312,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     // Mirror to all primary user keys when not targeting an isolated sub-account so polling/restoring never flickers
     if (!isSpecificSubAccount) {
       for (const smKey of sameModeKeys) {
-        ledgers[smKey] = { ...unifiedPayload };
+        ledgers[smKey] = JSON.parse(JSON.stringify(unifiedPayload));
       }
       const canonicalAltKey = `${userId}_${userId}_${altMode}`;
       if (ledgers[canonicalAltKey]) {
@@ -9208,20 +9208,47 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             }
             matched = true;
 
-            // If confirmed, update the netBalanceUSD of the related contact
+            // If confirmed, recalculate the netBalanceUSD of the related contact deterministically from unique confirmed transactions
             if (isConfirmed && Array.isArray(entry.contacts)) {
               const counterName = isSender ? cleanResponder : cleanSender;
-              const contact = entry.contacts.find((c: any) =>
-                c.name?.toLowerCase().includes(counterName) ||
-                (c.name && counterName.includes(c.name.toLowerCase()))
-              );
-              if (contact) {
-                contact.netBalanceUSD = (contact.netBalanceUSD || 0) + (tx.signedAmount || 0);
-                if (tx.signedAmount > 0) {
-                  contact.totalGivenUSD = (contact.totalGivenUSD || 0) + tx.signedAmount;
-                } else if (tx.signedAmount < 0) {
-                  contact.totalPaidUSD = (contact.totalPaidUSD || 0) + Math.abs(tx.signedAmount);
+              for (const contact of entry.contacts) {
+                const cClean = String(contact.name || '').toLowerCase().replace(/^@+/, '');
+                const isContactMatch =
+                  cClean === counterName ||
+                  cClean.includes(counterName) ||
+                  counterName.includes(cClean);
+                if (!isContactMatch) continue;
+
+                const seenKeys = new Set<string>();
+                let recalculatedNet = 0;
+                let recalculatedGiven = 0;
+                let recalculatedPaid = 0;
+
+                for (const t of entry.transactions) {
+                  if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow) continue;
+                  const cKey = t.originalTxId || t.id;
+                  if (!cKey || seenKeys.has(cKey)) continue;
+
+                  const tClean = String(t.contactName || t.targetUsername || t.senderUsername || '').toLowerCase().replace(/^@+/, '');
+                  const tMatch =
+                    (t.contactId && t.contactId === contact.id) ||
+                    tClean === cClean ||
+                    tClean.includes(cClean) ||
+                    cClean.includes(tClean) ||
+                    tClean === counterName;
+
+                  if (!tMatch) continue;
+                  seenKeys.add(cKey);
+
+                  const sAmt = Number(t.signedAmount || 0);
+                  recalculatedNet += sAmt;
+                  if (sAmt > 0) recalculatedGiven += sAmt;
+                  else if (sAmt < 0) recalculatedPaid += Math.abs(sAmt);
                 }
+
+                contact.netBalanceUSD = Math.round(recalculatedNet * 100) / 100;
+                contact.totalGivenUSD = Math.round(recalculatedGiven * 100) / 100;
+                contact.totalPaidUSD = Math.round(recalculatedPaid * 100) / 100;
               }
             }
           }
@@ -9891,7 +9918,10 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
               const numAmt = Number(newAmount);
               const isNegative = (tx.signedAmount || 0) < 0;
               tx.originalAmount = numAmt;
-              tx.signedAmount = isNegative ? -numAmt : numAmt;
+              const targetCurr = String(newCurrency || tx.originalCurrency || 'USD').toUpperCase();
+              const rate = SERVER_CURRENCY_RATES_FROM_USD[targetCurr] || 1.0;
+              const baseUsd = Math.round((numAmt / rate) * 100) / 100;
+              tx.signedAmount = isNegative ? -baseUsd : baseUsd;
               if (tx.remainingAmount !== undefined) {
                 tx.remainingAmount = numAmt;
               }
@@ -10647,25 +10677,44 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             // Update contact netBalanceUSD accurately:
             // - If tx was previously PENDING_APPROVAL, its contribution to netBalanceUSD was 0, so apply full totalBaseUsd now.
             // - Otherwise apply deltaBaseUsdSigned.
-            const effectiveBalanceChangeUsd = wasPendingApproval ? Math.abs(totalBaseUsd) : deltaBaseUsdSigned;
-            if (Array.isArray(entry.contacts) && Math.abs(effectiveBalanceChangeUsd) > 0) {
+            if (Array.isArray(entry.contacts)) {
               const targetContact = entry.contacts.find(
                 (c: any) =>
                   (tx.contactId && c.id === tx.contactId) ||
-                  (c.name && tx.contactName && c.name.toLowerCase().replace(/^@+/, '') === String(tx.contactName).toLowerCase().replace(/^@+/, ''))
+                  (c.name && tx.contactName && c.name.toLowerCase().replace(/^@+/, '') === String(tx.contactName).toLowerCase().replace(/^@+/, '')) ||
+                  (cleanCounter && c.name && c.name.toLowerCase().includes(cleanCounter))
               );
               if (targetContact) {
-                if (isEntryCreditor) {
-                  targetContact.netBalanceUSD = Math.round(((targetContact.netBalanceUSD || 0) - effectiveBalanceChangeUsd) * 100) / 100;
-                  if (effectiveBalanceChangeUsd > 0) {
-                    targetContact.totalPaidUSD = Math.round(((targetContact.totalPaidUSD || 0) + effectiveBalanceChangeUsd) * 100) / 100;
-                  }
-                } else {
-                  targetContact.netBalanceUSD = Math.round(((targetContact.netBalanceUSD || 0) + effectiveBalanceChangeUsd) * 100) / 100;
-                  if (effectiveBalanceChangeUsd > 0) {
-                    targetContact.totalGivenUSD = Math.round(((targetContact.totalGivenUSD || 0) + effectiveBalanceChangeUsd) * 100) / 100;
-                  }
+                const seenKeys = new Set<string>();
+                let recalculatedNet = 0;
+                let recalculatedGiven = 0;
+                let recalculatedPaid = 0;
+                const contactClean = String(targetContact.name || '').toLowerCase().replace(/^@+/, '');
+
+                for (const t of entry.transactions) {
+                  if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow) continue;
+                  const cKey = t.originalTxId || t.id;
+                  if (!cKey || seenKeys.has(cKey)) continue;
+
+                  const tClean = String(t.contactName || t.targetUsername || t.senderUsername || '').toLowerCase().replace(/^@+/, '');
+                  const tMatch =
+                    (t.contactId && t.contactId === targetContact.id) ||
+                    tClean === contactClean ||
+                    tClean.includes(contactClean) ||
+                    contactClean.includes(tClean);
+
+                  if (!tMatch) continue;
+                  seenKeys.add(cKey);
+
+                  const sAmt = Number(t.signedAmount || 0);
+                  recalculatedNet += sAmt;
+                  if (sAmt > 0) recalculatedGiven += sAmt;
+                  else if (sAmt < 0) recalculatedPaid += Math.abs(sAmt);
                 }
+
+                targetContact.netBalanceUSD = Math.round(recalculatedNet * 100) / 100;
+                targetContact.totalGivenUSD = Math.round(recalculatedGiven * 100) / 100;
+                targetContact.totalPaidUSD = Math.round(recalculatedPaid * 100) / 100;
               }
             }
           }

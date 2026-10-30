@@ -202,5 +202,17 @@
     "createdAt": "2026-10-30T11:44:42.147Z",
     "expiresAt": "2026-11-01T11:44:42.147Z",
     "status": "PENDING"
+  },
+  {
+    "id": "freq_1793386689794_np9bj2",
+    "senderId": "test_user_a_1793386689763",
+    "senderUsername": "test_user_a_1793386689763",
+    "senderName": "User A",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "test_user_b_1793386689763",
+    "targetUserId": "usr_1793386689791_g0hz",
+    "createdAt": "2026-10-30T18:58:09.794Z",
+    "expiresAt": "2026-11-01T18:58:09.794Z",
+    "status": "ACCEPTED"
   }
 ]

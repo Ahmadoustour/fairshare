@@ -7620,6 +7620,138 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         notificationService.deleteNotification(addedNotif.id, userIdB);
         expect(notificationService.getNotifications(userIdB).some((n) => n.id === addedNotif.id)).toBe(false);
       });
+
+      test('22.6: Sender edits pending debt multiple times (50 -> 55 -> 60 -> 65 -> 69) and receiver approves final 69: Balances for both parties are strictly 69 without accumulation', async () => {
+        const ts22 = Date.now();
+        const uSender = `sender_multi_${ts22}`;
+        const uReceiver = `receiver_multi_${ts22}`;
+
+        const sendObj = {
+          id: uSender,
+          username: uSender,
+          name: 'Sender User',
+          email: `${uSender}@test.org`,
+        };
+        const recvObj = {
+          id: uReceiver,
+          username: uReceiver,
+          name: 'Receiver User',
+          email: `${uReceiver}@test.org`,
+        };
+
+        await request(app).post('/api/auth/register-init').send({
+          ...sendObj,
+          password: 'P@ssword123#Strong',
+        });
+        await request(app).post('/api/auth/register-init').send({
+          ...recvObj,
+          password: 'P@ssword123#Strong',
+        });
+
+        // Establish friendship
+        await request(app).post('/api/friends/send-request').send({
+          senderUsername: uSender,
+          targetIdentifier: uReceiver,
+        });
+        const reqList = await request(app).get(`/api/friends/requests?username=${uReceiver}`);
+        const rId = reqList.body.incoming[0]?.id;
+        await request(app).post('/api/friends/respond').send({
+          requestId: rId,
+          username: uReceiver,
+          action: 'ACCEPT',
+        });
+
+        // 1. Initial pending debt: 50 USD
+        const debtTxId = `tx_multiedit_${Date.now()}`;
+        const txInit = {
+          id: debtTxId,
+          contactName: `@${uReceiver}`,
+          signedAmount: -50,
+          originalAmount: 50,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          date: new Date().toISOString(),
+          flowType: 'YOU_PAID_THEM',
+          isDirectCashflow: false,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        };
+
+        const createRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: sendObj.id,
+          senderUsername: uSender,
+          senderName: sendObj.name,
+          targetUsername: uReceiver,
+          transaction: txInit,
+        });
+        expect(createRes.status).toBe(200);
+
+        // Sender saves contact into their ledger
+        await request(app).post('/api/sync/backup').send({
+          userId: sendObj.id,
+          accountId: sendObj.id,
+          mode: 'ONLINE',
+          contacts: [{ id: 'cnt_recv', name: `@${uReceiver}`, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0 }],
+          transactions: [txInit],
+        });
+
+        // 2. Sender edits through revisions: 55, 60, 65, 69
+        const revisions = [55, 60, 65, 69];
+        for (const rev of revisions) {
+          const editRes = await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: debtTxId,
+            senderUsername: uSender,
+            newAmount: rev,
+            newCurrency: 'USD',
+          });
+          expect(editRes.status).toBe(200);
+          expect(editRes.body.success).toBe(true);
+        }
+
+        // 3. Receiver approves the debt (latest revision: 69)
+        const approveRes = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: uReceiver,
+          senderUsername: uSender,
+          actionType: 'CONFIRM',
+          transactionId: debtTxId,
+          amount: 69,
+          currency: 'USD',
+        });
+        expect(approveRes.status).toBe(200);
+        expect(approveRes.body.finalStatus).toBe('CONFIRMED');
+
+        // 4. Verify sender ledger: exactly one confirmed transaction and contact balance is exactly -69 (NOT -299 or -207)
+        const sendLedger = await request(app).post('/api/sync/restore').send({
+          userId: sendObj.id,
+          accountId: sendObj.id,
+          mode: 'ONLINE',
+        });
+        expect(sendLedger.status).toBe(200);
+        const sendTxs = sendLedger.body.transactions.filter((t: any) => t.id === debtTxId || t.originalTxId === debtTxId);
+        expect(sendTxs.length).toBe(1);
+        expect(sendTxs[0].originalAmount).toBe(69);
+        expect(sendTxs[0].signedAmount).toBe(-69);
+        expect(sendTxs[0].status).toBe('CONFIRMED');
+
+        const sendContact = sendLedger.body.contacts.find((c: any) => c.name?.toLowerCase().includes(uReceiver.toLowerCase()));
+        expect(sendContact).toBeDefined();
+        expect(sendContact.netBalanceUSD).toBe(-69);
+        expect(sendContact.totalPaidUSD).toBe(69);
+        expect(sendContact.totalGivenUSD).toBe(0);
+
+        // 5. Verify receiver ledger: exactly one confirmed transaction and balance is exactly +69
+        const recvLedger = await request(app).post('/api/sync/restore').send({
+          userId: recvObj.id,
+          accountId: recvObj.id,
+          mode: 'ONLINE',
+        });
+        expect(recvLedger.status).toBe(200);
+        const recvTxs = recvLedger.body.transactions.filter((t: any) => t.id === debtTxId || t.originalTxId === debtTxId);
+        expect(recvTxs.length).toBe(1);
+        expect(recvTxs[0].originalAmount).toBe(69);
+        expect(recvTxs[0].signedAmount).toBe(69);
+        expect(recvTxs[0].status).toBe('CONFIRMED');
+      });
     });
 
   afterAll(async () => {

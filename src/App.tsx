@@ -160,6 +160,8 @@ export default function App() {
 
   const transactionsRef = useRef<Transaction[]>(transactions);
   transactionsRef.current = transactions;
+  const contactsRef = useRef<Contact[]>(contacts);
+  contactsRef.current = contacts;
   const activeAccountIdRef = useRef<string>(activeAccount?.id || '');
   activeAccountIdRef.current = activeAccount?.id || '';
   const inFlightMutationsRef = useRef<number>(0);
@@ -302,9 +304,14 @@ export default function App() {
       let net = 0;
       let given = 0;
       let paid = 0;
+      const seenTxKeys = new Set<string>();
 
       contactTxs.forEach((t) => {
         if (t.settled) return;
+        const canonicalKey = t.originalTxId || t.id;
+        if (!canonicalKey || seenTxKeys.has(canonicalKey)) return;
+        seenTxKeys.add(canonicalKey);
+
         const baseAmt = Math.abs(t.signedAmount || 0);
         const effAmt = t.remainingAmount !== undefined ? convertToBase(t.remainingAmount, t.originalCurrency || 'USD') : baseAmt;
         if (t.signedAmount > 0) {
@@ -743,14 +750,16 @@ export default function App() {
             setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash ?? 0 }));
           }
           if (res.hasData) {
-            if (res.contacts && res.contacts.length > 0) {
-              setContacts(res.contacts);
-              storageService.saveContacts(res.contacts, currentAcc.id, currentAcc.mode);
-            }
+            let nextContacts = res.contacts && res.contacts.length > 0 ? res.contacts : contactsRef.current;
             if (res.transactions && res.transactions.length > 0) {
               const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions);
               setTransactions(cleanRestoredTxs);
               storageService.saveTransactions(cleanRestoredTxs, currentAcc.id, currentAcc.mode);
+              nextContacts = recalculateContactBalances(nextContacts, cleanRestoredTxs);
+            }
+            if (nextContacts && nextContacts.length > 0) {
+              setContacts(nextContacts);
+              storageService.saveContacts(nextContacts, currentAcc.id, currentAcc.mode);
             }
           }
         }
@@ -1213,10 +1222,10 @@ export default function App() {
 
             setTransactions(newTxs);
             storageService.saveTransactions(newTxs, activeAccount.id, 'ONLINE');
-            if (Array.isArray(res.contacts) && res.contacts.length > 0) {
-              setContacts(res.contacts);
-              storageService.saveContacts(res.contacts, activeAccount.id, 'ONLINE');
-            }
+            const baseContacts = Array.isArray(res.contacts) && res.contacts.length > 0 ? res.contacts : contactsRef.current;
+            const updatedContacts = recalculateContactBalances(baseContacts, newTxs);
+            setContacts(updatedContacts);
+            storageService.saveContacts(updatedContacts, activeAccount.id, 'ONLINE');
           }
         }
       }
@@ -2656,7 +2665,11 @@ export default function App() {
 
     const editPendingIso = new Date().toISOString();
     const updatedTxs = transactions.map((t) => {
-      if (t.id === tx.id) {
+      const isTarget =
+        t.id === tx.id ||
+        (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
+        (t.originalTxId && t.originalTxId === tx.id);
+      if (isTarget) {
         const isNegative = (t.signedAmount || 0) < 0;
         const targetCurrency = (updates.newCurrency || t.originalCurrency || settings.currency || 'USD') as CurrencyCode;
         const newAmt = updates.newAmount !== undefined ? updates.newAmount : (t.originalAmount || Math.abs(t.signedAmount));
@@ -2681,13 +2694,14 @@ export default function App() {
       return t;
     });
 
-    const updatedContacts = recalculateContactBalances(contacts, updatedTxs);
+    const dedupedUpdatedTxs = deduplicateLedgerTransactions(updatedTxs);
+    const updatedContacts = recalculateContactBalances(contacts, dedupedUpdatedTxs);
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
-    setTransactions(updatedTxs);
-    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContacts, updatedTxs, settings.currentWalletCashUSD);
+    setTransactions(dedupedUpdatedTxs);
+    storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, settings.currentWalletCashUSD);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       try {

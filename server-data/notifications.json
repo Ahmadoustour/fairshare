@@ -3275,6 +3275,360 @@
           "contactName": "@bot_gdeb_387819"
         }
       }
+    ],
+    "test_user_b_1793386689763": [
+      {
+        "id": "txpend_tx_1793386689763",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @test_user_a_1793386689763 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T18:58:09.815Z",
+        "read": false,
+        "transactionId": "tx_1793386689763",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@test_user_a_1793386689763",
+          "counterUsername": "test_user_a_1793386689763"
+        }
+      },
+      {
+        "id": "freq_freq_1793386689794_np9bj2",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@test_user_a_1793386689763)",
+        "createdAt": "2026-10-30T18:58:09.794Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "test_user_a_1793386689763",
+          "contactName": "@test_user_a_1793386689763"
+        }
+      }
+    ],
+    "usr_1793386689791_g0hz": [
+      {
+        "id": "txpend_tx_1793386689763",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @test_user_a_1793386689763 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T18:58:09.815Z",
+        "read": false,
+        "transactionId": "tx_1793386689763",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@test_user_a_1793386689763",
+          "counterUsername": "test_user_a_1793386689763"
+        }
+      },
+      {
+        "id": "freq_freq_1793386689794_np9bj2",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@test_user_a_1793386689763)",
+        "createdAt": "2026-10-30T18:58:09.794Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "test_user_a_1793386689763",
+          "contactName": "@test_user_a_1793386689763"
+        }
+      }
+    ],
+    "test_user_a_1793386689763": [
+      {
+        "id": "txresp_tx_1793386689763_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_user_b_1793386689763 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T18:58:10.087Z",
+        "read": false,
+        "transactionId": "tx_1793386689763",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_user_b_1793386689763",
+          "counterUsername": "test_user_b_1793386689763"
+        }
+      },
+      {
+        "id": "freq_acc_freq_1793386689794_np9bj2",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @test_user_b_1793386689763 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-10-30T18:58:09.807Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "test_user_b_1793386689763",
+          "contactName": "@test_user_b_1793386689763"
+        }
+      }
+    ],
+    "usr_1793386689783_mvil": [
+      {
+        "id": "txresp_tx_1793386689763_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_user_b_1793386689763 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T18:58:10.087Z",
+        "read": false,
+        "transactionId": "tx_1793386689763",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_user_b_1793386689763",
+          "counterUsername": "test_user_b_1793386689763"
+        }
+      },
+      {
+        "id": "freq_acc_freq_1793386689794_np9bj2",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @test_user_b_1793386689763 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-10-30T18:58:09.807Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "test_user_b_1793386689763",
+          "contactName": "@test_user_b_1793386689763"
+        }
+      }
+    ],
+    "test_u1_1793387294728": [
+      {
+        "id": "txresp_tx_1793387294728_1_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_u2_1793387294728 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T19:08:15.145Z",
+        "read": false,
+        "transactionId": "tx_1793387294728_1",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_u2_1793387294728",
+          "counterUsername": "test_u2_1793387294728"
+        }
+      }
+    ],
+    "usr_1793387294785_h4t3": [
+      {
+        "id": "txresp_tx_1793387294728_1_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_u2_1793387294728 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T19:08:15.145Z",
+        "read": false,
+        "transactionId": "tx_1793387294728_1",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_u2_1793387294728",
+          "counterUsername": "test_u2_1793387294728"
+        }
+      }
+    ],
+    "test_u1_1793387346474": [
+      {
+        "id": "txresp_tx_1793387346474_1_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_u2_1793387346474 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T19:09:06.907Z",
+        "read": false,
+        "transactionId": "tx_1793387346474_1",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_u2_1793387346474",
+          "counterUsername": "test_u2_1793387346474"
+        }
+      }
+    ],
+    "usr_1793387346542_o40t": [
+      {
+        "id": "txresp_tx_1793387346474_1_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_u2_1793387346474 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T19:09:06.907Z",
+        "read": false,
+        "transactionId": "tx_1793387346474_1",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_u2_1793387346474",
+          "counterUsername": "test_u2_1793387346474"
+        }
+      }
+    ],
+    "test_u1_1793387388262": [
+      {
+        "id": "txresp_tx_1793387388262_1_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_u2_1793387388262 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T19:09:48.698Z",
+        "read": false,
+        "transactionId": "tx_1793387388262_1",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_u2_1793387388262",
+          "counterUsername": "test_u2_1793387388262"
+        }
+      }
+    ],
+    "usr_1793387388328_ygze": [
+      {
+        "id": "txresp_tx_1793387388262_1_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_u2_1793387388262 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T19:09:48.698Z",
+        "read": false,
+        "transactionId": "tx_1793387388262_1",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_u2_1793387388262",
+          "counterUsername": "test_u2_1793387388262"
+        }
+      }
+    ],
+    "test_u2_1793387408935": [
+      {
+        "id": "txpend_tx_1793387408935_1",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @test_u1_1793387408935 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T19:10:09.058Z",
+        "read": false,
+        "transactionId": "tx_1793387408935_1",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@test_u1_1793387408935",
+          "counterUsername": "test_u1_1793387408935"
+        }
+      }
+    ],
+    "usr_1793387409024_1vap": [
+      {
+        "id": "txpend_tx_1793387408935_1",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @test_u1_1793387408935 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T19:10:09.058Z",
+        "read": false,
+        "transactionId": "tx_1793387408935_1",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@test_u1_1793387408935",
+          "counterUsername": "test_u1_1793387408935"
+        }
+      }
+    ],
+    "test_u1_1793387408935": [
+      {
+        "id": "txresp_tx_1793387408935_1_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_u2_1793387408935 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T19:10:09.377Z",
+        "read": false,
+        "transactionId": "tx_1793387408935_1",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_u2_1793387408935",
+          "counterUsername": "test_u2_1793387408935"
+        }
+      }
+    ],
+    "usr_1793387409004_4w0d": [
+      {
+        "id": "txresp_tx_1793387408935_1_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_u2_1793387408935 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T19:10:09.377Z",
+        "read": false,
+        "transactionId": "tx_1793387408935_1",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_u2_1793387408935",
+          "counterUsername": "test_u2_1793387408935"
+        }
+      }
+    ],
+    "test_u2_1793387594487": [
+      {
+        "id": "txpend_tx_1793387594487_1",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @test_u1_1793387594487 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T19:13:14.609Z",
+        "read": false,
+        "transactionId": "tx_1793387594487_1",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@test_u1_1793387594487",
+          "counterUsername": "test_u1_1793387594487"
+        }
+      }
+    ],
+    "usr_1793387594575_aar2": [
+      {
+        "id": "txpend_tx_1793387594487_1",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @test_u1_1793387594487 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T19:13:14.609Z",
+        "read": false,
+        "transactionId": "tx_1793387594487_1",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@test_u1_1793387594487",
+          "counterUsername": "test_u1_1793387594487"
+        }
+      }
+    ],
+    "test_u1_1793387594487": [
+      {
+        "id": "txresp_tx_1793387594487_1_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_u2_1793387594487 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T19:13:14.943Z",
+        "read": false,
+        "transactionId": "tx_1793387594487_1",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_u2_1793387594487",
+          "counterUsername": "test_u2_1793387594487"
+        }
+      }
+    ],
+    "usr_1793387594557_dmrs": [
+      {
+        "id": "txresp_tx_1793387594487_1_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_u2_1793387594487 بالموافقة على المعاملة (69 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-10-30T19:13:14.943Z",
+        "read": false,
+        "transactionId": "tx_1793387594487_1",
+        "meta": {
+          "amount": 69,
+          "currency": "USD",
+          "contactName": "@test_u2_1793387594487",
+          "counterUsername": "test_u2_1793387594487"
+        }
+      }
     ]
   },
   "deletedIdsByUser": {}
