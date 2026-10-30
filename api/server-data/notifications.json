@@ -1,1686 +1,3278 @@
 {
   "itemsByUser": {
-    "bot_sec_rb_726943": [
+    "bot_sec_rb_387819": [
       {
-        "id": "mod_acc_tx_live_mod_4way_w1_1793366726943_1793366738787",
+        "id": "mod_acc_tx_live_mod_4way_w1_1793376387819_1793376398785",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_sec_ra_726943 على تعديل مبلغ الدين ليصبح (260 USD).",
-        "createdAt": "2026-10-30T13:25:38.787Z",
+        "message": "وافق @bot_sec_ra_387819 على تعديل مبلغ الدين ليصبح (260 USD).",
+        "createdAt": "2026-10-30T16:06:38.785Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w1_1793366726943",
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
         "meta": {
           "amount": 260,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "mod_rej_tx_live_mod_4way_w1_1793366726943_1793366738743",
+        "id": "mod_rej_tx_live_mod_4way_w1_1793376387819_1793376398747",
         "type": "DEBT_MODIFICATION_REJECTED",
         "title": "✕ تم رفض طلب تعديل مبلغ الدين",
-        "message": "رفض @bot_sec_ra_726943 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
-        "createdAt": "2026-10-30T13:25:38.743Z",
+        "message": "رفض @bot_sec_ra_387819 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-10-30T16:06:38.748Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w1_1793366726943",
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
         "meta": {
-          "contactName": "@bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "mod_req_tx_live_mod_4way_w1_1793366726943_1793366738674",
+        "id": "mod_req_tx_live_mod_4way_w1_1793376387819_1793376398692",
         "type": "DEBT_MODIFICATION_REQUESTED",
         "title": "📈 طلب زيادة مبلغ الدين",
-        "message": "طلب @bot_sec_ra_726943 تعديل مبلغ الدين من 150 إلى 220 USD.",
-        "createdAt": "2026-10-30T13:25:38.674Z",
+        "message": "طلب @bot_sec_ra_387819 تعديل مبلغ الدين من 150 إلى 220 USD.",
+        "createdAt": "2026-10-30T16:06:38.693Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w1_1793366726943",
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
         "meta": {
           "amount": 220,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "mod_direct_tx_live_mod_4way_w1_1793366726943_1793366738654",
+        "id": "mod_direct_tx_live_mod_4way_w1_1793376387819_1793376398674",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "📉 تم تخفيض مبلغ الدين مباشرة",
-        "message": "قام الدائن (@bot_sec_ra_726943) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
-        "createdAt": "2026-10-30T13:25:38.654Z",
+        "message": "قام الدائن (@bot_sec_ra_387819) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
+        "createdAt": "2026-10-30T16:06:38.674Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w1_1793366726943",
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
         "meta": {
           "amount": 150,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_live_mod_4way_w1_1793366726943",
+        "id": "txpend_tx_live_mod_4way_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:38.633Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.656Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w1_1793366726943",
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_live_imm_debt_w1_1793366726943",
+        "id": "txpend_tx_live_imm_debt_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:38.276Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.364Z",
         "read": false,
-        "transactionId": "tx_live_imm_debt_w1_1793366726943",
+        "transactionId": "tx_live_imm_debt_w1_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_over_w4_1793366726943",
+        "id": "txpend_tx_over_w4_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (90 EUR). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:38.026Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (90 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.153Z",
         "read": false,
-        "transactionId": "tx_over_w4_1793366726943",
+        "transactionId": "tx_over_w4_1793376387819",
         "meta": {
           "amount": 90,
           "currency": "EUR",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_over_w1_1793366726943",
+        "id": "txpend_tx_over_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (100 EUR). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.815Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.959Z",
         "read": false,
-        "transactionId": "tx_over_w1_1793366726943",
+        "transactionId": "tx_over_w1_1793376387819",
         "meta": {
           "amount": 100,
           "currency": "EUR",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_tri_w4_1793366726943",
+        "id": "txpend_tx_tri_w4_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (120 EUR). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.741Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (120 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.894Z",
         "read": false,
-        "transactionId": "tx_tri_w4_1793366726943",
+        "transactionId": "tx_tri_w4_1793376387819",
         "meta": {
           "amount": 120,
           "currency": "EUR",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_tri_w1_1793366726943",
+        "id": "txpend_tx_tri_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (100 EUR). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.539Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.719Z",
         "read": false,
-        "transactionId": "tx_tri_w1_1793366726943",
+        "transactionId": "tx_tri_w1_1793376387819",
         "meta": {
           "amount": 100,
           "currency": "EUR",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_net_w4_a_1793366726943",
+        "id": "txpend_tx_net_w4_a_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (300 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.464Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (300 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.650Z",
         "read": false,
-        "transactionId": "tx_net_w4_a_1793366726943",
+        "transactionId": "tx_net_w4_a_1793376387819",
         "meta": {
           "amount": 300,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_net_w1_a_1793366726943",
+        "id": "txpend_tx_net_w1_a_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (150 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.243Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (150 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.462Z",
         "read": false,
-        "transactionId": "tx_net_w1_a_1793366726943",
+        "transactionId": "tx_net_w1_a_1793376387819",
         "meta": {
           "amount": 150,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19d_new_w1_1793366726943",
+        "id": "txpend_tx_inv19d_new_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.924Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.167Z",
         "read": false,
-        "transactionId": "tx_inv19d_new_w1_1793366726943",
+        "transactionId": "tx_inv19d_new_w1_1793376387819",
         "meta": {
           "amount": 50,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19d_old_w1_1793366726943",
+        "id": "txpend_tx_inv19d_old_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.900Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.143Z",
         "read": false,
-        "transactionId": "tx_inv19d_old_w1_1793366726943",
+        "transactionId": "tx_inv19d_old_w1_1793376387819",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s4_w1_1793366726943",
+        "id": "txpend_tx_inv19c_s4_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.610Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.904Z",
         "read": false,
-        "transactionId": "tx_inv19c_s4_w1_1793366726943",
+        "transactionId": "tx_inv19c_s4_w1_1793376387819",
         "meta": {
           "amount": 280,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s3_w1_1793366726943",
+        "id": "txpend_tx_inv19c_s3_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.488Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.800Z",
         "read": false,
-        "transactionId": "tx_inv19c_s3_w1_1793366726943",
+        "transactionId": "tx_inv19c_s3_w1_1793376387819",
         "meta": {
           "amount": 180,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s2_w1_1793366726943",
+        "id": "txpend_tx_inv19c_s2_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.350Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.689Z",
         "read": false,
-        "transactionId": "tx_inv19c_s2_w1_1793366726943",
+        "transactionId": "tx_inv19c_s2_w1_1793376387819",
         "meta": {
           "amount": 350,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s1_w1_1793366726943",
+        "id": "txpend_tx_inv19c_s1_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:35.999Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.366Z",
         "read": false,
-        "transactionId": "tx_inv19c_s1_w1_1793366726943",
+        "transactionId": "tx_inv19c_s1_w1_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv5_race_w1_1793366726943",
+        "id": "txpend_tx_inv5_race_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:35.795Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.195Z",
         "read": false,
-        "transactionId": "tx_inv5_race_w1_1793366726943",
+        "transactionId": "tx_inv5_race_w1_1793376387819",
         "meta": {
           "amount": 500,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv4_close_w1_1793366726943",
+        "id": "txpend_tx_inv4_close_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:35.653Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.049Z",
         "read": false,
-        "transactionId": "tx_inv4_close_w1_1793366726943",
+        "transactionId": "tx_inv4_close_w1_1793376387819",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       }
     ],
-    "bot_sec_sb_726943": [
+    "usr_1793376392140_xzwd": [
       {
-        "id": "txpend_tx_san_1793366726943_1",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @acc_sec_sa_726943 معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:43.242Z",
-        "read": false,
-        "transactionId": "tx_san_1793366726943_1",
-        "meta": {
-          "amount": 25,
-          "currency": "USD",
-          "contactName": "@acc_sec_sa_726943",
-          "counterUsername": "acc_sec_sa_726943"
-        }
-      },
-      {
-        "id": "mod_acc_tx_live_mod_4way_w2_1793366726943_1793366738974",
+        "id": "mod_acc_tx_live_mod_4way_w1_1793376387819_1793376398785",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_sec_sa_726943 على تعديل مبلغ الدين ليصبح (260 USD).",
-        "createdAt": "2026-10-30T13:25:38.974Z",
+        "message": "وافق @bot_sec_ra_387819 على تعديل مبلغ الدين ليصبح (260 USD).",
+        "createdAt": "2026-10-30T16:06:38.785Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w2_1793366726943",
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
         "meta": {
           "amount": 260,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "mod_rej_tx_live_mod_4way_w2_1793366726943_1793366738931",
+        "id": "mod_rej_tx_live_mod_4way_w1_1793376387819_1793376398747",
         "type": "DEBT_MODIFICATION_REJECTED",
         "title": "✕ تم رفض طلب تعديل مبلغ الدين",
-        "message": "رفض @bot_sec_sa_726943 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
-        "createdAt": "2026-10-30T13:25:38.931Z",
+        "message": "رفض @bot_sec_ra_387819 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-10-30T16:06:38.748Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w2_1793366726943",
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
         "meta": {
-          "contactName": "@bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "mod_req_tx_live_mod_4way_w2_1793366726943_1793366738863",
+        "id": "mod_req_tx_live_mod_4way_w1_1793376387819_1793376398692",
         "type": "DEBT_MODIFICATION_REQUESTED",
         "title": "📈 طلب زيادة مبلغ الدين",
-        "message": "طلب @bot_sec_sa_726943 تعديل مبلغ الدين من 150 إلى 220 USD.",
-        "createdAt": "2026-10-30T13:25:38.863Z",
+        "message": "طلب @bot_sec_ra_387819 تعديل مبلغ الدين من 150 إلى 220 USD.",
+        "createdAt": "2026-10-30T16:06:38.693Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w2_1793366726943",
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
         "meta": {
           "amount": 220,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "mod_direct_tx_live_mod_4way_w2_1793366726943_1793366738843",
+        "id": "mod_direct_tx_live_mod_4way_w1_1793376387819_1793376398674",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "📉 تم تخفيض مبلغ الدين مباشرة",
-        "message": "قام الدائن (@bot_sec_sa_726943) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
-        "createdAt": "2026-10-30T13:25:38.843Z",
+        "message": "قام الدائن (@bot_sec_ra_387819) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
+        "createdAt": "2026-10-30T16:06:38.674Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w2_1793366726943",
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
         "meta": {
           "amount": 150,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_live_mod_4way_w2_1793366726943",
+        "id": "txpend_tx_live_mod_4way_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:38.821Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.656Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w2_1793366726943",
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_live_imm_debt_w2_1793366726943",
+        "id": "txpend_tx_live_imm_debt_w1_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:38.383Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.364Z",
         "read": false,
-        "transactionId": "tx_live_imm_debt_w2_1793366726943",
+        "transactionId": "tx_live_imm_debt_w1_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_over_w3_1793366726943",
+        "id": "txpend_tx_over_w4_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (70 EUR). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.956Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (90 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.153Z",
         "read": false,
-        "transactionId": "tx_over_w3_1793366726943",
+        "transactionId": "tx_over_w4_1793376387819",
+        "meta": {
+          "amount": 90,
+          "currency": "EUR",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_over_w1_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.959Z",
+        "read": false,
+        "transactionId": "tx_over_w1_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "EUR",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_tri_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (120 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.894Z",
+        "read": false,
+        "transactionId": "tx_tri_w4_1793376387819",
+        "meta": {
+          "amount": 120,
+          "currency": "EUR",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_tri_w1_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.719Z",
+        "read": false,
+        "transactionId": "tx_tri_w1_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "EUR",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_net_w4_a_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (300 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.650Z",
+        "read": false,
+        "transactionId": "tx_net_w4_a_1793376387819",
+        "meta": {
+          "amount": 300,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_net_w1_a_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (150 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.462Z",
+        "read": false,
+        "transactionId": "tx_net_w1_a_1793376387819",
+        "meta": {
+          "amount": 150,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_new_w1_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.167Z",
+        "read": false,
+        "transactionId": "tx_inv19d_new_w1_1793376387819",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_old_w1_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.143Z",
+        "read": false,
+        "transactionId": "tx_inv19d_old_w1_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s4_w1_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.904Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s4_w1_1793376387819",
+        "meta": {
+          "amount": 280,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s3_w1_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.800Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s3_w1_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s2_w1_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.689Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s2_w1_1793376387819",
+        "meta": {
+          "amount": 350,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s1_w1_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.366Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s1_w1_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv5_race_w1_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.195Z",
+        "read": false,
+        "transactionId": "tx_inv5_race_w1_1793376387819",
+        "meta": {
+          "amount": 500,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv4_close_w1_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.049Z",
+        "read": false,
+        "transactionId": "tx_inv4_close_w1_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      }
+    ],
+    "bot_sec_sb_387819": [
+      {
+        "id": "txpend_tx_san_1793376387819_1",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @acc_sec_sa_387819 معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:42.531Z",
+        "read": false,
+        "transactionId": "tx_san_1793376387819_1",
+        "meta": {
+          "amount": 25,
+          "currency": "USD",
+          "contactName": "@acc_sec_sa_387819",
+          "counterUsername": "acc_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_acc_tx_live_mod_4way_w2_1793376387819_1793376398952",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_sa_387819 على تعديل مبلغ الدين ليصبح (260 USD).",
+        "createdAt": "2026-10-30T16:06:38.953Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_rej_tx_live_mod_4way_w2_1793376387819_1793376398907",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @bot_sec_sa_387819 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-10-30T16:06:38.907Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
+        "meta": {
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w2_1793376387819_1793376398851",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_sa_387819 تعديل مبلغ الدين من 150 إلى 220 USD.",
+        "createdAt": "2026-10-30T16:06:38.852Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_direct_tx_live_mod_4way_w2_1793376387819_1793376398834",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "📉 تم تخفيض مبلغ الدين مباشرة",
+        "message": "قام الدائن (@bot_sec_sa_387819) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
+        "createdAt": "2026-10-30T16:06:38.834Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
+        "meta": {
+          "amount": 150,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_live_mod_4way_w2_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.813Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_live_imm_debt_w2_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.446Z",
+        "read": false,
+        "transactionId": "tx_live_imm_debt_w2_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_over_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (70 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.090Z",
+        "read": false,
+        "transactionId": "tx_over_w3_1793376387819",
         "meta": {
           "amount": 70,
           "currency": "EUR",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_over_w2_1793366726943",
+        "id": "txpend_tx_over_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (50 EUR). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.884Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (50 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.023Z",
         "read": false,
-        "transactionId": "tx_over_w2_1793366726943",
+        "transactionId": "tx_over_w2_1793376387819",
         "meta": {
           "amount": 50,
           "currency": "EUR",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_tri_w3_1793366726943",
+        "id": "txpend_tx_tri_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (75 EUR). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.675Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (75 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.835Z",
         "read": false,
-        "transactionId": "tx_tri_w3_1793366726943",
+        "transactionId": "tx_tri_w3_1793376387819",
         "meta": {
           "amount": 75,
           "currency": "EUR",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_tri_w2_1793366726943",
+        "id": "txpend_tx_tri_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (50 EUR). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.607Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (50 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.779Z",
         "read": false,
-        "transactionId": "tx_tri_w2_1793366726943",
+        "transactionId": "tx_tri_w2_1793376387819",
         "meta": {
           "amount": 50,
           "currency": "EUR",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_net_w3_a_1793366726943",
+        "id": "txpend_tx_net_w3_a_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.388Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.584Z",
         "read": false,
-        "transactionId": "tx_net_w3_a_1793366726943",
+        "transactionId": "tx_net_w3_a_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_net_w2_a_1793366726943",
+        "id": "txpend_tx_net_w2_a_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (80 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.312Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (80 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.522Z",
         "read": false,
-        "transactionId": "tx_net_w2_a_1793366726943",
+        "transactionId": "tx_net_w2_a_1793376387819",
         "meta": {
           "amount": 80,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19d_new_w2_1793366726943",
+        "id": "txpend_tx_inv19d_new_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.995Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.235Z",
         "read": false,
-        "transactionId": "tx_inv19d_new_w2_1793366726943",
+        "transactionId": "tx_inv19d_new_w2_1793376387819",
         "meta": {
           "amount": 50,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19d_old_w2_1793366726943",
+        "id": "txpend_tx_inv19d_old_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.970Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.210Z",
         "read": false,
-        "transactionId": "tx_inv19d_old_w2_1793366726943",
+        "transactionId": "tx_inv19d_old_w2_1793376387819",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s4_w2_1793366726943",
+        "id": "txpend_tx_inv19c_s4_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.646Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.932Z",
         "read": false,
-        "transactionId": "tx_inv19c_s4_w2_1793366726943",
+        "transactionId": "tx_inv19c_s4_w2_1793376387819",
         "meta": {
           "amount": 280,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s3_w2_1793366726943",
+        "id": "txpend_tx_inv19c_s3_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.513Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.826Z",
         "read": false,
-        "transactionId": "tx_inv19c_s3_w2_1793366726943",
+        "transactionId": "tx_inv19c_s3_w2_1793376387819",
         "meta": {
           "amount": 180,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s2_w2_1793366726943",
+        "id": "txpend_tx_inv19c_s2_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.382Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.716Z",
         "read": false,
-        "transactionId": "tx_inv19c_s2_w2_1793366726943",
+        "transactionId": "tx_inv19c_s2_w2_1793376387819",
         "meta": {
           "amount": 350,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s1_w2_1793366726943",
+        "id": "txpend_tx_inv19c_s1_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.083Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.448Z",
         "read": false,
-        "transactionId": "tx_inv19c_s1_w2_1793366726943",
+        "transactionId": "tx_inv19c_s1_w2_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv5_race_w2_1793366726943",
+        "id": "txpend_tx_inv5_race_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:35.837Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.236Z",
         "read": false,
-        "transactionId": "tx_inv5_race_w2_1793366726943",
+        "transactionId": "tx_inv5_race_w2_1793376387819",
         "meta": {
           "amount": 500,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv4_close_w2_1793366726943",
+        "id": "txpend_tx_inv4_close_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:35.691Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.087Z",
         "read": false,
-        "transactionId": "tx_inv4_close_w2_1793366726943",
+        "transactionId": "tx_inv4_close_w2_1793376387819",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       }
     ],
-    "bot_sec_sa_726943": [
+    "acc_sec_sb_387819": [
       {
-        "id": "txpend_tx_san_1793366726943_2",
+        "id": "txpend_tx_san_1793376387819_1",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @usr_1793366739819_gx7q معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:43.302Z",
+        "message": "أرسل لك @acc_sec_sa_387819 معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:42.531Z",
         "read": false,
-        "transactionId": "tx_san_1793366726943_2",
+        "transactionId": "tx_san_1793376387819_1",
         "meta": {
           "amount": 25,
           "currency": "USD",
-          "contactName": "@usr_1793366739819_gx7q",
-          "counterUsername": "usr_1793366739819_gx7q"
+          "contactName": "@acc_sec_sa_387819",
+          "counterUsername": "acc_sec_sa_387819"
         }
       },
       {
-        "id": "mod_req_tx_live_mod_4way_w4_1793366726943_1793366739344",
-        "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📈 طلب زيادة مبلغ الدين",
-        "message": "طلب @bot_sec_ra_726943 تعديل مبلغ الدين من 220 إلى 260 USD.",
-        "createdAt": "2026-10-30T13:25:39.344Z",
+        "id": "mod_acc_tx_live_mod_4way_w2_1793376387819_1793376398952",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_sa_387819 على تعديل مبلغ الدين ليصبح (260 USD).",
+        "createdAt": "2026-10-30T16:06:38.953Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w4_1793366726943",
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
         "meta": {
           "amount": 260,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819"
         }
       },
       {
-        "id": "mod_req_tx_live_mod_4way_w4_1793366726943_1793366739296",
-        "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📉 طلب تخفيض مبلغ الدين",
-        "message": "طلب @bot_sec_ra_726943 تعديل مبلغ الدين من 220 إلى 180 USD.",
-        "createdAt": "2026-10-30T13:25:39.296Z",
-        "read": false,
-        "transactionId": "tx_live_mod_4way_w4_1793366726943",
-        "meta": {
-          "amount": 180,
-          "currency": "USD",
-          "contactName": "@bot_sec_ra_726943"
-        }
-      },
-      {
-        "id": "mod_acc_tx_live_mod_4way_w4_1793366726943_1793366739275",
-        "type": "DEBT_MODIFICATION_ACCEPTED",
-        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_sec_ra_726943 على تعديل مبلغ الدين ليصبح (220 USD).",
-        "createdAt": "2026-10-30T13:25:39.275Z",
-        "read": false,
-        "transactionId": "tx_live_mod_4way_w4_1793366726943",
-        "meta": {
-          "amount": 220,
-          "currency": "USD",
-          "contactName": "@bot_sec_ra_726943"
-        }
-      },
-      {
-        "id": "mod_acc_tx_live_mod_4way_w3_1793366726943_1793366739164",
-        "type": "DEBT_MODIFICATION_ACCEPTED",
-        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_sec_ra_726943 على تعديل مبلغ الدين ليصبح (260 USD).",
-        "createdAt": "2026-10-30T13:25:39.164Z",
-        "read": false,
-        "transactionId": "tx_live_mod_4way_w3_1793366726943",
-        "meta": {
-          "amount": 260,
-          "currency": "USD",
-          "contactName": "@bot_sec_ra_726943"
-        }
-      },
-      {
-        "id": "mod_rej_tx_live_mod_4way_w3_1793366726943_1793366739115",
+        "id": "mod_rej_tx_live_mod_4way_w2_1793376387819_1793376398907",
         "type": "DEBT_MODIFICATION_REJECTED",
         "title": "✕ تم رفض طلب تعديل مبلغ الدين",
-        "message": "رفض @bot_sec_ra_726943 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
-        "createdAt": "2026-10-30T13:25:39.115Z",
+        "message": "رفض @bot_sec_sa_387819 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-10-30T16:06:38.907Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w3_1793366726943",
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
         "meta": {
-          "contactName": "@bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819"
         }
       },
       {
-        "id": "mod_req_tx_live_mod_4way_w3_1793366726943_1793366739050",
+        "id": "mod_req_tx_live_mod_4way_w2_1793376387819_1793376398851",
         "type": "DEBT_MODIFICATION_REQUESTED",
         "title": "📈 طلب زيادة مبلغ الدين",
-        "message": "طلب @bot_sec_ra_726943 تعديل مبلغ الدين من 150 إلى 220 USD.",
-        "createdAt": "2026-10-30T13:25:39.050Z",
+        "message": "طلب @bot_sec_sa_387819 تعديل مبلغ الدين من 150 إلى 220 USD.",
+        "createdAt": "2026-10-30T16:06:38.852Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w3_1793366726943",
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
         "meta": {
           "amount": 220,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819"
         }
       },
       {
-        "id": "mod_direct_tx_live_mod_4way_w3_1793366726943_1793366739029",
+        "id": "mod_direct_tx_live_mod_4way_w2_1793376387819_1793376398834",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "📉 تم تخفيض مبلغ الدين مباشرة",
-        "message": "قام الدائن (@bot_sec_ra_726943) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
-        "createdAt": "2026-10-30T13:25:39.029Z",
+        "message": "قام الدائن (@bot_sec_sa_387819) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
+        "createdAt": "2026-10-30T16:06:38.834Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w3_1793366726943",
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
         "meta": {
           "amount": 150,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_live_mod_4way_w3_1793366726943",
+        "id": "txpend_tx_live_mod_4way_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:39.009Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.813Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w3_1793366726943",
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "mod_req_tx_live_mod_4way_w2_1793366726943_1793366738950",
-        "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📈 طلب زيادة مبلغ الدين",
-        "message": "طلب @bot_sec_sb_726943 تعديل مبلغ الدين من 220 إلى 260 USD.",
-        "createdAt": "2026-10-30T13:25:38.950Z",
-        "read": false,
-        "transactionId": "tx_live_mod_4way_w2_1793366726943",
-        "meta": {
-          "amount": 260,
-          "currency": "USD",
-          "contactName": "@bot_sec_sb_726943"
-        }
-      },
-      {
-        "id": "mod_req_tx_live_mod_4way_w2_1793366726943_1793366738911",
-        "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📉 طلب تخفيض مبلغ الدين",
-        "message": "طلب @bot_sec_sb_726943 تعديل مبلغ الدين من 220 إلى 180 USD.",
-        "createdAt": "2026-10-30T13:25:38.911Z",
-        "read": false,
-        "transactionId": "tx_live_mod_4way_w2_1793366726943",
-        "meta": {
-          "amount": 180,
-          "currency": "USD",
-          "contactName": "@bot_sec_sb_726943"
-        }
-      },
-      {
-        "id": "mod_acc_tx_live_mod_4way_w2_1793366726943_1793366738884",
-        "type": "DEBT_MODIFICATION_ACCEPTED",
-        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_sec_sb_726943 على تعديل مبلغ الدين ليصبح (220 USD).",
-        "createdAt": "2026-10-30T13:25:38.884Z",
-        "read": false,
-        "transactionId": "tx_live_mod_4way_w2_1793366726943",
-        "meta": {
-          "amount": 220,
-          "currency": "USD",
-          "contactName": "@bot_sec_sb_726943"
-        }
-      },
-      {
-        "id": "txpend_tx_live_imm_debt_w3_1793366726943",
+        "id": "txpend_tx_live_imm_debt_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:38.483Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.446Z",
         "read": false,
-        "transactionId": "tx_live_imm_debt_w3_1793366726943",
+        "transactionId": "tx_live_imm_debt_w2_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_net_w4_b_1793366726943",
+        "id": "txpend_tx_over_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_rb_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.493Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (70 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.090Z",
         "read": false,
-        "transactionId": "tx_net_w4_b_1793366726943",
+        "transactionId": "tx_over_w3_1793376387819",
         "meta": {
-          "amount": 100,
-          "currency": "USD",
-          "contactName": "@bot_sec_rb_726943",
-          "counterUsername": "bot_sec_rb_726943"
+          "amount": 70,
+          "currency": "EUR",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_net_w2_b_1793366726943",
+        "id": "txpend_tx_over_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sb_726943 معاملة جديدة بمبلغ (40 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.340Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (50 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.023Z",
         "read": false,
-        "transactionId": "tx_net_w2_b_1793366726943",
+        "transactionId": "tx_over_w2_1793376387819",
         "meta": {
-          "amount": 40,
-          "currency": "USD",
-          "contactName": "@bot_sec_sb_726943",
-          "counterUsername": "bot_sec_sb_726943"
+          "amount": 50,
+          "currency": "EUR",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19d_new_w3_1793366726943",
+        "id": "txpend_tx_tri_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.073Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (75 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.835Z",
         "read": false,
-        "transactionId": "tx_inv19d_new_w3_1793366726943",
+        "transactionId": "tx_tri_w3_1793376387819",
+        "meta": {
+          "amount": 75,
+          "currency": "EUR",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_tri_w2_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (50 EUR). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.779Z",
+        "read": false,
+        "transactionId": "tx_tri_w2_1793376387819",
+        "meta": {
+          "amount": 50,
+          "currency": "EUR",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_net_w3_a_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.584Z",
+        "read": false,
+        "transactionId": "tx_net_w3_a_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_net_w2_a_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (80 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.522Z",
+        "read": false,
+        "transactionId": "tx_net_w2_a_1793376387819",
+        "meta": {
+          "amount": 80,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_new_w2_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.235Z",
+        "read": false,
+        "transactionId": "tx_inv19d_new_w2_1793376387819",
         "meta": {
           "amount": 50,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19d_old_w3_1793366726943",
+        "id": "txpend_tx_inv19d_old_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.045Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.210Z",
         "read": false,
-        "transactionId": "tx_inv19d_old_w3_1793366726943",
+        "transactionId": "tx_inv19d_old_w2_1793376387819",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s4_w3_1793366726943",
+        "id": "txpend_tx_inv19c_s4_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.677Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.932Z",
         "read": false,
-        "transactionId": "tx_inv19c_s4_w3_1793366726943",
+        "transactionId": "tx_inv19c_s4_w2_1793376387819",
         "meta": {
           "amount": 280,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s3_w3_1793366726943",
+        "id": "txpend_tx_inv19c_s3_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.544Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.826Z",
         "read": false,
-        "transactionId": "tx_inv19c_s3_w3_1793366726943",
+        "transactionId": "tx_inv19c_s3_w2_1793376387819",
         "meta": {
           "amount": 180,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s2_w3_1793366726943",
+        "id": "txpend_tx_inv19c_s2_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.412Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.716Z",
         "read": false,
-        "transactionId": "tx_inv19c_s2_w3_1793366726943",
+        "transactionId": "tx_inv19c_s2_w2_1793376387819",
         "meta": {
           "amount": 350,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s1_w3_1793366726943",
+        "id": "txpend_tx_inv19c_s1_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.175Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.448Z",
         "read": false,
-        "transactionId": "tx_inv19c_s1_w3_1793366726943",
+        "transactionId": "tx_inv19c_s1_w2_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv5_race_w3_1793366726943",
+        "id": "txpend_tx_inv5_race_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:35.891Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.236Z",
         "read": false,
-        "transactionId": "tx_inv5_race_w3_1793366726943",
+        "transactionId": "tx_inv5_race_w2_1793376387819",
         "meta": {
           "amount": 500,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       },
       {
-        "id": "txpend_tx_inv4_close_w3_1793366726943",
+        "id": "txpend_tx_inv4_close_w2_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_ra_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:35.724Z",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.087Z",
         "read": false,
-        "transactionId": "tx_inv4_close_w3_1793366726943",
+        "transactionId": "tx_inv4_close_w2_1793376387819",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_sec_ra_726943",
-          "counterUsername": "bot_sec_ra_726943"
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
         }
       }
     ],
-    "bot_sec_ra_726943": [
+    "bot_sec_sa_387819": [
       {
-        "id": "mod_acc_tx_live_mod_4way_w4_1793366726943_1793366739368",
-        "type": "DEBT_MODIFICATION_ACCEPTED",
-        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_sec_sa_726943 على تعديل مبلغ الدين ليصبح (260 USD).",
-        "createdAt": "2026-10-30T13:25:39.368Z",
+        "id": "txpend_tx_san_1793376387819_2",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @usr_1793376399769_w9bz معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:42.583Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w4_1793366726943",
+        "transactionId": "tx_san_1793376387819_2",
+        "meta": {
+          "amount": 25,
+          "currency": "USD",
+          "contactName": "@usr_1793376399769_w9bz",
+          "counterUsername": "usr_1793376399769_w9bz"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w4_1793376387819_1793376399294",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_ra_387819 تعديل مبلغ الدين من 220 إلى 260 USD.",
+        "createdAt": "2026-10-30T16:06:39.294Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
         "meta": {
           "amount": 260,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "mod_rej_tx_live_mod_4way_w4_1793366726943_1793366739320",
-        "type": "DEBT_MODIFICATION_REJECTED",
-        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
-        "message": "رفض @bot_sec_sa_726943 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
-        "createdAt": "2026-10-30T13:25:39.320Z",
-        "read": false,
-        "transactionId": "tx_live_mod_4way_w4_1793366726943",
-        "meta": {
-          "contactName": "@bot_sec_sa_726943"
-        }
-      },
-      {
-        "id": "mod_req_tx_live_mod_4way_w4_1793366726943_1793366739248",
+        "id": "mod_req_tx_live_mod_4way_w4_1793376387819_1793376399246",
         "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📈 طلب زيادة مبلغ الدين",
-        "message": "طلب @bot_sec_sa_726943 تعديل مبلغ الدين من 150 إلى 220 USD.",
-        "createdAt": "2026-10-30T13:25:39.248Z",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_sec_ra_387819 تعديل مبلغ الدين من 220 إلى 180 USD.",
+        "createdAt": "2026-10-30T16:06:39.247Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w4_1793366726943",
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_acc_tx_live_mod_4way_w4_1793376387819_1793376399218",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_ra_387819 على تعديل مبلغ الدين ليصبح (220 USD).",
+        "createdAt": "2026-10-30T16:06:39.218Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
         "meta": {
           "amount": 220,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "mod_direct_tx_live_mod_4way_w4_1793366726943_1793366739223",
+        "id": "mod_acc_tx_live_mod_4way_w3_1793376387819_1793376399124",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_ra_387819 على تعديل مبلغ الدين ليصبح (260 USD).",
+        "createdAt": "2026-10-30T16:06:39.125Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_rej_tx_live_mod_4way_w3_1793376387819_1793376399082",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @bot_sec_ra_387819 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-10-30T16:06:39.082Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w3_1793376387819_1793376399023",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_ra_387819 تعديل مبلغ الدين من 150 إلى 220 USD.",
+        "createdAt": "2026-10-30T16:06:39.023Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_direct_tx_live_mod_4way_w3_1793376387819_1793376399005",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "📉 تم تخفيض مبلغ الدين مباشرة",
-        "message": "قام الدائن (@bot_sec_sa_726943) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
-        "createdAt": "2026-10-30T13:25:39.223Z",
+        "message": "قام الدائن (@bot_sec_ra_387819) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
+        "createdAt": "2026-10-30T16:06:39.005Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w4_1793366726943",
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
         "meta": {
           "amount": 150,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_live_mod_4way_w4_1793366726943",
+        "id": "txpend_tx_live_mod_4way_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:39.202Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.988Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w4_1793366726943",
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "mod_req_tx_live_mod_4way_w3_1793366726943_1793366739139",
+        "id": "mod_req_tx_live_mod_4way_w2_1793376387819_1793376398929",
         "type": "DEBT_MODIFICATION_REQUESTED",
         "title": "📈 طلب زيادة مبلغ الدين",
-        "message": "طلب @bot_sec_sa_726943 تعديل مبلغ الدين من 220 إلى 260 USD.",
-        "createdAt": "2026-10-30T13:25:39.139Z",
+        "message": "طلب @bot_sec_sb_387819 تعديل مبلغ الدين من 220 إلى 260 USD.",
+        "createdAt": "2026-10-30T16:06:38.929Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w3_1793366726943",
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
         "meta": {
           "amount": 260,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943"
+          "contactName": "@bot_sec_sb_387819"
         }
       },
       {
-        "id": "mod_req_tx_live_mod_4way_w3_1793366726943_1793366739095",
+        "id": "mod_req_tx_live_mod_4way_w2_1793376387819_1793376398889",
         "type": "DEBT_MODIFICATION_REQUESTED",
         "title": "📉 طلب تخفيض مبلغ الدين",
-        "message": "طلب @bot_sec_sa_726943 تعديل مبلغ الدين من 220 إلى 180 USD.",
-        "createdAt": "2026-10-30T13:25:39.095Z",
+        "message": "طلب @bot_sec_sb_387819 تعديل مبلغ الدين من 220 إلى 180 USD.",
+        "createdAt": "2026-10-30T16:06:38.889Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w3_1793366726943",
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
         "meta": {
           "amount": 180,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943"
+          "contactName": "@bot_sec_sb_387819"
         }
       },
       {
-        "id": "mod_acc_tx_live_mod_4way_w3_1793366726943_1793366739073",
+        "id": "mod_acc_tx_live_mod_4way_w2_1793376387819_1793376398872",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_sec_sa_726943 على تعديل مبلغ الدين ليصبح (220 USD).",
-        "createdAt": "2026-10-30T13:25:39.073Z",
+        "message": "وافق @bot_sec_sb_387819 على تعديل مبلغ الدين ليصبح (220 USD).",
+        "createdAt": "2026-10-30T16:06:38.872Z",
         "read": false,
-        "transactionId": "tx_live_mod_4way_w3_1793366726943",
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
         "meta": {
           "amount": 220,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943"
+          "contactName": "@bot_sec_sb_387819"
         }
       },
       {
-        "id": "mod_req_tx_live_mod_4way_w1_1793366726943_1793366738765",
-        "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📈 طلب زيادة مبلغ الدين",
-        "message": "طلب @bot_sec_rb_726943 تعديل مبلغ الدين من 220 إلى 260 USD.",
-        "createdAt": "2026-10-30T13:25:38.765Z",
-        "read": false,
-        "transactionId": "tx_live_mod_4way_w1_1793366726943",
-        "meta": {
-          "amount": 260,
-          "currency": "USD",
-          "contactName": "@bot_sec_rb_726943"
-        }
-      },
-      {
-        "id": "mod_req_tx_live_mod_4way_w1_1793366726943_1793366738721",
-        "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📉 طلب تخفيض مبلغ الدين",
-        "message": "طلب @bot_sec_rb_726943 تعديل مبلغ الدين من 220 إلى 180 USD.",
-        "createdAt": "2026-10-30T13:25:38.721Z",
-        "read": false,
-        "transactionId": "tx_live_mod_4way_w1_1793366726943",
-        "meta": {
-          "amount": 180,
-          "currency": "USD",
-          "contactName": "@bot_sec_rb_726943"
-        }
-      },
-      {
-        "id": "mod_acc_tx_live_mod_4way_w1_1793366726943_1793366738699",
-        "type": "DEBT_MODIFICATION_ACCEPTED",
-        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_sec_rb_726943 على تعديل مبلغ الدين ليصبح (220 USD).",
-        "createdAt": "2026-10-30T13:25:38.699Z",
-        "read": false,
-        "transactionId": "tx_live_mod_4way_w1_1793366726943",
-        "meta": {
-          "amount": 220,
-          "currency": "USD",
-          "contactName": "@bot_sec_rb_726943"
-        }
-      },
-      {
-        "id": "txpend_tx_live_imm_debt_w4_1793366726943",
+        "id": "txpend_tx_live_imm_debt_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:38.590Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.532Z",
         "read": false,
-        "transactionId": "tx_live_imm_debt_w4_1793366726943",
+        "transactionId": "tx_live_imm_debt_w3_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_net_w3_b_1793366726943",
+        "id": "txpend_tx_net_w4_b_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sb_726943 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.418Z",
+        "message": "أرسل لك @bot_sec_rb_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.675Z",
         "read": false,
-        "transactionId": "tx_net_w3_b_1793366726943",
-        "meta": {
-          "amount": 50,
-          "currency": "USD",
-          "contactName": "@bot_sec_sb_726943",
-          "counterUsername": "bot_sec_sb_726943"
-        }
-      },
-      {
-        "id": "txpend_tx_net_w1_b_1793366726943",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_rb_726943 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.269Z",
-        "read": false,
-        "transactionId": "tx_net_w1_b_1793366726943",
-        "meta": {
-          "amount": 50,
-          "currency": "USD",
-          "contactName": "@bot_sec_rb_726943",
-          "counterUsername": "bot_sec_rb_726943"
-        }
-      },
-      {
-        "id": "txpend_tx_inv19d_new_w4_1793366726943",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.146Z",
-        "read": false,
-        "transactionId": "tx_inv19d_new_w4_1793366726943",
-        "meta": {
-          "amount": 50,
-          "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
-        }
-      },
-      {
-        "id": "txpend_tx_inv19d_old_w4_1793366726943",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:37.123Z",
-        "read": false,
-        "transactionId": "tx_inv19d_old_w4_1793366726943",
+        "transactionId": "tx_net_w4_b_1793376387819",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_rb_387819",
+          "counterUsername": "bot_sec_rb_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s4_w4_1793366726943",
+        "id": "txpend_tx_net_w2_b_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.709Z",
+        "message": "أرسل لك @bot_sec_sb_387819 معاملة جديدة بمبلغ (40 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.545Z",
         "read": false,
-        "transactionId": "tx_inv19c_s4_w4_1793366726943",
+        "transactionId": "tx_net_w2_b_1793376387819",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_sec_sb_387819",
+          "counterUsername": "bot_sec_sb_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_new_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.308Z",
+        "read": false,
+        "transactionId": "tx_inv19d_new_w3_1793376387819",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_old_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.285Z",
+        "read": false,
+        "transactionId": "tx_inv19d_old_w3_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s4_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.959Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s4_w3_1793376387819",
         "meta": {
           "amount": 280,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s3_w4_1793366726943",
+        "id": "txpend_tx_inv19c_s3_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.573Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.849Z",
         "read": false,
-        "transactionId": "tx_inv19c_s3_w4_1793366726943",
+        "transactionId": "tx_inv19c_s3_w3_1793376387819",
         "meta": {
           "amount": 180,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s2_w4_1793366726943",
+        "id": "txpend_tx_inv19c_s2_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.449Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.742Z",
         "read": false,
-        "transactionId": "tx_inv19c_s2_w4_1793366726943",
+        "transactionId": "tx_inv19c_s2_w3_1793376387819",
         "meta": {
           "amount": 350,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv19c_s1_w4_1793366726943",
+        "id": "txpend_tx_inv19c_s1_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:36.264Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.532Z",
         "read": false,
-        "transactionId": "tx_inv19c_s1_w4_1793366726943",
+        "transactionId": "tx_inv19c_s1_w3_1793376387819",
         "meta": {
           "amount": 200,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv5_race_w4_1793366726943",
+        "id": "txpend_tx_inv5_race_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:35.945Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.274Z",
         "read": false,
-        "transactionId": "tx_inv5_race_w4_1793366726943",
+        "transactionId": "tx_inv5_race_w3_1793376387819",
         "meta": {
           "amount": 500,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       },
       {
-        "id": "txpend_tx_inv4_close_w4_1793366726943",
+        "id": "txpend_tx_inv4_close_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_sec_sa_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:35.762Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.121Z",
         "read": false,
-        "transactionId": "tx_inv4_close_w4_1793366726943",
+        "transactionId": "tx_inv4_close_w3_1793376387819",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_sec_sa_726943",
-          "counterUsername": "bot_sec_sa_726943"
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
         }
       }
     ],
-    "bot_gdeb_726943": [
+    "acc_sec_sa_387819": [
       {
-        "id": "txpend_tx_san_1793366726943_3",
+        "id": "txpend_tx_san_1793376387819_2",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @acc_sec_sb_726943 معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:43.363Z",
+        "message": "أرسل لك @usr_1793376399769_w9bz معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:42.583Z",
         "read": false,
-        "transactionId": "tx_san_1793366726943_3",
+        "transactionId": "tx_san_1793376387819_2",
         "meta": {
           "amount": 25,
           "currency": "USD",
-          "contactName": "@acc_sec_sb_726943",
-          "counterUsername": "acc_sec_sb_726943"
+          "contactName": "@usr_1793376399769_w9bz",
+          "counterUsername": "usr_1793376399769_w9bz"
         }
       },
       {
-        "id": "txpend_tx_san_1793366726943_0",
+        "id": "mod_req_tx_live_mod_4way_w4_1793376387819_1793376399294",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_ra_387819 تعديل مبلغ الدين من 220 إلى 260 USD.",
+        "createdAt": "2026-10-30T16:06:39.294Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w4_1793376387819_1793376399246",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_sec_ra_387819 تعديل مبلغ الدين من 220 إلى 180 USD.",
+        "createdAt": "2026-10-30T16:06:39.247Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_acc_tx_live_mod_4way_w4_1793376387819_1793376399218",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_ra_387819 على تعديل مبلغ الدين ليصبح (220 USD).",
+        "createdAt": "2026-10-30T16:06:39.218Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_acc_tx_live_mod_4way_w3_1793376387819_1793376399124",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_ra_387819 على تعديل مبلغ الدين ليصبح (260 USD).",
+        "createdAt": "2026-10-30T16:06:39.125Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_rej_tx_live_mod_4way_w3_1793376387819_1793376399082",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @bot_sec_ra_387819 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-10-30T16:06:39.082Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w3_1793376387819_1793376399023",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_ra_387819 تعديل مبلغ الدين من 150 إلى 220 USD.",
+        "createdAt": "2026-10-30T16:06:39.023Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_direct_tx_live_mod_4way_w3_1793376387819_1793376399005",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "📉 تم تخفيض مبلغ الدين مباشرة",
+        "message": "قام الدائن (@bot_sec_ra_387819) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
+        "createdAt": "2026-10-30T16:06:39.005Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 150,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_live_mod_4way_w3_1793376387819",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @usr_1793366739819_gx7q معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:43.187Z",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.988Z",
         "read": false,
-        "transactionId": "tx_san_1793366726943_0",
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w2_1793376387819_1793376398929",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_sb_387819 تعديل مبلغ الدين من 220 إلى 260 USD.",
+        "createdAt": "2026-10-30T16:06:38.929Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_sb_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w2_1793376387819_1793376398889",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_sec_sb_387819 تعديل مبلغ الدين من 220 إلى 180 USD.",
+        "createdAt": "2026-10-30T16:06:38.889Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_sb_387819"
+        }
+      },
+      {
+        "id": "mod_acc_tx_live_mod_4way_w2_1793376387819_1793376398872",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_sb_387819 على تعديل مبلغ الدين ليصبح (220 USD).",
+        "createdAt": "2026-10-30T16:06:38.872Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w2_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_sb_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_live_imm_debt_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.532Z",
+        "read": false,
+        "transactionId": "tx_live_imm_debt_w3_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_net_w4_b_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_rb_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.675Z",
+        "read": false,
+        "transactionId": "tx_net_w4_b_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_sec_rb_387819",
+          "counterUsername": "bot_sec_rb_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_net_w2_b_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sb_387819 معاملة جديدة بمبلغ (40 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.545Z",
+        "read": false,
+        "transactionId": "tx_net_w2_b_1793376387819",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_sec_sb_387819",
+          "counterUsername": "bot_sec_sb_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_new_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.308Z",
+        "read": false,
+        "transactionId": "tx_inv19d_new_w3_1793376387819",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_old_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.285Z",
+        "read": false,
+        "transactionId": "tx_inv19d_old_w3_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s4_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.959Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s4_w3_1793376387819",
+        "meta": {
+          "amount": 280,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s3_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.849Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s3_w3_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s2_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.742Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s2_w3_1793376387819",
+        "meta": {
+          "amount": 350,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s1_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.532Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s1_w3_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv5_race_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.274Z",
+        "read": false,
+        "transactionId": "tx_inv5_race_w3_1793376387819",
+        "meta": {
+          "amount": 500,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv4_close_w3_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_ra_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.121Z",
+        "read": false,
+        "transactionId": "tx_inv4_close_w3_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_sec_ra_387819",
+          "counterUsername": "bot_sec_ra_387819"
+        }
+      }
+    ],
+    "bot_sec_ra_387819": [
+      {
+        "id": "mod_acc_tx_live_mod_4way_w4_1793376387819_1793376399323",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_sa_387819 على تعديل مبلغ الدين ليصبح (260 USD).",
+        "createdAt": "2026-10-30T16:06:39.323Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_rej_tx_live_mod_4way_w4_1793376387819_1793376399272",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @bot_sec_sa_387819 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-10-30T16:06:39.272Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w4_1793376387819_1793376399196",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_sa_387819 تعديل مبلغ الدين من 150 إلى 220 USD.",
+        "createdAt": "2026-10-30T16:06:39.196Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_direct_tx_live_mod_4way_w4_1793376387819_1793376399175",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "📉 تم تخفيض مبلغ الدين مباشرة",
+        "message": "قام الدائن (@bot_sec_sa_387819) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
+        "createdAt": "2026-10-30T16:06:39.176Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 150,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_live_mod_4way_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:39.156Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w3_1793376387819_1793376399103",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_sa_387819 تعديل مبلغ الدين من 220 إلى 260 USD.",
+        "createdAt": "2026-10-30T16:06:39.103Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w3_1793376387819_1793376399062",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_sec_sa_387819 تعديل مبلغ الدين من 220 إلى 180 USD.",
+        "createdAt": "2026-10-30T16:06:39.063Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_acc_tx_live_mod_4way_w3_1793376387819_1793376399045",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_sa_387819 على تعديل مبلغ الدين ليصبح (220 USD).",
+        "createdAt": "2026-10-30T16:06:39.045Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w1_1793376387819_1793376398765",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_rb_387819 تعديل مبلغ الدين من 220 إلى 260 USD.",
+        "createdAt": "2026-10-30T16:06:38.765Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_rb_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w1_1793376387819_1793376398730",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_sec_rb_387819 تعديل مبلغ الدين من 220 إلى 180 USD.",
+        "createdAt": "2026-10-30T16:06:38.730Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_rb_387819"
+        }
+      },
+      {
+        "id": "mod_acc_tx_live_mod_4way_w1_1793376387819_1793376398713",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_rb_387819 على تعديل مبلغ الدين ليصبح (220 USD).",
+        "createdAt": "2026-10-30T16:06:38.714Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_rb_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_live_imm_debt_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.620Z",
+        "read": false,
+        "transactionId": "tx_live_imm_debt_w4_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_net_w3_b_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sb_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.610Z",
+        "read": false,
+        "transactionId": "tx_net_w3_b_1793376387819",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_sec_sb_387819",
+          "counterUsername": "bot_sec_sb_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_net_w1_b_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_rb_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.485Z",
+        "read": false,
+        "transactionId": "tx_net_w1_b_1793376387819",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_sec_rb_387819",
+          "counterUsername": "bot_sec_rb_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_new_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.372Z",
+        "read": false,
+        "transactionId": "tx_inv19d_new_w4_1793376387819",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_old_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.350Z",
+        "read": false,
+        "transactionId": "tx_inv19d_old_w4_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s4_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.986Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s4_w4_1793376387819",
+        "meta": {
+          "amount": 280,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s3_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.876Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s3_w4_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s2_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.773Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s2_w4_1793376387819",
+        "meta": {
+          "amount": 350,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s1_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.614Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s1_w4_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv5_race_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.314Z",
+        "read": false,
+        "transactionId": "tx_inv5_race_w4_1793376387819",
+        "meta": {
+          "amount": 500,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv4_close_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.154Z",
+        "read": false,
+        "transactionId": "tx_inv4_close_w4_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      }
+    ],
+    "usr_1793376392136_cynz": [
+      {
+        "id": "mod_acc_tx_live_mod_4way_w4_1793376387819_1793376399323",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_sa_387819 على تعديل مبلغ الدين ليصبح (260 USD).",
+        "createdAt": "2026-10-30T16:06:39.323Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_rej_tx_live_mod_4way_w4_1793376387819_1793376399272",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @bot_sec_sa_387819 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-10-30T16:06:39.272Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w4_1793376387819_1793376399196",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_sa_387819 تعديل مبلغ الدين من 150 إلى 220 USD.",
+        "createdAt": "2026-10-30T16:06:39.196Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_direct_tx_live_mod_4way_w4_1793376387819_1793376399175",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "📉 تم تخفيض مبلغ الدين مباشرة",
+        "message": "قام الدائن (@bot_sec_sa_387819) بتخفيض مبلغ الدين من 200 إلى 150 USD.",
+        "createdAt": "2026-10-30T16:06:39.176Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 150,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_live_mod_4way_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:39.156Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w4_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w3_1793376387819_1793376399103",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_sa_387819 تعديل مبلغ الدين من 220 إلى 260 USD.",
+        "createdAt": "2026-10-30T16:06:39.103Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w3_1793376387819_1793376399062",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_sec_sa_387819 تعديل مبلغ الدين من 220 إلى 180 USD.",
+        "createdAt": "2026-10-30T16:06:39.063Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_acc_tx_live_mod_4way_w3_1793376387819_1793376399045",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_sa_387819 على تعديل مبلغ الدين ليصبح (220 USD).",
+        "createdAt": "2026-10-30T16:06:39.045Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w3_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w1_1793376387819_1793376398765",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @bot_sec_rb_387819 تعديل مبلغ الدين من 220 إلى 260 USD.",
+        "createdAt": "2026-10-30T16:06:38.765Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
+        "meta": {
+          "amount": 260,
+          "currency": "USD",
+          "contactName": "@bot_sec_rb_387819"
+        }
+      },
+      {
+        "id": "mod_req_tx_live_mod_4way_w1_1793376387819_1793376398730",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_sec_rb_387819 تعديل مبلغ الدين من 220 إلى 180 USD.",
+        "createdAt": "2026-10-30T16:06:38.730Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_rb_387819"
+        }
+      },
+      {
+        "id": "mod_acc_tx_live_mod_4way_w1_1793376387819_1793376398713",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_sec_rb_387819 على تعديل مبلغ الدين ليصبح (220 USD).",
+        "createdAt": "2026-10-30T16:06:38.714Z",
+        "read": false,
+        "transactionId": "tx_live_mod_4way_w1_1793376387819",
+        "meta": {
+          "amount": 220,
+          "currency": "USD",
+          "contactName": "@bot_sec_rb_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_live_imm_debt_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:38.620Z",
+        "read": false,
+        "transactionId": "tx_live_imm_debt_w4_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_net_w3_b_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sb_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.610Z",
+        "read": false,
+        "transactionId": "tx_net_w3_b_1793376387819",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_sec_sb_387819",
+          "counterUsername": "bot_sec_sb_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_net_w1_b_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_rb_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.486Z",
+        "read": false,
+        "transactionId": "tx_net_w1_b_1793376387819",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_sec_rb_387819",
+          "counterUsername": "bot_sec_rb_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_new_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.372Z",
+        "read": false,
+        "transactionId": "tx_inv19d_new_w4_1793376387819",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19d_old_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:37.350Z",
+        "read": false,
+        "transactionId": "tx_inv19d_old_w4_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s4_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (280 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.986Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s4_w4_1793376387819",
+        "meta": {
+          "amount": 280,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s3_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.876Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s3_w4_1793376387819",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s2_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (350 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.773Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s2_w4_1793376387819",
+        "meta": {
+          "amount": 350,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv19c_s1_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (200 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.614Z",
+        "read": false,
+        "transactionId": "tx_inv19c_s1_w4_1793376387819",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv5_race_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (500 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.314Z",
+        "read": false,
+        "transactionId": "tx_inv5_race_w4_1793376387819",
+        "meta": {
+          "amount": 500,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      },
+      {
+        "id": "txpend_tx_inv4_close_w4_1793376387819",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_sec_sa_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:36.154Z",
+        "read": false,
+        "transactionId": "tx_inv4_close_w4_1793376387819",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_sec_sa_387819",
+          "counterUsername": "bot_sec_sa_387819"
+        }
+      }
+    ],
+    "bot_gdeb_387819": [
+      {
+        "id": "txpend_tx_san_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @acc_sec_sb_387819 معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:42.628Z",
+        "read": false,
+        "transactionId": "tx_san_1793376387819_3",
         "meta": {
           "amount": 25,
           "currency": "USD",
-          "contactName": "@usr_1793366739819_gx7q",
-          "counterUsername": "usr_1793366739819_gx7q"
+          "contactName": "@acc_sec_sb_387819",
+          "counterUsername": "acc_sec_sb_387819"
         }
       },
       {
-        "id": "mod_acc_bot_tx_audit_1793366726943_3_1793366742740",
+        "id": "txpend_tx_san_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @usr_1793376399769_w9bz معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:42.481Z",
+        "read": false,
+        "transactionId": "tx_san_1793376387819_0",
+        "meta": {
+          "amount": 25,
+          "currency": "USD",
+          "contactName": "@usr_1793376399769_w9bz",
+          "counterUsername": "usr_1793376399769_w9bz"
+        }
+      },
+      {
+        "id": "mod_acc_bot_tx_audit_1793376387819_3_1793376402137",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_gsub4_1793366726943 على تعديل مبلغ الدين ليصبح (40 USD).",
-        "createdAt": "2026-10-30T13:25:42.740Z",
+        "message": "وافق @bot_gsub4_1793376387819 على تعديل مبلغ الدين ليصبح (40 USD).",
+        "createdAt": "2026-10-30T16:06:42.138Z",
         "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_3",
+        "transactionId": "bot_tx_audit_1793376387819_3",
         "meta": {
           "amount": 40,
           "currency": "USD",
-          "contactName": "@bot_gsub4_1793366726943"
+          "contactName": "@bot_gsub4_1793376387819"
         }
       },
       {
-        "id": "mod_direct_bot_tx_audit_1793366726943_3_1793366742651",
+        "id": "mod_direct_bot_tx_audit_1793376387819_3_1793376402060",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "📉 تم تخفيض مبلغ الدين مباشرة",
-        "message": "قام الدائن (@bot_gsub4_1793366726943) بتخفيض مبلغ الدين من 100 إلى 80 USD.",
-        "createdAt": "2026-10-30T13:25:42.651Z",
+        "message": "قام الدائن (@bot_gsub4_1793376387819) بتخفيض مبلغ الدين من 100 إلى 80 USD.",
+        "createdAt": "2026-10-30T16:06:42.060Z",
         "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_3",
+        "transactionId": "bot_tx_audit_1793376387819_3",
         "meta": {
           "amount": 80,
           "currency": "USD",
-          "contactName": "@bot_gsub4_1793366726943"
+          "contactName": "@bot_gsub4_1793376387819"
         }
       },
       {
-        "id": "txpend_bot_tx_audit_1793366726943_3",
+        "id": "txpend_bot_tx_audit_1793376387819_3",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gsub4_1793366726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:42.618Z",
+        "message": "أرسل لك @bot_gsub4_1793376387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:42.033Z",
         "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_3",
+        "transactionId": "bot_tx_audit_1793376387819_3",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_gsub4_1793366726943",
-          "counterUsername": "bot_gsub4_1793366726943"
+          "contactName": "@bot_gsub4_1793376387819",
+          "counterUsername": "bot_gsub4_1793376387819"
         }
       },
       {
-        "id": "mod_acc_bot_tx_audit_1793366726943_0_1793366742225",
+        "id": "mod_acc_bot_tx_audit_1793376387819_0_1793376401713",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_gcred_726943 على تعديل مبلغ الدين ليصبح (40 USD).",
-        "createdAt": "2026-10-30T13:25:42.225Z",
+        "message": "وافق @bot_gcred_387819 على تعديل مبلغ الدين ليصبح (40 USD).",
+        "createdAt": "2026-10-30T16:06:41.713Z",
         "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_0",
+        "transactionId": "bot_tx_audit_1793376387819_0",
         "meta": {
           "amount": 40,
           "currency": "USD",
-          "contactName": "@bot_gcred_726943"
+          "contactName": "@bot_gcred_387819"
         }
       },
       {
-        "id": "mod_direct_bot_tx_audit_1793366726943_0_1793366742140",
+        "id": "mod_direct_bot_tx_audit_1793376387819_0_1793376401647",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "📉 تم تخفيض مبلغ الدين مباشرة",
-        "message": "قام الدائن (@bot_gcred_726943) بتخفيض مبلغ الدين من 100 إلى 80 USD.",
-        "createdAt": "2026-10-30T13:25:42.140Z",
+        "message": "قام الدائن (@bot_gcred_387819) بتخفيض مبلغ الدين من 100 إلى 80 USD.",
+        "createdAt": "2026-10-30T16:06:41.648Z",
         "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_0",
+        "transactionId": "bot_tx_audit_1793376387819_0",
         "meta": {
           "amount": 80,
           "currency": "USD",
-          "contactName": "@bot_gcred_726943"
+          "contactName": "@bot_gcred_387819"
         }
       },
       {
-        "id": "txpend_bot_tx_audit_1793366726943_0",
+        "id": "txpend_bot_tx_audit_1793376387819_0",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gcred_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:42.111Z",
+        "message": "أرسل لك @bot_gcred_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:41.624Z",
         "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_0",
+        "transactionId": "bot_tx_audit_1793376387819_0",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_gcred_726943",
-          "counterUsername": "bot_gcred_726943"
+          "contactName": "@bot_gcred_387819",
+          "counterUsername": "bot_gcred_387819"
         }
       },
       {
-        "id": "txpend_bot_tx_guni_1793366726943_3",
+        "id": "txpend_bot_tx_guni_1793376387819_3",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gsub4_1793366726943 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:41.516Z",
+        "message": "أرسل لك @bot_gsub4_1793376387819 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:41.185Z",
         "read": false,
-        "transactionId": "bot_tx_guni_1793366726943_3",
+        "transactionId": "bot_tx_guni_1793376387819_3",
         "meta": {
           "amount": 60,
           "currency": "USD",
-          "contactName": "@bot_gsub4_1793366726943",
-          "counterUsername": "bot_gsub4_1793366726943"
+          "contactName": "@bot_gsub4_1793376387819",
+          "counterUsername": "bot_gsub4_1793376387819"
         }
       },
       {
-        "id": "txpend_bot_tx_guni_1793366726943_0",
+        "id": "txpend_bot_tx_guni_1793376387819_0",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gcred_726943 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:41.371Z",
+        "message": "أرسل لك @bot_gcred_387819 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:41.078Z",
         "read": false,
-        "transactionId": "bot_tx_guni_1793366726943_0",
+        "transactionId": "bot_tx_guni_1793376387819_0",
         "meta": {
           "amount": 60,
           "currency": "USD",
-          "contactName": "@bot_gcred_726943",
-          "counterUsername": "bot_gcred_726943"
+          "contactName": "@bot_gcred_387819",
+          "counterUsername": "bot_gcred_387819"
         }
       },
       {
-        "id": "txpend_bot_tx_leap_1793366726943_3",
+        "id": "txpend_bot_tx_leap_1793376387819_3",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gsub4_1793366726943 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:40.535Z",
+        "message": "أرسل لك @bot_gsub4_1793376387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.407Z",
         "read": false,
-        "transactionId": "bot_tx_leap_1793366726943_3",
+        "transactionId": "bot_tx_leap_1793376387819_3",
         "meta": {
           "amount": 50,
           "currency": "USD",
-          "contactName": "@bot_gsub4_1793366726943",
-          "counterUsername": "bot_gsub4_1793366726943"
+          "contactName": "@bot_gsub4_1793376387819",
+          "counterUsername": "bot_gsub4_1793376387819"
         }
       },
       {
-        "id": "txpend_bot_tx_leap_1793366726943_0",
+        "id": "txpend_bot_tx_leap_1793376387819_0",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gcred_726943 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:40.324Z",
+        "message": "أرسل لك @bot_gcred_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.226Z",
         "read": false,
-        "transactionId": "bot_tx_leap_1793366726943_0",
+        "transactionId": "bot_tx_leap_1793376387819_0",
         "meta": {
           "amount": 50,
           "currency": "USD",
-          "contactName": "@bot_gcred_726943",
-          "counterUsername": "bot_gcred_726943"
+          "contactName": "@bot_gcred_387819",
+          "counterUsername": "bot_gcred_387819"
         }
       },
       {
-        "id": "txpend_bot_tx_arb_1793366726943_3",
+        "id": "txpend_bot_tx_arb_1793376387819_3",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gsub4_1793366726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:40.209Z",
+        "message": "أرسل لك @bot_gsub4_1793376387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.131Z",
         "read": false,
-        "transactionId": "bot_tx_arb_1793366726943_3",
+        "transactionId": "bot_tx_arb_1793376387819_3",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_gsub4_1793366726943",
-          "counterUsername": "bot_gsub4_1793366726943"
+          "contactName": "@bot_gsub4_1793376387819",
+          "counterUsername": "bot_gsub4_1793376387819"
         }
       },
       {
-        "id": "txpend_bot_tx_arb_1793366726943_0",
+        "id": "txpend_bot_tx_arb_1793376387819_0",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gcred_726943 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:39.863Z",
+        "message": "أرسل لك @bot_gcred_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:39.815Z",
         "read": false,
-        "transactionId": "bot_tx_arb_1793366726943_0",
+        "transactionId": "bot_tx_arb_1793376387819_0",
         "meta": {
           "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_gcred_726943",
-          "counterUsername": "bot_gcred_726943"
+          "contactName": "@bot_gcred_387819",
+          "counterUsername": "bot_gcred_387819"
         }
       }
     ],
-    "bot_gfd_726943": [
+    "usr_1793376399782_m86z": [
       {
-        "id": "txpend_bot_tx_f3_1793366726943_3",
+        "id": "txpend_tx_san_1793376387819_3",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gfc4_1793366726943 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:41.276Z",
+        "message": "أرسل لك @acc_sec_sb_387819 معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:42.628Z",
         "read": false,
-        "transactionId": "bot_tx_f3_1793366726943_3",
+        "transactionId": "tx_san_1793376387819_3",
         "meta": {
-          "amount": 60,
+          "amount": 25,
           "currency": "USD",
-          "contactName": "@bot_gfc4_1793366726943",
-          "counterUsername": "bot_gfc4_1793366726943"
+          "contactName": "@acc_sec_sb_387819",
+          "counterUsername": "acc_sec_sb_387819"
         }
       },
       {
-        "id": "txpend_bot_tx_f2_1793366726943_3",
+        "id": "txpend_tx_san_1793376387819_0",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gfc4_1793366726943 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:41.229Z",
+        "message": "أرسل لك @usr_1793376399769_w9bz معاملة جديدة بمبلغ (25 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:42.481Z",
         "read": false,
-        "transactionId": "bot_tx_f2_1793366726943_3",
+        "transactionId": "tx_san_1793376387819_0",
         "meta": {
-          "amount": 50,
+          "amount": 25,
           "currency": "USD",
-          "contactName": "@bot_gfc4_1793366726943",
-          "counterUsername": "bot_gfc4_1793366726943"
+          "contactName": "@usr_1793376399769_w9bz",
+          "counterUsername": "usr_1793376399769_w9bz"
         }
       },
       {
-        "id": "txpend_bot_tx_f1_1793366726943_3",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gfc4_1793366726943 معاملة جديدة بمبلغ (40 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:41.178Z",
-        "read": false,
-        "transactionId": "bot_tx_f1_1793366726943_3",
-        "meta": {
-          "amount": 40,
-          "currency": "USD",
-          "contactName": "@bot_gfc4_1793366726943",
-          "counterUsername": "bot_gfc4_1793366726943"
-        }
-      },
-      {
-        "id": "txpend_bot_tx_f3_1793366726943_0",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gfc_726943 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:40.716Z",
-        "read": false,
-        "transactionId": "bot_tx_f3_1793366726943_0",
-        "meta": {
-          "amount": 60,
-          "currency": "USD",
-          "contactName": "@bot_gfc_726943",
-          "counterUsername": "bot_gfc_726943"
-        }
-      },
-      {
-        "id": "txpend_bot_tx_f2_1793366726943_0",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gfc_726943 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:40.669Z",
-        "read": false,
-        "transactionId": "bot_tx_f2_1793366726943_0",
-        "meta": {
-          "amount": 50,
-          "currency": "USD",
-          "contactName": "@bot_gfc_726943",
-          "counterUsername": "bot_gfc_726943"
-        }
-      },
-      {
-        "id": "txpend_bot_tx_f1_1793366726943_0",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @bot_gfc_726943 معاملة جديدة بمبلغ (40 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-10-30T13:25:40.619Z",
-        "read": false,
-        "transactionId": "bot_tx_f1_1793366726943_0",
-        "meta": {
-          "amount": 40,
-          "currency": "USD",
-          "contactName": "@bot_gfc_726943",
-          "counterUsername": "bot_gfc_726943"
-        }
-      }
-    ],
-    "bot_gcred_726943": [
-      {
-        "id": "mod_req_bot_tx_audit_1793366726943_2_1793366742538",
-        "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📉 طلب تخفيض مبلغ الدين",
-        "message": "طلب @bot_gsub3_1793366726943 تعديل مبلغ الدين من 50 إلى 40 USD.",
-        "createdAt": "2026-10-30T13:25:42.538Z",
-        "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_2",
-        "meta": {
-          "amount": 40,
-          "currency": "USD",
-          "contactName": "@bot_gsub3_1793366726943"
-        }
-      },
-      {
-        "id": "mod_req_bot_tx_audit_1793366726943_0_1793366742196",
-        "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📉 طلب تخفيض مبلغ الدين",
-        "message": "طلب @bot_gdeb_726943 تعديل مبلغ الدين من 50 إلى 40 USD.",
-        "createdAt": "2026-10-30T13:25:42.196Z",
-        "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_0",
-        "meta": {
-          "amount": 40,
-          "currency": "USD",
-          "contactName": "@bot_gdeb_726943"
-        }
-      }
-    ],
-    "bot_gsub2_1793366726943": [
-      {
-        "id": "mod_acc_bot_tx_audit_1793366726943_1_1793366742406",
+        "id": "mod_acc_bot_tx_audit_1793376387819_3_1793376402137",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_gsub1_1793366726943 على تعديل مبلغ الدين ليصبح (40 USD).",
-        "createdAt": "2026-10-30T13:25:42.406Z",
+        "message": "وافق @bot_gsub4_1793376387819 على تعديل مبلغ الدين ليصبح (40 USD).",
+        "createdAt": "2026-10-30T16:06:42.138Z",
         "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_1",
+        "transactionId": "bot_tx_audit_1793376387819_3",
         "meta": {
           "amount": 40,
           "currency": "USD",
-          "contactName": "@bot_gsub1_1793366726943"
+          "contactName": "@bot_gsub4_1793376387819"
         }
       },
       {
-        "id": "mod_direct_bot_tx_audit_1793366726943_1_1793366742309",
+        "id": "mod_direct_bot_tx_audit_1793376387819_3_1793376402060",
         "type": "DEBT_MODIFICATION_ACCEPTED",
         "title": "📉 تم تخفيض مبلغ الدين مباشرة",
-        "message": "قام الدائن (@bot_gsub1_1793366726943) بتخفيض مبلغ الدين من 100 إلى 80 USD.",
-        "createdAt": "2026-10-30T13:25:42.309Z",
+        "message": "قام الدائن (@bot_gsub4_1793376387819) بتخفيض مبلغ الدين من 100 إلى 80 USD.",
+        "createdAt": "2026-10-30T16:06:42.060Z",
         "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_1",
+        "transactionId": "bot_tx_audit_1793376387819_3",
         "meta": {
           "amount": 80,
           "currency": "USD",
-          "contactName": "@bot_gsub1_1793366726943"
-        }
-      }
-    ],
-    "bot_gsub1_1793366726943": [
-      {
-        "id": "mod_req_bot_tx_audit_1793366726943_1_1793366742372",
-        "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📉 طلب تخفيض مبلغ الدين",
-        "message": "طلب @bot_gsub2_1793366726943 تعديل مبلغ الدين من 50 إلى 40 USD.",
-        "createdAt": "2026-10-30T13:25:42.372Z",
-        "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_1",
-        "meta": {
-          "amount": 40,
-          "currency": "USD",
-          "contactName": "@bot_gsub2_1793366726943"
-        }
-      }
-    ],
-    "bot_gsub3_1793366726943": [
-      {
-        "id": "mod_acc_bot_tx_audit_1793366726943_2_1793366742564",
-        "type": "DEBT_MODIFICATION_ACCEPTED",
-        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
-        "message": "وافق @bot_gcred_726943 على تعديل مبلغ الدين ليصبح (40 USD).",
-        "createdAt": "2026-10-30T13:25:42.564Z",
-        "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_2",
-        "meta": {
-          "amount": 40,
-          "currency": "USD",
-          "contactName": "@bot_gcred_726943"
+          "contactName": "@bot_gsub4_1793376387819"
         }
       },
       {
-        "id": "mod_direct_bot_tx_audit_1793366726943_2_1793366742487",
-        "type": "DEBT_MODIFICATION_ACCEPTED",
-        "title": "📉 تم تخفيض مبلغ الدين مباشرة",
-        "message": "قام الدائن (@bot_gcred_726943) بتخفيض مبلغ الدين من 100 إلى 80 USD.",
-        "createdAt": "2026-10-30T13:25:42.487Z",
+        "id": "txpend_bot_tx_audit_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gsub4_1793376387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:42.033Z",
         "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_2",
+        "transactionId": "bot_tx_audit_1793376387819_3",
         "meta": {
-          "amount": 80,
+          "amount": 100,
           "currency": "USD",
-          "contactName": "@bot_gcred_726943"
+          "contactName": "@bot_gsub4_1793376387819",
+          "counterUsername": "bot_gsub4_1793376387819"
         }
-      }
-    ],
-    "bot_gsub4_1793366726943": [
+      },
       {
-        "id": "mod_req_bot_tx_audit_1793366726943_3_1793366742711",
-        "type": "DEBT_MODIFICATION_REQUESTED",
-        "title": "📉 طلب تخفيض مبلغ الدين",
-        "message": "طلب @bot_gdeb_726943 تعديل مبلغ الدين من 50 إلى 40 USD.",
-        "createdAt": "2026-10-30T13:25:42.711Z",
+        "id": "mod_acc_bot_tx_audit_1793376387819_0_1793376401713",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_gcred_387819 على تعديل مبلغ الدين ليصبح (40 USD).",
+        "createdAt": "2026-10-30T16:06:41.713Z",
         "read": false,
-        "transactionId": "bot_tx_audit_1793366726943_3",
+        "transactionId": "bot_tx_audit_1793376387819_0",
         "meta": {
           "amount": 40,
           "currency": "USD",
-          "contactName": "@bot_gdeb_726943"
+          "contactName": "@bot_gcred_387819"
+        }
+      },
+      {
+        "id": "mod_direct_bot_tx_audit_1793376387819_0_1793376401647",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "📉 تم تخفيض مبلغ الدين مباشرة",
+        "message": "قام الدائن (@bot_gcred_387819) بتخفيض مبلغ الدين من 100 إلى 80 USD.",
+        "createdAt": "2026-10-30T16:06:41.648Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_0",
+        "meta": {
+          "amount": 80,
+          "currency": "USD",
+          "contactName": "@bot_gcred_387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_audit_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gcred_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:41.624Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_0",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_gcred_387819",
+          "counterUsername": "bot_gcred_387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_guni_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gsub4_1793376387819 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:41.185Z",
+        "read": false,
+        "transactionId": "bot_tx_guni_1793376387819_3",
+        "meta": {
+          "amount": 60,
+          "currency": "USD",
+          "contactName": "@bot_gsub4_1793376387819",
+          "counterUsername": "bot_gsub4_1793376387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_guni_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gcred_387819 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:41.078Z",
+        "read": false,
+        "transactionId": "bot_tx_guni_1793376387819_0",
+        "meta": {
+          "amount": 60,
+          "currency": "USD",
+          "contactName": "@bot_gcred_387819",
+          "counterUsername": "bot_gcred_387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_leap_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gsub4_1793376387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.407Z",
+        "read": false,
+        "transactionId": "bot_tx_leap_1793376387819_3",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_gsub4_1793376387819",
+          "counterUsername": "bot_gsub4_1793376387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_leap_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gcred_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.226Z",
+        "read": false,
+        "transactionId": "bot_tx_leap_1793376387819_0",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_gcred_387819",
+          "counterUsername": "bot_gcred_387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_arb_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gsub4_1793376387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.131Z",
+        "read": false,
+        "transactionId": "bot_tx_arb_1793376387819_3",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_gsub4_1793376387819",
+          "counterUsername": "bot_gsub4_1793376387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_arb_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gcred_387819 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:39.815Z",
+        "read": false,
+        "transactionId": "bot_tx_arb_1793376387819_0",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@bot_gcred_387819",
+          "counterUsername": "bot_gcred_387819"
+        }
+      }
+    ],
+    "bot_gfd_387819": [
+      {
+        "id": "txpend_bot_tx_f3_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc4_1793376387819 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:41.000Z",
+        "read": false,
+        "transactionId": "bot_tx_f3_1793376387819_3",
+        "meta": {
+          "amount": 60,
+          "currency": "USD",
+          "contactName": "@bot_gfc4_1793376387819",
+          "counterUsername": "bot_gfc4_1793376387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_f2_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc4_1793376387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.957Z",
+        "read": false,
+        "transactionId": "bot_tx_f2_1793376387819_3",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_gfc4_1793376387819",
+          "counterUsername": "bot_gfc4_1793376387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_f1_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc4_1793376387819 معاملة جديدة بمبلغ (40 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.916Z",
+        "read": false,
+        "transactionId": "bot_tx_f1_1793376387819_3",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gfc4_1793376387819",
+          "counterUsername": "bot_gfc4_1793376387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_f3_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc_387819 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.548Z",
+        "read": false,
+        "transactionId": "bot_tx_f3_1793376387819_0",
+        "meta": {
+          "amount": 60,
+          "currency": "USD",
+          "contactName": "@bot_gfc_387819",
+          "counterUsername": "bot_gfc_387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_f2_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.511Z",
+        "read": false,
+        "transactionId": "bot_tx_f2_1793376387819_0",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_gfc_387819",
+          "counterUsername": "bot_gfc_387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_f1_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc_387819 معاملة جديدة بمبلغ (40 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.478Z",
+        "read": false,
+        "transactionId": "bot_tx_f1_1793376387819_0",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gfc_387819",
+          "counterUsername": "bot_gfc_387819"
+        }
+      }
+    ],
+    "usr_1793376400441_wjmk": [
+      {
+        "id": "txpend_bot_tx_f3_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc4_1793376387819 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:41.000Z",
+        "read": false,
+        "transactionId": "bot_tx_f3_1793376387819_3",
+        "meta": {
+          "amount": 60,
+          "currency": "USD",
+          "contactName": "@bot_gfc4_1793376387819",
+          "counterUsername": "bot_gfc4_1793376387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_f2_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc4_1793376387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.957Z",
+        "read": false,
+        "transactionId": "bot_tx_f2_1793376387819_3",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_gfc4_1793376387819",
+          "counterUsername": "bot_gfc4_1793376387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_f1_1793376387819_3",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc4_1793376387819 معاملة جديدة بمبلغ (40 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.916Z",
+        "read": false,
+        "transactionId": "bot_tx_f1_1793376387819_3",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gfc4_1793376387819",
+          "counterUsername": "bot_gfc4_1793376387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_f3_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc_387819 معاملة جديدة بمبلغ (60 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.548Z",
+        "read": false,
+        "transactionId": "bot_tx_f3_1793376387819_0",
+        "meta": {
+          "amount": 60,
+          "currency": "USD",
+          "contactName": "@bot_gfc_387819",
+          "counterUsername": "bot_gfc_387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_f2_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc_387819 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.511Z",
+        "read": false,
+        "transactionId": "bot_tx_f2_1793376387819_0",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@bot_gfc_387819",
+          "counterUsername": "bot_gfc_387819"
+        }
+      },
+      {
+        "id": "txpend_bot_tx_f1_1793376387819_0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @bot_gfc_387819 معاملة جديدة بمبلغ (40 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-10-30T16:06:40.478Z",
+        "read": false,
+        "transactionId": "bot_tx_f1_1793376387819_0",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gfc_387819",
+          "counterUsername": "bot_gfc_387819"
+        }
+      }
+    ],
+    "bot_gcred_387819": [
+      {
+        "id": "mod_req_bot_tx_audit_1793376387819_2_1793376401966",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_gsub3_1793376387819 تعديل مبلغ الدين من 50 إلى 40 USD.",
+        "createdAt": "2026-10-30T16:06:41.966Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_2",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gsub3_1793376387819"
+        }
+      },
+      {
+        "id": "mod_req_bot_tx_audit_1793376387819_0_1793376401691",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_gdeb_387819 تعديل مبلغ الدين من 50 إلى 40 USD.",
+        "createdAt": "2026-10-30T16:06:41.691Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_0",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gdeb_387819"
+        }
+      }
+    ],
+    "usr_1793376399769_w9bz": [
+      {
+        "id": "mod_req_bot_tx_audit_1793376387819_2_1793376401966",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_gsub3_1793376387819 تعديل مبلغ الدين من 50 إلى 40 USD.",
+        "createdAt": "2026-10-30T16:06:41.966Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_2",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gsub3_1793376387819"
+        }
+      },
+      {
+        "id": "mod_req_bot_tx_audit_1793376387819_0_1793376401691",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_gdeb_387819 تعديل مبلغ الدين من 50 إلى 40 USD.",
+        "createdAt": "2026-10-30T16:06:41.692Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_0",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gdeb_387819"
+        }
+      }
+    ],
+    "bot_gsub2_1793376387819": [
+      {
+        "id": "mod_acc_bot_tx_audit_1793376387819_1_1793376401853",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_gsub1_1793376387819 على تعديل مبلغ الدين ليصبح (40 USD).",
+        "createdAt": "2026-10-30T16:06:41.854Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_1",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gsub1_1793376387819"
+        }
+      },
+      {
+        "id": "mod_direct_bot_tx_audit_1793376387819_1_1793376401781",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "📉 تم تخفيض مبلغ الدين مباشرة",
+        "message": "قام الدائن (@bot_gsub1_1793376387819) بتخفيض مبلغ الدين من 100 إلى 80 USD.",
+        "createdAt": "2026-10-30T16:06:41.782Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_1",
+        "meta": {
+          "amount": 80,
+          "currency": "USD",
+          "contactName": "@bot_gsub1_1793376387819"
+        }
+      }
+    ],
+    "bot_gsub1_1793376387819": [
+      {
+        "id": "mod_req_bot_tx_audit_1793376387819_1_1793376401826",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_gsub2_1793376387819 تعديل مبلغ الدين من 50 إلى 40 USD.",
+        "createdAt": "2026-10-30T16:06:41.827Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_1",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gsub2_1793376387819"
+        }
+      }
+    ],
+    "bot_gsub3_1793376387819": [
+      {
+        "id": "mod_acc_bot_tx_audit_1793376387819_2_1793376401989",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✓ تمت الموافقة على تعديل مبلغ الدين",
+        "message": "وافق @bot_gcred_387819 على تعديل مبلغ الدين ليصبح (40 USD).",
+        "createdAt": "2026-10-30T16:06:41.989Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_2",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gcred_387819"
+        }
+      },
+      {
+        "id": "mod_direct_bot_tx_audit_1793376387819_2_1793376401921",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "📉 تم تخفيض مبلغ الدين مباشرة",
+        "message": "قام الدائن (@bot_gcred_387819) بتخفيض مبلغ الدين من 100 إلى 80 USD.",
+        "createdAt": "2026-10-30T16:06:41.921Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_2",
+        "meta": {
+          "amount": 80,
+          "currency": "USD",
+          "contactName": "@bot_gcred_387819"
+        }
+      }
+    ],
+    "bot_gsub4_1793376387819": [
+      {
+        "id": "mod_req_bot_tx_audit_1793376387819_3_1793376402113",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @bot_gdeb_387819 تعديل مبلغ الدين من 50 إلى 40 USD.",
+        "createdAt": "2026-10-30T16:06:42.113Z",
+        "read": false,
+        "transactionId": "bot_tx_audit_1793376387819_3",
+        "meta": {
+          "amount": 40,
+          "currency": "USD",
+          "contactName": "@bot_gdeb_387819"
         }
       }
     ]

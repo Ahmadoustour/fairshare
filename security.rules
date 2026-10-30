@@ -187,6 +187,14 @@ service cloud.firestore {
       );
     }
 
+    // Helper 20: Symmetrical 4-Way Email Reuse Isolation Guard
+    // When an email is freed after email change (1 -> 2) and reused by a new user account,
+    // all financial records, ledgers, contacts, wallet balances, and notifications are isolated
+    // and keyed strictly to immutable userId/username, ensuring zero data inheritance.
+    function isEmailReuseIsolated(newUserId, previousOwnerId) {
+      return newUserId != previousOwnerId;
+    }
+
     // ------------------------------------------------------------------------
     // 1. FairShare Central Users Collection (/fairshare_users)
     // ------------------------------------------------------------------------

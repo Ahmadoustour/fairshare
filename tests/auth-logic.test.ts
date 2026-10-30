@@ -11633,6 +11633,278 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
     });
 
+    describe('24. Symmetrical 4-Way Cross-Origin Email Reuse & Complete Isolation Matrix (Online & Offline)', () => {
+      const runIsolationWayTest = async (
+        wayName: string,
+        originA: 'ONLINE' | 'OFFLINE',
+        originB: 'ONLINE' | 'OFFLINE',
+        walletCashA: number
+      ) => {
+        const sfx = `${Date.now().toString().slice(-6)}_${Math.random().toString(36).slice(2, 6)}`;
+        const pwd = 'TestPass#123!2026';
+        const email1 = `iso_e1_${sfx}@gmail.com`;
+        const email2 = `iso_e2_${sfx}@gmail.com`;
+        const userA = `iso_ua_${sfx}`;
+        const userB = `iso_ub_${sfx}`;
+
+        // Step 1: Create Account A (Online or Offline Sub-Account)
+        let idA = '';
+        let tokenA = '';
+        if (originA === 'ONLINE') {
+          const regA = await request(server).post('/api/auth/register-init').send({
+            username: userA,
+            email: email1,
+            password: pwd,
+            name: `User A (${wayName})`,
+          });
+          expect([200, 201]).toContain(regA.status);
+          idA = regA.body.user.id;
+          tokenA = regA.body.token || `tok_${idA}`;
+        } else {
+          // Offline Sub-Account in Accounts List
+          const regSubA = await request(server).post('/api/auth/register-init').send({
+            username: userA,
+            email: email1,
+            password: pwd,
+            name: `Sub A (${wayName})`,
+          });
+          expect([200, 201]).toContain(regSubA.status);
+          idA = regSubA.body.user.id;
+          tokenA = regSubA.body.token || `tok_${idA}`;
+          await request(server).post('/api/sync/accounts').send({
+            userId: `parent_owner_${sfx}`,
+            accounts: [
+              { id: idA, name: `Sub A (${wayName})`, username: userA, email: email1, mode: 'OFFLINE', emailVerified: false },
+            ],
+          });
+        }
+
+        // Step 2: Seed Contacts, Transactions, Wallet Cash & Notifications for User A
+        const contactsA = [
+          { id: `c_iso_1_${sfx}`, name: 'Partner One', netBalance: 120 },
+          { id: `c_iso_2_${sfx}`, name: 'Partner Two', netBalance: -50 },
+        ];
+        const txsA = [
+          {
+            id: `tx_iso_1_${sfx}`,
+            contactName: 'Partner One',
+            signedAmount: 120,
+            originalAmount: 120,
+            originalCurrency: 'USD',
+            category: 'General',
+            date: new Date().toISOString(),
+            flowType: 'THEY_GAVE_YOU',
+            mode: originA,
+            status: 'CONFIRMED',
+          },
+          {
+            id: `tx_iso_2_${sfx}`,
+            contactName: 'Partner Two',
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            category: 'Food & Dining',
+            date: new Date().toISOString(),
+            flowType: 'YOU_PAID_THEM',
+            mode: originA,
+            status: 'CONFIRMED',
+          },
+        ];
+
+        const syncA = await request(server).post('/api/sync/backup').send({
+          userId: idA,
+          mode: originA,
+          contacts: contactsA,
+          transactions: txsA,
+          walletCash: walletCashA,
+          currency: 'USD',
+        });
+        expect(syncA.status).toBe(200);
+
+        // Send a transaction notification to User A
+        await request(server)
+          .post('/api/transactions/create-online')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: `usr_sender_${sfx}`,
+            senderUsername: `sender_${sfx}`,
+            senderName: 'Sender Notif',
+            targetUsername: userA,
+            transaction: {
+              id: `tx_incoming_notif_${sfx}`,
+              contactName: `@${userA}`,
+              signedAmount: 75,
+              originalAmount: 75,
+              originalCurrency: 'USD',
+              category: 'General',
+              date: new Date().toISOString(),
+              flowType: 'THEY_GAVE_YOU',
+              isDirectCashflow: false,
+              mode: originA,
+            },
+          });
+
+        // Verify User A notifications are present
+        const notifsAInitial = await request(server).get('/api/notifications').query({ username: userA, userId: idA });
+        expect(notifsAInitial.status).toBe(200);
+        expect(Array.isArray(notifsAInitial.body.notifications)).toBe(true);
+        expect(notifsAInitial.body.notifications.length).toBeGreaterThanOrEqual(1);
+
+        // Step 3: User A changes email from Email 1 to Email 2
+        const sendChangeA = await request(server).post('/api/auth/send-email-change-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            userId: idA,
+            currentEmail: email1,
+            newEmail: email2,
+            username: userA,
+            isUnverified: true,
+          });
+        expect(sendChangeA.status).toBe(200);
+        const otpA = (await fetchTestOtp(email2, sendChangeA.body?.code)) || (await fetchTestOtp(email1));
+        expect(otpA).toBeTruthy();
+
+        const verChangeA = await request(server).post('/api/auth/verify-email-change').send({
+          userId: idA,
+          otp: otpA,
+          currentEmail: email1,
+          newEmail: email2,
+          username: userA,
+        });
+        expect(verChangeA.status).toBe(200);
+        expect(verChangeA.body.user.email.toLowerCase()).toBe(email2.toLowerCase());
+
+        // Step 4: User B registers using the vacated, freed Email 1
+        let idB = '';
+        let tokenB = '';
+        if (originB === 'ONLINE') {
+          const regB = await request(server).post('/api/auth/register-init').send({
+            username: userB,
+            email: email1,
+            password: pwd,
+            name: `User B (${wayName})`,
+          });
+          expect([200, 201]).toContain(regB.status);
+          expect(regB.body.user.email.toLowerCase()).toBe(email1.toLowerCase());
+          idB = regB.body.user.id;
+          tokenB = regB.body.token || `tok_${idB}`;
+        } else {
+          // Offline Sub-Account in Accounts List
+          const regSubB = await request(server).post('/api/auth/register-init').send({
+            username: userB,
+            email: email1,
+            password: pwd,
+            name: `Sub B (${wayName})`,
+          });
+          expect([200, 201]).toContain(regSubB.status);
+          expect(regSubB.body.user.email.toLowerCase()).toBe(email1.toLowerCase());
+          idB = regSubB.body.user.id;
+          tokenB = regSubB.body.token || `tok_${idB}`;
+          await request(server).post('/api/sync/accounts').send({
+            userId: `parent_owner_b_${sfx}`,
+            accounts: [
+              { id: idB, name: `Sub B (${wayName})`, username: userB, email: email1, mode: 'OFFLINE', emailVerified: false },
+            ],
+          });
+        }
+
+        // Distinct IDs guaranteed
+        expect(idB).not.toBe(idA);
+
+        // Step 5: Verify USER B Identity & Total Isolation (Both Online & Offline modes)
+        // 5a. Login as User B using freed Email 1 -> MUST authenticate as User B, NEVER User A!
+        const logB = await request(server).post('/api/auth/login').send({ identifier: email1, password: pwd });
+        expect(logB.status).toBe(200);
+        expect(logB.body.user.id).toBe(idB);
+        expect(logB.body.user.username).toBe(userB);
+        expect(logB.body.user.email.toLowerCase()).toBe(email1.toLowerCase());
+
+        // 5b. Check User B in their native mode
+        const restoreB = await request(server).post('/api/sync/restore').send({
+          userId: idB,
+          mode: originB,
+        });
+        expect(restoreB.status).toBe(200);
+        const bContacts = restoreB.body.contacts || [];
+        const bTxs = restoreB.body.transactions || [];
+        const bWalletCash = restoreB.body.walletCash || 0;
+
+        // 5c. Check User B in alternate mode (neither mode has leaked data)
+        const altModeB = originB === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+        const restoreBAlt = await request(server).post('/api/sync/restore').send({
+          userId: idB,
+          mode: altModeB,
+        });
+        expect(restoreBAlt.status).toBe(200);
+        const bAltContacts = restoreBAlt.body.contacts || [];
+        const bAltTxs = restoreBAlt.body.transactions || [];
+        const bAltCash = restoreBAlt.body.walletCash || 0;
+
+        // 5d. Check User B server notifications
+        const notifsB = await request(server).get('/api/notifications').query({ username: userB, userId: idB });
+        expect(notifsB.status).toBe(200);
+        const bNotifs = notifsB.body.notifications || [];
+
+        expect(bContacts.length).toBe(0);
+        expect(bTxs.length).toBe(0);
+        expect(bWalletCash).toBe(0);
+        expect(bAltContacts.length).toBe(0);
+        expect(bAltTxs.length).toBe(0);
+        expect(bAltCash).toBe(0);
+        expect(bNotifs.length).toBe(0);
+
+        // Step 6: Verify USER A Identity & 100% Data Preservation
+        // 6a. Login as User A using new Email 2 -> MUST authenticate as User A
+        const logA = await request(server).post('/api/auth/login').send({ identifier: email2, password: pwd });
+        expect(logA.status).toBe(200);
+        expect(logA.body.user.id).toBe(idA);
+        expect(logA.body.user.username).toBe(userA);
+        expect(logA.body.user.email.toLowerCase()).toBe(email2.toLowerCase());
+
+        // 6b. Check User A data retention in restore
+        const restoreA = await request(server).post('/api/sync/restore').send({
+          userId: idA,
+          mode: originA,
+        });
+        expect(restoreA.status).toBe(200);
+        const aContacts = restoreA.body.contacts || [];
+        const aTxs = restoreA.body.transactions || [];
+        const aWalletCash = restoreA.body.walletCash || 0;
+
+        // 6c. Check User A notifications retention
+        const notifsA = await request(server).get('/api/notifications').query({ username: userA, userId: idA });
+        expect(notifsA.status).toBe(200);
+        const aNotifs = notifsA.body.notifications || [];
+
+        expect(aContacts.length).toBeGreaterThanOrEqual(2);
+        expect(aTxs.length).toBeGreaterThanOrEqual(2);
+        expect(aWalletCash).toBe(walletCashA);
+        expect(aNotifs.length).toBeGreaterThanOrEqual(1);
+
+        // Verify the specific incoming notification still belongs exclusively to User A
+        const hasIncomingNotifA = aNotifs.some(
+          (n: any) => n.transactionId === `tx_incoming_notif_${sfx}` || (n.meta && n.meta.counterUsername === `sender_${sfx}`)
+        );
+        expect(hasIncomingNotifA).toBe(true);
+      };
+
+      it('WAY 1: Online (User A) -> Online (User B) Complete Data & Notification Isolation', async () => {
+        await runIsolationWayTest('WAY 1', 'ONLINE', 'ONLINE', 250);
+      });
+
+      it('WAY 2: Sub-Account / Offline (User A) -> Sub-Account / Offline (User B) Complete Data & Notification Isolation', async () => {
+        await runIsolationWayTest('WAY 2', 'OFFLINE', 'OFFLINE', 180);
+      });
+
+      it('WAY 3: Online (User A) -> Sub-Account / Offline (User B) Complete Data & Notification Isolation', async () => {
+        await runIsolationWayTest('WAY 3', 'ONLINE', 'OFFLINE', 300);
+      });
+
+      it('WAY 4: Sub-Account / Offline (User A) -> Online (User B) Complete Data & Notification Isolation', async () => {
+        await runIsolationWayTest('WAY 4', 'OFFLINE', 'ONLINE', 420);
+      });
+    });
+
   afterAll(async () => {
     try {
       await request(server)

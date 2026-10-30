@@ -1,102 +1,1284 @@
 {
-  "usr_1793368757301_xerp_accounts_list": {
+  "usr_1793375967826_oqlp_accounts_list": {
     "contacts": [],
     "transactions": [
       {
-        "id": "usr_1793368757301_xerp",
+        "id": "usr_1793375967826_oqlp",
         "name": "Seven Hop Main",
-        "username": "hop7a_main_7572917a",
-        "email": "hop7a_e6_7572917a@gmail.com",
+        "username": "hop7a_main_9678217a",
+        "email": "hop7a_e6_9678217a@gmail.com",
         "mode": "ONLINE",
         "emailVerified": true
       }
     ],
     "walletCash": 0,
-    "updatedAt": "2026-10-30T13:59:18.182Z"
+    "updatedAt": "2026-10-30T15:59:28.147Z"
   },
-  "usr_1793368758291_pmfq_accounts_list": {
+  "usr_1793375968174_9d8l_accounts_list": {
     "contacts": [],
     "transactions": [
       {
-        "id": "usr_1793368758291_pmfq",
+        "id": "usr_1793375968174_9d8l",
         "name": "Parent Owner 7B",
-        "username": "hop7b_par_7582817b",
-        "email": "hop7b_e3_7582817b@gmail.com",
+        "username": "hop7b_par_9681707b",
+        "email": "hop7b_e3_9681707b@gmail.com",
         "mode": "OFFLINE",
         "emailVerified": true
       },
       {
-        "id": "usr_1793368758305_rd42",
+        "id": "usr_1793375968180_bcqm",
         "name": "Sub Account 7B",
-        "username": "hop7b_sub_7582817b",
-        "email": "hop7b_e6_7582817b@gmail.com",
+        "username": "hop7b_sub_9681707b",
+        "email": "hop7b_e6_9681707b@gmail.com",
         "mode": "ONLINE",
         "emailVerified": true
       },
       {
-        "id": "usr_1793368758856_a3eb",
+        "id": "usr_1793375968363_vooh",
         "name": "New List From Sub 2",
-        "username": "newlist_7b2_7582817b",
-        "email": "hop7b_e2_7582817b@gmail.com",
+        "username": "newlist_7b2_9681707b",
+        "email": "hop7b_e2_9681707b@gmail.com",
         "mode": "OFFLINE",
         "emailVerified": false
       }
     ],
     "walletCash": 0,
-    "updatedAt": "2026-10-30T13:59:18.863Z"
+    "updatedAt": "2026-10-30T15:59:28.367Z"
   },
-  "usr_1793368759098_4z52_accounts_list": {
+  "usr_1793375968461_4u74_accounts_list": {
     "contacts": [],
     "transactions": [
       {
-        "id": "usr_1793368759098_4z52",
+        "id": "usr_1793375968461_4u74",
         "name": "Origin A Main",
-        "username": "hop123_main_7590887a",
-        "email": "test_hop123_a2_7590887a@gmail.com",
+        "username": "hop123_main_9684567a",
+        "email": "test_hop123_a2_9684567a@gmail.com",
         "mode": "ONLINE",
         "emailVerified": true
       },
       {
-        "id": "usr_1793368759348_m070",
+        "id": "usr_1793375968527_ll3l",
         "name": "Accounts List User",
-        "username": "sub_list_7590887a",
-        "email": "test_sub_away_7590887a@gmail.com",
+        "username": "sub_list_9684567a",
+        "email": "test_sub_away_9684567a@gmail.com",
         "mode": "OFFLINE",
         "emailVerified": true
       }
     ],
     "walletCash": 0,
-    "updatedAt": "2026-10-30T13:59:19.357Z"
+    "updatedAt": "2026-10-30T15:59:28.532Z"
   },
-  "usr_1793368759580_y6il_accounts_list": {
+  "usr_1793375968604_4mz0_accounts_list": {
     "contacts": [],
     "transactions": [
       {
-        "id": "usr_1793368759580_y6il",
+        "id": "usr_1793375968604_4mz0",
         "name": "Parent User B",
-        "username": "par_b_7595747b",
-        "email": "test_hop123_b3_7595747b@gmail.com",
+        "username": "par_b_9686007b",
+        "email": "test_hop123_b3_9686007b@gmail.com",
         "mode": "ONLINE",
         "emailVerified": true
       },
       {
-        "id": "usr_1793368759591_bkmp",
+        "id": "usr_1793375968612_6q8n",
         "name": "Sub User B",
-        "username": "sub_b_7595747b",
-        "email": "test_hop123_b4_7595747b@gmail.com",
+        "username": "sub_b_9686007b",
+        "email": "test_hop123_b4_9686007b@gmail.com",
         "mode": "ONLINE",
         "emailVerified": true
       },
       {
-        "id": "usr_1793368760069_bdv7",
+        "id": "usr_1793375968786_jr7y",
         "name": "Accounts List Sub User 2",
-        "username": "sub_list2_7595747b",
-        "email": "test_hop123_b2_7595747b@gmail.com",
+        "username": "sub_list2_9686007b",
+        "email": "test_hop123_b2_9686007b@gmail.com",
         "mode": "OFFLINE",
         "emailVerified": false
       }
     ],
     "walletCash": 0,
-    "updatedAt": "2026-10-30T13:59:20.078Z"
+    "updatedAt": "2026-10-30T15:59:28.791Z"
+  },
+  "usr_1793375969808_d91h_usr_1793375969808_d91h_ONLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_969803_40td",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_969803_40td",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375969821_hkku",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:29.821Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375969821_go25",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.818Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "ONLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:29.818Z",
+        "exchangeRateTimestamp": 1793375969820,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_969803_40td",
+        "senderUsername": "sender_969803_40td",
+        "targetUsername": "iso_ua_969803_40td",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_969803_40td]",
+        "updatedAt": "2026-10-30T15:59:29.821Z"
+      },
+      {
+        "id": "tx_iso_1_969803_40td",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.810Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_969803_40td",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:29.810Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 250,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:29.821Z"
+  },
+  "usr_1793375969808_d91h_acc_current_ONLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_969803_40td",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_969803_40td",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375969821_hkku",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:29.821Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375969821_go25",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.818Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "ONLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:29.818Z",
+        "exchangeRateTimestamp": 1793375969820,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_969803_40td",
+        "senderUsername": "sender_969803_40td",
+        "targetUsername": "iso_ua_969803_40td",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_969803_40td]",
+        "updatedAt": "2026-10-30T15:59:29.821Z"
+      },
+      {
+        "id": "tx_iso_1_969803_40td",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.810Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_969803_40td",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:29.810Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 250,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:29.821Z"
+  },
+  "usr_1793375969808_d91h_acc_main_ONLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_969803_40td",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_969803_40td",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375969821_hkku",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:29.821Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375969821_go25",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.818Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "ONLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:29.818Z",
+        "exchangeRateTimestamp": 1793375969820,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_969803_40td",
+        "senderUsername": "sender_969803_40td",
+        "targetUsername": "iso_ua_969803_40td",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_969803_40td]",
+        "updatedAt": "2026-10-30T15:59:29.821Z"
+      },
+      {
+        "id": "tx_iso_1_969803_40td",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.810Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_969803_40td",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:29.810Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 250,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:29.821Z"
+  },
+  "usr_1793375969913_eocp_usr_1793375969913_eocp_OFFLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_969907_nfpn",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_969907_nfpn",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375969936_v5gs",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:29.936Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375969936_7rqn",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.934Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:29.934Z",
+        "exchangeRateTimestamp": 1793375969935,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_969907_nfpn",
+        "senderUsername": "sender_969907_nfpn",
+        "targetUsername": "iso_ua_969907_nfpn",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_969907_nfpn]",
+        "updatedAt": "2026-10-30T15:59:29.936Z"
+      },
+      {
+        "id": "tx_iso_1_969907_nfpn",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.925Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_969907_nfpn",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:29.925Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 180,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:29.936Z"
+  },
+  "usr_1793375969913_eocp_acc_current_OFFLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_969907_nfpn",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_969907_nfpn",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375969936_v5gs",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:29.936Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375969936_7rqn",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.934Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:29.934Z",
+        "exchangeRateTimestamp": 1793375969935,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_969907_nfpn",
+        "senderUsername": "sender_969907_nfpn",
+        "targetUsername": "iso_ua_969907_nfpn",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_969907_nfpn]",
+        "updatedAt": "2026-10-30T15:59:29.936Z"
+      },
+      {
+        "id": "tx_iso_1_969907_nfpn",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.925Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_969907_nfpn",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:29.925Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 180,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:29.936Z"
+  },
+  "usr_1793375969913_eocp_acc_main_OFFLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_969907_nfpn",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_969907_nfpn",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375969936_v5gs",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:29.936Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375969936_7rqn",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.934Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:29.934Z",
+        "exchangeRateTimestamp": 1793375969935,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_969907_nfpn",
+        "senderUsername": "sender_969907_nfpn",
+        "targetUsername": "iso_ua_969907_nfpn",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_969907_nfpn]",
+        "updatedAt": "2026-10-30T15:59:29.936Z"
+      },
+      {
+        "id": "tx_iso_1_969907_nfpn",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.925Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_969907_nfpn",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:29.925Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 180,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:29.936Z"
+  },
+  "usr_1793375969913_eocp_usr_1793375969913_eocp_ONLINE": {
+    "contacts": [
+      {
+        "id": "cnt_1793375969936_j7mg",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:29.936Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375969936_7rqn",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.934Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:29.934Z",
+        "exchangeRateTimestamp": 1793375969935,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_969907_nfpn",
+        "senderUsername": "sender_969907_nfpn",
+        "targetUsername": "iso_ua_969907_nfpn",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_969907_nfpn]",
+        "updatedAt": "2026-10-30T15:59:29.936Z"
+      }
+    ],
+    "walletCash": 180,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:29.936Z"
+  },
+  "usr_1793375969913_eocp_acc_current_ONLINE": {
+    "contacts": [
+      {
+        "id": "cnt_1793375969936_iqv1",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:29.936Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375969936_7rqn",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.934Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:29.934Z",
+        "exchangeRateTimestamp": 1793375969935,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_969907_nfpn",
+        "senderUsername": "sender_969907_nfpn",
+        "targetUsername": "iso_ua_969907_nfpn",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_969907_nfpn]",
+        "updatedAt": "2026-10-30T15:59:29.936Z"
+      }
+    ],
+    "walletCash": 180,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:29.936Z"
+  },
+  "usr_1793375969913_eocp_acc_main_ONLINE": {
+    "contacts": [
+      {
+        "id": "cnt_1793375969936_eeoj",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:29.936Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375969936_7rqn",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:29.934Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:29.934Z",
+        "exchangeRateTimestamp": 1793375969935,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_969907_nfpn",
+        "senderUsername": "sender_969907_nfpn",
+        "targetUsername": "iso_ua_969907_nfpn",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_969907_nfpn]",
+        "updatedAt": "2026-10-30T15:59:29.936Z"
+      }
+    ],
+    "walletCash": 180,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:29.936Z"
+  },
+  "usr_1793375970021_rj74_usr_1793375970021_rj74_ONLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_970016_9q72",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_970016_9q72",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375970032_rngb",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:30.032Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375970032_7gpb",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.030Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "ONLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:30.030Z",
+        "exchangeRateTimestamp": 1793375970031,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_970016_9q72",
+        "senderUsername": "sender_970016_9q72",
+        "targetUsername": "iso_ua_970016_9q72",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_970016_9q72]",
+        "updatedAt": "2026-10-30T15:59:30.032Z"
+      },
+      {
+        "id": "tx_iso_1_970016_9q72",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.023Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_970016_9q72",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:30.023Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 300,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:30.032Z"
+  },
+  "usr_1793375970021_rj74_acc_current_ONLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_970016_9q72",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_970016_9q72",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375970032_rngb",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:30.032Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375970032_7gpb",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.030Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "ONLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:30.030Z",
+        "exchangeRateTimestamp": 1793375970031,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_970016_9q72",
+        "senderUsername": "sender_970016_9q72",
+        "targetUsername": "iso_ua_970016_9q72",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_970016_9q72]",
+        "updatedAt": "2026-10-30T15:59:30.032Z"
+      },
+      {
+        "id": "tx_iso_1_970016_9q72",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.023Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_970016_9q72",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:30.023Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 300,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:30.032Z"
+  },
+  "usr_1793375970021_rj74_acc_main_ONLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_970016_9q72",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_970016_9q72",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375970032_rngb",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:30.032Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375970032_7gpb",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.030Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "ONLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:30.030Z",
+        "exchangeRateTimestamp": 1793375970031,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_970016_9q72",
+        "senderUsername": "sender_970016_9q72",
+        "targetUsername": "iso_ua_970016_9q72",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_970016_9q72]",
+        "updatedAt": "2026-10-30T15:59:30.032Z"
+      },
+      {
+        "id": "tx_iso_1_970016_9q72",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.023Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_970016_9q72",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:30.023Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "ONLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 300,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:30.032Z"
+  },
+  "usr_1793375970141_rt5f_usr_1793375970141_rt5f_OFFLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_970136_zn14",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_970136_zn14",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375970160_x0zc",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:30.160Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375970160_mq14",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.158Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:30.158Z",
+        "exchangeRateTimestamp": 1793375970159,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_970136_zn14",
+        "senderUsername": "sender_970136_zn14",
+        "targetUsername": "iso_ua_970136_zn14",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_970136_zn14]",
+        "updatedAt": "2026-10-30T15:59:30.160Z"
+      },
+      {
+        "id": "tx_iso_1_970136_zn14",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.151Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_970136_zn14",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:30.151Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 420,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:30.160Z"
+  },
+  "usr_1793375970141_rt5f_acc_current_OFFLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_970136_zn14",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_970136_zn14",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375970160_x0zc",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:30.160Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375970160_mq14",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.158Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:30.158Z",
+        "exchangeRateTimestamp": 1793375970159,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_970136_zn14",
+        "senderUsername": "sender_970136_zn14",
+        "targetUsername": "iso_ua_970136_zn14",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_970136_zn14]",
+        "updatedAt": "2026-10-30T15:59:30.160Z"
+      },
+      {
+        "id": "tx_iso_1_970136_zn14",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.151Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_970136_zn14",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:30.151Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 420,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:30.160Z"
+  },
+  "usr_1793375970141_rt5f_acc_main_OFFLINE": {
+    "contacts": [
+      {
+        "id": "c_iso_1_970136_zn14",
+        "name": "Partner One",
+        "netBalance": 120
+      },
+      {
+        "id": "c_iso_2_970136_zn14",
+        "name": "Partner Two",
+        "netBalance": -50
+      },
+      {
+        "id": "cnt_1793375970160_x0zc",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:30.160Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375970160_mq14",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.158Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:30.158Z",
+        "exchangeRateTimestamp": 1793375970159,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_970136_zn14",
+        "senderUsername": "sender_970136_zn14",
+        "targetUsername": "iso_ua_970136_zn14",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_970136_zn14]",
+        "updatedAt": "2026-10-30T15:59:30.160Z"
+      },
+      {
+        "id": "tx_iso_1_970136_zn14",
+        "contactName": "Partner One",
+        "signedAmount": 120,
+        "originalAmount": 120,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.151Z",
+        "flowType": "THEY_GAVE_YOU",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      },
+      {
+        "id": "tx_iso_2_970136_zn14",
+        "contactName": "Partner Two",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "category": "Food & Dining",
+        "date": "2026-10-30T15:59:30.151Z",
+        "flowType": "YOU_PAID_THEM",
+        "mode": "OFFLINE",
+        "status": "CONFIRMED"
+      }
+    ],
+    "walletCash": 420,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:30.160Z"
+  },
+  "usr_1793375970141_rt5f_usr_1793375970141_rt5f_ONLINE": {
+    "contacts": [
+      {
+        "id": "cnt_1793375970160_z92t",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:30.160Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375970160_mq14",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.158Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:30.158Z",
+        "exchangeRateTimestamp": 1793375970159,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_970136_zn14",
+        "senderUsername": "sender_970136_zn14",
+        "targetUsername": "iso_ua_970136_zn14",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_970136_zn14]",
+        "updatedAt": "2026-10-30T15:59:30.160Z"
+      }
+    ],
+    "walletCash": 420,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:30.160Z"
+  },
+  "usr_1793375970141_rt5f_acc_current_ONLINE": {
+    "contacts": [
+      {
+        "id": "cnt_1793375970160_j42j",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:30.160Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375970160_mq14",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.158Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:30.158Z",
+        "exchangeRateTimestamp": 1793375970159,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_970136_zn14",
+        "senderUsername": "sender_970136_zn14",
+        "targetUsername": "iso_ua_970136_zn14",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_970136_zn14]",
+        "updatedAt": "2026-10-30T15:59:30.160Z"
+      }
+    ],
+    "walletCash": 420,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:30.160Z"
+  },
+  "usr_1793375970141_rt5f_acc_main_ONLINE": {
+    "contacts": [
+      {
+        "id": "cnt_1793375970160_9n7d",
+        "name": "Sender Notif",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-10-30T15:59:30.160Z",
+        "isOnlineVerified": true
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1793375970160_mq14",
+        "contactName": "Sender Notif",
+        "signedAmount": -75,
+        "originalAmount": 75,
+        "originalCurrency": "USD",
+        "category": "General",
+        "date": "2026-10-30T15:59:30.158Z",
+        "flowType": "THEY_GAVE_YOU",
+        "isDirectCashflow": false,
+        "mode": "OFFLINE",
+        "utcNormalizedDate": "2026-10-30T15:59:30.158Z",
+        "exchangeRateTimestamp": 1793375970159,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx_incoming_notif_970136_zn14",
+        "senderUsername": "sender_970136_zn14",
+        "targetUsername": "iso_ua_970136_zn14",
+        "status": "PENDING_APPROVAL",
+        "isImmutable": false,
+        "note": "[معاملة من @sender_970136_zn14]",
+        "updatedAt": "2026-10-30T15:59:30.160Z"
+      }
+    ],
+    "walletCash": 420,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-10-30T15:59:30.160Z"
   }
 }

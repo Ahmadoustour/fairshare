@@ -20,6 +20,7 @@ import { getRemainingTimeText } from '../services/notificationService';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { SettleConfirmModal } from './SettleConfirmModal';
 import { EditContactModal } from './EditContactModal';
+import { AddContactModal } from './AddContactModal';
 import { formatLocalDate } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
 
@@ -32,6 +33,7 @@ interface ContactCardListProps {
   onShareWhatsApp: (contact: Contact, netBalance: NetBalance) => void;
   onOpenQuickInputForContact: (contactName: string, defaultSign: '+' | '-') => void;
   onUpdateContact: (updatedContact: Contact) => void;
+  onAddContact?: (newContact: { name: string; phone?: string; notes?: string; avatarColor?: string }) => void;
   onArchiveContact?: (id: string) => void;
   onRestoreContact?: (id: string) => void;
   onDeleteContact?: (id: string) => void;
@@ -50,6 +52,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   onShareWhatsApp,
   onOpenQuickInputForContact,
   onUpdateContact,
+  onAddContact,
   onArchiveContact,
   onRestoreContact,
   onDeleteContact,
@@ -75,6 +78,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
   // Edit contact modal
   const [contactToEdit, setContactToEdit] = useState<Contact | null>(null);
+
+  // Add contact modal (Offline mode)
+  const [isAddContactOpen, setIsAddContactOpen] = useState(false);
 
   const activeContacts = useMemo(() => contacts.filter((c) => !c.isArchived), [contacts]);
 
@@ -164,20 +170,33 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-1.5 flex-shrink-0">
-          {onOpenFriendRequests && (
-            <button
-              onClick={onOpenFriendRequests}
-              className="relative px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
-              title={isArabic ? 'طلبات الصداقة' : 'Friend Requests'}
-            >
-              <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-              <span>{isArabic ? 'طلبات الصداقة' : 'Friend Requests'}</span>
-              {friendRequestsCount > 0 && (
-                <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center font-mono animate-pulse">
-                  {friendRequestsCount}
-                </span>
-              )}
-            </button>
+          {activeSyncMode === 'ONLINE' ? (
+            onOpenFriendRequests && (
+              <button
+                onClick={onOpenFriendRequests}
+                className="relative px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
+                title={isArabic ? 'طلبات الصداقة' : 'Friend Requests'}
+              >
+                <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                <span>{isArabic ? 'طلبات الصداقة' : 'Friend Requests'}</span>
+                {friendRequestsCount > 0 && (
+                  <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center font-mono animate-pulse">
+                    {friendRequestsCount}
+                  </span>
+                )}
+              </button>
+            )
+          ) : (
+            onAddContact && (
+              <button
+                onClick={() => setIsAddContactOpen(true)}
+                className="relative px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
+                title={isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}
+              >
+                <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
+                <span>{isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}</span>
+              </button>
+            )
           )}
         </div>
       </div>
@@ -212,7 +231,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">{t.noContactsFound}</p>
                 <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1">"{contactSearchQuery}"</p>
               </>
-            ) : (
+            ) : activeSyncMode === 'ONLINE' ? (
               <>
                 <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
                   {isArabic ? 'لا يوجد أصدقاء مقبولون بعد' : 'No accepted friends yet'}
@@ -222,6 +241,26 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                     ? 'استخدم طلبات الصداقة للبدء بتسجيل الديون المشتركة'
                     : 'Use Friend Requests to start recording shared debts'}
                 </p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
+                  {isArabic ? 'لا توجد جهات اتصال بعد' : 'No contacts yet'}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1">
+                  {isArabic
+                    ? 'أضف جهة اتصال جديدة لتسجيل المعاملات والديون المحلية'
+                    : 'Add a new contact to record local debts & transactions'}
+                </p>
+                {onAddContact && (
+                  <button
+                    onClick={() => setIsAddContactOpen(true)}
+                    className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
+                    <span>{isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}</span>
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -538,6 +577,20 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         lang={lang}
         activeSyncMode={activeSyncMode}
       />
+
+      {/* Add Contact Modal (Offline mode) */}
+      {onAddContact && (
+        <AddContactModal
+          isOpen={isAddContactOpen}
+          onClose={() => setIsAddContactOpen(false)}
+          onAddContact={(newC) => {
+            onAddContact(newC);
+            setIsAddContactOpen(false);
+          }}
+          lang={lang}
+          existingContactNames={contacts.map((c) => c.name)}
+        />
+      )}
     </div>
   );
 };

@@ -918,6 +918,198 @@ export async function runLiveBotSuite(options = {}) {
     const deepSubAbTargetLog = await api('/api/auth/login', 'POST', { identifier: deepSubAb2, password: bugPass });
     assert(deepSubAbTargetLog.status === 401, 'Deep Edge 3: Sub-Account unverified target email 2 is blocked from login (HTTP 401)');
 
+    // =========================================================================
+    // SECTION 13b.6: Symmetrical 4-Way Cross-Origin Email Reuse & Data Isolation Matrix (Online & Offline)
+    // =========================================================================
+    currentSection = 'Section 13b.6: 4-Way Email Reuse & Complete Isolation Matrix';
+    log(`\n--- ${currentSection} ---`);
+
+    const runLiveIsolationWay = async (wayTitle, originA, originB, cashA) => {
+      const sfx = `${Date.now().toString().slice(-6)}_${Math.random().toString(36).slice(2, 6)}`;
+      const pwd = 'TestPass#123!2026';
+      const email1 = `live_iso1_${sfx}@fairshare-test.org`;
+      const email2 = `live_iso2_${sfx}@fairshare-test.org`;
+      const userA = `iso_a_${sfx}`;
+      const userB = `iso_b_${sfx}`;
+
+      // 1. Create User A
+      let idA = '';
+      let tokenA = '';
+      if (originA === 'ONLINE') {
+        const regA = await api('/api/auth/register-init', 'POST', { username: userA, email: email1, password: pwd, name: 'User A' });
+        assert([200, 201].includes(regA.status), `${wayTitle}: User A registered successfully`);
+        idA = regA.body?.user?.id;
+        tokenA = regA.body?.token;
+      } else {
+        const regSubA = await api('/api/auth/register-init', 'POST', { username: userA, email: email1, password: pwd, name: 'Sub A' });
+        assert([200, 201].includes(regSubA.status), `${wayTitle}: Sub A registered successfully`);
+        idA = regSubA.body?.user?.id;
+        tokenA = regSubA.body?.token;
+        await api('/api/sync/accounts', 'POST', {
+          userId: `owner_a_${sfx}`,
+          accounts: [{ id: idA, name: 'Sub A', username: userA, email: email1, mode: 'OFFLINE', emailVerified: false }],
+        });
+      }
+
+      // 2. Seed User A with Contacts, Transactions, Cash & Notification
+      const contactsA = [
+        { id: `c_l_1_${sfx}`, name: 'Partner One', netBalance: 120 },
+        { id: `c_l_2_${sfx}`, name: 'Partner Two', netBalance: -50 },
+      ];
+      const txsA = [
+        {
+          id: `tx_l_1_${sfx}`,
+          contactName: 'Partner One',
+          signedAmount: 120,
+          originalAmount: 120,
+          originalCurrency: 'USD',
+          category: 'General',
+          date: new Date().toISOString(),
+          flowType: 'THEY_GAVE_YOU',
+          mode: originA,
+          status: 'CONFIRMED',
+        },
+        {
+          id: `tx_l_2_${sfx}`,
+          contactName: 'Partner Two',
+          signedAmount: -50,
+          originalAmount: 50,
+          originalCurrency: 'USD',
+          category: 'Food & Dining',
+          date: new Date().toISOString(),
+          flowType: 'YOU_PAID_THEM',
+          mode: originA,
+          status: 'CONFIRMED',
+        },
+      ];
+
+      const syncA = await api('/api/sync/backup', 'POST', {
+        userId: idA,
+        mode: originA,
+        contacts: contactsA,
+        transactions: txsA,
+        walletCash: cashA,
+        currency: 'USD',
+      }, { Authorization: `Bearer ${tokenA}` });
+      assert(syncA.status === 200, `${wayTitle}: User A initial backup synced (HTTP 200)`);
+
+      // Trigger incoming transaction to generate persistent notification for User A
+      await api('/api/transactions/create-online', 'POST', {
+        senderUserId: `usr_sender_${sfx}`,
+        senderUsername: `sender_${sfx}`,
+        senderName: 'Sender Live',
+        targetUsername: userA,
+        transaction: {
+          id: `tx_live_notif_${sfx}`,
+          contactName: `@${userA}`,
+          signedAmount: 75,
+          originalAmount: 75,
+          originalCurrency: 'USD',
+          category: 'General',
+          date: new Date().toISOString(),
+          flowType: 'THEY_GAVE_YOU',
+          isDirectCashflow: false,
+          mode: originA,
+        },
+      }, { 'x-bypass-cooldown': 'true' });
+
+      // 3. User A changes email from email1 -> email2
+      const sendChg = await api('/api/auth/send-email-change-otp', 'POST', {
+        userId: idA,
+        currentEmail: email1,
+        newEmail: email2,
+        username: userA,
+        isUnverified: true,
+      }, { 'x-bypass-cooldown': 'true' });
+      assert(sendChg.status === 200, `${wayTitle}: Change OTP requested from email1 to email2`);
+      const otpCode = sendChg.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(email2)}`)).body?.otp;
+      assert(Boolean(otpCode), `${wayTitle}: Change OTP retrieved`);
+
+      const verChg = await api('/api/auth/verify-email-change', 'POST', {
+        userId: idA,
+        otp: otpCode,
+        currentEmail: email1,
+        newEmail: email2,
+        username: userA,
+      });
+      assert(verChg.status === 200, `${wayTitle}: User A email change verified to email2 (HTTP 200)`);
+
+      // 4. User B registers with vacated, freed email1
+      let idB = '';
+      let tokenB = '';
+      if (originB === 'ONLINE') {
+        const regB = await api('/api/auth/register-init', 'POST', { username: userB, email: email1, password: pwd, name: 'User B' });
+        assert([200, 201].includes(regB.status), `${wayTitle}: User B registered with freed email1`);
+        idB = regB.body?.user?.id;
+        tokenB = regB.body?.token;
+      } else {
+        const regSubB = await api('/api/auth/register-init', 'POST', { username: userB, email: email1, password: pwd, name: 'Sub B' });
+        assert([200, 201].includes(regSubB.status), `${wayTitle}: Sub B registered with freed email1`);
+        idB = regSubB.body?.user?.id;
+        tokenB = regSubB.body?.token;
+        await api('/api/sync/accounts', 'POST', {
+          userId: `owner_b_${sfx}`,
+          accounts: [{ id: idB, name: 'Sub B', username: userB, email: email1, mode: 'OFFLINE', emailVerified: false }],
+        });
+      }
+
+      assert(idB !== idA, `${wayTitle}: User B gets a distinctly unique user ID`);
+
+      // 5. Query and Assert USER B ISOLATION (ZERO DATA)
+      // 5a. Login as User B with freed email1 -> authenticates as User B
+      const logB = await api('/api/auth/login', 'POST', { identifier: email1, password: pwd });
+      assert(logB.status === 200, `${wayTitle}: User B logs in with freed email1 (HTTP 200)`);
+      assert(logB.body?.user?.id === idB, `${wayTitle}: User B login returns User B id (Never User A)`);
+      assert(logB.body?.user?.username === userB, `${wayTitle}: User B login returns User B username`);
+
+      // 5b. Query native mode
+      const resB = await api('/api/sync/restore', 'POST', { userId: idB, mode: originB }, { Authorization: `Bearer ${tokenB}` });
+      assert(resB.status === 200, `${wayTitle}: User B restore returns 200`);
+      assert((resB.body?.contacts || []).length === 0, `${wayTitle}: User B has 0 contacts (No leak from User A)`);
+      assert((resB.body?.transactions || []).length === 0, `${wayTitle}: User B has 0 transactions (No leak from User A)`);
+      assert((resB.body?.walletCash || 0) === 0, `${wayTitle}: User B has 0 wallet cash (No leak from User A)`);
+
+      // 5c. Query alternate mode
+      const altModeB = originB === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+      const resBAlt = await api('/api/sync/restore', 'POST', { userId: idB, mode: altModeB }, { Authorization: `Bearer ${tokenB}` });
+      assert(resBAlt.status === 200, `${wayTitle}: User B restore in alternate mode returns 200`);
+      assert((resBAlt.body?.contacts || []).length === 0, `${wayTitle}: User B has 0 contacts in alternate mode`);
+      assert((resBAlt.body?.transactions || []).length === 0, `${wayTitle}: User B has 0 transactions in alternate mode`);
+      assert((resBAlt.body?.walletCash || 0) === 0, `${wayTitle}: User B has 0 wallet cash in alternate mode`);
+
+      // 5d. Query notifications
+      const notifsB = await api(`/api/notifications?username=${encodeURIComponent(userB)}&userId=${encodeURIComponent(idB)}`, 'GET', null, { Authorization: `Bearer ${tokenB}` });
+      assert((notifsB.body?.notifications || []).length === 0, `${wayTitle}: User B has 0 notifications (No leak from User A)`);
+
+      // 6. Query and Assert USER A PRESERVATION
+      // 6a. Login as User A with new email2 -> authenticates as User A
+      const logA = await api('/api/auth/login', 'POST', { identifier: email2, password: pwd });
+      assert(logA.status === 200, `${wayTitle}: User A logs in with updated email2 (HTTP 200)`);
+      assert(logA.body?.user?.id === idA, `${wayTitle}: User A login returns User A id`);
+      assert(logA.body?.user?.username === userA, `${wayTitle}: User A login returns User A username`);
+
+      // 6b. Query User A data retention
+      const resA = await api('/api/sync/restore', 'POST', { userId: idA, mode: originA }, { Authorization: `Bearer ${tokenA}` });
+      assert(resA.status === 200, `${wayTitle}: User A restore returns 200`);
+      assert((resA.body?.contacts || []).length >= 2, `${wayTitle}: User A retains contacts after email change`);
+      assert((resA.body?.transactions || []).length >= 2, `${wayTitle}: User A retains transactions after email change`);
+      assert(resA.body?.walletCash === cashA, `${wayTitle}: User A retains wallet cash ($${cashA}) after email change`);
+
+      // 6c. Query User A notifications retention
+      const notifsA = await api(`/api/notifications?username=${encodeURIComponent(userA)}&userId=${encodeURIComponent(idA)}`, 'GET', null, { Authorization: `Bearer ${tokenA}` });
+      assert((notifsA.body?.notifications || []).length >= 1, `${wayTitle}: User A retains in-app notifications`);
+      const hasIncomingNotifA = (notifsA.body?.notifications || []).some(
+        (n) => n.transactionId === `tx_live_notif_${sfx}` || (n.meta && n.meta.counterUsername === `sender_${sfx}`)
+      );
+      assert(hasIncomingNotifA, `${wayTitle}: User A notification matches original transaction`);
+    };
+
+    // Execute 4-Way Matrix
+    await runLiveIsolationWay('WAY 1 (Online -> Online)', 'ONLINE', 'ONLINE', 250);
+    await runLiveIsolationWay('WAY 2 (Sub-Account / Offline -> Sub-Account / Offline)', 'OFFLINE', 'OFFLINE', 180);
+    await runLiveIsolationWay('WAY 3 (Online -> Sub-Account / Offline)', 'ONLINE', 'OFFLINE', 300);
+    await runLiveIsolationWay('WAY 4 (Sub-Account / Offline -> Online)', 'OFFLINE', 'ONLINE', 420);
+
     // 13c. Verification & Email Change Lifecycle (Before & After, Unverified & Verified, New Account vs Account List)
     currentSection = 'Section 13c: Verification Lifecycle - Before/After Email Change, Verified/Unverified, New vs Accounts List';
     log(`\n--- ${currentSection} ---`);

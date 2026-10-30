@@ -1342,9 +1342,9 @@ export default function App() {
       return;
     }
 
-    // Protection 1b: Strictly rely on Accepted Friend Requests for all peer debts
-    if (!isDirect) {
-      if (!isOnline || !authUser?.username) {
+    // Protection 1b: Strictly rely on Accepted Friend Requests for all peer debts in ONLINE mode
+    if (!isDirect && isOnline) {
+      if (!authUser?.username) {
         showToast(
           isArabic
             ? '⚠️ معاملات الديون تعتمد حصرياً على طلبات الصداقة في وضع الأونلاين. يرجى تسجيل الدخول وإضافة صديق أولاً.'
@@ -2134,6 +2134,51 @@ export default function App() {
     syncCurrentLedger(updatedContacts, updatedTxs);
 
     showToast(t.contactUpdated);
+  };
+
+  const handleAddContact = (newContactData: {
+    name: string;
+    phone?: string;
+    notes?: string;
+    avatarColor?: string;
+  }) => {
+    const cleanName = newContactData.name.trim();
+    if (!cleanName) return;
+
+    const exists = contacts.some(
+      (c) => c.name.toLowerCase() === cleanName.toLowerCase()
+    );
+    if (exists) {
+      showToast(
+        isArabic
+          ? `⚠️ جهة الاتصال "${cleanName}" موجودة بالفعل مسبقاً`
+          : `⚠️ Contact "${cleanName}" already exists`
+      );
+      return;
+    }
+
+    const newContact: Contact = {
+      id: `c-${Date.now()}`,
+      name: cleanName,
+      phone: newContactData.phone?.trim() || undefined,
+      notes: newContactData.notes?.trim() || undefined,
+      avatarColor: newContactData.avatarColor || 'bg-emerald-600',
+      createdAt: new Date().toISOString(),
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+    };
+
+    const updatedContacts = [...contacts, newContact];
+    setContacts(updatedContacts);
+    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, transactions, settings.currentWalletCashUSD);
+
+    showToast(
+      isArabic
+        ? `✓ تم إضافة جهة الاتصال "${cleanName}" بنجاح`
+        : `✓ Contact "${cleanName}" added successfully`
+    );
   };
 
   // Point 9: Archive Room Handlers (Moving contact & all its transactions to archive room)
@@ -4461,6 +4506,7 @@ export default function App() {
               onShareWhatsApp={handleShareWhatsApp}
               onOpenQuickInputForContact={handleOpenQuickInputForContact}
               onUpdateContact={handleUpdateContact}
+              onAddContact={handleAddContact}
               onArchiveContact={handleArchiveContact}
               onRestoreContact={handleRestoreContact}
               onDeleteContact={handleDeleteContact}

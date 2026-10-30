@@ -482,19 +482,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       return;
     }
 
-    // Strict Accepted-Friends-Only Debt Enforcement
-    if (!isDirect && entryMode === 'DEBT') {
+    // Strict Accepted-Friends-Only Debt Enforcement (Online Mode Only)
+    if (!isDirect && entryMode === 'DEBT' && activeSyncMode === 'ONLINE') {
       const isTestRuntime = typeof process !== 'undefined' && Boolean(process.env?.NODE_ENV?.includes('test'));
-      if (activeSyncMode !== 'ONLINE' && !isTestRuntime) {
-        setDuplicateWarning(
-          isArabic
-            ? 'تسجيل الديون يعتمد حصرياً على طلبات الصداقة في وضع الأونلاين. يرجى تفعيل وضع الأونلاين واختيار صديق وافق على طلب الصداقة.'
-            : 'Recording debts relies strictly on accepted Friend Requests in Online mode. Please switch to Online mode first.'
-        );
-        setIsSubmitting(false);
-        return;
-      }
-
       const isAcceptedFriend = onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '') === finalCleanTarget);
       if (!isAcceptedFriend && !isTestRuntime) {
         setDuplicateWarning(
@@ -694,10 +684,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             <div className="flex items-center justify-between mb-1.5">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
                 {entryMode === 'DEBT'
-                  ? (isArabic ? 'اسم المعرف (@username)' : 'Username (@username)')
+                  ? activeSyncMode === 'ONLINE'
+                    ? (isArabic ? 'اسم المعرف (@username)' : 'Username (@username)')
+                    : (isArabic ? 'اسم الشخص أو جهة الاتصال' : 'Person or Contact Name')
                   : t.sourceOrPlace}
               </label>
-              {entryMode === 'DEBT' && onOpenFriendRequests && (
+              {entryMode === 'DEBT' && activeSyncMode === 'ONLINE' && onOpenFriendRequests && (
                 <button
                   type="button"
                   onClick={() => {
@@ -710,16 +702,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 </button>
               )}
             </div>
-
-            {entryMode === 'DEBT' && activeSyncMode !== 'ONLINE' && (
-              <div className="mb-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
-                <span>
-                  {isArabic
-                    ? 'تسجيل الديون يعتمد فقط على الأصدقاء المقبولين في وضع الأونلاين.'
-                    : 'Debts rely strictly on accepted friends in Online mode.'}
-                </span>
-              </div>
-            )}
 
             <div className="relative flex items-center">
               <User className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} w-4 h-4 text-slate-400 dark:text-zinc-400 pointer-events-none`} />
@@ -739,11 +721,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 }}
                 placeholder={
                   entryMode === 'DEBT'
-                    ? (isArabic ? 'اختر من الأصدقاء المقبولين (@username)...' : 'Select accepted friend (@username)...')
+                    ? activeSyncMode === 'ONLINE'
+                      ? (isArabic ? 'اختر من الأصدقاء المقبولين (@username)...' : 'Select accepted friend (@username)...')
+                      : (isArabic ? 'اختر أو اكتب اسم الشخص...' : 'Select or enter person name...')
                     : t.sourcePlaceholder
                 }
                 className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:border-emerald-500 dark:focus:border-zinc-700 transition-all font-medium ${
-                  entryMode === 'DEBT' ? 'font-mono' : ''
+                  entryMode === 'DEBT' && activeSyncMode === 'ONLINE' ? 'font-mono' : ''
                 }`}
                 required={entryMode === 'DEBT'}
               />
@@ -758,45 +742,82 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               )}
             </div>
 
-            {/* Dropdown suggestions: Strictly ONLY accepted friends appear when adding/requesting a debt */}
+            {/* Dropdown suggestions: In ONLINE mode shows accepted friends; in OFFLINE mode shows local contacts */}
             {entryMode === 'DEBT' && showDropdown && (
               <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-700/80 rounded-xl shadow-xl z-20 max-h-48 overflow-y-auto backdrop-blur-md">
-                {filteredFriends.length === 0 ? (
-                  <div className="p-3 text-xs text-slate-500 dark:text-zinc-400 text-center">
-                    {onlineFriends.length === 0
-                      ? (isArabic
-                          ? 'لا يوجد أصدقاء مقبولون بعد. أرسل طلب صداقة وانتظر الموافقة أولاً.'
-                          : 'No accepted friends yet. Send a friend request and await acceptance first.')
-                      : (isArabic ? 'لا يوجد صديق مقبول بهذا المعرف' : 'No accepted friend matches this username')}
-                  </div>
+                {activeSyncMode === 'ONLINE' ? (
+                  filteredFriends.length === 0 ? (
+                    <div className="p-3 text-xs text-slate-500 dark:text-zinc-400 text-center">
+                      {onlineFriends.length === 0
+                        ? (isArabic
+                            ? 'لا يوجد أصدقاء مقبولون بعد. أرسل طلب صداقة وانتظر الموافقة أولاً.'
+                            : 'No accepted friends yet. Send a friend request and await acceptance first.')
+                        : (isArabic ? 'لا يوجد صديق مقبول بهذا المعرف' : 'No accepted friend matches this username')}
+                    </div>
+                  ) : (
+                    filteredFriends.map((friend) => {
+                      const matchedContact = contacts.find(
+                        (c) => c.name.toLowerCase().replace(/^@+/, '') === friend.toLowerCase().replace(/^@+/, '')
+                      );
+                      return (
+                        <button
+                          key={friend}
+                          type="button"
+                          onClick={() => {
+                            setContactInput(`@${friend}`);
+                            setSelectedContact(matchedContact || null);
+                            setShowDropdown(false);
+                          }}
+                          className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2">
+                            <User className="w-4 h-4 text-emerald-500" />
+                            <span className="text-xs font-mono font-bold text-slate-900 dark:text-zinc-100">
+                              @{friend}
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md font-semibold">
+                            {isArabic ? 'صديق مقبول' : 'Accepted Friend'}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )
                 ) : (
-                  filteredFriends.map((friend) => {
-                    const matchedContact = contacts.find(
-                      (c) => c.name.toLowerCase().replace(/^@+/, '') === friend.toLowerCase().replace(/^@+/, '')
-                    );
-                    return (
+                  filteredContacts.length === 0 ? (
+                    <div className="p-3 text-xs text-slate-500 dark:text-zinc-400 text-center">
+                      {contacts.length === 0
+                        ? (isArabic
+                            ? 'لا توجد جهات اتصال بعد. يمكنك كتابة الاسم مباشرة.'
+                            : 'No contacts yet. You can type the name directly.')
+                        : (isArabic ? 'لا توجد جهة اتصال مطابقة' : 'No matching contact')}
+                    </div>
+                  ) : (
+                    filteredContacts.map((contact) => (
                       <button
-                        key={friend}
+                        key={contact.id}
                         type="button"
                         onClick={() => {
-                          setContactInput(`@${friend}`);
-                          setSelectedContact(matchedContact || null);
+                          setContactInput(contact.name);
+                          setSelectedContact(contact);
                           setShowDropdown(false);
                         }}
                         className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
                       >
                         <div className="flex items-center gap-2">
-                          <User className="w-4 h-4 text-emerald-500" />
-                          <span className="text-xs font-mono font-bold text-slate-900 dark:text-zinc-100">
-                            @{friend}
+                          <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] text-white font-bold ${contact.avatarColor || 'bg-emerald-600'}`}>
+                            {contact.name.charAt(0).toUpperCase()}
+                          </div>
+                          <span className="text-xs font-bold text-slate-900 dark:text-zinc-100">
+                            {contact.name}
                           </span>
                         </div>
-                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md font-semibold">
-                          {isArabic ? 'صديق مقبول' : 'Accepted Friend'}
+                        <span className="text-[10px] text-slate-500 dark:text-zinc-400 bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 rounded-md font-semibold">
+                          {isArabic ? 'جهة اتصال' : 'Contact'}
                         </span>
                       </button>
-                    );
-                  })
+                    ))
+                  )
                 )}
               </div>
             )}

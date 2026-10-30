@@ -34,7 +34,7 @@ jobs:
       - name: Build Application
         run: npm run build
 
-      - name: Run Experimental Tests (Jest Suite - 427 Tests)
+      - name: Run Experimental Tests (Jest Suite - 440 Tests)
         run: npm test
 
       - name: Start Server for Live Bot Testing
@@ -49,5 +49,5 @@ jobs:
             sleep 1
           done
 
-      - name: Run Real Live Bot Tests (2057 Live Tests)
+      - name: Run Real Live Bot Tests (2169 Live Tests)
         run: node scripts/test-live-bot.js http://localhost:3000
