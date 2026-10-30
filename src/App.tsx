@@ -36,6 +36,7 @@ import { ProfessionalReminderModal } from './components/ProfessionalReminderModa
 import { NotificationCenterModal } from './components/NotificationCenterModal';
 import { ArchiveView } from './components/ArchiveView';
 import { FriendRequestsModal } from './components/FriendRequestsModal';
+import { AddContactModal } from './components/AddContactModal';
 
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
@@ -155,6 +156,7 @@ export default function App() {
   const [isFriendRequestsOpen, setIsFriendRequestsOpen] = useState(false);
   const [friendRequestsCount, setFriendRequestsCount] = useState<number>(0);
   const [acceptedFriends, setAcceptedFriends] = useState<string[]>([]);
+  const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(false);
 
   const transactionsRef = useRef<Transaction[]>(transactions);
   transactionsRef.current = transactions;
@@ -198,37 +200,43 @@ export default function App() {
 
   // Sync Friend Requests Count & Persistent Server Notifications for Online User
   useEffect(() => {
-    if (activeAccount.mode === 'ONLINE' && authUser?.username) {
-      let isSyncingFriends = false;
-      const myClean = authUser.username.trim().toLowerCase().replace(/^@+/, '');
+    if (activeAccount.mode !== 'ONLINE' || !authUser?.username) {
+      setFriendRequestsCount(0);
+      setAcceptedFriends([]);
+      return;
+    }
 
-      const syncFriends = async () => {
-        if (isSyncingFriends) return;
-        isSyncingFriends = true;
-        try {
-          const [res, notifRes] = await Promise.all([
-            apiService.getFriendRequests(authUser.username, authUser.id),
-            apiService.getServerNotifications(authUser.username, authUser.id),
-          ]);
+    let isSyncingFriends = false;
+    const myClean = authUser.username.trim().toLowerCase().replace(/^@+/, '');
 
-          if (notifRes && notifRes.success && Array.isArray(notifRes.notifications)) {
-            notificationService.mergeServerNotifications(notifRes.notifications, activeAccount.id);
+    const syncFriends = async () => {
+      if (isSyncingFriends) return;
+      isSyncingFriends = true;
+      try {
+        const [res, notifRes] = await Promise.all([
+          apiService.getFriendRequests(authUser.username, authUser.id),
+          apiService.getServerNotifications(authUser.username, authUser.id),
+        ]);
+
+        if (notifRes && notifRes.success && Array.isArray(notifRes.notifications)) {
+          notificationService.mergeServerNotifications(notifRes.notifications, activeAccount.id);
+        }
+
+        if (res && res.success) {
+          const nextIncomingCount = Array.isArray(res.incoming) ? res.incoming.length : 0;
+          setFriendRequestsCount((prev) => (prev === nextIncomingCount ? prev : nextIncomingCount));
+
+          if (Array.isArray(res.friends)) {
+            const sanitizedFriends = res.friends
+              .map((f: string) => String(f || '').trim().replace(/^@+/, ''))
+              .filter((f: string) => Boolean(f) && f.toLowerCase() !== myClean);
+            storageService.saveFriends(activeAccount.id, sanitizedFriends);
+            setAcceptedFriends((prev) => {
+              const prevSig = prev.map((x) => x.toLowerCase()).sort().join('|');
+              const nextSig = sanitizedFriends.map((x: string) => x.toLowerCase()).sort().join('|');
+              return prevSig === nextSig ? prev : sanitizedFriends;
+            });
           }
-
-          if (res && res.success) {
-            const nextIncomingCount = Array.isArray(res.incoming) ? res.incoming.length : 0;
-            setFriendRequestsCount((prev) => (prev === nextIncomingCount ? prev : nextIncomingCount));
-
-            if (Array.isArray(res.friends)) {
-              const sanitizedFriends = res.friends
-                .map((f: string) => String(f || '').trim().replace(/^@+/, ''))
-                .filter((f: string) => Boolean(f) && f.toLowerCase() !== myClean);
-              setAcceptedFriends((prev) => {
-                const prevSig = prev.map((x) => x.toLowerCase()).sort().join('|');
-                const nextSig = sanitizedFriends.map((x: string) => x.toLowerCase()).sort().join('|');
-                return prevSig === nextSig ? prev : sanitizedFriends;
-              });
-            }
 
             // Ensure incoming friend requests reliably trigger a persistent in-app notification
             if (Array.isArray(res.incoming)) {
@@ -266,10 +274,9 @@ export default function App() {
         }
       };
 
-      syncFriends();
-      const friendInterval = setInterval(syncFriends, 3000);
-      return () => clearInterval(friendInterval);
-    }
+    syncFriends();
+    const friendInterval = setInterval(syncFriends, 3000);
+    return () => clearInterval(friendInterval);
   }, [activeAccount.mode, authUser?.username, authUser?.id, isFriendRequestsOpen, isArabic, activeAccount.id]);
 
   const archivedContacts = useMemo(
@@ -784,10 +791,17 @@ export default function App() {
     // Zero State Bleed: Clear screen immediately to prevent any residual bleed from previous account
     setContacts([]);
     setTransactions([]);
+    setAcceptedFriends([]);
+    setFriendRequestsCount(0);
 
     const accContacts = storageService.getContacts(acc.id, acc.mode);
     const accTxs = storageService.getTransactions(acc.id, acc.mode);
     const accCash = storageService.getWalletCash(acc.id, acc.mode);
+
+    if (acc.mode === 'ONLINE') {
+      const cachedFriends = storageService.getFriends(acc.id);
+      setAcceptedFriends(cachedFriends);
+    }
 
     setContacts(accContacts);
     setTransactions(accTxs);
@@ -4510,18 +4524,12 @@ export default function App() {
               onArchiveContact={handleArchiveContact}
               onRestoreContact={handleRestoreContact}
               onDeleteContact={handleDeleteContact}
-              onOpenFriendRequests={() => {
-                if (activeAccount.mode !== 'ONLINE' || !authUser?.username) {
-                  showToast(
-                    isArabic
-                      ? '⚠️ يرجى تسجيل الدخول وتفعيل وضع الأونلاين لإرسال أو استقبال طلبات الصداقة'
-                      : '⚠️ Please sign in and enable Online mode to manage friend requests'
-                  );
-                  return;
-                }
-                setIsFriendRequestsOpen(true);
-              }}
-              friendRequestsCount={friendRequestsCount}
+              onOpenFriendRequests={
+                activeAccount.mode === 'ONLINE' && authUser?.username
+                  ? () => setIsFriendRequestsOpen(true)
+                  : undefined
+              }
+              friendRequestsCount={activeAccount.mode === 'ONLINE' ? friendRequestsCount : 0}
               activeSyncMode={activeAccount.mode}
               hideBalances={!!settings.security?.hideBalances}
             />
@@ -4678,64 +4686,92 @@ export default function App() {
         acceptedFriends={acceptedFriends}
         currentUsername={authUser?.username || activeAccount.username}
         currentAccountName={activeAccount.name}
-        onOpenFriendRequests={() => {
-          setIsQuickInputOpen(false);
-          if (activeAccount.mode !== 'ONLINE' || !authUser?.username) {
-            showToast(
-              isArabic
-                ? '⚠️ يرجى تسجيل الدخول وتفعيل وضع الأونلاين لإرسال أو استقبال طلبات الصداقة'
-                : '⚠️ Please sign in and enable Online mode to manage friend requests'
-            );
-            return;
+        onOpenFriendRequests={
+          activeAccount.mode === 'ONLINE' && authUser?.username
+            ? () => {
+                setIsQuickInputOpen(false);
+                setIsFriendRequestsOpen(true);
+              }
+            : undefined
+        }
+        onOpenAddContact={(initName) => {
+          if (initName) {
+            setQuickInputPrefill((prev) => ({
+              ...prev,
+              contactName: initName,
+            }));
           }
-          setIsFriendRequestsOpen(true);
+          setIsQuickInputOpen(false);
+          setIsAddContactModalOpen(true);
         }}
       />
 
-      {/* Friend Requests & Verified Connections Modal */}
-      <FriendRequestsModal
-        isOpen={isFriendRequestsOpen}
-        onClose={() => setIsFriendRequestsOpen(false)}
-        lang={lang}
-        currentUsername={authUser?.username}
-        currentUserId={authUser?.id}
-        onFriendAccepted={(friendContact) => {
-          const cleanFriendUser = String(friendContact.username || friendContact.name || '')
-            .toLowerCase()
-            .replace(/^@+/, '')
-            .trim();
-          if (cleanFriendUser) {
-            setAcceptedFriends((prev) =>
-              prev.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser)
-                ? prev
-                : [...prev, cleanFriendUser]
-            );
-          }
-          setContacts((prev) => {
-            const exists = prev.some(
-              (c) => c.name.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser
-            );
-            if (exists) return prev;
-            const newC: Contact = {
-              id: friendContact.id || `c-${Date.now()}`,
-              name: friendContact.name || `@${cleanFriendUser}`,
-              phone: friendContact.phone || undefined,
-              notes: friendContact.notes || undefined,
-              avatarColor: friendContact.avatarColor || 'bg-emerald-500',
-              createdAt: new Date().toISOString(),
-              netBalanceUSD: 0,
-              totalGivenUSD: 0,
-              totalPaidUSD: 0,
-            };
-            const updated = [...prev, newC];
-            storageService.saveContacts(updated, activeAccount.id, activeAccount.mode);
-            syncCurrentLedger(updated, transactions, settings.currentWalletCashUSD);
-            return updated;
-          });
-          setFriendRequestsCount((c) => Math.max(0, c - 1));
-        }}
-        onShowToast={showToast}
-      />
+      {/* Add Contact Modal triggered from Quick Input or in Offline mode */}
+      {isAddContactModalOpen && (
+        <AddContactModal
+          isOpen={isAddContactModalOpen}
+          onClose={() => setIsAddContactModalOpen(false)}
+          onAddContact={(newC) => {
+            handleAddContact(newC);
+            setIsAddContactModalOpen(false);
+            setQuickInputPrefill((prev) => ({
+              ...prev,
+              contactName: newC.name,
+            }));
+            setIsQuickInputOpen(true);
+          }}
+          lang={lang}
+          existingContactNames={contacts.map((c) => c.name)}
+          initialName={quickInputPrefill.contactName}
+        />
+      )}
+
+      {/* Friend Requests & Verified Connections Modal (Strictly Online Mode only) */}
+      {activeAccount.mode === 'ONLINE' && authUser?.username && (
+        <FriendRequestsModal
+          isOpen={isFriendRequestsOpen}
+          onClose={() => setIsFriendRequestsOpen(false)}
+          lang={lang}
+          currentUsername={authUser?.username}
+          currentUserId={authUser?.id}
+          onFriendAccepted={(friendContact) => {
+            const cleanFriendUser = String(friendContact.username || friendContact.name || '')
+              .toLowerCase()
+              .replace(/^@+/, '')
+              .trim();
+            if (cleanFriendUser) {
+              setAcceptedFriends((prev) =>
+                prev.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser)
+                  ? prev
+                  : [...prev, cleanFriendUser]
+              );
+            }
+            setContacts((prev) => {
+              const exists = prev.some(
+                (c) => c.name.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser
+              );
+              if (exists) return prev;
+              const newC: Contact = {
+                id: friendContact.id || `c-${Date.now()}`,
+                name: friendContact.name || `@${cleanFriendUser}`,
+                phone: friendContact.phone || undefined,
+                notes: friendContact.notes || undefined,
+                avatarColor: friendContact.avatarColor || 'bg-emerald-500',
+                createdAt: new Date().toISOString(),
+                netBalanceUSD: 0,
+                totalGivenUSD: 0,
+                totalPaidUSD: 0,
+              };
+              const updated = [...prev, newC];
+              storageService.saveContacts(updated, activeAccount.id, activeAccount.mode);
+              syncCurrentLedger(updated, transactions, settings.currentWalletCashUSD);
+              return updated;
+            });
+            setFriendRequestsCount((c) => Math.max(0, c - 1));
+          }}
+          onShowToast={showToast}
+        />
+      )}
 
       {/* Device Lock Screen */}
       {isLocked && settings.security?.isEnabled && (
@@ -4805,12 +4841,14 @@ export default function App() {
           setIsNotificationCenterOpen(false);
           setActiveTab('FEED');
         }}
-        onOpenFriendRequests={() => {
-          setIsNotificationCenterOpen(false);
-          if (activeAccount.mode === 'ONLINE' && authUser?.username) {
-            setIsFriendRequestsOpen(true);
-          }
-        }}
+        onOpenFriendRequests={
+          activeAccount.mode === 'ONLINE' && authUser?.username
+            ? () => {
+                setIsNotificationCenterOpen(false);
+                setIsFriendRequestsOpen(true);
+              }
+            : undefined
+        }
       />
 
       {/* Debt Extension Modal (Creditor direct vs Debtor request) */}

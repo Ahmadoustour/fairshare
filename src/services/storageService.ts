@@ -181,6 +181,20 @@ export const storageService = {
     }
   },
 
+  getFriends(accountId: string): string[] {
+    const raw = safeLocalStorageGet(`fairshare_friends_${accountId}`);
+    if (!raw) return [];
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  },
+
+  saveFriends(accountId: string, friends: string[]): void {
+    safeLocalStorageSet(`fairshare_friends_${accountId}`, JSON.stringify(friends));
+  },
+
   getTransactions(accountId?: string, mode?: AppSyncMode): Transaction[] {
     const key = this.getStorageKey('fairshare_txs', accountId, mode);
     const raw = safeLocalStorageGet(key);

@@ -13,6 +13,7 @@ interface AddContactModalProps {
   }) => void;
   lang: Language;
   existingContactNames?: string[];
+  initialName?: string;
 }
 
 const AVATAR_COLORS = [
@@ -32,15 +33,25 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
   onAddContact,
   lang,
   existingContactNames = [],
+  initialName = '',
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
 
-  const [name, setName] = useState('');
+  const [name, setName] = useState(initialName);
   const [phone, setPhone] = useState('');
   const [notes, setNotes] = useState('');
   const [selectedColor, setSelectedColor] = useState('bg-emerald-600');
   const [error, setError] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setName(initialName || '');
+      setPhone('');
+      setNotes('');
+      setError(null);
+    }
+  }, [isOpen, initialName]);
 
   if (!isOpen) return null;
 
