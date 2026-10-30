@@ -111,8 +111,9 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
     if (onSendOnlineReminder) {
       onSendOnlineReminder(transaction, messageText);
       setSentOnline(true);
-      onRecordReminderSent(transaction.id);
       setTimeout(() => setSentOnline(false), 2500);
+    } else {
+      onRecordReminderSent(transaction.id);
     }
   };
 
@@ -254,8 +255,8 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
               </div>
               <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-200">
                 {isArabic
-                  ? `هل أنت متأكد من رغبتك في إرسال هذا التذكير إلى @${contactName} الآن؟ سيتم تسجيل التذكير ولن تتمكن من إرسال تذكير آخر إلا بعد مرور 24 ساعة كاملة.`
-                  : `Are you sure you want to send this payment reminder to @${contactName} now? You will not be able to send another reminder for 24 hours.`}
+                  ? `هل أنت متأكد من رغبتك في إرسال هذا التذكير إلى @${contactName.replace(/^@+/, '')} الآن؟ سيتم تسجيل التذكير ولن تتمكن من إرسال تذكير آخر إلا بعد مرور 24 ساعة كاملة.`
+                  : `Are you sure you want to send this payment reminder to @${contactName.replace(/^@+/, '')} now? You will not be able to send another reminder for 24 hours.`}
               </p>
               <div className="flex items-center gap-2 pt-1">
                 <button

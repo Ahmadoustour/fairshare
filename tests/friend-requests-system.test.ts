@@ -215,4 +215,79 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     expect(exceededRes.status).toBe(429);
     expect(exceededRes.body.dailyQuotaExceeded).toBe(true);
   });
+
+  test('7. Incoming Friend Request pushes persistent server notification ("قام أحد بطلب صداقتك") and persists until explicit user deletion', async () => {
+    const suffix = String(Date.now()).slice(-8);
+    const sender = `nfsnd_${suffix}`;
+    const receiver = `nfrcv_${suffix}`;
+
+    const reg1 = await request(app).post('/api/auth/register-init').send({
+      username: sender,
+      email: `${sender}@example.com`,
+      password: 'Password123!',
+      name: 'Sender User',
+    });
+    const reg2 = await request(app).post('/api/auth/register-init').send({
+      username: receiver,
+      email: `${receiver}@example.com`,
+      password: 'Password123!',
+      name: 'Receiver User',
+    });
+    expect([200, 201]).toContain(reg1.status);
+    expect([200, 201]).toContain(reg2.status);
+
+    const sendRes = await request(app).post('/api/friends/send-request').send({
+      senderUsername: sender,
+      targetUsername: receiver,
+    });
+    expect(sendRes.status).toBe(200);
+    expect(sendRes.body.success).toBe(true);
+
+    // Recipient fetches persistent server notifications
+    const notifRes = await request(app).get(`/api/notifications?username=${receiver}`);
+    expect(notifRes.status).toBe(200);
+    expect(notifRes.body.success).toBe(true);
+    const friendNotif = notifRes.body.notifications.find(
+      (n: any) => n.type === 'FRIEND_REQUEST_RECEIVED' && n.meta?.counterUsername === sender
+    );
+    expect(friendNotif).toBeDefined();
+    expect(friendNotif.title).toBe('قام أحد بطلب صداقتك');
+
+    // Marking as read does NOT delete the notification
+    await request(app).post('/api/notifications/read').send({
+      username: receiver,
+      notificationId: friendNotif.id,
+    });
+    const afterReadRes = await request(app).get(`/api/notifications?username=${receiver}`);
+    expect(afterReadRes.body.notifications.some((n: any) => n.id === friendNotif.id)).toBe(true);
+
+    // Explicit deletion removes it from the server permanently
+    const delRes = await request(app).post('/api/notifications/delete').send({
+      username: receiver,
+      notificationId: friendNotif.id,
+    });
+    expect(delRes.status).toBe(200);
+    const afterDelRes = await request(app).get(`/api/notifications?username=${receiver}`);
+    expect(afterDelRes.body.notifications.some((n: any) => n.id === friendNotif.id)).toBe(false);
+  });
+
+  test('8. Self-transactions are strictly rejected with HTTP 400', async () => {
+    const selfRes = await request(app).post('/api/transactions/create-online').send({
+      senderUsername: testUser1,
+      targetUsername: testUser1,
+      transaction: {
+        id: `tx-self-${Date.now()}`,
+        contactName: `@${testUser1}`,
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        settled: false,
+        flowType: 'YOU_PAID_THEM',
+      },
+    });
+    expect(selfRes.status).toBe(400);
+    expect(selfRes.body.success).toBe(false);
+  });
 });

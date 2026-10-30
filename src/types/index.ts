@@ -118,6 +118,7 @@ export interface Transaction {
   reminderCount?: number; // Max 3 reminders per debt
   lastReminderSentAt?: string; // Timestamp of last reminder sent for rate limiting
   negotiationCount?: number; // Max 3 negotiation rounds between both parties
+  updatedAt?: string;
 }
 
 export type NotificationType =

@@ -13,7 +13,7 @@ export const TRANSLATIONS = {
     activityLog: 'سجل المعاملات',
     contactsAndNet: 'الأشخاص والأرصدة',
     quickInput: 'إدخال سريع',
-    newContact: 'إضافة شخص جديد',
+    newContact: 'طلبات الصداقة',
     editContact: 'تعديل بيانات الشخص',
     saveContactChanges: 'حفظ التعديلات',
     phone: 'رقم الهاتف (اختياري)',
@@ -55,8 +55,8 @@ export const TRANSLATIONS = {
     tabDirect: 'مصاريف وعوائد نقدية',
     quickInputTitle: 'إدخال ذكي سريع',
     quickInputSubtitle: 'تسجيل دين مع شخص أو مصاريف وعوائد مرتبطة برصيدك مباشرة',
-    contactName: 'اسم الشخص',
-    contactPlaceholder: 'مثال: أحمد، سارة، عمر...',
+    contactName: 'اسم المعرف (@username)',
+    contactPlaceholder: '@username',
     sourceOrPlace: 'الجهة / المكان / الوصف',
     sourcePlaceholder: 'مثال: السوبرماركت، الراتب، مطعم، أرباح...',
     signedAmount: 'المبلغ المحدد',
@@ -158,7 +158,7 @@ export const TRANSLATIONS = {
     activityLog: 'Activity Feed',
     contactsAndNet: 'Contacts & Balances',
     quickInput: 'Quick Input',
-    newContact: 'Add Person',
+    newContact: 'Friend Requests',
     editContact: 'Edit Person Details',
     saveContactChanges: 'Save Changes',
     phone: 'Phone Number (Optional)',
@@ -200,8 +200,8 @@ export const TRANSLATIONS = {
     tabDirect: 'Direct Expenses & Income',
     quickInputTitle: 'Smart Quick Input',
     quickInputSubtitle: 'Record a debt with a person or direct expenses/income connected to your cash balance',
-    contactName: 'Person Name',
-    contactPlaceholder: 'e.g. Ahmad, Sara, Omar...',
+    contactName: 'Username (@username)',
+    contactPlaceholder: '@username',
     sourceOrPlace: 'Source / Place / Description',
     sourcePlaceholder: 'e.g. Salary, Grocery store, Coffee shop, Freelance...',
     signedAmount: 'Amount',
@@ -444,6 +444,28 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تم حفظ البيانات بنجاح ✓': 'Data saved successfully ✓',
     'تم حفظ وتحديث بياناتك الشخصية بنجاح ✓': 'Profile saved successfully ✓',
     'تم تحديث البيانات بنجاح ✓': 'Profile updated successfully ✓',
+    'قام أحد بطلب صداقتك': 'Someone sent you a friend request',
+    'إذا لم يقبل الطرف الآخر الطلب خلال 48 ساعة، سيتم حذفه تلقائياً.': 'If not accepted within 48h, the request is purged automatically.',
+    'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.': 'You cannot send or record a financial transaction to yourself.',
+    'لا يمكنك إرسال طلب صداقة لنفسك': 'You cannot send a friend request to yourself',
+    'وصلت للحد الأقصى اليومي لطلبات الصداقة (15 طلباً). يرجى المحاولة غداً.': 'Daily friend request limit reached (15 requests). Please try tomorrow.',
+    'يوجد طلب صداقة معلق بالفعل لهذا المستخدم بانتظار موافقته.': 'A pending friend request already exists for this user.',
+    'طلب الصداقة غير موجود أو انتهت صلاحيته': 'Friend request not found or expired',
+    'غير مصرح لك بالرد على هذا الطلب': 'Unauthorized to respond to this friend request',
+    'يجب أن يكون موعد سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي.': 'Debt due date must be at least 3 hours in the future from now.',
+    'يجب أن يكون موعد الاستحقاق الجديد بعد 3 ساعات على الأقل من الوقت الحالي': 'New due date must be at least 3 hours in the future from now.',
+    'يجب أن يكون موعد الاستحقاق الجديد لاحقاً لتاريخ الاستحقاق الحالي للدين': 'New due date must be later than the current due date of the debt.',
+    'تم إرسال طلب الصداقة بنجاح': 'Friend request sent successfully',
+    'تم قبول طلب الصداقة بنجاح': 'Friend request accepted successfully',
+    'تم تجاهل طلب الصداقة': 'Friend request dismissed',
+    'تم تعديل المعاملة المعلقة بنجاح وتحديث السجلات لكلا الطرفين ✓': 'Pending transaction updated successfully for both parties ✓',
+    'تم إلغاء المعاملة المعلقة بنجاح': 'Pending transaction cancelled successfully',
+    'تم تسجيل رفض المعاملة وتحديث السجلات': 'Transaction rejection recorded and ledgers updated',
+    'تم تمديد مهلة الدين بنجاح وتحديث السجلات': 'Debt due date extended successfully and ledgers updated',
+    'تم إرسال طلب تمديد مهلة الدين للدائن وبانتظار موافقته': 'Debt extension request sent to creditor and awaiting approval',
+    'تم قبول واعتماد تمديد المهلة بنجاح': 'Debt extension approved and applied successfully',
+    'تم رفض طلب تمديد المهلة': 'Debt extension request rejected',
+    '✓ تم تحديث تفاصيل المعاملة بنجاح': '✓ Transaction details updated successfully',
   };
 
   const toArMap: Record<string, string> = {};
@@ -453,9 +475,41 @@ export function translateServerMessage(msg: any, lang: Language): string {
 
   if (!isAr) {
     if (toEnMap[trimmed]) return toEnMap[trimmed];
-    // Dynamic matching
-    if (trimmed.includes('غير مسجل') || trimmed.includes('لم يتم العثور عليه') || trimmed.includes('غير مسجل بالسيرفر')) {
-      return 'This email is not registered on the server. Please check your email or create a new account.';
+    // Dynamic matching for friend & transaction messages first (before generic email/OTP patterns)
+    const sentTxMatch = trimmed.match(/^تم إرسال إشعار المعاملة إلى حساب @(\S+) وبانتظار موافقته!?$/);
+    if (sentTxMatch) {
+      return `Transaction notification sent to @${sentTxMatch[1]} and awaiting approval!`;
+    }
+    const mutualAcceptMatch = trimmed.match(/^تم قبول طلب الصداقة المتبادل مع @(\S+) بنجاح!?$/);
+    if (mutualAcceptMatch) {
+      return `Mutual friend request with @${mutualAcceptMatch[1]} accepted!`;
+    }
+    const alreadyFriendsMatch = trimmed.match(/^@(\S+) موجود بالفعل في قائمة أصدقائك\.?$/);
+    if (alreadyFriendsMatch) {
+      return `@${alreadyFriendsMatch[1]} is already in your friends list.`;
+    }
+    const notFriendsMatch = trimmed.match(/يجب إرسال طلب صداقة وقبوله من @(\S+)/);
+    if (notFriendsMatch) {
+      return `You must send a friend request and have it accepted by @${notFriendsMatch[1]} before recording shared debts.`;
+    }
+    const reminderSentMatch = trimmed.match(/تم إرسال التنبيه المهني بنجاح إلى @?(\S+)/);
+    if (reminderSentMatch) {
+      return `Payment reminder sent successfully to @${reminderSentMatch[1].replace(/^@+/, '')}`;
+    }
+    if (trimmed.includes('طلب الصداقة غير موجود') || (trimmed.includes('طلب الصداقة') && trimmed.includes('صلاحيته'))) {
+      return 'Friend request not found or expired.';
+    }
+    if (trimmed.includes('للحد الأقصى اليومي لطلبات الصداقة')) {
+      return 'Daily friend request limit reached (15 requests). Please try tomorrow.';
+    }
+    if (trimmed.includes('بعد 3 ساعات على الأقل')) {
+      return 'Debt due date must be at least 3 hours in the future from now.';
+    }
+    if (trimmed.includes('تم توثيق المعاملة وتحديث السجلات رسمياً')) {
+      return 'Transaction verified and ledgers updated officially!';
+    }
+    if ((trimmed.includes('البريد') || !trimmed.includes('@')) && (trimmed.includes('غير مسجل') || trimmed.includes('لم يتم العثور عليه') || trimmed.includes('غير مسجل بالسيرفر'))) {
+      return 'This account is not registered on the server. Please check the details or create a new account.';
     }
     if (trimmed.includes('الحساب مسجل') || trimmed.includes('الحساب موجود')) {
       return 'Account already exists. Please login instead.';
@@ -469,7 +523,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (trimmed.includes('رمز التحقق') && (trimmed.includes('غير صحيح') || trimmed.includes('خطأ'))) {
       return 'Invalid verification code, please check the code and try again.';
     }
-    if (trimmed.includes('انتهت صلاحية') || trimmed.includes('صلاحيته')) {
+    if (trimmed.includes('انتهت صلاحية') || (trimmed.includes('رمز') && trimmed.includes('صلاحيته'))) {
       return 'Verification code has expired, please request a new code.';
     }
     if (trimmed.includes('بيانات الدخول') || (trimmed.includes('كلمة المرور') && trimmed.includes('غير صحيحة'))) {
@@ -494,6 +548,21 @@ export function translateServerMessage(msg: any, lang: Language): string {
   } else {
     if (toArMap[trimmed]) return toArMap[trimmed];
     const lower = trimmed.toLowerCase();
+    if (lower.includes('friend request not found or expired')) {
+      return 'طلب الصداقة غير موجود أو انتهت صلاحيته';
+    }
+    if (lower.includes('daily friend request limit reached')) {
+      return 'وصلت للحد الأقصى اليومي لطلبات الصداقة (15 طلباً). يرجى المحاولة غداً.';
+    }
+    if (lower.includes('at least 3 hours in the future')) {
+      return 'يجب أن يكون موعد سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي.';
+    }
+    if (lower.includes('cannot send a friend request to yourself')) {
+      return 'لا يمكنك إرسال طلب صداقة لنفسك';
+    }
+    if (lower.includes('cannot send or record a financial transaction to yourself')) {
+      return 'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.';
+    }
     if (
       lower.includes('account already exists') ||
       lower.includes('already exists') ||

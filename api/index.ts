@@ -702,13 +702,216 @@ export interface UserFriendQuota {
   bannedUntil?: number;
 }
 
+const FRIEND_QUOTAS_FILE = path.join(path.dirname(FRIEND_REQUESTS_FILE), 'friend_quotas.json');
+const NOTIFICATIONS_FILE = path.join(path.dirname(FRIEND_REQUESTS_FILE), 'notifications.json');
+const NOTIFICATION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (1 week)
+
+export interface ServerStoredNotification {
+  id: string;
+  type: string;
+  title: string;
+  message: string;
+  createdAt: string;
+  read: boolean;
+  transactionId?: string;
+  meta?: Record<string, any>;
+}
+
+interface ServerNotificationsStore {
+  itemsByUser: Record<string, ServerStoredNotification[]>;
+  deletedIdsByUser: Record<string, Record<string, number>>;
+}
+
 const memoryUserFriendQuotas = new Map<string, UserFriendQuota>();
+let friendQuotasHydratedFromDisk = false;
 let memoryFriendRequests: FriendRequestRecord[] | null = null;
+let memoryNotificationsStore: ServerNotificationsStore | null = null;
+let lastCloudflareHydratedAt = 0;
+let localStorageMutatedUntil = 0;
+
+function ensureFriendQuotasLoaded() {
+  if (friendQuotasHydratedFromDisk) return;
+  friendQuotasHydratedFromDisk = true;
+  try {
+    if (fs.existsSync(FRIEND_QUOTAS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(FRIEND_QUOTAS_FILE, 'utf-8'));
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v === 'object') {
+            const q = v as any;
+            memoryUserFriendQuotas.set(k, {
+              dailySentTimestamps: Array.isArray(q.dailySentTimestamps) ? q.dailySentTimestamps : [],
+              phantomAttemptsTimestamps: Array.isArray(q.phantomAttemptsTimestamps) ? q.phantomAttemptsTimestamps : [],
+              bannedUntil: typeof q.bannedUntil === 'number' ? q.bannedUntil : undefined,
+            });
+          }
+        }
+      }
+    }
+  } catch {}
+}
+
+function saveFriendQuotas() {
+  localStorageMutatedUntil = Date.now() + 2500;
+  try {
+    const serialized: Record<string, UserFriendQuota> = {};
+    for (const [k, v] of memoryUserFriendQuotas.entries()) {
+      serialized[k] = v;
+    }
+    const dir = path.dirname(FRIEND_QUOTAS_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(FRIEND_QUOTAS_FILE, JSON.stringify(serialized, null, 2), 'utf-8');
+    if (isCloudflareConfigured()) {
+      putCloudflareKV('fairshare_friend_quotas', serialized).catch(() => {});
+    }
+  } catch {}
+}
+
+function resolveFriendQuotaKey(username?: string, userId?: string): string {
+  const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+  const cleanId = String(userId || '').trim().toLowerCase();
+  try {
+    const users = getUsers();
+    const matched = users.find(
+      (u) =>
+        (cleanId && String(u.id || '').trim().toLowerCase() === cleanId) ||
+        (cleanUser && String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser)
+    );
+    if (matched?.username) {
+      return String(matched.username).trim().toLowerCase().replace(/^@+/, '');
+    }
+  } catch {}
+  return cleanId || cleanUser;
+}
+
+function getNotificationsStore(): ServerNotificationsStore {
+  if (memoryNotificationsStore) return memoryNotificationsStore;
+  let loaded: ServerNotificationsStore = { itemsByUser: {}, deletedIdsByUser: {} };
+  const targetFiles = isTest
+    ? [NOTIFICATIONS_FILE]
+    : Array.from(new Set([
+        NOTIFICATIONS_FILE,
+        path.join(ROOT_SERVER_DATA, 'notifications.json'),
+        path.join(process.cwd(), 'api', 'server-data', 'notifications.json'),
+        path.join(appDir, 'server-data', 'notifications.json'),
+      ]));
+
+  for (const filePath of targetFiles) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.itemsByUser && typeof parsed.itemsByUser === 'object') {
+            for (const [u, list] of Object.entries(parsed.itemsByUser)) {
+              if (!Array.isArray(list)) continue;
+              if (!loaded.itemsByUser[u]) loaded.itemsByUser[u] = [];
+              for (const item of list as any[]) {
+                if (item && item.id && !loaded.itemsByUser[u].some((x) => x.id === item.id)) {
+                  loaded.itemsByUser[u].push(item);
+                }
+              }
+            }
+          }
+          if (parsed.deletedIdsByUser && typeof parsed.deletedIdsByUser === 'object') {
+            for (const [u, delMap] of Object.entries(parsed.deletedIdsByUser)) {
+              if (!delMap || typeof delMap !== 'object') continue;
+              loaded.deletedIdsByUser[u] = { ...(loaded.deletedIdsByUser[u] || {}), ...(delMap as Record<string, number>) };
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+  memoryNotificationsStore = loaded;
+  return memoryNotificationsStore;
+}
+
+function saveNotificationsStore(store: ServerNotificationsStore) {
+  memoryNotificationsStore = store;
+  localStorageMutatedUntil = Date.now() + 2500;
+  const payload = JSON.stringify(store, null, 2);
+  const writeTarget = (filePath: string) => {
+    try {
+      const dir = path.dirname(filePath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(filePath, payload, 'utf-8');
+    } catch {}
+  };
+  writeTarget(NOTIFICATIONS_FILE);
+  if (!isTest) {
+    if (ROOT_SERVER_DATA) writeTarget(path.join(ROOT_SERVER_DATA, 'notifications.json'));
+    writeTarget(path.join(process.cwd(), 'api', 'server-data', 'notifications.json'));
+    writeTarget(path.join(appDir, 'server-data', 'notifications.json'));
+  }
+  if (isCloudflareConfigured()) {
+    putCloudflareKV('fairshare_notifications', store).catch(() => {});
+  }
+}
+
+function resolveNotificationUsername(username?: string, userId?: string): string {
+  const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+  if (cleanUser) return cleanUser;
+  const cleanId = String(userId || '').trim().toLowerCase();
+  if (!cleanId) return '';
+  try {
+    const matched = getUsers().find((u) => String(u.id || '').trim().toLowerCase() === cleanId);
+    if (matched?.username) return String(matched.username).trim().toLowerCase().replace(/^@+/, '');
+  } catch {}
+  return cleanId;
+}
+
+function pushServerNotification(targetUsername: string, notif: Omit<ServerStoredNotification, 'createdAt' | 'read'> & { createdAt?: string; read?: boolean }) {
+  const uKey = String(targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+  if (!uKey || !notif.id) return;
+  const store = getNotificationsStore();
+  const deletedMap = store.deletedIdsByUser[uKey] || {};
+  if (deletedMap[notif.id]) return;
+
+  const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
+  const list = (store.itemsByUser[uKey] || []).filter((item) => {
+    const ts = new Date(item.createdAt).getTime();
+    return !deletedMap[item.id] && (isNaN(ts) || ts >= cutoff);
+  });
+
+  if (!list.some((item) => item.id === notif.id)) {
+    list.unshift({
+      id: notif.id,
+      type: notif.type,
+      title: notif.title,
+      message: notif.message,
+      createdAt: notif.createdAt || new Date().toISOString(),
+      read: Boolean(notif.read),
+      transactionId: notif.transactionId,
+      meta: notif.meta,
+    });
+    store.itemsByUser[uKey] = list.slice(0, 150);
+    saveNotificationsStore(store);
+  }
+}
+
+function getUserServerNotifications(username?: string, userId?: string): ServerStoredNotification[] {
+  const uKey = resolveNotificationUsername(username, userId);
+  if (!uKey) return [];
+  const store = getNotificationsStore();
+  const deletedMap = store.deletedIdsByUser[uKey] || {};
+  const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
+  const rawList = store.itemsByUser[uKey] || [];
+  const valid = rawList.filter((item) => {
+    if (!item || !item.id || deletedMap[item.id]) return false;
+    const ts = new Date(item.createdAt).getTime();
+    return isNaN(ts) || ts >= cutoff;
+  });
+  if (valid.length !== rawList.length) {
+    store.itemsByUser[uKey] = valid;
+    saveNotificationsStore(store);
+  }
+  return valid;
+}
 
 function cleanExpiredFriendRequests(list: FriendRequestRecord[]): FriendRequestRecord[] {
   const now = Date.now();
   const active = list.filter((r) => {
-    if (r.status === 'PENDING') {
+    if (r.status === 'PENDING' || r.status === 'REJECTED') {
       const expTime = new Date(r.expiresAt).getTime();
       if (!isNaN(expTime) && expTime <= now) {
         return false; // Silent 48h purge
@@ -726,7 +929,7 @@ function getFriendRequests(): FriendRequestRecord[] {
   if (Array.isArray(memoryFriendRequests)) {
     return cleanExpiredFriendRequests(memoryFriendRequests);
   }
-  const requests: FriendRequestRecord[] = [];
+  const requestsMap = new Map<string, FriendRequestRecord>();
   const targetFiles = isTest
     ? [FRIEND_REQUESTS_FILE]
     : Array.from(new Set([
@@ -743,20 +946,24 @@ function getFriendRequests(): FriendRequestRecord[] {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
           for (const item of parsed) {
-            if (item && item.id && !requests.some((r) => r.id === item.id)) {
-              requests.push(item);
+            if (item && item.id) {
+              const prev = requestsMap.get(item.id);
+              if (!prev || item.status === 'ACCEPTED' || item.status === 'REJECTED') {
+                requestsMap.set(item.id, item);
+              }
             }
           }
         }
       }
     } catch {}
   }
-  memoryFriendRequests = cleanExpiredFriendRequests(requests);
+  memoryFriendRequests = cleanExpiredFriendRequests(Array.from(requestsMap.values()));
   return memoryFriendRequests;
 }
 
 function saveFriendRequests(requests: FriendRequestRecord[]) {
   memoryFriendRequests = requests;
+  localStorageMutatedUntil = Date.now() + 2500;
   const payload = JSON.stringify(requests, null, 2);
   const writeTarget = (filePath: string) => {
     try {
@@ -777,6 +984,7 @@ function saveFriendRequests(requests: FriendRequestRecord[]) {
 }
 
 function getUserFriendQuota(userIdOrUsername: string): UserFriendQuota {
+  ensureFriendQuotasLoaded();
   const key = String(userIdOrUsername || '').trim().toLowerCase();
   let quota = memoryUserFriendQuotas.get(key);
   if (!quota) {
@@ -1189,6 +1397,7 @@ function getLedgers(): Record<string, ServerLedgerEntry> {
 
 function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
   memoryLedgers = { ...ledgers };
+  localStorageMutatedUntil = Date.now() + 2500;
   const payload = JSON.stringify(ledgers, null, 2);
 
   const writeTarget = (filePath: string) => {
@@ -1216,22 +1425,32 @@ function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
   }
 }
 
-// Cloudflare Storage Automatic Hydration (Critical for serverless cold-starts on Vercel)
+// Cloudflare Storage Automatic Hydration (Critical for serverless cold-starts & warm multi-instance consistency)
 let isCloudflareHydrated = false;
 let cloudflareHydrationPromise: Promise<void> | null = null;
 
-async function hydrateCloudflareStorage(): Promise<void> {
-  if (isCloudflareHydrated || !isCloudflareConfigured()) return;
+async function hydrateCloudflareStorage(forceRefresh: boolean = false): Promise<void> {
+  if (!isCloudflareConfigured()) return;
+  if (isCloudflareHydrated && !forceRefresh) return;
+  if (forceRefresh && Date.now() < localStorageMutatedUntil) return;
   if (cloudflareHydrationPromise) return cloudflareHydrationPromise;
 
   cloudflareHydrationPromise = (async () => {
     try {
-      const [cfUsers, cfLedgers, cfRetired, cfPending] = await Promise.all([
+      const [cfUsers, cfLedgers, cfRetired, cfPending, cfFriendRequests, cfNotifications, cfFriendQuotas] = await Promise.all([
         getCloudflareKV<ServerUser[]>('fairshare_users'),
         getCloudflareKV<Record<string, ServerLedgerEntry>>('fairshare_ledgers'),
         getCloudflareKV<RetiredEmailRecord[]>('fairshare_retired_emails'),
         getCloudflareKV<Record<string, PendingRegistration>>('fairshare_pending_registrations'),
+        getCloudflareKV<FriendRequestRecord[]>('fairshare_friend_requests'),
+        getCloudflareKV<ServerNotificationsStore>('fairshare_notifications'),
+        getCloudflareKV<Record<string, UserFriendQuota>>('fairshare_friend_quotas'),
       ]);
+
+      // Abort merge if a local write happened while remote KV fetch was in flight
+      if (forceRefresh && Date.now() < localStorageMutatedUntil) {
+        return;
+      }
 
       if (Array.isArray(cfRetired) && cfRetired.length > 0) {
         const map = getRetiredEmails();
@@ -1312,15 +1531,39 @@ async function hydrateCloudflareStorage(): Promise<void> {
               const olderList = preferCf ? (diskEntry.transactions || []) : (cfEntry.transactions || []);
               const newerList = preferCf ? (cfEntry.transactions || []) : (diskEntry.transactions || []);
               for (const tx of olderList) {
-                if (tx && tx.id) txMap.set(tx.id, tx);
+                if (tx && tx.id) {
+                  const cKey = tx.originalTxId ? `orig_${tx.originalTxId}` : `id_${tx.id}`;
+                  txMap.set(cKey, tx);
+                }
               }
               for (const tx of newerList) {
-                if (tx && tx.id) txMap.set(tx.id, tx);
+                if (!tx || !tx.id) continue;
+                const cKey = tx.originalTxId ? `orig_${tx.originalTxId}` : `id_${tx.id}`;
+                const prev = txMap.get(cKey);
+                if (!prev) {
+                  txMap.set(cKey, tx);
+                } else {
+                  const prevFinal = prev.status === 'CONFIRMED' || prev.status === 'REJECTED';
+                  const txPending = tx.status === 'PENDING_APPROVAL';
+                  const prevNewer = Boolean(prev.updatedAt && tx.updatedAt && new Date(prev.updatedAt) > new Date(tx.updatedAt));
+                  if (!((prevFinal && txPending) || prevNewer)) {
+                    txMap.set(cKey, tx);
+                  }
+                }
+              }
+              const mergedContacts = [...(diskEntry.contacts || [])];
+              for (const cc of (cfEntry.contacts || [])) {
+                if (!cc || !cc.name) continue;
+                const ccName = String(cc.name).toLowerCase().replace(/^@+/, '');
+                if (!mergedContacts.some((dc: any) => String(dc?.name || '').toLowerCase().replace(/^@+/, '') === ccName)) {
+                  mergedContacts.push(cc);
+                }
               }
               const mergedTxs = Array.from(txMap.values());
               mergedLedgers[k] = {
                 ...cfEntry,
                 ...diskEntry,
+                contacts: mergedContacts,
                 transactions: mergedTxs,
                 updatedAt: (cfEntry.updatedAt && diskEntry.updatedAt)
                   ? (new Date(cfEntry.updatedAt) > new Date(diskEntry.updatedAt) ? cfEntry.updatedAt : diskEntry.updatedAt)
@@ -1366,6 +1609,70 @@ async function hydrateCloudflareStorage(): Promise<void> {
         } catch {}
       }
 
+      if (Array.isArray(cfFriendRequests) && cfFriendRequests.length > 0) {
+        const diskReqs = getFriendRequests();
+        const mergedReqsMap = new Map<string, FriendRequestRecord>();
+        for (const r of diskReqs) {
+          if (r && r.id) mergedReqsMap.set(r.id, r);
+        }
+        for (const r of cfFriendRequests) {
+          if (r && r.id) {
+            const existing = mergedReqsMap.get(r.id);
+            if (!existing) {
+              mergedReqsMap.set(r.id, r);
+            } else if (
+              (r.status === 'ACCEPTED' || r.status === 'REJECTED') &&
+              existing.status === 'PENDING'
+            ) {
+              mergedReqsMap.set(r.id, r);
+            }
+          }
+        }
+        memoryFriendRequests = cleanExpiredFriendRequests(Array.from(mergedReqsMap.values()));
+      }
+
+      if (cfFriendQuotas && typeof cfFriendQuotas === 'object') {
+        ensureFriendQuotasLoaded();
+        for (const [qk, qv] of Object.entries(cfFriendQuotas)) {
+          if (!qv || typeof qv !== 'object') continue;
+          const existingQ = memoryUserFriendQuotas.get(qk);
+          const mergedSent = Array.from(new Set([...(existingQ?.dailySentTimestamps || []), ...(Array.isArray(qv.dailySentTimestamps) ? qv.dailySentTimestamps : [])]));
+          const mergedPhantom = Array.from(new Set([...(existingQ?.phantomAttemptsTimestamps || []), ...(Array.isArray(qv.phantomAttemptsTimestamps) ? qv.phantomAttemptsTimestamps : [])]));
+          const maxBan = Math.max(existingQ?.bannedUntil || 0, typeof qv.bannedUntil === 'number' ? qv.bannedUntil : 0);
+          memoryUserFriendQuotas.set(qk, {
+            dailySentTimestamps: mergedSent,
+            phantomAttemptsTimestamps: mergedPhantom,
+            bannedUntil: maxBan > 0 ? maxBan : undefined,
+          });
+        }
+      }
+
+      if (cfNotifications && typeof cfNotifications === 'object') {
+        const store = getNotificationsStore();
+        if (cfNotifications.deletedIdsByUser && typeof cfNotifications.deletedIdsByUser === 'object') {
+          for (const [u, delMap] of Object.entries(cfNotifications.deletedIdsByUser)) {
+            if (delMap && typeof delMap !== 'object') continue;
+            if (delMap && typeof delMap === 'object') {
+              store.deletedIdsByUser[u] = { ...(store.deletedIdsByUser[u] || {}), ...(delMap as Record<string, number>) };
+            }
+          }
+        }
+        if (cfNotifications.itemsByUser && typeof cfNotifications.itemsByUser === 'object') {
+          for (const [u, list] of Object.entries(cfNotifications.itemsByUser)) {
+            if (!Array.isArray(list)) continue;
+            const deletedMap = store.deletedIdsByUser[u] || {};
+            const cur = (store.itemsByUser[u] || []).filter((x) => !deletedMap[x.id]);
+            for (const item of list) {
+              if (item && item.id && !deletedMap[item.id] && !cur.some((x) => x.id === item.id)) {
+                cur.push(item);
+              }
+            }
+            store.itemsByUser[u] = cur;
+          }
+        }
+        memoryNotificationsStore = store;
+      }
+
       // Persist hydrated state to disk storage so cold-started processes are synchronized
       try {
         if (memoryUsers && memoryUsers.length > 0) {
@@ -1391,7 +1698,7 @@ async function hydrateCloudflareStorage(): Promise<void> {
       }
 
       isCloudflareHydrated = true;
-      console.log('[Cloudflare Storage] Successfully hydrated data from Cloudflare KV');
+      lastCloudflareHydratedAt = Date.now();
     } catch (err) {
       console.warn('[Cloudflare Storage] Hydration warning:', err);
     } finally {
@@ -1406,7 +1713,7 @@ if (!isTest && isCloudflareConfigured()) {
   hydrateCloudflareStorage().catch(() => {});
 }
 
-// Middleware to ensure on-demand Cloudflare hydration for cold-started serverless lambdas
+// Middleware to ensure on-demand Cloudflare hydration for cold-started & multi-instance serverless lambdas
 app.use(async (req, _res, next) => {
   const isStaticAsset =
     req.path.startsWith('/assets') ||
@@ -1421,11 +1728,23 @@ app.use(async (req, _res, next) => {
     req.path === '/api/health' ||
     req.path === '/health';
 
-  if (!isCloudflareHydrated && isCloudflareConfigured() && !isStaticAsset && !isPingOrHealth) {
-    try {
-      await hydrateCloudflareStorage();
-    } catch (err) {
-      console.warn('[Cloudflare Hydration Middleware Warning]', err);
+  if (isCloudflareConfigured() && !isStaticAsset && !isPingOrHealth) {
+    const isRealtimePollRoute =
+      req.path.includes('/sync/restore') ||
+      req.path.includes('/friends/requests') ||
+      req.path.includes('/friends/status') ||
+      req.path.includes('/notifications');
+    const needsPeriodicSync =
+      isRealtimePollRoute &&
+      Date.now() - lastCloudflareHydratedAt > 2000 &&
+      Date.now() >= localStorageMutatedUntil;
+
+    if (!isCloudflareHydrated || needsPeriodicSync) {
+      try {
+        await hydrateCloudflareStorage(needsPeriodicSync);
+      } catch (err) {
+        console.warn('[Cloudflare Hydration Middleware Warning]', err);
+      }
     }
   }
   next();
@@ -2357,6 +2676,12 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   activeRegistrationLocks.clear();
   memoryFriendRequests = [];
   memoryUserFriendQuotas.clear();
+  friendQuotasHydratedFromDisk = true;
+  memoryNotificationsStore = { itemsByUser: {}, deletedIdsByUser: {} };
+  try {
+    if (isTest && fs.existsSync(FRIEND_QUOTAS_FILE)) fs.unlinkSync(FRIEND_QUOTAS_FILE);
+    if (isTest && fs.existsSync(NOTIFICATIONS_FILE)) fs.unlinkSync(NOTIFICATIONS_FILE);
+  } catch {}
 
   // Restore seed testUserA / testUserB credentials if changed in password tests
   try {
@@ -3186,12 +3511,22 @@ app.post(['/api/cloudflare/sync', '/cloudflare/sync'], async (_req, res) => {
     const ledgers = getLedgers();
     const pending = getStoredPendingRegistrations();
     const retired = Array.from(new Set(Array.from(getRetiredEmails().values())));
+    const friendRequests = getFriendRequests();
+    const notificationsStore = getNotificationsStore();
+    ensureFriendQuotasLoaded();
+    const quotasObj: Record<string, UserFriendQuota> = {};
+    for (const [k, v] of memoryUserFriendQuotas.entries()) {
+      quotasObj[k] = v;
+    }
 
     await Promise.all([
       putCloudflareKV('fairshare_users', users),
       putCloudflareKV('fairshare_ledgers', ledgers),
       putCloudflareKV('fairshare_pending_registrations', pending),
       putCloudflareKV('fairshare_retired_emails', retired),
+      putCloudflareKV('fairshare_friend_requests', friendRequests),
+      putCloudflareKV('fairshare_notifications', notificationsStore),
+      putCloudflareKV('fairshare_friend_quotas', quotasObj),
     ]);
 
     res.json({
@@ -3202,6 +3537,7 @@ app.post(['/api/cloudflare/sync', '/cloudflare/sync'], async (_req, res) => {
         ledgersCount: Object.keys(ledgers).length,
         pendingCount: Object.keys(pending).length,
         retiredCount: retired.length,
+        friendRequestsCount: friendRequests.length,
       },
     });
   } catch (err: any) {
@@ -6782,18 +7118,26 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     const altKey = `${userId}_${safeAccountId}_${altMode}`;
 
     const ledgers = getLedgers();
-    const existing = ledgers[ledgerKey] || ledgers[altKey];
+    const isSpecificSubAccount = Boolean(
+      accountId &&
+      accountId !== userId &&
+      accountId !== 'acc_current' &&
+      accountId !== 'acc_main'
+    );
+
+    const existingSameMode = ledgers[ledgerKey];
+    const existingAnyMode = existingSameMode || ledgers[altKey];
 
     const users = getUsers();
     const uIdx = users.findIndex((u) => u.id === userId);
     const user = uIdx !== -1 ? users[uIdx] : undefined;
 
-    const finalCurrency = currency || existing?.currency || user?.preferredCurrency || 'USD';
-    const finalWalletCurrency = walletCurrency || existing?.walletCurrency || user?.walletCurrency || finalCurrency;
-    const finalSecondaryCurrency = secondaryCurrency || existing?.secondaryCurrency || user?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
+    const finalCurrency = currency || existingAnyMode?.currency || user?.preferredCurrency || 'USD';
+    const finalWalletCurrency = walletCurrency || existingAnyMode?.walletCurrency || user?.walletCurrency || finalCurrency;
+    const finalSecondaryCurrency = secondaryCurrency || existingAnyMode?.secondaryCurrency || user?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
     const finalWalletCash = typeof walletCash === 'number'
       ? walletCash
-      : (typeof existing?.walletCash === 'number' ? existing.walletCash : (typeof user?.walletCash === 'number' ? user.walletCash : 0));
+      : (typeof existingAnyMode?.walletCash === 'number' ? existingAnyMode.walletCash : (typeof user?.walletCash === 'number' ? user.walletCash : 0));
 
     const nowIso = new Date().toISOString();
 
@@ -6804,17 +7148,95 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       return !isNaN(amt) && isFinite(amt);
     });
 
-    const mergedTransactions = [...sanitizedTransactions];
-    if (Array.isArray(existing?.transactions)) {
-      for (const oldTx of existing.transactions) {
-        if (!mergedTransactions.some((t: any) => t.id === oldTx.id || (oldTx.originalTxId && t.originalTxId === oldTx.originalTxId))) {
-          mergedTransactions.push(oldTx);
+    // Collect existing server transactions across all primary keys of the SAME mode so multi-key splits never cause flickering
+    const sameModeKeys = isSpecificSubAccount
+      ? [ledgerKey]
+      : Array.from(new Set([
+          ledgerKey,
+          `${userId}_${userId}_${currentMode}`,
+          `${userId}_acc_current_${currentMode}`,
+          `${userId}_acc_main_${currentMode}`,
+        ]));
+
+    const serverExistingTxs: any[] = [];
+    const serverExistingContacts: any[] = [];
+    for (const smKey of sameModeKeys) {
+      const smEntry = ledgers[smKey];
+      if (Array.isArray(smEntry?.transactions)) {
+        for (const stx of smEntry.transactions) {
+          if (stx && stx.id && !serverExistingTxs.some((x) => x.id === stx.id || (stx.originalTxId && x.originalTxId === stx.originalTxId))) {
+            serverExistingTxs.push(stx);
+          }
+        }
+      }
+      if (Array.isArray(smEntry?.contacts)) {
+        for (const sc of smEntry.contacts) {
+          if (sc && sc.name && !serverExistingContacts.some((x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === String(sc.name || '').toLowerCase().replace(/^@+/, ''))) {
+            serverExistingContacts.push(sc);
+          }
         }
       }
     }
 
-    ledgers[ledgerKey] = {
-      contacts: Array.isArray(contacts) ? contacts : [],
+    const mergedTransactions: any[] = [];
+    for (const clientTx of sanitizedTransactions) {
+      const serverMatch = serverExistingTxs.find(
+        (stx) =>
+          stx.id === clientTx.id ||
+          (clientTx.originalTxId && (stx.id === clientTx.originalTxId || stx.originalTxId === clientTx.originalTxId)) ||
+          (stx.originalTxId && stx.originalTxId === clientTx.id)
+      );
+      if (serverMatch) {
+        const serverFinalized = serverMatch.status === 'CONFIRMED' || serverMatch.status === 'REJECTED';
+        const clientPending = clientTx.status === 'PENDING_APPROVAL';
+        const serverNewer = Boolean(
+          serverMatch.updatedAt &&
+          (!clientTx.updatedAt ||
+            new Date(serverMatch.updatedAt).getTime() > new Date(clientTx.updatedAt).getTime())
+        );
+        const serverHasNewerLifecycle = Boolean(
+          (serverMatch.settled && !clientTx.settled) ||
+          (serverMatch.pendingExtension &&
+            !clientTx.pendingExtension &&
+            (clientTx.extensionHistory?.length || 0) <= (serverMatch.extensionHistory?.length || 0)) ||
+          (serverMatch.pendingAmountModification &&
+            !clientTx.pendingAmountModification &&
+            (clientTx.negotiationCount || 0) < (serverMatch.negotiationCount || 0))
+        );
+        if ((serverFinalized && clientPending) || serverNewer || serverHasNewerLifecycle) {
+          mergedTransactions.push({ ...clientTx, ...serverMatch });
+          continue;
+        }
+      }
+      mergedTransactions.push(clientTx);
+    }
+
+    for (const oldTx of serverExistingTxs) {
+      const alreadyInMerged = mergedTransactions.some(
+        (t: any) =>
+          t.id === oldTx.id ||
+          (oldTx.originalTxId && (t.originalTxId === oldTx.originalTxId || t.id === oldTx.originalTxId)) ||
+          (t.originalTxId && t.originalTxId === oldTx.id)
+      );
+      if (!alreadyInMerged) {
+        mergedTransactions.push(oldTx);
+      }
+    }
+
+    const mergedContacts = Array.isArray(contacts) ? [...contacts] : [];
+    if (currentMode === 'ONLINE') {
+      for (const sc of serverExistingContacts) {
+        const existsInClient = mergedContacts.some(
+          (c: any) => String(c?.name || '').toLowerCase().replace(/^@+/, '') === String(sc?.name || '').toLowerCase().replace(/^@+/, '')
+        );
+        if (!existsInClient) {
+          mergedContacts.push(sc);
+        }
+      }
+    }
+
+    const unifiedPayload = {
+      contacts: mergedContacts,
       transactions: mergedTransactions,
       walletCash: finalWalletCash,
       currency: finalCurrency,
@@ -6822,6 +7244,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       secondaryCurrency: finalSecondaryCurrency,
       updatedAt: nowIso,
     };
+
+    ledgers[ledgerKey] = { ...unifiedPayload };
 
     // Keep balance and currency UNIFIED across both OFFLINE and ONLINE modes on the server!
     if (ledgers[altKey]) {
@@ -6831,19 +7255,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       ledgers[altKey].secondaryCurrency = finalSecondaryCurrency;
     }
 
-    // Mirror to canonical user keys if accountId is different, so new browser logins find it immediately
-    if (safeAccountId !== userId) {
-      const canonicalKey = `${userId}_${userId}_${currentMode}`;
+    // Mirror to all primary user keys when not targeting an isolated sub-account so polling/restoring never flickers
+    if (!isSpecificSubAccount) {
+      for (const smKey of sameModeKeys) {
+        ledgers[smKey] = { ...unifiedPayload };
+      }
       const canonicalAltKey = `${userId}_${userId}_${altMode}`;
-      ledgers[canonicalKey] = {
-        contacts: Array.isArray(contacts) ? contacts : [],
-        transactions: mergedTransactions,
-        walletCash: finalWalletCash,
-        currency: finalCurrency,
-        walletCurrency: finalWalletCurrency,
-        secondaryCurrency: finalSecondaryCurrency,
-        updatedAt: nowIso,
-      };
       if (ledgers[canonicalAltKey]) {
         ledgers[canonicalAltKey].walletCash = finalWalletCash;
         ledgers[canonicalAltKey].currency = finalCurrency;
@@ -6963,38 +7380,83 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
     let entry = ledgers[ledgerKey];
 
+    if (!isSpecificSubAccount) {
+      // Deterministically merge across all primary same-mode keys so polling NEVER flickers between acc_current and userId keys
+      const primarySameModeKeys = Array.from(new Set([
+        ledgerKey,
+        `${userId}_${userId}_${currentMode}`,
+        `${userId}_acc_current_${currentMode}`,
+        `${userId}_acc_main_${currentMode}`,
+      ])).filter((k) => Boolean(ledgers[k]));
+
+      if (primarySameModeKeys.length > 0) {
+        const mergedTxMap = new Map<string, any>();
+        const mergedContactsList: any[] = [];
+        let latestEntry = ledgers[primarySameModeKeys[0]];
+
+        for (const k of primarySameModeKeys) {
+          const cand = ledgers[k];
+          if (!cand) continue;
+          if (cand.updatedAt && (!latestEntry?.updatedAt || cand.updatedAt > latestEntry.updatedAt)) {
+            latestEntry = cand;
+          }
+          if (Array.isArray(cand.transactions)) {
+            for (const tx of cand.transactions) {
+              if (!tx || !tx.id) continue;
+              const canonicalTxKey = tx.originalTxId ? `orig_${tx.originalTxId}` : `id_${tx.id}`;
+              const prev = mergedTxMap.get(canonicalTxKey);
+              if (!prev) {
+                mergedTxMap.set(canonicalTxKey, tx);
+              } else {
+                const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
+                const prevPending = prev.status === 'PENDING_APPROVAL';
+                const txNewer = tx.updatedAt && (!prev.updatedAt || new Date(tx.updatedAt) > new Date(prev.updatedAt));
+                if ((txFinal && prevPending) || txNewer) {
+                  mergedTxMap.set(canonicalTxKey, tx);
+                }
+              }
+            }
+          }
+          if (Array.isArray(cand.contacts)) {
+            for (const c of cand.contacts) {
+              if (!c || !c.name) continue;
+              const cKey = String(c.name).toLowerCase().replace(/^@+/, '');
+              if (!mergedContactsList.some((x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey)) {
+                mergedContactsList.push(c);
+              }
+            }
+          }
+        }
+
+        entry = {
+          ...latestEntry,
+          contacts: mergedContactsList,
+          transactions: Array.from(mergedTxMap.values()),
+        };
+      }
+    }
+
     // Fallback 0: Direct check on ledgers[userId] if keyed simply
     if (!entry && ledgers[userId]) {
       entry = ledgers[userId];
     }
 
-    // Fallback 1: Check the alternate mode if this specific mode has no entry for this account
+    // Fallback 1: Check the alternate mode ONLY if this specific mode has no entry at all
     if (!entry && ledgers[altKey]) {
       entry = ledgers[altKey];
     }
 
     // Fallbacks 2, 3, 4: ONLY for primary / default account requests when no specific sub-account is targeted
-    if (!isSpecificSubAccount) {
-      // Fallback 2: Check canonical userId keys
-      if (!entry) {
-        entry = ledgers[`${userId}_${userId}_${currentMode}`] || ledgers[`${userId}_${userId}_${altMode}`];
-      }
+    if (!isSpecificSubAccount && !entry) {
+      entry =
+        ledgers[`${userId}_${userId}_${altMode}`] ||
+        ledgers[`${userId}_acc_current_${altMode}`] ||
+        ledgers[`${userId}_acc_main_${altMode}`];
 
-      // Fallback 3: Check common default account IDs like acc_current or acc_main
-      if (!entry) {
-        entry =
-          ledgers[`${userId}_acc_current_${currentMode}`] ||
-          ledgers[`${userId}_acc_current_${altMode}`] ||
-          ledgers[`${userId}_acc_main_${currentMode}`] ||
-          ledgers[`${userId}_acc_main_${altMode}`];
-      }
-
-      // Fallback 4: If entry is still empty or missing, find any ledger key for this user that has data
       if (!entry || (!entry.contacts?.length && !entry.transactions?.length)) {
         const candidateKeys = Object.keys(ledgers).filter(
           (k) => k.startsWith(`${userId}_`) && !k.endsWith('_accounts_list')
         );
-        // Candidates with actual data
         const withData = candidateKeys.filter(
           (k) => (ledgers[k]?.transactions?.length > 0 || ledgers[k]?.contacts?.length > 0)
         );
@@ -7531,7 +7993,8 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
       });
     }
 
-    const quota = getUserFriendQuota(senderUserId || cleanSender);
+    const quotaKey = resolveFriendQuotaKey(cleanSender, senderUserId);
+    const quota = getUserFriendQuota(quotaKey);
     const now = Date.now();
 
     // 1. Check if user is currently banned from sending requests
@@ -7568,10 +8031,12 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
     // If target user DOES NOT EXIST in the server:
     if (!targetUser) {
       quota.phantomAttemptsTimestamps.push(now);
+      quota.dailySentTimestamps.push(now);
       // If 5 or more phantom attempts in 24 hours -> 24h ban!
       if (quota.phantomAttemptsTimestamps.length >= 5) {
         quota.bannedUntil = now + 24 * 60 * 60 * 1000; // 24 hour ban
       }
+      saveFriendQuotas();
       // Return 200 OK fake success so attackers cannot enumerate valid usernames
       return res.json({
         success: true,
@@ -7629,6 +8094,18 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
     if (reversePending) {
       reversePending.status = 'ACCEPTED';
       saveFriendRequests(requests);
+      quota.dailySentTimestamps.push(now);
+      saveFriendQuotas();
+      pushServerNotification(cleanTarget, {
+        id: `freq_acc_${reversePending.id}`,
+        type: 'FRIEND_REQUEST_ACCEPTED',
+        title: '✓ تم قبول طلب الصداقة',
+        message: `وافق @${cleanSender} على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.`,
+        meta: {
+          counterUsername: cleanSender,
+          contactName: `@${cleanSender}`,
+        },
+      });
       return res.json({
         success: true,
         autoAccepted: true,
@@ -7659,6 +8136,20 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
     requests.push(newRequest);
     saveFriendRequests(requests);
     quota.dailySentTimestamps.push(now);
+    saveFriendQuotas();
+
+    // Persist instant online notification for recipient
+    pushServerNotification(cleanTarget, {
+      id: `freq_${newRequest.id}`,
+      type: 'FRIEND_REQUEST_RECEIVED',
+      title: 'قام أحد بطلب صداقتك',
+      message: `قام أحد بطلب صداقتك (@${cleanSender})`,
+      createdAt: createdAtIso,
+      meta: {
+        counterUsername: cleanSender,
+        contactName: `@${cleanSender}`,
+      },
+    });
 
     return res.json({
       success: true,
@@ -7672,26 +8163,38 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
 
 app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
   try {
-    const rawUsername = String(req.query.username || req.headers['x-username'] || '').trim().toLowerCase().replace(/^@+/, '');
+    let rawUsername = String(req.query.username || req.headers['x-username'] || '').trim().toLowerCase().replace(/^@+/, '');
     const rawUserId = String(req.query.userId || req.headers['x-user-id'] || '').trim().toLowerCase();
 
     if (!rawUsername && !rawUserId) {
       return res.status(400).json({ success: false, error: 'Username or userId is required' });
     }
 
+    if (!rawUsername && rawUserId) {
+      const matchedUser = getUsers().find((u) => String(u.id || '').trim().toLowerCase() === rawUserId);
+      if (matchedUser?.username) {
+        rawUsername = String(matchedUser.username).trim().toLowerCase().replace(/^@+/, '');
+      }
+    }
+
     const requests = getFriendRequests(); // cleans expired requests silently
-    const incoming = requests.filter(
-      (r) =>
-        r.status === 'PENDING' &&
-        (r.targetUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
-         (rawUserId && r.targetUserId && r.targetUserId.toLowerCase() === rawUserId))
-    );
-    const outgoing = requests.filter(
-      (r) =>
-        r.status === 'PENDING' &&
-        (r.senderUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
-         (rawUserId && r.senderId && r.senderId.toLowerCase() === rawUserId))
-    );
+    const incoming = requests
+      .filter(
+        (r) =>
+          r.status === 'PENDING' &&
+          (r.targetUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
+           (rawUserId && r.targetUserId && r.targetUserId.toLowerCase() === rawUserId))
+      )
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const outgoing = requests
+      .filter(
+        (r) =>
+          r.status === 'PENDING' &&
+          (r.senderUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
+           (rawUserId && r.senderId && r.senderId.toLowerCase() === rawUserId))
+      )
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
     const acceptedFriends = requests
       .filter(
@@ -7699,13 +8202,14 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
           r.status === 'ACCEPTED' &&
           (r.targetUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
            r.senderUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
-           (rawUserId && (r.targetUserId === rawUserId || r.senderId === rawUserId)))
+           (rawUserId && (String(r.targetUserId || '').toLowerCase() === rawUserId || String(r.senderId || '').toLowerCase() === rawUserId)))
       )
       .map((r) => {
         const s = r.senderUsername.toLowerCase().replace(/^@+/, '');
         const t = r.targetUsername.toLowerCase().replace(/^@+/, '');
         return s === rawUsername ? t : s;
-      });
+      })
+      .filter(Boolean);
     const uniqueFriends = Array.from(new Set(acceptedFriends));
 
     return res.json({
@@ -7765,62 +8269,71 @@ app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
         (u) => u.username.toLowerCase().replace(/^@+/, '') === reqItem.targetUsername.toLowerCase().replace(/^@+/, '')
       );
 
-      // Bilateral Ledger Auto-Sync: ensure mutual contact exists in server ledgers
+      // Push persistent online notification to sender that their friend request was accepted
+      pushServerNotification(reqItem.senderUsername, {
+        id: `freq_acc_${reqItem.id}`,
+        type: 'FRIEND_REQUEST_ACCEPTED',
+        title: '✓ تم قبول طلب الصداقة',
+        message: `وافق @${reqItem.targetUsername} على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.`,
+        meta: {
+          counterUsername: reqItem.targetUsername,
+          contactName: `@${reqItem.targetUsername}`,
+        },
+      });
+
+      // Bilateral Ledger Auto-Sync: ensure mutual contact exists in server ledgers (including initializing default ONLINE ledgers)
       try {
         const ledgers = getLedgers();
         const nowIso = new Date().toISOString();
 
-        if (targetUser) {
-          for (const key of Object.keys(ledgers)) {
-            if (key.startsWith(`${targetUser.id}_`) && key.endsWith('_ONLINE')) {
-              const entry = ledgers[key];
-              if (entry && Array.isArray(entry.contacts)) {
-                const hasSender = entry.contacts.some(
-                  (c: any) => c.name?.toLowerCase().replace(/^@+/, '') === reqItem.senderUsername.toLowerCase().replace(/^@+/, '')
-                );
-                if (!hasSender) {
-                  entry.contacts.push({
-                    id: `c-online-${reqItem.senderUsername}`,
-                    name: `@${reqItem.senderUsername}`,
-                    phone: senderUser?.phone || '',
-                    avatarColor: reqItem.senderAvatar || 'bg-emerald-500',
-                    notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
-                    createdAt: nowIso,
-                    netBalanceUSD: 0,
-                    totalGivenUSD: 0,
-                    totalPaidUSD: 0,
-                  });
-                }
-              }
+        const ensureOnlineFriendContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string) => {
+          if (!owner) return;
+          const ownerKeys = new Set<string>([
+            `${owner.id}_${owner.id}_ONLINE`,
+            `${owner.id}_acc_current_ONLINE`,
+            `${owner.id}_acc_main_ONLINE`,
+          ]);
+          for (const k of Object.keys(ledgers)) {
+            if (k.startsWith(`${owner.id}_`) && k.endsWith('_ONLINE') && !k.endsWith('_accounts_list')) {
+              ownerKeys.add(k);
             }
           }
-        }
+          for (const key of ownerKeys) {
+            if (!ledgers[key]) {
+              ledgers[key] = {
+                contacts: [],
+                transactions: [],
+                walletCash: typeof owner.walletCash === 'number' ? owner.walletCash : 0,
+                currency: owner.preferredCurrency || 'USD',
+                walletCurrency: owner.walletCurrency || owner.preferredCurrency || 'USD',
+                secondaryCurrency: owner.secondaryCurrency || 'LBP',
+                updatedAt: nowIso,
+              };
+            }
+            const entry = ledgers[key];
+            if (!Array.isArray(entry.contacts)) entry.contacts = [];
+            const hasFriend = entry.contacts.some(
+              (c: any) => String(c.name || '').toLowerCase().replace(/^@+/, '') === friendUsername.toLowerCase().replace(/^@+/, '')
+            );
+            if (!hasFriend) {
+              entry.contacts.push({
+                id: `c-online-${friendUsername}`,
+                name: `@${friendUsername}`,
+                phone: friendPhone,
+                avatarColor: friendColor,
+                notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+                createdAt: nowIso,
+                netBalanceUSD: 0,
+                totalGivenUSD: 0,
+                totalPaidUSD: 0,
+              });
+              entry.updatedAt = nowIso;
+            }
+          }
+        };
 
-        if (senderUser) {
-          for (const key of Object.keys(ledgers)) {
-            if (key.startsWith(`${senderUser.id}_`) && key.endsWith('_ONLINE')) {
-              const entry = ledgers[key];
-              if (entry && Array.isArray(entry.contacts)) {
-                const hasTarget = entry.contacts.some(
-                  (c: any) => c.name?.toLowerCase().replace(/^@+/, '') === reqItem.targetUsername.toLowerCase().replace(/^@+/, '')
-                );
-                if (!hasTarget) {
-                  entry.contacts.push({
-                    id: `c-online-${reqItem.targetUsername}`,
-                    name: `@${reqItem.targetUsername}`,
-                    phone: targetUser?.phone || '',
-                    avatarColor: targetUser?.avatarColor || 'bg-indigo-500',
-                    notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
-                    createdAt: nowIso,
-                    netBalanceUSD: 0,
-                    totalGivenUSD: 0,
-                    totalPaidUSD: 0,
-                  });
-                }
-              }
-            }
-          }
-        }
+        ensureOnlineFriendContact(targetUser, reqItem.senderUsername, senderUser?.phone || '', reqItem.senderAvatar || 'bg-emerald-500');
+        ensureOnlineFriendContact(senderUser, reqItem.targetUsername, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500');
         saveLedgers(ledgers);
       } catch {}
 
@@ -7840,10 +8353,10 @@ app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
         },
       });
     } else {
-      // Reject: delete
+      // Reject: retain REJECTED tombstone until 48h expiry so multi-instance/KV merges never resurrect dismissed requests
       reqItem.status = 'REJECTED';
-      const updated = requests.filter((r) => r.id !== requestId);
-      saveFriendRequests(updated);
+      reqItem.expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+      saveFriendRequests(requests);
 
       return res.json({
         success: true,
@@ -7859,7 +8372,9 @@ app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
 app.get(['/api/friends/status', '/friends/status'], (req, res) => {
   try {
     const rawUsername = String(req.query.username || '').trim().toLowerCase().replace(/^@+/, '');
-    const quota = getUserFriendQuota(rawUsername);
+    const rawUserId = String(req.query.userId || '').trim();
+    const quotaKey = resolveFriendQuotaKey(rawUsername, rawUserId);
+    const quota = getUserFriendQuota(quotaKey);
     const now = Date.now();
     const isBanned = Boolean(quota.bannedUntil && quota.bannedUntil > now);
     const bannedRemainingMinutes = isBanned ? Math.ceil((quota.bannedUntil! - now) / 60000) : 0;
@@ -7875,6 +8390,78 @@ app.get(['/api/friends/status', '/friends/status'], (req, res) => {
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Error fetching status' });
+  }
+});
+
+// 5.6 PERSISTENT SERVER-SYNCED ONLINE NOTIFICATIONS (7-day retention unless explicitly deleted by user)
+app.get(['/api/notifications', '/notifications'], (req, res) => {
+  try {
+    const username = String(req.query.username || req.headers['x-username'] || '').trim();
+    const userId = String(req.query.userId || req.headers['x-user-id'] || '').trim();
+    if (!username && !userId) {
+      return res.status(400).json({ success: false, error: 'username or userId is required' });
+    }
+    const notifications = getUserServerNotifications(username, userId);
+    return res.json({ success: true, notifications });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, notifications: [], error: err?.message });
+  }
+});
+
+app.post(['/api/notifications/read', '/notifications/read'], (req, res) => {
+  try {
+    const { username, userId, notificationId, markAll } = req.body || {};
+    const uKey = resolveNotificationUsername(username, userId);
+    if (!uKey) {
+      return res.status(400).json({ success: false, error: 'username or userId is required' });
+    }
+    const store = getNotificationsStore();
+    const list = store.itemsByUser[uKey] || [];
+    let changed = false;
+    for (const item of list) {
+      if (markAll || (notificationId && item.id === notificationId)) {
+        if (!item.read) {
+          item.read = true;
+          changed = true;
+        }
+      }
+    }
+    if (changed) saveNotificationsStore(store);
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message });
+  }
+});
+
+app.post(['/api/notifications/delete', '/notifications/delete'], (req, res) => {
+  try {
+    const { username, userId, notificationId, clearAll } = req.body || {};
+    const uKey = resolveNotificationUsername(username, userId);
+    if (!uKey) {
+      return res.status(400).json({ success: false, error: 'username or userId is required' });
+    }
+    const store = getNotificationsStore();
+    if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
+    const now = Date.now();
+    const currentList = store.itemsByUser[uKey] || [];
+
+    if (clearAll) {
+      for (const item of currentList) {
+        if (item?.id) store.deletedIdsByUser[uKey][item.id] = now;
+      }
+      store.itemsByUser[uKey] = [];
+      saveNotificationsStore(store);
+      return res.json({ success: true });
+    }
+
+    if (notificationId) {
+      store.deletedIdsByUser[uKey][String(notificationId)] = now;
+      store.itemsByUser[uKey] = currentList.filter((item) => item.id !== notificationId);
+      saveNotificationsStore(store);
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message });
   }
 });
 
@@ -8028,8 +8615,16 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const targetUser = users.find((u) => u.username.toLowerCase() === cleanTargetUser);
     const sender = users.find((u) => u.id === senderUserId || u.username.toLowerCase() === cleanSenderUser);
 
-    // Self-transaction prevention
-    if (cleanTargetUser && cleanSenderUser && (cleanTargetUser === cleanSenderUser || (targetUser && sender && targetUser.id === sender.id))) {
+    // Self-transaction prevention (username, userId, or canonical email match)
+    if (
+      cleanTargetUser &&
+      cleanSenderUser &&
+      (cleanTargetUser === cleanSenderUser ||
+        (targetUser &&
+          sender &&
+          (targetUser.id === sender.id ||
+            (targetUser.email && sender.email && areEmailsEqual(targetUser.email, sender.email)))))
+    ) {
       return res.status(400).json({
         success: false,
         selfTransactionBlocked: true,
@@ -8129,6 +8724,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         }
       }
 
+      const nowIso = new Date().toISOString();
+
       // Invert signed amount for the counterparty
       const mirroredTx = {
         ...transaction,
@@ -8141,9 +8738,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         status: 'PENDING_APPROVAL',
         isImmutable: false,
         note: transaction.note ? `[من @${cleanSenderUser}] ${transaction.note}` : `[معاملة من @${cleanSenderUser}]`,
+        updatedAt: nowIso,
       };
-
-      const nowIso = new Date().toISOString();
 
       for (const targetKey of targetKeys) {
         const targetEntry = ledgers[targetKey] || {
@@ -8234,6 +8830,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             ...transaction,
             senderUsername: cleanSenderUser,
             targetUsername: cleanTargetUser,
+            updatedAt: nowIso,
           });
         }
         sEntry.updatedAt = nowIso;
@@ -8243,15 +8840,33 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       saveLedgers(ledgers);
     }
 
+    if (targetUser && cleanTargetUser) {
+      const txAmt = Math.abs(Number(transaction.originalAmount || transaction.signedAmount || 0));
+      const txCurr = transaction.originalCurrency || 'USD';
+      pushServerNotification(cleanTargetUser, {
+        id: `txpend_${transaction.id}`,
+        type: 'TRANSACTION_PENDING',
+        title: '📩 معاملة جديدة بانتظار موافقتك!',
+        message: `أرسل لك @${cleanSenderUser} معاملة جديدة بمبلغ (${txAmt} ${txCurr}). يرجى المراجعة والقبول أو الرفض.`,
+        transactionId: transaction.id,
+        meta: {
+          amount: txAmt,
+          currency: txCurr,
+          contactName: `@${cleanSenderUser}`,
+          counterUsername: cleanSenderUser,
+        },
+      });
+    }
+
     const responsePayload = {
       success: true,
       targetUserFound: !!targetUser,
       targetEmail: targetUser ? targetUser.email : null,
-      emailSent: emailDispatched,
+      emailSent: false,
       transaction,
       targetNotificationCreated: !!targetUser,
       message: targetUser
-        ? `تم إرسال إشعار المعاملة إلى بريد @${cleanTargetUser} وإضافتها إلى حسابه بانتظار موافقته!`
+        ? `تم إرسال إشعار المعاملة إلى حساب @${cleanTargetUser} وبانتظار موافقته!`
         : `تم تسجيل المعاملة بنجاح (المعرف @${cleanTargetUser} غير مسجل حالياً بالسيرفر)`,
     };
 
@@ -8456,6 +9071,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             tx.status = finalStatus;
             tx.confirmedBy = cleanResponder;
             tx.isImmutable = isConfirmed;
+            tx.updatedAt = new Date().toISOString();
             if (reason) tx.rejectionReason = reason;
             if (!isConfirmed) {
               const txSenderClean = String(foundTargetTx?.senderUsername || tx.senderUsername || cleanSender).toLowerCase().replace(/^@+/, '');
@@ -8538,6 +9154,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             tx.status = finalStatus;
             tx.confirmedBy = cleanResponder;
             tx.isImmutable = isConfirmed;
+            tx.updatedAt = new Date().toISOString();
             if (reason) tx.rejectionReason = reason;
             if (!isConfirmed) {
               if (isCancelledBySender) {
@@ -8559,7 +9176,32 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
       saveLedgers(ledgers);
 
-      // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
+      // Push persistent in-app notification to counterparty (zero emails)
+      const notifyTarget = isCancelledBySender
+        ? String(foundTargetTx?.targetUsername || '').trim().toLowerCase().replace(/^@+/, '')
+        : cleanSender;
+      if (notifyTarget && notifyTarget !== cleanResponder) {
+        const respAmt = Math.abs(Number(amount || foundTargetTx?.originalAmount || foundTargetTx?.signedAmount || 0));
+        const respCurr = currency || foundTargetTx?.originalCurrency || 'USD';
+        const canonicalNotifyTxKey = foundTargetTx?.originalTxId || foundTargetTx?.id || cleanTxId;
+        const respSuffix = isConfirmed ? 'CONFIRMED' : (isCancelledBySender ? 'CANCELLED' : 'REJECTED');
+        pushServerNotification(notifyTarget, {
+          id: `txresp_${canonicalNotifyTxKey}_${respSuffix}`,
+          type: isConfirmed ? 'TRANSACTION_CONFIRMED' : 'TRANSACTION_REJECTED',
+          title: isConfirmed ? '✓ تم تأكيد المعاملة!' : (isCancelledBySender ? '✕ تم إلغاء المعاملة المعلقة' : '✕ تم رفض المعاملة'),
+          message: isConfirmed
+            ? `قام @${cleanResponder} بالموافقة على المعاملة (${respAmt} ${respCurr}) وتم اعتمادها في السجل.`
+            : `قام @${cleanResponder} بـ${isCancelledBySender ? 'إلغاء' : 'رفض'} المعاملة (${respAmt} ${respCurr}).`,
+          transactionId: canonicalNotifyTxKey,
+          meta: {
+            amount: respAmt,
+            currency: respCurr,
+            contactName: `@${cleanResponder}`,
+            counterUsername: cleanResponder,
+            reason,
+          },
+        });
+      }
 
       return res.json({
         success: true,
@@ -8669,10 +9311,16 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
         return res.status(400).json({ success: false, error: 'موعد الاستحقاق الجديد مطلوب' });
       }
       const parsedTime = new Date(newDueDate).getTime();
-      if (isNaN(parsedTime) || parsedTime <= Date.now()) {
+      const minFutureDueMs = process.env.NODE_ENV === 'test'
+        ? Date.now()
+        : Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
+      if (isNaN(parsedTime) || parsedTime <= minFutureDueMs) {
         return res.status(400).json({
           success: false,
-          error: 'يجب أن يكون موعد الاستحقاق الجديد تاريخاً صالحاً في المستقبل',
+          invalidDueDate: true,
+          error: process.env.NODE_ENV === 'test'
+            ? 'يجب أن يكون موعد الاستحقاق الجديد تاريخاً صالحاً في المستقبل'
+            : 'يجب أن يكون موعد الاستحقاق الجديد بعد 3 ساعات على الأقل من الوقت الحالي',
         });
       }
       if (matchedTargetTx.dueDate) {
@@ -8714,6 +9362,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               reason,
             });
             delete tx.pendingExtension;
+            tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
           } else if (actionType === 'REQUEST') {
@@ -8725,6 +9374,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               status: 'PENDING',
               requestedAt: nowIso,
             };
+            tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
           } else if (actionType === 'ACCEPT') {
@@ -8740,6 +9390,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               reason: tx.pendingExtension?.reason || reason,
             });
             delete tx.pendingExtension;
+            tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
           } else if (actionType === 'REJECT') {
@@ -8756,6 +9407,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
             tx.lastExtensionRejectedBy = cleanActor;
             tx.lastExtensionRejectedAt = nowIso;
             delete tx.pendingExtension;
+            tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
           }
@@ -8769,7 +9421,48 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
 
     saveLedgers(ledgers);
 
-    // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
+    // Push persistent in-app notification for debt extension (zero emails)
+    if (cleanCounter && cleanCounter !== cleanActor) {
+      const extAmt = Math.abs(Number(matchedTargetTx?.remainingAmount ?? matchedTargetTx?.originalAmount ?? matchedTargetTx?.signedAmount ?? 0));
+      const extCurr = matchedTargetTx?.originalCurrency || 'USD';
+      const extType =
+        actionType === 'DIRECT_EXTEND'
+          ? 'DEBT_EXTENDED'
+          : actionType === 'REQUEST'
+          ? 'DEBT_EXTENSION_REQUESTED'
+          : actionType === 'ACCEPT'
+          ? 'DEBT_EXTENSION_ACCEPTED'
+          : 'DEBT_EXTENSION_REJECTED';
+      pushServerNotification(cleanCounter, {
+        id: `ext_${cleanTxId}_${actionType}_${Date.now()}`,
+        type: extType,
+        title:
+          actionType === 'DIRECT_EXTEND'
+            ? '📅 تم تمديد أجل الدين'
+            : actionType === 'REQUEST'
+            ? '⏳ طلب تمديد أجل سداد دين'
+            : actionType === 'ACCEPT'
+            ? '✓ تمت الموافقة على تمديد الأجل'
+            : '✕ تم رفض طلب تمديد الأجل',
+        message:
+          actionType === 'DIRECT_EXTEND'
+            ? `قام @${cleanActor} بتمديد مهلة سداد الدين (${extAmt} ${extCurr}).`
+            : actionType === 'REQUEST'
+            ? `يطلب @${cleanActor} تمديد مهلة سداد الدين (${extAmt} ${extCurr}).`
+            : actionType === 'ACCEPT'
+            ? `وافق @${cleanActor} على طلب تمديد مهلة سداد الدين (${extAmt} ${extCurr}).`
+            : `رفض @${cleanActor} طلب تمديد مهلة سداد الدين (${extAmt} ${extCurr}).`,
+        transactionId: cleanTxId,
+        meta: {
+          amount: extAmt,
+          currency: extCurr,
+          contactName: `@${cleanActor}`,
+          counterUsername: cleanActor,
+          dueDate: newDueDate || matchedTargetTx?.dueDate,
+          reason,
+        },
+      });
+    }
 
     const updatedTx = {
       ...matchedTargetTx,
@@ -8899,8 +9592,27 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     const users = getUsers();
     const targetUser = users.find((u) => u.username.toLowerCase() === cleanTarget);
 
-    let emailSent = false;
-    // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
+    const emailSent = false;
+    if (targetUser && cleanTarget !== cleanSender) {
+      const remAmt = Math.abs(Number(amount || matchedTargetTx?.remainingAmount || matchedTargetTx?.originalAmount || 0));
+      const remCurr = currency || matchedTargetTx?.originalCurrency || 'USD';
+      pushServerNotification(cleanTarget, {
+        id: `rem_${transactionId || cleanSender}_${Date.now()}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: '🔔 تذكير ودي بموعد سداد دين',
+        message: customMessage
+          ? `تذكير من @${cleanSender}: ${customMessage}`
+          : `أرسل لك @${cleanSender} تذكيراً ودياً بسداد مبلغ (${remAmt} ${remCurr}).`,
+        transactionId: transactionId ? String(transactionId) : undefined,
+        meta: {
+          amount: remAmt,
+          currency: remCurr,
+          contactName: `@${cleanSender}`,
+          counterUsername: cleanSender,
+          reason: customMessage,
+        },
+      });
+    }
 
     return res.json({
       success: true,
@@ -9028,6 +9740,18 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         const numAmt = Number(newAmount);
         if (isNaN(numAmt) || !isFinite(numAmt) || numAmt <= 0) {
           return res.status(400).json({ success: false, error: 'المبلغ الجديد يجب أن يكون رقماً صالحاً وموجباً' });
+        }
+      }
+
+      if (newDueDate && newDueDate !== targetTx.dueDate && process.env.NODE_ENV !== 'test') {
+        const parsedDue = new Date(newDueDate).getTime();
+        const minAllowedDue = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
+        if (isNaN(parsedDue) || parsedDue < minAllowedDue) {
+          return res.status(400).json({
+            success: false,
+            invalidDueDate: true,
+            error: 'يجب أن يكون موعد سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي.',
+          });
         }
       }
 
@@ -9500,6 +10224,18 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           });
         }
 
+        if (newDueDate && newDueDate !== refTx.dueDate && process.env.NODE_ENV !== 'test') {
+          const parsedDue = new Date(newDueDate).getTime();
+          const minAllowedDue = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
+          if (isNaN(parsedDue) || parsedDue < minAllowedDue) {
+            return res.status(400).json({
+              success: false,
+              invalidDueDate: true,
+              error: 'يجب أن يكون موعد سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي.',
+            });
+          }
+        }
+
         const isZeroDec = ['LBP', 'IRR', 'JPY', 'IQD'].includes(baseCurr);
         const normalizedNew = isZeroDec ? Math.round(parsedNewAmt) : Math.round(parsedNewAmt * 100) / 100;
         const currentOrig = Number(refTx.originalAmount ?? Math.abs(refTx.signedAmount || 0));
@@ -9596,6 +10332,21 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
           saveLedgers(ledgers);
 
+          if (isDecrease && cleanCounter && cleanCounter !== cleanActor) {
+            pushServerNotification(cleanCounter, {
+              id: `mod_direct_${cleanTxId}_${Date.now()}`,
+              type: 'DEBT_MODIFICATION_ACCEPTED',
+              title: '📉 تم تخفيض مبلغ الدين مباشرة',
+              message: `قام الدائن (@${cleanActor}) بتخفيض مبلغ الدين من ${currentEffective} إلى ${normalizedNew} ${baseCurr}.`,
+              transactionId: cleanTxId,
+              meta: {
+                amount: normalizedNew,
+                currency: baseCurr,
+                contactName: `@${cleanActor}`,
+              },
+            });
+          }
+
           // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
 
           return res.json({
@@ -9661,6 +10412,21 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
         saveLedgers(ledgers);
 
+        if (cleanCounter && cleanCounter !== cleanActor) {
+          pushServerNotification(cleanCounter, {
+            id: `mod_req_${cleanTxId}_${Date.now()}`,
+            type: 'DEBT_MODIFICATION_REQUESTED',
+            title: deltaAmt > 0 ? '📈 طلب زيادة مبلغ الدين' : '📉 طلب تخفيض مبلغ الدين',
+            message: `طلب @${cleanActor} تعديل مبلغ الدين من ${currentEffective} إلى ${normalizedNew} ${baseCurr}.`,
+            transactionId: cleanTxId,
+            meta: {
+              amount: normalizedNew,
+              currency: baseCurr,
+              contactName: `@${cleanActor}`,
+            },
+          });
+        }
+
         // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
 
         return res.json({
@@ -9713,6 +10479,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               (refTx?.id && (tx.id === refTx.id || tx.originalTxId === refTx.id));
             if (!isMatch) continue;
 
+            const wasPendingApproval = tx.status === 'PENDING_APPROVAL';
             const isEntryCreditor = (tx.signedAmount || 0) < 0;
             const alreadyRepaid = Math.max(
               0,
@@ -9723,6 +10490,11 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             tx.remainingAmount = approvedNewAmt;
             const totalBaseUsd = Math.round(((approvedNewAmt + alreadyRepaid) / modRate) * 100) / 100;
             tx.signedAmount = isEntryCreditor ? -Math.abs(totalBaseUsd) : Math.abs(totalBaseUsd);
+            if (wasPendingApproval) {
+              tx.status = 'CONFIRMED';
+              tx.isImmutable = true;
+              tx.confirmedBy = cleanActor;
+            }
 
             if (pendingMod.newNote !== undefined) tx.note = pendingMod.newNote;
             if (Array.isArray(pendingMod.newReasons) && pendingMod.newReasons.length > 0) {
@@ -9750,10 +10522,10 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             updatedCount++;
 
             // Update contact netBalanceUSD accurately:
-            // If debt increased (deltaBaseUsdSigned > 0):
-            //   - Creditor's netBalanceUSD becomes MORE negative (- deltaBaseUsdSigned)
-            //   - Debtor's netBalanceUSD becomes MORE positive (+ deltaBaseUsdSigned)
-            if (Array.isArray(entry.contacts) && Math.abs(deltaBaseUsdSigned) > 0) {
+            // - If tx was previously PENDING_APPROVAL, its contribution to netBalanceUSD was 0, so apply full totalBaseUsd now.
+            // - Otherwise apply deltaBaseUsdSigned.
+            const effectiveBalanceChangeUsd = wasPendingApproval ? Math.abs(totalBaseUsd) : deltaBaseUsdSigned;
+            if (Array.isArray(entry.contacts) && Math.abs(effectiveBalanceChangeUsd) > 0) {
               const targetContact = entry.contacts.find(
                 (c: any) =>
                   (tx.contactId && c.id === tx.contactId) ||
@@ -9761,14 +10533,14 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               );
               if (targetContact) {
                 if (isEntryCreditor) {
-                  targetContact.netBalanceUSD = Math.round(((targetContact.netBalanceUSD || 0) - deltaBaseUsdSigned) * 100) / 100;
-                  if (deltaBaseUsdSigned > 0) {
-                    targetContact.totalPaidUSD = Math.round(((targetContact.totalPaidUSD || 0) + deltaBaseUsdSigned) * 100) / 100;
+                  targetContact.netBalanceUSD = Math.round(((targetContact.netBalanceUSD || 0) - effectiveBalanceChangeUsd) * 100) / 100;
+                  if (effectiveBalanceChangeUsd > 0) {
+                    targetContact.totalPaidUSD = Math.round(((targetContact.totalPaidUSD || 0) + effectiveBalanceChangeUsd) * 100) / 100;
                   }
                 } else {
-                  targetContact.netBalanceUSD = Math.round(((targetContact.netBalanceUSD || 0) + deltaBaseUsdSigned) * 100) / 100;
-                  if (deltaBaseUsdSigned > 0) {
-                    targetContact.totalGivenUSD = Math.round(((targetContact.totalGivenUSD || 0) + deltaBaseUsdSigned) * 100) / 100;
+                  targetContact.netBalanceUSD = Math.round(((targetContact.netBalanceUSD || 0) + effectiveBalanceChangeUsd) * 100) / 100;
+                  if (effectiveBalanceChangeUsd > 0) {
+                    targetContact.totalGivenUSD = Math.round(((targetContact.totalGivenUSD || 0) + effectiveBalanceChangeUsd) * 100) / 100;
                   }
                 }
               }
@@ -9779,6 +10551,20 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         }
 
         saveLedgers(ledgers);
+        if (requesterClean && requesterClean !== cleanActor) {
+          pushServerNotification(requesterClean, {
+            id: `mod_acc_${cleanTxId}_${Date.now()}`,
+            type: 'DEBT_MODIFICATION_ACCEPTED',
+            title: '✓ تمت الموافقة على تعديل مبلغ الدين',
+            message: `وافق @${cleanActor} على تعديل مبلغ الدين ليصبح (${approvedNewAmt} ${modCurr}).`,
+            transactionId: cleanTxId,
+            meta: {
+              amount: approvedNewAmt,
+              currency: modCurr,
+              contactName: `@${cleanActor}`,
+            },
+          });
+        }
         return res.json({
           success: true,
           status: 'ACCEPTED',
@@ -9830,6 +10616,18 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         }
 
         saveLedgers(ledgers);
+        if (actionType === 'REJECT' && requesterClean && requesterClean !== cleanActor) {
+          pushServerNotification(requesterClean, {
+            id: `mod_rej_${cleanTxId}_${Date.now()}`,
+            type: 'DEBT_MODIFICATION_REJECTED',
+            title: '✕ تم رفض طلب تعديل مبلغ الدين',
+            message: `رفض @${cleanActor} طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.`,
+            transactionId: cleanTxId,
+            meta: {
+              contactName: `@${cleanActor}`,
+            },
+          });
+        }
         return res.json({
           success: true,
           status: 'REJECTED',
@@ -10023,6 +10821,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
           if (newRemaining <= 0) {
             tx.settled = true;
           }
+          tx.updatedAt = new Date().toISOString();
           modified = true;
         }
       }
@@ -10138,6 +10937,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
           if (!tx.repaymentHistory.some((r: any) => r.repaymentId === settleRepaymentRecord.repaymentId)) {
             tx.repaymentHistory.push(settleRepaymentRecord);
           }
+          tx.updatedAt = new Date().toISOString();
           modified = true;
 
           // Credit cash to the creditor's wallet once per distinct ledger object

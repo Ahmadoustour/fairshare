@@ -22,7 +22,6 @@ import { BottomTabBar, MainTab } from './components/BottomTabBar';
 import { QuickInputModal } from './components/QuickInputModal';
 import { UnifiedExpensesAndGroups } from './components/UnifiedExpensesAndGroups';
 import { ContactCardList } from './components/ContactCardList';
-import { NewContactModal } from './components/NewContactModal';
 import { PWAInstallBanner } from './components/PWAInstallButton';
 import { SecurityLockScreen } from './components/SecurityLockScreen';
 import { VerificationConfirmModal } from './components/VerificationConfirmModal';
@@ -115,11 +114,15 @@ export default function App() {
     return storageService.getSettings();
   });
 
+  const lang = settings.language || 'ar';
+  const isArabic = lang === 'ar';
+  const t = TRANSLATIONS[lang];
+  const currencyCode = settings.currency || 'USD';
+
   // Default initial screen is strictly 'CONTACTS' (الأشخاص والأرصدة)
   const [activeTab, setActiveTab] = useState<MainTab>('CONTACTS');
   const [autoOpenVerifyEmail, setAutoOpenVerifyEmail] = useState(false);
   const [isQuickInputOpen, setIsQuickInputOpen] = useState(false);
-  const [isNewContactOpen, setIsNewContactOpen] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
 
   const [quickInputPrefill, setQuickInputPrefill] = useState<{
@@ -153,48 +156,119 @@ export default function App() {
   const [friendRequestsCount, setFriendRequestsCount] = useState<number>(0);
   const [acceptedFriends, setAcceptedFriends] = useState<string[]>([]);
 
-  // Sync Friend Requests Count & In-App Notifications for Online User
+  const transactionsRef = useRef<Transaction[]>(transactions);
+  transactionsRef.current = transactions;
+  const activeAccountIdRef = useRef<string>(activeAccount?.id || '');
+  activeAccountIdRef.current = activeAccount?.id || '';
+  const inFlightMutationsRef = useRef<number>(0);
+  const mutationCooldownUntilRef = useRef<number>(0);
+
+  const runTrackedMutation = <T,>(promise: Promise<T>, cooldownMs: number = 2500): Promise<T> => {
+    inFlightMutationsRef.current += 1;
+    mutationCooldownUntilRef.current = Date.now() + cooldownMs + 1000;
+    return promise.finally(() => {
+      inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+      mutationCooldownUntilRef.current = Date.now() + cooldownMs;
+    });
+  };
+
+  const deduplicateLedgerTransactions = (txList: Transaction[]): Transaction[] => {
+    if (!Array.isArray(txList) || txList.length <= 1) return txList || [];
+    const byCanonicalKey = new Map<string, Transaction>();
+    for (const tx of txList) {
+      if (!tx || !tx.id) continue;
+      const canonicalKey = tx.originalTxId ? `orig_${tx.originalTxId}` : `id_${tx.id}`;
+      const existing = byCanonicalKey.get(canonicalKey);
+      if (!existing) {
+        byCanonicalKey.set(canonicalKey, tx);
+      } else {
+        const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
+        const existingPending = existing.status === 'PENDING_APPROVAL';
+        const txNewer = Boolean(
+          tx.updatedAt &&
+          (!existing.updatedAt || new Date(tx.updatedAt).getTime() > new Date(existing.updatedAt).getTime())
+        );
+        if ((txFinal && existingPending) || txNewer) {
+          byCanonicalKey.set(canonicalKey, tx);
+        }
+      }
+    }
+    return Array.from(byCanonicalKey.values());
+  };
+
+  // Sync Friend Requests Count & Persistent Server Notifications for Online User
   useEffect(() => {
     if (activeAccount.mode === 'ONLINE' && authUser?.username) {
-      const syncFriends = () => {
-        apiService.getFriendRequests(authUser.username, authUser.id).then((res: any) => {
+      let isSyncingFriends = false;
+      const myClean = authUser.username.trim().toLowerCase().replace(/^@+/, '');
+
+      const syncFriends = async () => {
+        if (isSyncingFriends) return;
+        isSyncingFriends = true;
+        try {
+          const [res, notifRes] = await Promise.all([
+            apiService.getFriendRequests(authUser.username, authUser.id),
+            apiService.getServerNotifications(authUser.username, authUser.id),
+          ]);
+
+          if (notifRes && notifRes.success && Array.isArray(notifRes.notifications)) {
+            notificationService.mergeServerNotifications(notifRes.notifications, activeAccount.id);
+          }
+
           if (res && res.success) {
-            setFriendRequestsCount(Array.isArray(res.incoming) ? res.incoming.length : 0);
+            const nextIncomingCount = Array.isArray(res.incoming) ? res.incoming.length : 0;
+            setFriendRequestsCount((prev) => (prev === nextIncomingCount ? prev : nextIncomingCount));
+
             if (Array.isArray(res.friends)) {
-              setAcceptedFriends(res.friends);
+              const sanitizedFriends = res.friends
+                .map((f: string) => String(f || '').trim().replace(/^@+/, ''))
+                .filter((f: string) => Boolean(f) && f.toLowerCase() !== myClean);
+              setAcceptedFriends((prev) => {
+                const prevSig = prev.map((x) => x.toLowerCase()).sort().join('|');
+                const nextSig = sanitizedFriends.map((x: string) => x.toLowerCase()).sort().join('|');
+                return prevSig === nextSig ? prev : sanitizedFriends;
+              });
             }
-            // Push in-app notifications for incoming friend requests
+
+            // Ensure incoming friend requests reliably trigger a persistent in-app notification
             if (Array.isArray(res.incoming)) {
               res.incoming.forEach((req: any) => {
-                const notifId = `req_${req.id}`;
+                const notifId = `freq_${req.id}`;
                 const existingList = notificationService.getNotifications(activeAccount.id);
-                const alreadyNotified = existingList.some((n) => n.id === notifId);
+                const alreadyNotified = existingList.some(
+                  (n) => n.id === notifId || n.id === `req_${req.id}`
+                );
                 if (!alreadyNotified) {
-                  notificationService.addNotification({
-                    id: notifId,
-                    type: 'FRIEND_REQUEST_RECEIVED',
-                    title: isArabic ? 'قام أحد بطلب صداقتك' : 'Someone sent you a friend request',
-                    message: isArabic
-                      ? `قام @${req.senderUsername} بإرسال طلب صداقة لك.`
-                      : `@${req.senderUsername} sent you a friend request.`,
-                    createdAt: req.createdAt || new Date().toISOString(),
-                    accountId: activeAccount.id,
-                    meta: {
-                      counterUsername: req.senderUsername,
+                  notificationService.addNotification(
+                    {
+                      id: notifId,
+                      type: 'FRIEND_REQUEST_RECEIVED',
+                      title: isArabic ? 'قام أحد بطلب صداقتك' : 'Someone sent you a friend request',
+                      message: isArabic
+                        ? `قام أحد بطلب صداقتك (@${req.senderUsername})`
+                        : `Someone sent you a friend request (@${req.senderUsername})`,
+                      createdAt: req.createdAt || new Date().toISOString(),
+                      accountId: activeAccount.id,
+                      meta: {
+                        counterUsername: req.senderUsername,
+                      },
                     },
-                  }, activeAccount.id);
+                    activeAccount.id
+                  );
                 }
               });
             }
           }
-        }).catch(() => {});
+        } catch {} finally {
+          isSyncingFriends = false;
+        }
       };
 
       syncFriends();
       const friendInterval = setInterval(syncFriends, 3000);
       return () => clearInterval(friendInterval);
     }
-  }, [activeAccount.mode, authUser?.username, authUser?.id, activeTab, isFriendRequestsOpen, isArabic, activeAccount.id]);
+  }, [activeAccount.mode, authUser?.username, authUser?.id, isFriendRequestsOpen, isArabic, activeAccount.id]);
 
   const archivedContacts = useMemo(
     () => (contacts || []).filter((c) => Boolean(c.isArchived)),
@@ -647,6 +721,13 @@ export default function App() {
         accountId: currentAcc.id,
         mode: currentAcc.mode,
       }).then((res) => {
+        if (
+          inFlightMutationsRef.current > 0 ||
+          Date.now() < mutationCooldownUntilRef.current ||
+          activeAccountIdRef.current !== currentAcc.id
+        ) {
+          return;
+        }
         if (res.success) {
           if (typeof res.walletCash === 'number') {
             storageService.saveWalletCash(res.walletCash, currentAcc.id, currentAcc.mode);
@@ -658,8 +739,9 @@ export default function App() {
               storageService.saveContacts(res.contacts, currentAcc.id, currentAcc.mode);
             }
             if (res.transactions && res.transactions.length > 0) {
-              setTransactions(res.transactions);
-              storageService.saveTransactions(res.transactions, currentAcc.id, currentAcc.mode);
+              const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions);
+              setTransactions(cleanRestoredTxs);
+              storageService.saveTransactions(cleanRestoredTxs, currentAcc.id, currentAcc.mode);
             }
           }
         }
@@ -721,10 +803,18 @@ export default function App() {
         accountId: acc.id,
         mode: acc.mode,
       }).then((res) => {
+        if (
+          inFlightMutationsRef.current > 0 ||
+          Date.now() < mutationCooldownUntilRef.current ||
+          activeAccountIdRef.current !== acc.id
+        ) {
+          return;
+        }
         if (res.success && res.hasData) {
           if (res.transactions && res.transactions.length > 0) {
-            setTransactions(res.transactions);
-            storageService.saveTransactions(res.transactions, acc.id, acc.mode);
+            const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions);
+            setTransactions(cleanRestoredTxs);
+            storageService.saveTransactions(cleanRestoredTxs, acc.id, acc.mode);
           }
           if (res.contacts && res.contacts.length > 0) {
             setContacts(res.contacts);
@@ -761,7 +851,14 @@ export default function App() {
 
     let isSyncing = false;
     const pollLedger = async () => {
-      if (!isNetworkOnline || isSyncing) return;
+      if (
+        !isNetworkOnline ||
+        isSyncing ||
+        inFlightMutationsRef.current > 0 ||
+        Date.now() < mutationCooldownUntilRef.current
+      ) {
+        return;
+      }
       isSyncing = true;
       try {
         const res = await apiService.restoreLedger({
@@ -769,150 +866,161 @@ export default function App() {
           accountId: activeAccount.id,
           mode: 'ONLINE',
         });
-        if (res.success) {
-        if (typeof res.walletCash === 'number' && res.walletCash !== settings.currentWalletCashUSD) {
-          storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
-          setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash! }));
+        // Discard stale poll responses if a local mutation happened while restoreLedger was in flight
+        if (
+          inFlightMutationsRef.current > 0 ||
+          Date.now() < mutationCooldownUntilRef.current
+        ) {
+          return;
         }
+        if (res.success) {
+          const currentTxs = transactionsRef.current;
+          if (typeof res.walletCash === 'number' && res.walletCash !== settings.currentWalletCashUSD) {
+            storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
+            setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash! }));
+          }
 
-        if (res.hasData && Array.isArray(res.transactions)) {
-          const newTxs = res.transactions;
-          const lengthChanged = newTxs.length !== transactions.length;
-          const statusChanged = newTxs.some((ntx) => {
-            const match = transactions.find((otx) => otx.id === ntx.id);
-            return match && match.status !== ntx.status;
-          });
-          const extChanged = newTxs.some((ntx) => {
-            const match = transactions.find((otx) => otx.id === ntx.id);
-            return (
-              match &&
-              (ntx.dueDate !== match.dueDate ||
-                JSON.stringify(ntx.pendingExtension) !== JSON.stringify(match.pendingExtension) ||
-                (ntx.extensionHistory?.length || 0) !== (match.extensionHistory?.length || 0))
-            );
-          });
-          const repaymentOrContentChanged = newTxs.some((ntx) => {
-            const match = transactions.find((otx) => otx.id === ntx.id);
-            return (
-              match &&
-              (Boolean(ntx.settled) !== Boolean(match.settled) ||
-                ntx.remainingAmount !== match.remainingAmount ||
-                (ntx.repaymentHistory?.length || 0) !== (match.repaymentHistory?.length || 0) ||
-                ntx.originalAmount !== match.originalAmount ||
-                ntx.originalCurrency !== match.originalCurrency ||
-                ntx.signedAmount !== match.signedAmount ||
-                ntx.contactName !== match.contactName ||
-                ntx.flowType !== match.flowType ||
-                ntx.note !== match.note ||
-                JSON.stringify(ntx.pendingAmountModification) !== JSON.stringify(match.pendingAmountModification) ||
-                (ntx.amountModificationHistory?.length || 0) !== (match.amountModificationHistory?.length || 0) ||
-                JSON.stringify(ntx.reasons || []) !== JSON.stringify(match.reasons || []))
-            );
-          });
+          if (res.hasData && Array.isArray(res.transactions)) {
+            const newTxs = deduplicateLedgerTransactions(res.transactions);
+            const lengthChanged = newTxs.length !== currentTxs.length;
+            const statusChanged = newTxs.some((ntx) => {
+              const match = currentTxs.find((otx) => otx.id === ntx.id);
+              return match && match.status !== ntx.status;
+            });
+            const extChanged = newTxs.some((ntx) => {
+              const match = currentTxs.find((otx) => otx.id === ntx.id);
+              return (
+                match &&
+                (ntx.dueDate !== match.dueDate ||
+                  JSON.stringify(ntx.pendingExtension) !== JSON.stringify(match.pendingExtension) ||
+                  (ntx.extensionHistory?.length || 0) !== (match.extensionHistory?.length || 0))
+              );
+            });
+            const repaymentOrContentChanged = newTxs.some((ntx) => {
+              const match = currentTxs.find((otx) => otx.id === ntx.id);
+              return (
+                match &&
+                (Boolean(ntx.settled) !== Boolean(match.settled) ||
+                  ntx.remainingAmount !== match.remainingAmount ||
+                  (ntx.repaymentHistory?.length || 0) !== (match.repaymentHistory?.length || 0) ||
+                  ntx.originalAmount !== match.originalAmount ||
+                  ntx.originalCurrency !== match.originalCurrency ||
+                  ntx.signedAmount !== match.signedAmount ||
+                  ntx.contactName !== match.contactName ||
+                  ntx.flowType !== match.flowType ||
+                  ntx.note !== match.note ||
+                  JSON.stringify(ntx.pendingAmountModification) !== JSON.stringify(match.pendingAmountModification) ||
+                  (ntx.amountModificationHistory?.length || 0) !== (match.amountModificationHistory?.length || 0) ||
+                  JSON.stringify(ntx.reasons || []) !== JSON.stringify(match.reasons || []))
+              );
+            });
 
-          if (lengthChanged || statusChanged || extChanged || repaymentOrContentChanged) {
-            newTxs.forEach((ntx) => {
-              const match = transactions.find((otx) => otx.id === ntx.id);
+            if (lengthChanged || statusChanged || extChanged || repaymentOrContentChanged) {
+              newTxs.forEach((ntx) => {
+                const match = currentTxs.find((otx) => otx.id === ntx.id);
+                const canonicalTxKey = ntx.originalTxId || ntx.id;
 
-              // 1. Transaction Confirmed
-              if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'CONFIRMED') {
-                notificationService.addNotification({
-                  type: 'TRANSACTION_CONFIRMED',
-                  title: isArabic ? '✓ تم تأكيد واعتماد المعاملة' : '✓ Transaction Confirmed',
-                  message: isArabic
-                    ? `قام الطرف الآخر بتأكيد واعتماد المعاملة (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}) رسمياً.`
-                    : `Transaction (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}) was confirmed by counterparty.`,
-                  transactionId: ntx.id,
-                  meta: {
-                    amount: Math.abs(ntx.originalAmount || ntx.signedAmount),
-                    currency: ntx.originalCurrency || 'USD',
-                    contactName: ntx.contactName,
-                  },
-                }, activeAccount.id);
-                showToast(
-                  settings.language === 'ar'
-                    ? `✓ تم تأكيد واعتماد المعاملة المالية رسمياً من الطرف الآخر (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'})!`
-                    : `✓ Transaction confirmed by counterparty!`
-                );
-              }
-
-              // 2. Transaction Rejected or Cancelled (Filter out if acted upon by current user themselves!)
-              else if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'REJECTED') {
-                // Immediately remove any pending notification for this transaction so the receiver sees it dismissed
-                notificationService.removePendingNotifications(ntx.id, activeAccount.id);
-                if (ntx.originalTxId) {
-                  notificationService.removePendingNotifications(ntx.originalTxId, activeAccount.id);
+                // 1. Transaction Confirmed
+                if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'CONFIRMED') {
+                  notificationService.addNotification({
+                    id: `txresp_${canonicalTxKey}_CONFIRMED`,
+                    type: 'TRANSACTION_CONFIRMED',
+                    title: isArabic ? '✓ تم تأكيد واعتماد المعاملة' : '✓ Transaction Confirmed',
+                    message: isArabic
+                      ? `قام الطرف الآخر بتأكيد واعتماد المعاملة (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}) رسمياً.`
+                      : `Transaction (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}) was confirmed by counterparty.`,
+                    transactionId: ntx.id,
+                    meta: {
+                      amount: Math.abs(ntx.originalAmount || ntx.signedAmount),
+                      currency: ntx.originalCurrency || 'USD',
+                      contactName: ntx.contactName,
+                    },
+                  }, activeAccount.id);
+                  showToast(
+                    settings.language === 'ar'
+                      ? `✓ تم تأكيد واعتماد المعاملة المالية رسمياً من الطرف الآخر (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'})!`
+                      : `✓ Transaction confirmed by counterparty!`
+                  );
                 }
 
-                const currentUsername = authUser?.username?.replace(/^@/, '').toLowerCase();
-                const senderUser = (ntx.senderUsername || '').replace(/^@/, '').toLowerCase();
-                const rejectedBy = (ntx.rejectedBy || ntx.canceledBy || match.rejectedBy || match.canceledBy || '')
-                  .replace(/^@/, '')
-                  .toLowerCase();
-                const isCancellation = Boolean(
-                  ntx.canceledBy ||
-                  (ntx.rejectionReason && (ntx.rejectionReason.includes('ملغاة') || ntx.rejectionReason.includes('Cancel')))
-                );
-                const wasActionByMe = Boolean(
-                  (rejectedBy && currentUsername && rejectedBy === currentUsername) ||
-                  (isCancellation && currentUsername && senderUser && currentUsername === senderUser)
-                );
+                // 2. Transaction Rejected or Cancelled (Filter out if acted upon by current user themselves!)
+                else if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'REJECTED') {
+                  const currentUsername = authUser?.username?.replace(/^@/, '').toLowerCase();
+                  const senderUser = (ntx.senderUsername || '').replace(/^@/, '').toLowerCase();
+                  const rejectedBy = (ntx.rejectedBy || ntx.canceledBy || match.rejectedBy || match.canceledBy || '')
+                    .replace(/^@/, '')
+                    .toLowerCase();
+                  const isCancellation = Boolean(
+                    ntx.canceledBy ||
+                    (ntx.rejectionReason && (ntx.rejectionReason.includes('ملغاة') || ntx.rejectionReason.includes('Cancel')))
+                  );
+                  const wasActionByMe = Boolean(
+                    (rejectedBy && currentUsername && rejectedBy === currentUsername) ||
+                    (isCancellation && currentUsername && senderUser && currentUsername === senderUser)
+                  );
 
-                if (!wasActionByMe) {
-                  if (isCancellation) {
-                    notificationService.addNotification({
-                      type: 'TRANSACTION_REJECTED',
-                      title: isArabic ? '✕ تم إلغاء المعاملة المعلقة' : '✕ Transaction Cancelled',
-                      message: isArabic
-                        ? `قام @${ntx.senderUsername || ntx.contactName} بإلغاء المعاملة المالية المعلقة.`
-                        : `Pending transaction was cancelled by @${ntx.senderUsername || ntx.contactName}.`,
-                      transactionId: ntx.id,
-                      meta: {
-                        contactName: ntx.contactName,
-                      },
-                    }, activeAccount.id);
-                    showToast(
-                      settings.language === 'ar'
-                        ? `✕ قام @${ntx.senderUsername || ntx.contactName} بإلغاء المعاملة المعلقة`
-                        : `✕ Transaction cancelled by sender`
-                    );
-                  } else {
-                    notificationService.addNotification({
-                      type: 'TRANSACTION_REJECTED',
-                      title: isArabic ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
-                      message: isArabic
-                        ? `قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`
-                        : `Transaction rejected by counterparty${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`,
-                      transactionId: ntx.id,
-                      meta: {
-                        contactName: ntx.contactName,
-                      },
-                    }, activeAccount.id);
-                    showToast(
-                      settings.language === 'ar'
-                        ? `✕ قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
-                        : `✕ Transaction rejected by counterparty`
-                    );
+                  if (!wasActionByMe) {
+                    if (isCancellation) {
+                      notificationService.addNotification({
+                        id: `txresp_${canonicalTxKey}_CANCELLED`,
+                        type: 'TRANSACTION_REJECTED',
+                        title: isArabic ? '✕ تم إلغاء المعاملة المعلقة' : '✕ Transaction Cancelled',
+                        message: isArabic
+                          ? `قام @${(ntx.senderUsername || ntx.contactName || '').replace(/^@+/, '')} بإلغاء المعاملة المالية المعلقة.`
+                          : `Pending transaction was cancelled by @${(ntx.senderUsername || ntx.contactName || '').replace(/^@+/, '')}.`,
+                        transactionId: ntx.id,
+                        meta: {
+                          contactName: ntx.contactName,
+                        },
+                      }, activeAccount.id);
+                      showToast(
+                        settings.language === 'ar'
+                          ? `✕ قام @${(ntx.senderUsername || ntx.contactName || '').replace(/^@+/, '')} بإلغاء المعاملة المعلقة`
+                          : `✕ Transaction cancelled by sender`
+                      );
+                    } else {
+                      notificationService.addNotification({
+                        id: `txresp_${canonicalTxKey}_REJECTED`,
+                        type: 'TRANSACTION_REJECTED',
+                        title: isArabic ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
+                        message: isArabic
+                          ? `قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`
+                          : `Transaction rejected by counterparty${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`,
+                        transactionId: ntx.id,
+                        meta: {
+                          contactName: ntx.contactName,
+                        },
+                      }, activeAccount.id);
+                      showToast(
+                        settings.language === 'ar'
+                          ? `✕ قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
+                          : `✕ Transaction rejected by counterparty`
+                      );
+                    }
                   }
                 }
-              }
 
-              // 3. New Pending Transaction from counterparty
-              else if (!match && ntx.status === 'PENDING_APPROVAL') {
-                notificationService.addNotification({
-                  type: 'TRANSACTION_PENDING',
-                  title: isArabic ? '📋 معاملة مالية جديدة بانتظار موافقتك' : '📋 New Transaction Pending Approval',
-                  message: isArabic
-                    ? `أرسل لك ${ntx.senderUsername ? `@${ntx.senderUsername}` : ntx.contactName} معاملة جديدة بمبلغ (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}).`
-                    : `New transaction from ${ntx.senderUsername || ntx.contactName} for (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}).`,
-                  transactionId: ntx.id,
-                  meta: {
-                    amount: Math.abs(ntx.originalAmount || ntx.signedAmount),
-                    currency: ntx.originalCurrency || 'USD',
-                    contactName: ntx.contactName,
-                  },
-                }, activeAccount.id);
-              }
+                // 3. New Pending Transaction from counterparty
+                else if (!match && ntx.status === 'PENDING_APPROVAL') {
+                  const senderClean = (ntx.senderUsername || '').replace(/^@+/, '').toLowerCase();
+                  const myClean = (authUser?.username || '').replace(/^@+/, '').toLowerCase();
+                  if (!senderClean || senderClean !== myClean) {
+                    notificationService.addNotification({
+                      id: `txpend_${canonicalTxKey}`,
+                      type: 'TRANSACTION_PENDING',
+                      title: isArabic ? '📋 معاملة مالية جديدة بانتظار موافقتك' : '📋 New Transaction Pending Approval',
+                      message: isArabic
+                        ? `أرسل لك ${ntx.senderUsername ? `@${ntx.senderUsername}` : ntx.contactName} معاملة جديدة بمبلغ (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}).`
+                        : `New transaction from ${ntx.senderUsername || ntx.contactName} for (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}).`,
+                      transactionId: ntx.id,
+                      meta: {
+                        amount: Math.abs(ntx.originalAmount || ntx.signedAmount),
+                        currency: ntx.originalCurrency || 'USD',
+                        contactName: ntx.contactName,
+                      },
+                    }, activeAccount.id);
+                  }
+                }
 
               // 4. Incoming Debt Extension Request from debtor
               if (
@@ -1127,7 +1235,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
       if (channel) channel.close();
     };
-  }, [activeAccount.mode, activeAccount.id, authUser, transactions, settings.language]);
+  }, [activeAccount.mode, activeAccount.id, authUser, isNetworkOnline, isArabic, settings.language]);
 
   useEffect(() => {
     const isAr = settings.language === 'ar';
@@ -1158,11 +1266,6 @@ export default function App() {
     );
   };
 
-  const lang = settings.language || 'ar';
-  const isArabic = lang === 'ar';
-  const t = TRANSLATIONS[lang];
-  const currencyCode = settings.currency || 'USD';
-
   const broadcastRealtimeSync = () => {
     try {
       if (typeof BroadcastChannel !== 'undefined') {
@@ -1182,6 +1285,8 @@ export default function App() {
     currentSettings: AppSettings = settings
   ) => {
     if (authUser) {
+      inFlightMutationsRef.current += 1;
+      mutationCooldownUntilRef.current = Date.now() + 2500;
       apiService.backupLedger({
         userId: authUser.id,
         accountId: activeAccount.id,
@@ -1192,7 +1297,12 @@ export default function App() {
         currency: currentSettings.currency || 'USD',
         walletCurrency: currentSettings.walletCurrency || 'USD',
         secondaryCurrency: currentSettings.secondaryCurrency || 'LBP',
-      }).catch((e) => console.warn('[Backup ledger warning]', e));
+      })
+        .catch((e) => console.warn('[Backup ledger warning]', e))
+        .finally(() => {
+          inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+          mutationCooldownUntilRef.current = Date.now() + 1800;
+        });
     }
     broadcastRealtimeSync();
   };
@@ -1209,14 +1319,42 @@ export default function App() {
     const isOnline = activeAccount.mode === 'ONLINE';
     const isDirect = !!txData.isDirectCashflow;
 
-    // Protection 1: Self-Lending Shield (applies to peer debts only, not personal income/expenses)
+    // Protection 1: Self-Lending Shield (applies across ALL modes - cannot send/record debt with oneself)
     const targetUserClean = !isDirect
-      ? (txData.targetUsername || txData.contactName || '').replace(/^@/, '').trim().toLowerCase()
+      ? (txData.targetUsername || txData.contactName || '').replace(/^@+/, '').trim().toLowerCase()
       : '';
-    const myUserClean = (authUser?.username || activeAccount.username || '').replace(/^@/, '').trim().toLowerCase();
-    if (isOnline && !isDirect && targetUserClean && myUserClean && targetUserClean === myUserClean) {
-      showToast(isArabic ? '⚠️ لا يمكن تسجيل معاملة دين مع حسابك نفسه' : '⚠️ Cannot create debt transaction with yourself');
+    const myUserClean = (authUser?.username || activeAccount.username || '').replace(/^@+/, '').trim().toLowerCase();
+    const myAccountNameClean = (activeAccount.name || '').replace(/^@+/, '').trim().toLowerCase();
+    if (
+      !isDirect &&
+      targetUserClean &&
+      ((myUserClean && targetUserClean === myUserClean) ||
+        (myAccountNameClean && targetUserClean === myAccountNameClean))
+    ) {
+      showToast(isArabic ? '⚠️ لا يمكن إرسال أو تسجيل معاملة دين لنفسك!' : '⚠️ You cannot send or record a debt transaction to yourself!');
       return;
+    }
+
+    // Protection 1b: Strictly rely on Accepted Friend Requests for all peer debts
+    if (!isDirect) {
+      if (!isOnline || !authUser?.username) {
+        showToast(
+          isArabic
+            ? '⚠️ معاملات الديون تعتمد حصرياً على طلبات الصداقة في وضع الأونلاين. يرجى تسجيل الدخول وإضافة صديق أولاً.'
+            : '⚠️ Debt transactions rely strictly on accepted friend requests in Online mode.'
+        );
+        return;
+      }
+      const normalizedAccepted = acceptedFriends.map((f) => f.toLowerCase().replace(/^@+/, '').trim());
+      const isAllowedFriend = normalizedAccepted.includes(targetUserClean);
+      if (!targetUserClean || !isAllowedFriend) {
+        showToast(
+          isArabic
+            ? '⚠️ لا يمكن إضافة أو طلب دين إلا مع الأشخاص الذين وافقوا على طلب الصداقة فقط'
+            : '⚠️ Debts can only be added or requested with accepted friends'
+        );
+        return;
+      }
     }
 
     // Protection 2: Zero-Amount Shield
@@ -1335,6 +1473,7 @@ export default function App() {
       initiatedBy: activeAccount.name,
       senderUsername: isOnline && authUser ? authUser.username : txData.senderUsername,
       isImmutable: isDirect ? false : Boolean(txData.isImmutable),
+      updatedAt: new Date().toISOString(),
     };
 
     const updatedTxs = [newTx, ...transactions];
@@ -1357,23 +1496,45 @@ export default function App() {
     setSettings(updatedSettings);
     storageService.saveSettings(updatedSettings);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash);
-
     const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
     if (isOnline && !isDirect) {
       if (authUser) {
-        apiService.createOnlineTransaction({
-          senderUserId: authUser.id,
-          senderUsername: authUser.username,
-          senderName: activeAccount.name,
-          targetUsername: newTx.targetUsername || newTx.contactName,
-          transaction: newTx,
-        }).then((res) => {
-          if (res.success && res.message) {
-            showToast(res.message);
-          }
-        });
+        inFlightMutationsRef.current += 1;
+        mutationCooldownUntilRef.current = Date.now() + 3000;
+        apiService
+          .createOnlineTransaction({
+            senderUserId: authUser.id,
+            senderUsername: authUser.username,
+            senderName: activeAccount.name,
+            targetUsername: newTx.targetUsername || newTx.contactName,
+            transaction: newTx,
+          })
+          .then((res) => {
+            if (res && res.success === false) {
+              // Server rejected transaction (e.g. notFriends / selfTransaction / invalidDueDate): revert optimistic entry
+              const revertedTxs = transactionsRef.current.filter((t) => t.id !== newTx.id);
+              const revertedContacts = recalculateContactBalances(currentContacts, revertedTxs);
+              setTransactions(revertedTxs);
+              storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
+              setContacts(revertedContacts);
+              storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
+              showToast(res.error || (isArabic ? '⚠️ تعذر إرسال المعاملة' : '⚠️ Failed to send transaction'));
+              return;
+            }
+            syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash);
+            if (res.success && res.message) {
+              showToast(res.message);
+            }
+          })
+          .catch(() => {
+            syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash);
+          })
+          .finally(() => {
+            inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+            mutationCooldownUntilRef.current = Date.now() + 2000;
+          });
       } else {
+        syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash);
         showToast(
           isArabic
             ? `تم إرسال القيد (${formatted}) وبانتظار تأكيد وصحة المعلومات من الطرف الآخر`
@@ -1381,6 +1542,7 @@ export default function App() {
         );
       }
     } else if (isDirect) {
+      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash);
       if (txData.flowType === 'INCOME') {
         showToast(
           isArabic
@@ -1395,6 +1557,7 @@ export default function App() {
         );
       }
     } else {
+      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash);
       showToast(
         isArabic
           ? `تم تسجيل المعاملة بنجاح: ${txData.contactName} (${formatted})`
@@ -1477,14 +1640,6 @@ export default function App() {
         .catch(() => {});
     }
 
-    // Clean up any notifications linked to this deleted transaction
-    const oldNotifs = notificationService.getNotifications(activeAccount.id);
-    oldNotifs.forEach((n) => {
-      if (n.transactionId === id) {
-        notificationService.deleteNotification(n.id, activeAccount.id);
-      }
-    });
-
     showToast(
       isArabic
         ? '✓ تم حذف معاملة العوائد/المصاريف وتعديل رصيد الكاش بنجاح'
@@ -1543,6 +1698,7 @@ export default function App() {
         targetUsername: contact.name.replace(/^@/, ''),
         senderUsername: authUser?.username,
         isImmutable: false,
+        updatedAt: new Date().toISOString(),
       };
 
       const updatedTxs = [settlementTx, ...transactions];
@@ -1551,13 +1707,15 @@ export default function App() {
       syncCurrentLedger(contacts, updatedTxs);
 
       if (authUser) {
-        apiService.createOnlineTransaction({
-          senderUserId: authUser.id,
-          senderUsername: authUser.username,
-          senderName: activeAccount.name,
-          targetUsername: contact.name.replace(/^@/, ''),
-          transaction: settlementTx,
-        });
+        runTrackedMutation(
+          apiService.createOnlineTransaction({
+            senderUserId: authUser.id,
+            senderUsername: authUser.username,
+            senderName: activeAccount.name,
+            targetUsername: contact.name.replace(/^@/, ''),
+            transaction: settlementTx,
+          })
+        ).catch(() => {});
       }
 
       showToast(
@@ -1622,6 +1780,7 @@ export default function App() {
       targetUsername: contact.name.replace(/^@/, ''),
       senderUsername: authUser?.username,
       isImmutable: isOnline,
+      updatedAt: new Date().toISOString(),
     };
 
     const updated = [settlementTx, ...transactions];
@@ -1630,13 +1789,15 @@ export default function App() {
     syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
 
     if (isOnline && authUser) {
-      apiService.createOnlineTransaction({
-        senderUserId: authUser.id,
-        senderUsername: authUser.username,
-        senderName: activeAccount.name,
-        targetUsername: contact.name.replace(/^@/, ''),
-        transaction: settlementTx,
-      });
+      runTrackedMutation(
+        apiService.createOnlineTransaction({
+          senderUserId: authUser.id,
+          senderUsername: authUser.username,
+          senderName: activeAccount.name,
+          targetUsername: contact.name.replace(/^@/, ''),
+          transaction: settlementTx,
+        })
+      ).catch(() => {});
     }
 
     notificationService.addNotification({
@@ -1653,20 +1814,6 @@ export default function App() {
         contactName: contact.name,
       },
     }, activeAccount.id);
-
-    if (!isPartial) {
-      // Clean up overdue and extension request alerts for this settled contact
-      const oldNotifs = notificationService.getNotifications(activeAccount.id);
-      oldNotifs.forEach((n) => {
-        if (
-          (n.meta?.contactName?.toLowerCase() === contact.name.toLowerCase() ||
-           n.message?.includes(contact.name)) &&
-          (n.type === 'DEBT_DUE_SOON' || n.type === 'DEBT_EXPIRED' || n.type === 'DEBT_EXTENSION_REQUESTED')
-        ) {
-          notificationService.deleteNotification(n.id, activeAccount.id);
-        }
-      });
-    }
 
     showToast(
       isArabic
@@ -1783,6 +1930,7 @@ export default function App() {
           remainingAmount: newRemaining,
           repaymentHistory: history,
           settled: newRemaining <= 0,
+          updatedAt: new Date().toISOString(),
         };
         if (newRemaining <= 0) {
           delete updatedT.pendingExtension;
@@ -1797,28 +1945,18 @@ export default function App() {
     syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
 
     if (isOnline && authUser) {
-      apiService.partialRepayDebt({
-        debtTransactionId: tx.id,
-        payerUsername: isDebtor ? authUser.username : tx.contactName.replace(/^@/, ''),
-        recipientUsername: isDebtor ? tx.contactName.replace(/^@/, '') : authUser.username,
-        paymentAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
-        currency: txCurr,
-        paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
-        exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : undefined,
-        note: repaymentRecord.note,
-      }).catch(() => {});
-    }
-
-    if (newRemaining <= 0) {
-      const oldNotifs = notificationService.getNotifications(activeAccount.id);
-      oldNotifs.forEach((n) => {
-        if (
-          n.transactionId === tx.id &&
-          (n.type === 'DEBT_DUE_SOON' || n.type === 'DEBT_EXPIRED' || n.type === 'DEBT_EXTENSION_REQUESTED')
-        ) {
-          notificationService.deleteNotification(n.id, activeAccount.id);
-        }
-      });
+      runTrackedMutation(
+        apiService.partialRepayDebt({
+          debtTransactionId: tx.id,
+          payerUsername: isDebtor ? authUser.username : tx.contactName.replace(/^@/, ''),
+          recipientUsername: isDebtor ? tx.contactName.replace(/^@/, '') : authUser.username,
+          paymentAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
+          currency: txCurr,
+          paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
+          exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : undefined,
+          note: repaymentRecord.note,
+        })
+      ).catch(() => {});
     }
 
     if (isPartial) {
@@ -2034,18 +2172,6 @@ export default function App() {
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(updatedContacts, updatedTxs);
-
-    // Clean up any stale debt and reminder notifications for this archived contact
-    const oldNotifs = notificationService.getNotifications(activeAccount.id);
-    oldNotifs.forEach((n) => {
-      if (
-        (n.meta?.contactName?.toLowerCase() === targetContact.name.toLowerCase() ||
-         n.message?.includes(targetContact.name)) &&
-        (n.type === 'DEBT_DUE_SOON' || n.type === 'DEBT_EXPIRED' || n.type === 'DEBT_EXTENSION_REQUESTED' || n.type === 'DEBT_REMINDER_RECEIVED')
-      ) {
-        notificationService.deleteNotification(n.id, activeAccount.id);
-      }
-    });
 
     showToast(
       isArabic
@@ -2347,6 +2473,7 @@ export default function App() {
             reasons: updatedReasons,
             category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
             amountModificationHistory: modHist,
+            updatedAt: nowIso,
           };
           delete nextT.pendingAmountModification;
           return nextT;
@@ -2363,8 +2490,8 @@ export default function App() {
 
         if (activeAccount.mode === 'ONLINE' && authUser) {
           const counterparty = (tx.targetUsername || tx.senderUsername || tx.contactName || '').replace(/^@/, '');
-          apiService
-            .modifyConfirmedDebt({
+          runTrackedMutation(
+            apiService.modifyConfirmedDebt({
               transactionId: tx.id,
               actorUsername: authUser.username,
               counterpartyUsername: counterparty,
@@ -2376,7 +2503,7 @@ export default function App() {
               newDueDate: updates.newDueDate,
               reason: updates.newNote,
             })
-            .catch(() => {});
+          ).catch(() => {});
         }
 
         showToast(
@@ -2419,7 +2546,7 @@ export default function App() {
       };
 
       const updatedTxs = transactions.map((t) =>
-        t.id === tx.id ? { ...t, pendingAmountModification: pendingModObj } : t
+        t.id === tx.id ? { ...t, pendingAmountModification: pendingModObj, updatedAt: nowIso } : t
       );
       setTransactions(updatedTxs);
       storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
@@ -2432,18 +2559,20 @@ export default function App() {
             ? tx.senderUsername
             : tx.targetUsername || tx.contactName.replace(/^@/, '');
         try {
-          const res = await apiService.modifyConfirmedDebt({
-            transactionId: tx.id,
-            actorUsername: authUser.username,
-            counterpartyUsername: counterparty,
-            actionType: 'PROPOSE_OR_APPLY',
-            newAmount: normalizedNew,
-            currency: txCurr,
-            newNote: updates.newNote,
-            newReasons: updates.newReasons,
-            newDueDate: updates.newDueDate,
-            reason: updates.newNote,
-          });
+          const res = await runTrackedMutation(
+            apiService.modifyConfirmedDebt({
+              transactionId: tx.id,
+              actorUsername: authUser.username,
+              counterpartyUsername: counterparty,
+              actionType: 'PROPOSE_OR_APPLY',
+              newAmount: normalizedNew,
+              currency: txCurr,
+              newNote: updates.newNote,
+              newReasons: updates.newReasons,
+              newDueDate: updates.newDueDate,
+              reason: updates.newNote,
+            })
+          );
           if (res.success && res.message) {
             showToast(res.message);
             return;
@@ -2459,6 +2588,7 @@ export default function App() {
       return;
     }
 
+    const editPendingIso = new Date().toISOString();
     const updatedTxs = transactions.map((t) => {
       if (t.id === tx.id) {
         const isNegative = (t.signedAmount || 0) < 0;
@@ -2479,6 +2609,7 @@ export default function App() {
           reasons: updatedReasons,
           category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
           remainingAmount: t.remainingAmount !== undefined ? newAmt : undefined,
+          updatedAt: editPendingIso,
         };
       }
       return t;
@@ -2494,17 +2625,21 @@ export default function App() {
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       try {
-        const res = await apiService.editPendingTransaction({
-          transactionId: tx.id,
-          senderUsername: authUser.username,
-          newAmount: updates.newAmount,
-          newCurrency: updates.newCurrency,
-          newNote: updates.newNote,
-          newDueDate: updates.newDueDate,
-          newReasons: updates.newReasons,
-        });
+        const res = await runTrackedMutation(
+          apiService.editPendingTransaction({
+            transactionId: tx.id,
+            senderUsername: authUser.username,
+            newAmount: updates.newAmount,
+            newCurrency: updates.newCurrency,
+            newNote: updates.newNote,
+            newDueDate: updates.newDueDate,
+            newReasons: updates.newReasons,
+          })
+        );
         if (res.success && res.message) {
           showToast(res.message);
+        } else if (res.error) {
+          showToast(res.error);
         }
       } catch {}
     } else {
@@ -2560,6 +2695,9 @@ export default function App() {
         });
         const nextT: Transaction = {
           ...t,
+          status: t.status === 'PENDING_APPROVAL' ? 'CONFIRMED' : t.status,
+          isImmutable: t.status === 'PENDING_APPROVAL' ? true : t.isImmutable,
+          confirmedBy: t.status === 'PENDING_APPROVAL' ? (authUser?.username || activeAccount.name) : t.confirmedBy,
           originalAmount: nextTotalOrig,
           remainingAmount: approvedNewAmt,
           signedAmount: isCreditor ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
@@ -2574,6 +2712,7 @@ export default function App() {
               : t.category,
           dueDate: pendingMod.newDueDate || t.dueDate,
           amountModificationHistory: modHist,
+          updatedAt: nowIso,
         };
         delete nextT.pendingAmountModification;
         return nextT;
@@ -2588,14 +2727,14 @@ export default function App() {
       syncCurrentLedger(updatedContacts, updatedTxs);
 
       if (activeAccount.mode === 'ONLINE' && authUser) {
-        apiService
-          .modifyConfirmedDebt({
+        runTrackedMutation(
+          apiService.modifyConfirmedDebt({
             transactionId: tx.id,
             actorUsername: authUser.username,
             counterpartyUsername: pendingMod.requestedBy,
             actionType: 'ACCEPT',
           })
-          .catch(() => {});
+        ).catch(() => {});
       }
 
       notificationService.addNotification({
@@ -2637,6 +2776,7 @@ export default function App() {
       const nextT: Transaction = {
         ...t,
         amountModificationHistory: modHist,
+        updatedAt: nowIso,
       };
       delete nextT.pendingAmountModification;
       return nextT;
@@ -2647,14 +2787,14 @@ export default function App() {
     syncCurrentLedger(contacts, updatedTxs);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
-      apiService
-        .modifyConfirmedDebt({
+      runTrackedMutation(
+        apiService.modifyConfirmedDebt({
           transactionId: tx.id,
           actorUsername: authUser.username,
           counterpartyUsername: pendingMod.requestedBy,
           actionType: action,
         })
-        .catch(() => {});
+      ).catch(() => {});
     }
 
     showToast(
@@ -2766,6 +2906,7 @@ export default function App() {
           ...t,
           negotiationCount: newRounds,
           pendingAmountModification: pendingMod,
+          updatedAt: nowIso,
         };
       }
       return t;
@@ -2776,17 +2917,25 @@ export default function App() {
     syncCurrentLedger(contacts, updatedTxs);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
-      const counterparty = (tx.senderUsername || tx.targetUsername || tx.contactName || '').replace(/^@/, '');
+      const myClean = authUser.username.toLowerCase().replace(/^@+/, '');
+      const senderClean = (tx.senderUsername || '').toLowerCase().replace(/^@+/, '');
+      const counterparty = (
+        senderClean && senderClean !== myClean
+          ? tx.senderUsername!
+          : (tx.targetUsername || tx.contactName || '')
+      ).replace(/^@+/, '');
       try {
-        await apiService.modifyConfirmedDebt({
-          transactionId: tx.id,
-          actorUsername: authUser.username,
-          counterpartyUsername: counterparty,
-          actionType: 'PROPOSE_OR_APPLY',
-          newAmount: proposedAmount,
-          currency,
-          reason: reason || (isArabic ? `اقتراح مفاوضة (الجولة ${newRounds} من 3)` : `Negotiation proposal (Round ${newRounds} of 3)`),
-        });
+        await runTrackedMutation(
+          apiService.modifyConfirmedDebt({
+            transactionId: tx.id,
+            actorUsername: authUser.username,
+            counterpartyUsername: counterparty,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: proposedAmount,
+            currency,
+            reason: reason || (isArabic ? `اقتراح مفاوضة (الجولة ${newRounds} من 3)` : `Negotiation proposal (Round ${newRounds} of 3)`),
+          })
+        );
       } catch {}
     }
 
@@ -2817,6 +2966,7 @@ export default function App() {
     const senderClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
     const isSenderCancelling = currentClean === senderClean || Boolean(reason && (reason.includes('ملغاة') || reason.includes('Cancel')));
 
+    const verifyNowIso = new Date().toISOString();
     const updated = transactions.map((tx) => {
       if (tx.id !== txId) return tx;
       if (actionType === 'CONFIRM') {
@@ -2825,6 +2975,7 @@ export default function App() {
           status: 'CONFIRMED' as const,
           confirmedBy: activeAccount.name,
           isImmutable: true,
+          updatedAt: verifyNowIso,
         };
       } else {
         return {
@@ -2833,6 +2984,7 @@ export default function App() {
           canceledBy: isSenderCancelling ? (authUser?.username || activeAccount.name) : undefined,
           rejectedBy: isSenderCancelling ? undefined : (authUser?.username || activeAccount.name),
           rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you') : (isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you')),
+          updatedAt: verifyNowIso,
         };
       }
     });
@@ -2850,6 +3002,8 @@ export default function App() {
         ? (targetTx?.targetUsername || targetTx?.contactName?.replace(/^@/, '') || '')
         : (targetTx?.senderUsername || targetTx?.contactName?.replace(/^@/, '') || '');
       if (counterTarget) {
+        inFlightMutationsRef.current += 1;
+        mutationCooldownUntilRef.current = Date.now() + 3000;
         apiService.respondOnlineTransaction({
           responderUsername: authUser.username,
           senderUsername: isSenderCancelling ? authUser.username : counterTarget,
@@ -2892,7 +3046,10 @@ export default function App() {
           } else {
             broadcastRealtimeSync();
           }
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => {
+          inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+          mutationCooldownUntilRef.current = Date.now() + 2000;
+        });
       }
     }
 
@@ -3006,14 +3163,6 @@ export default function App() {
       }
     }
 
-    // Clean up incoming pending verification notifications for this resolved transaction
-    const oldPendingNotifs = notificationService.getNotifications(activeAccount.id);
-    oldPendingNotifs.forEach((n) => {
-      if (n.transactionId === txId && n.type === 'TRANSACTION_PENDING') {
-        notificationService.deleteNotification(n.id, activeAccount.id);
-      }
-    });
-
     showToast(
       actionType === 'CONFIRM'
         ? (isArabic
@@ -3042,6 +3191,7 @@ export default function App() {
           ...t,
           dueDate: newDueDate,
           extensionHistory: history,
+          updatedAt: new Date().toISOString(),
         };
         delete updated.pendingExtension;
         return updated;
@@ -3055,14 +3205,16 @@ export default function App() {
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       const counterparty = targetTx?.targetUsername || targetTx?.contactName?.replace(/^@/, '');
-      apiService.extendDebtOnline({
-        transactionId: txId,
-        requestedBy: authUser.username,
-        newDueDate,
-        actionType: 'DIRECT_EXTEND',
-        reason,
-        counterpartyUsername: counterparty,
-      }).catch(() => {});
+      runTrackedMutation(
+        apiService.extendDebtOnline({
+          transactionId: txId,
+          requestedBy: authUser.username,
+          newDueDate,
+          actionType: 'DIRECT_EXTEND',
+          reason,
+          counterpartyUsername: counterparty,
+        })
+      ).catch(() => {});
     }
 
     // 1. Notification for active user (the one who decided to extend)
@@ -3114,6 +3266,7 @@ export default function App() {
             status: 'PENDING' as const,
             requestedAt: new Date().toISOString(),
           },
+          updatedAt: new Date().toISOString(),
         };
       }
       return t;
@@ -3125,14 +3278,16 @@ export default function App() {
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       const counterparty = targetTx?.senderUsername || targetTx?.contactName?.replace(/^@/, '');
-      apiService.extendDebtOnline({
-        transactionId: txId,
-        requestedBy: authUser.username,
-        newDueDate,
-        actionType: 'REQUEST',
-        reason,
-        counterpartyUsername: counterparty,
-      }).catch(() => {});
+      runTrackedMutation(
+        apiService.extendDebtOnline({
+          transactionId: txId,
+          requestedBy: authUser.username,
+          newDueDate,
+          actionType: 'REQUEST',
+          reason,
+          counterpartyUsername: counterparty,
+        })
+      ).catch(() => {});
     }
 
     // 1. Notification for debtor (who requested)
@@ -3191,6 +3346,7 @@ export default function App() {
           ...t,
           dueDate: newDue,
           extensionHistory: history,
+          updatedAt: new Date().toISOString(),
         };
         delete updated.pendingExtension;
         return updated;
@@ -3204,13 +3360,15 @@ export default function App() {
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       const counterparty = targetTx?.pendingExtension?.requestedBy || targetTx?.contactName?.replace(/^@/, '');
-      apiService.extendDebtOnline({
-        transactionId: txId,
-        requestedBy: authUser.username,
-        newDueDate: newDue,
-        actionType: 'ACCEPT',
-        counterpartyUsername: counterparty,
-      }).catch(() => {});
+      runTrackedMutation(
+        apiService.extendDebtOnline({
+          transactionId: txId,
+          requestedBy: authUser.username,
+          newDueDate: newDue,
+          actionType: 'ACCEPT',
+          counterpartyUsername: counterparty,
+        })
+      ).catch(() => {});
     }
 
     // 1. Notification for creditor
@@ -3264,6 +3422,7 @@ export default function App() {
         const updated: Transaction = {
           ...t,
           extensionHistory: history,
+          updatedAt: new Date().toISOString(),
         };
         delete updated.pendingExtension;
         return updated;
@@ -3277,13 +3436,15 @@ export default function App() {
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       const counterparty = targetTx?.pendingExtension?.requestedBy || targetTx?.contactName?.replace(/^@/, '');
-      apiService.extendDebtOnline({
-        transactionId: txId,
-        requestedBy: authUser.username,
-        newDueDate: '',
-        actionType: 'REJECT',
-        counterpartyUsername: counterparty,
-      }).catch(() => {});
+      runTrackedMutation(
+        apiService.extendDebtOnline({
+          transactionId: txId,
+          requestedBy: authUser.username,
+          newDueDate: '',
+          actionType: 'REJECT',
+          counterpartyUsername: counterparty,
+        })
+      ).catch(() => {});
     }
 
     // 1. Notification for creditor
@@ -3453,6 +3614,7 @@ export default function App() {
       targetUsername: tx.contactName.replace(/^@/, ''),
       senderUsername: authUser?.username,
       isImmutable: true,
+      updatedAt: new Date().toISOString(),
     };
 
     updatedTxs = [waiverTx, ...updatedTxs];
@@ -3462,14 +3624,16 @@ export default function App() {
 
     if (isOnline && authUser) {
       const counterparty = tx.targetUsername || tx.contactName.replace(/^@/, '');
-      apiService.partialRepayDebt({
-        debtTransactionId: tx.id,
-        payerUsername: authUser.username,
-        recipientUsername: counterparty,
-        paymentAmount: waiveAmt,
-        currency: activeCurrency,
-        note: waiverNotice,
-      }).catch(() => {});
+      runTrackedMutation(
+        apiService.partialRepayDebt({
+          debtTransactionId: tx.id,
+          payerUsername: authUser.username,
+          recipientUsername: counterparty,
+          paymentAmount: waiveAmt,
+          currency: activeCurrency,
+          note: waiverNotice,
+        })
+      ).catch(() => {});
     }
 
     notificationService.addNotification({
@@ -4085,24 +4249,51 @@ export default function App() {
     showToast(isArabic ? 'تم تسجيل الخروج وتطهير الخزنة الأونلاين بنجاح ✓' : 'Logged out and online vault purged successfully');
   };
 
-  const incomingPendingCount = transactions.filter((tx) => {
-    if (tx.mode !== 'ONLINE') return false;
-    const myU = authUser?.username?.toLowerCase().trim();
-    if (
-      !tx.settled &&
-      !tx.isDirectCashflow &&
-      tx.pendingAmountModification?.status === 'PENDING' &&
-      myU &&
-      tx.pendingAmountModification.requestedBy.toLowerCase().replace(/^@+/, '') !== myU
-    ) {
-      return true;
+  const incomingPendingCount = useMemo(() => {
+    const seenKeys = new Set<string>();
+    const myU = authUser?.username?.toLowerCase().replace(/^@+/, '').trim();
+    let count = 0;
+
+    for (const tx of transactions) {
+      if (tx.mode !== 'ONLINE' || tx.isArchived || tx.isDirectCashflow) continue;
+      const canonicalKey = tx.originalTxId || tx.id;
+
+      if (
+        !tx.settled &&
+        tx.status !== 'REJECTED' &&
+        tx.pendingAmountModification?.status === 'PENDING' &&
+        myU &&
+        tx.pendingAmountModification.requestedBy.toLowerCase().replace(/^@+/, '').trim() !== myU
+      ) {
+        const modKey = `mod_${canonicalKey}`;
+        if (!seenKeys.has(modKey)) {
+          seenKeys.add(modKey);
+          count += 1;
+        }
+        continue;
+      }
+
+      if (tx.status !== 'PENDING_APPROVAL') continue;
+      const targetClean = tx.targetUsername?.toLowerCase().replace(/^@+/, '').trim();
+      const senderClean = tx.senderUsername?.toLowerCase().replace(/^@+/, '').trim();
+      if (myU && senderClean && senderClean === myU) continue;
+
+      const isIncoming =
+        (Boolean(myU && targetClean && targetClean === myU)) ||
+        (Boolean(myU && senderClean && senderClean !== myU)) ||
+        Boolean(tx.note && tx.note.includes('[من @'));
+
+      if (isIncoming) {
+        const pendKey = `pend_${canonicalKey}`;
+        if (!seenKeys.has(pendKey)) {
+          seenKeys.add(pendKey);
+          count += 1;
+        }
+      }
     }
-    if (tx.status !== 'PENDING_APPROVAL') return false;
-    if (myU && tx.targetUsername && tx.targetUsername.toLowerCase() === myU) return true;
-    if (myU && tx.senderUsername && tx.senderUsername.toLowerCase() !== myU) return true;
-    if (tx.note && tx.note.includes('[من @')) return true;
-    return false;
-  }).length;
+
+    return count;
+  }, [transactions, authUser?.username]);
 
   if (!authUser) {
     return (
@@ -4238,7 +4429,7 @@ export default function App() {
         )}
 
         {/* Smart In-App Direct Notification Banner for Online Approvals - Displayed strictly on Transactions Log page */}
-        {activeTab === 'FEED' && activeAccount.mode === 'ONLINE' && authUser && authUser.emailVerified && isNetworkOnline && (
+        {activeTab === 'FEED' && activeAccount.mode === 'ONLINE' && authUser && (
           <PendingOnlineBanner
             transactions={transactions}
             authUser={authUser}
@@ -4261,13 +4452,22 @@ export default function App() {
               lang={lang}
               onQuickSettle={handleQuickSettle}
               onShareWhatsApp={handleShareWhatsApp}
-              onAddNewContact={() => setIsNewContactOpen(true)}
               onOpenQuickInputForContact={handleOpenQuickInputForContact}
               onUpdateContact={handleUpdateContact}
               onArchiveContact={handleArchiveContact}
               onRestoreContact={handleRestoreContact}
               onDeleteContact={handleDeleteContact}
-              onOpenFriendRequests={() => setIsFriendRequestsOpen(true)}
+              onOpenFriendRequests={() => {
+                if (activeAccount.mode !== 'ONLINE' || !authUser?.username) {
+                  showToast(
+                    isArabic
+                      ? '⚠️ يرجى تسجيل الدخول وتفعيل وضع الأونلاين لإرسال أو استقبال طلبات الصداقة'
+                      : '⚠️ Please sign in and enable Online mode to manage friend requests'
+                  );
+                  return;
+                }
+                setIsFriendRequestsOpen(true);
+              }}
               friendRequestsCount={friendRequestsCount}
               activeSyncMode={activeAccount.mode}
               hideBalances={!!settings.security?.hideBalances}
@@ -4423,6 +4623,20 @@ export default function App() {
         initialSign={quickInputPrefill.sign}
         activeSyncMode={activeAccount.mode}
         acceptedFriends={acceptedFriends}
+        currentUsername={authUser?.username || activeAccount.username}
+        currentAccountName={activeAccount.name}
+        onOpenFriendRequests={() => {
+          setIsQuickInputOpen(false);
+          if (activeAccount.mode !== 'ONLINE' || !authUser?.username) {
+            showToast(
+              isArabic
+                ? '⚠️ يرجى تسجيل الدخول وتفعيل وضع الأونلاين لإرسال أو استقبال طلبات الصداقة'
+                : '⚠️ Please sign in and enable Online mode to manage friend requests'
+            );
+            return;
+          }
+          setIsFriendRequestsOpen(true);
+        }}
       />
 
       {/* Friend Requests & Verified Connections Modal */}
@@ -4433,10 +4647,20 @@ export default function App() {
         currentUsername={authUser?.username}
         currentUserId={authUser?.id}
         onFriendAccepted={(friendContact) => {
+          const cleanFriendUser = String(friendContact.username || friendContact.name || '')
+            .toLowerCase()
+            .replace(/^@+/, '')
+            .trim();
+          if (cleanFriendUser) {
+            setAcceptedFriends((prev) =>
+              prev.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser)
+                ? prev
+                : [...prev, cleanFriendUser]
+            );
+          }
           setContacts((prev) => {
-            const cleanFriendUser = String(friendContact.username || '').toLowerCase().replace(/^@+/, '');
             const exists = prev.some(
-              (c) => c.name.toLowerCase().replace(/^@+/, '') === cleanFriendUser
+              (c) => c.name.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser
             );
             if (exists) return prev;
             const newC: Contact = {
@@ -4527,6 +4751,12 @@ export default function App() {
           setDeepLinkedTxId(txId);
           setIsNotificationCenterOpen(false);
           setActiveTab('FEED');
+        }}
+        onOpenFriendRequests={() => {
+          setIsNotificationCenterOpen(false);
+          if (activeAccount.mode === 'ONLINE' && authUser?.username) {
+            setIsFriendRequestsOpen(true);
+          }
         }}
       />
 

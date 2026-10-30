@@ -7603,8 +7603,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(rcvTx.status).toBe('REJECTED');
         expect(rcvTx.rejectionReason).toContain('ملغاة');
 
-        // 6. Verify notification removal helper cleans up pending notifications
-        notificationService.addNotification({
+        // 6. Verify online notifications persist (never auto-disappear) until explicitly deleted by user
+        const addedNotif = notificationService.addNotification({
           type: 'TRANSACTION_PENDING',
           title: 'Pending Test',
           message: 'Waiting',
@@ -7612,8 +7612,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         }, userIdB);
         expect(notificationService.getNotifications(userIdB).some((n) => n.transactionId === txId)).toBe(true);
 
+        // Automatic removal helper must NOT auto-delete online notifications
         notificationService.removePendingNotifications(txId, userIdB);
-        expect(notificationService.getNotifications(userIdB).some((n) => n.transactionId === txId)).toBe(false);
+        expect(notificationService.getNotifications(userIdB).some((n) => n.transactionId === txId)).toBe(true);
+
+        // Explicit user deletion removes the notification cleanly
+        notificationService.deleteNotification(addedNotif.id, userIdB);
+        expect(notificationService.getNotifications(userIdB).some((n) => n.id === addedNotif.id)).toBe(false);
       });
     });
 

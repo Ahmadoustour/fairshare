@@ -12,7 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { FriendRequest } from '../types';
-import { Language, TRANSLATIONS } from '../utils/translations';
+import { Language, TRANSLATIONS, translateServerMessage } from '../utils/translations';
 import { apiService } from '../services/apiService';
 
 interface FriendRequestsModalProps {
@@ -60,18 +60,51 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
     isBanned: false,
   });
 
-  const fetchRequestsAndStatus = async () => {
-    if (!currentUsername) return;
-    setIsLoading(true);
+  const isFetchingRef = React.useRef(false);
+  const fetchSeqRef = React.useRef(0);
+  const hasLoadedOnceRef = React.useRef(false);
+  const respondedIdsRef = React.useRef<Map<string, number>>(new Map());
+
+  const fetchRequestsAndStatus = async (silent = false, force = false) => {
+    if (!currentUsername && !currentUserId) return;
+    if (isFetchingRef.current && !force) return;
+    isFetchingRef.current = true;
+    const seq = ++fetchSeqRef.current;
+    if (!silent && !hasLoadedOnceRef.current) setIsLoading(true);
     try {
       const [reqData, statusData] = await Promise.all([
         apiService.getFriendRequests(currentUsername, currentUserId),
-        apiService.getFriendStatus(currentUsername),
+        apiService.getFriendStatus(currentUsername, currentUserId),
       ]);
 
+      // Ignore out-of-order responses superseded by a newer mutation or refresh
+      if (seq !== fetchSeqRef.current) {
+        return;
+      }
+
+      const now = Date.now();
+      for (const [rid, ts] of respondedIdsRef.current.entries()) {
+        if (now - ts > 15000) {
+          respondedIdsRef.current.delete(rid);
+        }
+      }
+
       if (reqData.success) {
-        setIncomingRequests(reqData.incoming || []);
-        setOutgoingRequests(reqData.outgoing || []);
+        hasLoadedOnceRef.current = true;
+        setIncomingRequests((prev) => {
+          const next = (reqData.incoming || []).filter(
+            (r: any) => !respondedIdsRef.current.has(r.id)
+          );
+          const prevSig = prev.map((r: any) => `${r.id}:${r.status}`).join('|');
+          const nextSig = next.map((r: any) => `${r.id}:${r.status}`).join('|');
+          return prevSig === nextSig ? prev : next;
+        });
+        setOutgoingRequests((prev) => {
+          const next = reqData.outgoing || [];
+          const prevSig = prev.map((r: any) => `${r.id}:${r.status}`).join('|');
+          const nextSig = next.map((r: any) => `${r.id}:${r.status}`).join('|');
+          return prevSig === nextSig ? prev : next;
+        });
       }
       if (statusData.success) {
         setQuotaStatus({
@@ -82,16 +115,23 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
         });
       }
     } catch {}
-    setIsLoading(false);
+    if (seq === fetchSeqRef.current) {
+      isFetchingRef.current = false;
+      setIsLoading(false);
+    }
   };
 
   useEffect(() => {
     if (isOpen) {
-      fetchRequestsAndStatus();
+      fetchRequestsAndStatus(hasLoadedOnceRef.current, true);
       setSendResult(null);
       setTargetUsernameInput('');
+      const interval = setInterval(() => {
+        fetchRequestsAndStatus(true, false);
+      }, 4000);
+      return () => clearInterval(interval);
     }
-  }, [isOpen, currentUsername]);
+  }, [isOpen, currentUsername, currentUserId]);
 
   if (!isOpen) return null;
 
@@ -119,6 +159,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
   // Handle Response (Accept / Reject)
   const handleRespond = async (requestId: string, action: 'ACCEPT' | 'REJECT') => {
     setActionLoadingId(requestId);
+    fetchSeqRef.current += 1;
     try {
       const res = await apiService.respondFriendRequest({
         requestId,
@@ -128,18 +169,39 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
       });
 
       if (res.success) {
+        respondedIdsRef.current.set(requestId, Date.now());
+        setIncomingRequests((prev) => prev.filter((r) => r.id !== requestId));
+
         if (action === 'ACCEPT') {
-          onShowToast?.(res.message || (isArabic ? 'تم قبول طلب الصداقة بنجاح' : 'Friend request accepted'));
+          onShowToast?.(
+            res.message
+              ? translateServerMessage(res.message, lang)
+              : isArabic
+              ? 'تم قبول طلب الصداقة بنجاح'
+              : 'Friend request accepted'
+          );
           if (res.friendContact) {
             onFriendAccepted?.(res.friendContact);
           }
         } else {
-          onShowToast?.(res.message || (isArabic ? 'تم تجاهل طلب الصداقة' : 'Friend request dismissed'));
+          onShowToast?.(
+            res.message
+              ? translateServerMessage(res.message, lang)
+              : isArabic
+              ? 'تم تجاهل طلب الصداقة'
+              : 'Friend request dismissed'
+          );
         }
-        // Refresh list
-        fetchRequestsAndStatus();
+        // Force fresh sync overriding any stale in-flight poll
+        fetchRequestsAndStatus(true, true);
       } else {
-        onShowToast?.(res.error || (isArabic ? 'حدث خطأ في معالجة الطلب' : 'Error processing request'));
+        onShowToast?.(
+          res.error
+            ? translateServerMessage(res.error, lang)
+            : isArabic
+            ? 'حدث خطأ في معالجة الطلب'
+            : 'Error processing request'
+        );
       }
     } catch (err: any) {
       onShowToast?.(err.message || 'Error');
@@ -175,13 +237,18 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
       });
 
       if (res.success) {
+        const localizedMsg = res.message
+          ? translateServerMessage(res.message, lang)
+          : isArabic
+          ? '✓ تم إرسال طلب الصداقة بنجاح'
+          : 'Friend request sent successfully';
         setSendResult({
           success: true,
-          message: res.message || (isArabic ? '✓ تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully'),
+          message: localizedMsg,
         });
         setTargetUsernameInput('');
-        onShowToast?.(res.message || (isArabic ? '✓ تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully'));
-        fetchRequestsAndStatus();
+        onShowToast?.(localizedMsg);
+        fetchRequestsAndStatus(true);
         if (res.autoAccepted && res.request) {
           onFriendAccepted?.({
             id: `c-online-${cleanTarget}`,
@@ -195,7 +262,11 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
       } else {
         setSendResult({
           success: false,
-          message: res.error || (isArabic ? 'تعذر إرسال الطلب' : 'Failed to send request'),
+          message: res.error
+            ? translateServerMessage(res.error, lang)
+            : isArabic
+            ? 'تعذر إرسال الطلب'
+            : 'Failed to send request',
         });
       }
     } catch (err: any) {
@@ -436,7 +507,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
               <form onSubmit={handleSendRequest} className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-zinc-400 mb-1">
-                    {isArabic ? 'اسم المعرف (@username):' : 'Username (@username):'}
+                    {isArabic ? 'اسم المعرف (@username)' : 'Username (@username)'}
                   </label>
                   <div className="relative flex items-center">
                     <span className="absolute left-3 text-slate-400 font-mono text-sm font-bold">@</span>
@@ -490,7 +561,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
         <div className="p-3 bg-slate-50 dark:bg-zinc-900/60 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-between">
           <button
             type="button"
-            onClick={fetchRequestsAndStatus}
+            onClick={() => fetchRequestsAndStatus(false)}
             disabled={isLoading}
             className="text-[11px] text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-white flex items-center gap-1 cursor-pointer"
           >

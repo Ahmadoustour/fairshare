@@ -30,7 +30,6 @@ interface ContactCardListProps {
   lang: Language;
   onQuickSettle: (contact: Contact, netBalance: NetBalance, customAmount?: number) => void;
   onShareWhatsApp: (contact: Contact, netBalance: NetBalance) => void;
-  onAddNewContact: () => void;
   onOpenQuickInputForContact: (contactName: string, defaultSign: '+' | '-') => void;
   onUpdateContact: (updatedContact: Contact) => void;
   onArchiveContact?: (id: string) => void;
@@ -49,7 +48,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   lang,
   onQuickSettle,
   onShareWhatsApp,
-  onAddNewContact,
   onOpenQuickInputForContact,
   onUpdateContact,
   onArchiveContact,
@@ -155,7 +153,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
   return (
     <div className="space-y-3.5">
-      {/* Header with Title and Add Contact */}
+      {/* Header with Title and Friend Requests */}
       <div className="flex items-center justify-between gap-2 px-1">
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider truncate">
@@ -166,14 +164,14 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-1.5 flex-shrink-0">
-          {activeSyncMode === 'ONLINE' && onOpenFriendRequests && (
+          {onOpenFriendRequests && (
             <button
               onClick={onOpenFriendRequests}
               className="relative px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
-              title={isArabic ? 'طلبات الصداقة المعلقة' : 'Friend Requests'}
+              title={isArabic ? 'طلبات الصداقة' : 'Friend Requests'}
             >
               <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-              <span>{isArabic ? 'طلبات الصداقة' : 'Friends'}</span>
+              <span>{isArabic ? 'طلبات الصداقة' : 'Friend Requests'}</span>
               {friendRequestsCount > 0 && (
                 <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center font-mono animate-pulse">
                   {friendRequestsCount}
@@ -209,8 +207,23 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         {contactsWithBalances.length === 0 ? (
           <div className="py-10 px-4 text-center rounded-2xl bg-white/60 dark:bg-[#121721]/40 border border-slate-200/90 dark:border-zinc-800 shadow-xs">
             <User className="w-8 h-8 text-slate-400 dark:text-zinc-600 mx-auto mb-2 stroke-[1.5]" />
-            <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">{t.noContactsFound}</p>
-            <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1">"{contactSearchQuery}"</p>
+            {contactSearchQuery.trim() ? (
+              <>
+                <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">{t.noContactsFound}</p>
+                <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1">"{contactSearchQuery}"</p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
+                  {isArabic ? 'لا يوجد أصدقاء مقبولون بعد' : 'No accepted friends yet'}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1">
+                  {isArabic
+                    ? 'استخدم طلبات الصداقة للبدء بتسجيل الديون المشتركة'
+                    : 'Use Friend Requests to start recording shared debts'}
+                </p>
+              </>
+            )}
           </div>
         ) : (
           contactsWithBalances.map(({ contact, net, contactTxs }) => {

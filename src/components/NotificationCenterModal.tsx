@@ -32,6 +32,7 @@ interface NotificationCenterModalProps {
   onRejectExtension?: (txId: string) => void;
   onOpenReminderModal?: (txId: string) => void;
   onOpenTransactionDetails?: (txId: string) => void;
+  onOpenFriendRequests?: () => void;
 }
 
 export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = ({
@@ -45,6 +46,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onRejectExtension,
   onOpenReminderModal,
   onOpenTransactionDetails,
+  onOpenFriendRequests,
 }) => {
   const isArabic = lang === 'ar';
   type FilterCategory = 'ALL' | 'DEBT' | 'SECURITY' | 'TRANSACTIONS';
@@ -67,6 +69,11 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
     if (!n.read) {
       notificationService.markAsRead(n.id, accountId);
       onRefreshNotifications();
+    }
+    if ((n.type === 'FRIEND_REQUEST_RECEIVED' || n.type === 'FRIEND_REQUEST_ACCEPTED') && onOpenFriendRequests) {
+      onClose();
+      onOpenFriendRequests();
+      return;
     }
     if (n.transactionId && onOpenTransactionDetails) {
       onOpenTransactionDetails(n.transactionId);
@@ -108,7 +115,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         n.type === 'TRANSACTION_PENDING' ||
         n.type === 'TRANSACTION_CONFIRMED' ||
         n.type === 'TRANSACTION_REJECTED' ||
-        n.type === 'TRANSACTION_SETTLED'
+        n.type === 'TRANSACTION_SETTLED' ||
+        n.type === 'FRIEND_REQUEST_RECEIVED' ||
+        n.type === 'FRIEND_REQUEST_ACCEPTED'
       );
     }
     return true;
@@ -368,6 +377,57 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         return {
           title: arabicMode ? '⏳ اقترب موعد سداد الدين' : '⏳ Debt Payment Due Soon',
           message: msg,
+        };
+      }
+      case 'FRIEND_REQUEST_RECEIVED': {
+        const sender = (item.meta?.counterUsername || item.meta?.contactName || '').replace(/^@+/, '');
+        return {
+          title: arabicMode ? 'قام أحد بطلب صداقتك' : 'Someone sent you a friend request',
+          message: arabicMode
+            ? (sender ? `قام أحد بطلب صداقتك (@${sender})` : 'قام أحد بطلب صداقتك')
+            : (sender ? `Someone sent you a friend request (@${sender})` : 'Someone sent you a friend request'),
+        };
+      }
+      case 'FRIEND_REQUEST_ACCEPTED': {
+        const sender = (item.meta?.counterUsername || item.meta?.contactName || '').replace(/^@+/, '');
+        return {
+          title: arabicMode ? '✓ تم قبول طلب الصداقة' : '✓ Friend Request Accepted',
+          message: arabicMode
+            ? (sender
+                ? `وافق @${sender} على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.`
+                : 'تم قبول طلب الصداقة بنجاح.')
+            : (sender
+                ? `@${sender} accepted your friend request. You can now record shared debts.`
+                : 'Friend request accepted.'),
+        };
+      }
+      case 'DEBT_MODIFICATION_REQUESTED': {
+        const sender = (item.meta?.counterUsername || item.meta?.contactName || '').replace(/^@+/, '');
+        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
+        return {
+          title: arabicMode ? '📋 طلب تعديل مبلغ الدين' : '📋 Debt Modification Request',
+          message: arabicMode
+            ? item.message
+            : (sender && amt
+                ? `@${sender} requested modifying the debt amount to (${amt}).`
+                : 'Counterparty requested modifying the debt amount.'),
+        };
+      }
+      case 'DEBT_MODIFICATION_ACCEPTED': {
+        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
+        return {
+          title: arabicMode ? '✓ تم تحديث مبلغ الدين' : '✓ Debt Amount Updated',
+          message: arabicMode
+            ? item.message
+            : (amt ? `Debt amount has been updated to (${amt}).` : 'Debt modification was approved and applied.'),
+        };
+      }
+      case 'DEBT_MODIFICATION_REJECTED': {
+        return {
+          title: arabicMode ? '✕ تم رفض طلب تعديل الدين' : '✕ Debt Modification Rejected',
+          message: arabicMode
+            ? item.message
+            : 'Counterparty rejected the debt amount modification request.',
         };
       }
       default:

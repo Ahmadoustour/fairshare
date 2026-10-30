@@ -38,9 +38,10 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
 
   useEffect(() => {
     if (isOpen && transaction) {
-      // Default initial date to +7 days from now or current due date
-      const base = transaction.dueDate ? new Date(transaction.dueDate) : new Date();
-      const nextWeek = new Date(base.getTime() + 7 * 24 * 60 * 60 * 1000);
+      // Default initial date to +7 days from now or future current due date (never in the past)
+      const currentDueMs = transaction.dueDate ? new Date(transaction.dueDate).getTime() : 0;
+      const baseMs = !isNaN(currentDueMs) && currentDueMs > Date.now() ? currentDueMs : Date.now();
+      const nextWeek = new Date(baseMs + 7 * 24 * 60 * 60 * 1000);
       const isoLocal = new Date(nextWeek.getTime() - nextWeek.getTimezoneOffset() * 60000)
         .toISOString()
         .slice(0, 16);

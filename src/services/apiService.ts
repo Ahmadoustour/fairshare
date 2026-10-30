@@ -2547,7 +2547,7 @@ export const apiService = {
   /**
    * Get Friend System Quota & Ban Status
    */
-  async getFriendStatus(username: string): Promise<{
+  async getFriendStatus(username: string, userId?: string): Promise<{
     success: boolean;
     remainingDailyQuota: number;
     dailyQuotaTotal: number;
@@ -2557,7 +2557,8 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const res = await fetch(`/api/friends/status?username=${encodeURIComponent(username)}`, {
+      const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
+      const res = await fetch(`/api/friends/status?${query.toString()}`, {
         method: 'GET',
         headers: { 'Content-Type': 'application/json' },
       });
@@ -2571,6 +2572,74 @@ export const apiService = {
         isBanned: false,
         error: err?.message,
       };
+    }
+  },
+
+  /**
+   * Fetch persistent online notifications from server (7-day retention unless deleted by user)
+   */
+  async getServerNotifications(username: string, userId?: string): Promise<{
+    success: boolean;
+    notifications: any[];
+    error?: string;
+  }> {
+    try {
+      const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
+      const res = await fetch(`/api/notifications?${query.toString()}`, {
+        method: 'GET',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json();
+      return {
+        success: Boolean(data?.success),
+        notifications: Array.isArray(data?.notifications) ? data.notifications : [],
+      };
+    } catch (err: any) {
+      return { success: false, notifications: [], error: err?.message };
+    }
+  },
+
+  /**
+   * Mark online notification(s) as read on the server
+   */
+  async markServerNotificationRead(params: {
+    username: string;
+    userId?: string;
+    notificationId?: string;
+    markAll?: boolean;
+  }): Promise<{ success: boolean }> {
+    try {
+      const res = await fetch('/api/notifications/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json();
+      return { success: Boolean(data?.success) };
+    } catch {
+      return { success: false };
+    }
+  },
+
+  /**
+   * Permanently delete online notification(s) on the server when user deletes them
+   */
+  async deleteServerNotification(params: {
+    username: string;
+    userId?: string;
+    notificationId?: string;
+    clearAll?: boolean;
+  }): Promise<{ success: boolean }> {
+    try {
+      const res = await fetch('/api/notifications/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json();
+      return { success: Boolean(data?.success) };
+    } catch {
+      return { success: false };
     }
   },
 };

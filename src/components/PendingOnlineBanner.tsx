@@ -35,38 +35,68 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
   onOpenNegotiateModal,
 }) => {
   const isArabic = lang === 'ar';
-  const myUsername = authUser?.username?.toLowerCase().trim();
-
-  // Filter incoming pending transactions (waiting for current user's approval)
-  const incomingPending = transactions.filter((tx) => {
-    if (tx.mode !== 'ONLINE' || tx.status !== 'PENDING_APPROVAL') return false;
-    if (myUsername && tx.targetUsername && tx.targetUsername.toLowerCase() === myUsername) {
-      return true;
-    }
-    if (myUsername && tx.senderUsername && tx.senderUsername.toLowerCase() !== myUsername) {
-      return true;
-    }
-    if (tx.note && tx.note.includes('[من @')) {
-      return true;
-    }
-    return false;
-  });
+  const myUsername = authUser?.username?.toLowerCase().trim().replace(/^@+/, '');
 
   // Filter incoming pending debt amount modifications (waiting for current user's approval)
+  const seenModKeys = new Set<string>();
   const incomingModifications = transactions.filter((tx) => {
-    if (tx.mode !== 'ONLINE' || tx.settled || tx.isDirectCashflow) return false;
+    if (!tx || tx.isArchived || tx.mode !== 'ONLINE' || tx.settled || tx.isDirectCashflow) return false;
+    if (tx.status === 'REJECTED') return false;
     if (tx.pendingAmountModification?.status !== 'PENDING') return false;
     const reqBy = (tx.pendingAmountModification.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
-    return Boolean(myUsername && reqBy && reqBy !== myUsername);
+    if (!myUsername || !reqBy || reqBy === myUsername) return false;
+    const canonicalKey = tx.originalTxId || tx.id;
+    if (seenModKeys.has(canonicalKey)) return false;
+    seenModKeys.add(canonicalKey);
+    return true;
   });
 
-  // Filter outgoing pending transactions (initiated by current user, waiting for other party)
-  const outgoingPending = transactions.filter((tx) => {
+  // Filter incoming pending transactions (waiting for current user's approval) and deduplicate by canonical key
+  const seenIncomingKeys = new Set<string>();
+  const incomingPending = transactions.filter((tx) => {
+    if (!tx || tx.isArchived || tx.isDirectCashflow) return false;
     if (tx.mode !== 'ONLINE' || tx.status !== 'PENDING_APPROVAL') return false;
-    if (myUsername && tx.senderUsername && tx.senderUsername.toLowerCase() === myUsername) {
+    // If an active negotiation/modification is pending on this transaction, it is handled by incomingModifications or outgoingPending
+    if (tx.pendingAmountModification?.status === 'PENDING') return false;
+    const targetClean = tx.targetUsername?.toLowerCase().trim().replace(/^@+/, '');
+    const senderClean = tx.senderUsername?.toLowerCase().trim().replace(/^@+/, '');
+    const isIncoming =
+      (myUsername && targetClean && targetClean === myUsername) ||
+      (myUsername && senderClean && senderClean !== myUsername) ||
+      (!senderClean && tx.note && tx.note.includes('[من @'));
+    if (!isIncoming) return false;
+    const canonicalKey = tx.originalTxId || tx.id;
+    if (seenIncomingKeys.has(canonicalKey) || seenModKeys.has(canonicalKey)) return false;
+    seenIncomingKeys.add(canonicalKey);
+    return true;
+  });
+
+  // Filter outgoing pending transactions or negotiations (initiated by current user, waiting for other party)
+  const seenOutgoingKeys = new Set<string>();
+  const outgoingPending = transactions.filter((tx) => {
+    if (!tx || tx.isArchived || tx.isDirectCashflow || tx.settled || tx.status === 'REJECTED') return false;
+    if (tx.mode !== 'ONLINE') return false;
+    const canonicalKey = tx.originalTxId || tx.id;
+    if (seenOutgoingKeys.has(canonicalKey)) return false;
+
+    if (tx.pendingAmountModification?.status === 'PENDING') {
+      const reqBy = (tx.pendingAmountModification.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
+      if (myUsername && reqBy && reqBy === myUsername) {
+        seenOutgoingKeys.add(canonicalKey);
+        return true;
+      }
+      return false;
+    }
+
+    if (tx.status !== 'PENDING_APPROVAL') return false;
+    const senderClean = tx.senderUsername?.toLowerCase().trim().replace(/^@+/, '');
+    const targetClean = tx.targetUsername?.toLowerCase().trim().replace(/^@+/, '');
+    if (myUsername && senderClean && senderClean === myUsername) {
+      seenOutgoingKeys.add(canonicalKey);
       return true;
     }
-    if (myUsername && tx.targetUsername && tx.targetUsername.toLowerCase() !== myUsername) {
+    if (myUsername && !senderClean && targetClean && targetClean !== myUsername) {
+      seenOutgoingKeys.add(canonicalKey);
       return true;
     }
     return false;
@@ -80,12 +110,13 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
     <div className="space-y-2.5 animate-in fade-in slide-in-from-top-1 duration-200">
       {/* 1. INCOMING REQUESTS (High Priority Alert directly on the website) */}
       {incomingPending.map((tx) => {
-        const sender = tx.senderUsername || tx.contactName || (isArabic ? 'صديقك' : 'Friend');
+        const sender = (tx.senderUsername || tx.contactName || (isArabic ? 'صديقك' : 'Friend')).replace(/^@+/, '');
         const isCredit = tx.signedAmount >= 0;
 
         return (
           <div
             key={tx.id}
+            id={`tx-${tx.id}`}
             className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-500/15 via-amber-500/10 to-emerald-500/10 border-2 border-amber-500/40 shadow-lg dark:shadow-amber-950/20 relative overflow-hidden"
           >
             {/* Top alert bar */}
@@ -208,6 +239,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
         return (
           <div
             key={`mod-${tx.id}`}
+            id={`tx-${tx.id}`}
             className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-blue-500/15 via-blue-500/10 to-emerald-500/10 border-2 border-blue-500/40 shadow-lg relative overflow-hidden"
           >
             <div className="flex items-center justify-between gap-2 mb-2.5">

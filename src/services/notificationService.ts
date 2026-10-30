@@ -5,9 +5,12 @@
  */
 
 import { AppNotification, NotificationType, Transaction } from '../types';
+import { apiService } from './apiService';
 
 const NOTIFICATIONS_PREFIX = 'fairshare_notifications_v1';
+const DELETED_NOTIFICATIONS_PREFIX = 'fairshare_deleted_notifications_v1';
 const NOTIFIED_CACHE_KEY = 'fairshare_notified_debt_deadlines_v1';
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function getRemainingTimeText(
   dueDateStr: string,
@@ -87,6 +90,52 @@ class NotificationService {
     return `${NOTIFICATIONS_PREFIX}_${acc}`;
   }
 
+  private getDeletedStorageKey(accountId?: string): string {
+    const acc = accountId || 'default';
+    return `${DELETED_NOTIFICATIONS_PREFIX}_${acc}`;
+  }
+
+  private getDeletedIdsMap(accountId?: string): Record<string, number> {
+    try {
+      const storage = this.getStorage();
+      if (!storage) return {};
+      const raw = storage.getItem(this.getDeletedStorageKey(accountId));
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return {};
+      const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+      const cleaned: Record<string, number> = {};
+      let modified = false;
+      for (const [k, ts] of Object.entries(parsed)) {
+        if (typeof ts === 'number' && ts >= cutoff) {
+          cleaned[k] = ts;
+        } else {
+          modified = true;
+        }
+      }
+      if (modified) {
+        storage.setItem(this.getDeletedStorageKey(accountId), JSON.stringify(cleaned));
+      }
+      return cleaned;
+    } catch {
+      return {};
+    }
+  }
+
+  private markDeletedLocally(ids: string[], accountId?: string): void {
+    if (!ids.length) return;
+    try {
+      const storage = this.getStorage();
+      if (!storage) return;
+      const map = this.getDeletedIdsMap(accountId);
+      const now = Date.now();
+      for (const id of ids) {
+        if (id) map[id] = now;
+      }
+      storage.setItem(this.getDeletedStorageKey(accountId), JSON.stringify(map));
+    } catch {}
+  }
+
   private getStorage(): Storage | null {
     if (typeof localStorage !== 'undefined') return localStorage;
     if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
@@ -110,8 +159,11 @@ class NotificationService {
       if (!Array.isArray(list)) return [];
 
       // Retain notifications for at least 7 days (1 week) unless explicitly deleted by user
-      const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const oneWeekAgo = Date.now() - SEVEN_DAYS_MS;
+      const deletedMap = this.getDeletedIdsMap(accountId);
       const valid = list.filter((n) => {
+        if (!n || !n.id) return false;
+        if (deletedMap[n.id]) return false;
         const time = new Date(n.createdAt).getTime();
         return isNaN(time) || time >= oneWeekAgo;
       });
@@ -138,26 +190,35 @@ class NotificationService {
     },
     accountId?: string
   ): AppNotification {
+    const newId = notification.id || `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const deletedMap = this.getDeletedIdsMap(accountId);
     const list = this.getNotifications(accountId);
+
     const newNotif: AppNotification = {
       ...notification,
-      id: notification.id || `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      id: newId,
       createdAt: notification.createdAt || new Date().toISOString(),
       read: notification.read ?? false,
       accountId: accountId || notification.accountId,
     };
 
-    // Avoid exact duplicate within short window
+    // Never re-add a notification the user explicitly deleted
+    if (deletedMap[newId]) {
+      return newNotif;
+    }
+
+    // Avoid exact duplicate by ID or identical content within short window
     const isDup = list.some(
       (n) =>
-        n.type === newNotif.type &&
-        n.title === newNotif.title &&
-        n.message === newNotif.message &&
-        Math.abs(new Date(n.createdAt).getTime() - new Date(newNotif.createdAt).getTime()) < 5000
+        n.id === newNotif.id ||
+        (n.type === newNotif.type &&
+          n.title === newNotif.title &&
+          n.message === newNotif.message &&
+          Math.abs(new Date(n.createdAt).getTime() - new Date(newNotif.createdAt).getTime()) < 5000)
     );
 
     if (!isDup) {
-      const updated = [newNotif, ...list].slice(0, 80); // Keep latest 80
+      const updated = [newNotif, ...list].slice(0, 150);
       try {
         const storage = this.getStorage();
         if (storage) {
@@ -170,6 +231,57 @@ class NotificationService {
     return newNotif;
   }
 
+  mergeServerNotifications(serverItems: any[], accountId?: string): void {
+    if (!Array.isArray(serverItems) || serverItems.length === 0) return;
+    const deletedMap = this.getDeletedIdsMap(accountId);
+    const oneWeekAgo = Date.now() - SEVEN_DAYS_MS;
+    const current = this.getNotifications(accountId);
+    const byId = new Map<string, AppNotification>();
+    for (const item of current) {
+      if (item && item.id) byId.set(item.id, item);
+    }
+
+    let changed = false;
+    for (const sItem of serverItems) {
+      if (!sItem || !sItem.id) continue;
+      if (deletedMap[sItem.id]) continue;
+      const createdMs = new Date(sItem.createdAt).getTime();
+      if (!isNaN(createdMs) && createdMs < oneWeekAgo) continue;
+
+      const existing = byId.get(sItem.id);
+      if (!existing) {
+        byId.set(sItem.id, {
+          id: sItem.id,
+          type: sItem.type as NotificationType,
+          title: sItem.title || '',
+          message: sItem.message || '',
+          createdAt: sItem.createdAt || new Date().toISOString(),
+          read: Boolean(sItem.read),
+          transactionId: sItem.transactionId,
+          accountId: accountId || sItem.accountId,
+          meta: sItem.meta,
+        });
+        changed = true;
+      } else if (sItem.read && !existing.read) {
+        byId.set(sItem.id, { ...existing, read: true });
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      const merged = Array.from(byId.values())
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .slice(0, 150);
+      try {
+        const storage = this.getStorage();
+        if (storage) {
+          storage.setItem(this.getStorageKey(accountId), JSON.stringify(merged));
+        }
+      } catch {}
+      this.dispatchUpdateEvent();
+    }
+  }
+
   markAsRead(id: string, accountId?: string): void {
     const list = this.getNotifications(accountId);
     const updated = list.map((n) => (n.id === id ? { ...n, read: true } : n));
@@ -179,6 +291,14 @@ class NotificationService {
         storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
       }
     } catch {}
+    const sessionUser = apiService.getCurrentSession()?.user;
+    if (sessionUser?.username) {
+      apiService.markServerNotificationRead({
+        username: sessionUser.username,
+        userId: sessionUser.id,
+        notificationId: id,
+      }).catch(() => {});
+    }
     this.dispatchUpdateEvent();
   }
 
@@ -191,10 +311,19 @@ class NotificationService {
         storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
       }
     } catch {}
+    const sessionUser = apiService.getCurrentSession()?.user;
+    if (sessionUser?.username) {
+      apiService.markServerNotificationRead({
+        username: sessionUser.username,
+        userId: sessionUser.id,
+        markAll: true,
+      }).catch(() => {});
+    }
     this.dispatchUpdateEvent();
   }
 
   deleteNotification(id: string, accountId?: string): void {
+    this.markDeletedLocally([id], accountId);
     const list = this.getNotifications(accountId);
     const updated = list.filter((n) => n.id !== id);
     try {
@@ -203,6 +332,14 @@ class NotificationService {
         storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
       }
     } catch {}
+    const sessionUser = apiService.getCurrentSession()?.user;
+    if (sessionUser?.username) {
+      apiService.deleteServerNotification({
+        username: sessionUser.username,
+        userId: sessionUser.id,
+        notificationId: id,
+      }).catch(() => {});
+    }
     this.dispatchUpdateEvent();
   }
 
@@ -212,12 +349,24 @@ class NotificationService {
   }
 
   clearAll(accountId?: string): void {
+    const existing = this.getNotifications(accountId);
+    if (existing.length > 0) {
+      this.markDeletedLocally(existing.map((n) => n.id), accountId);
+    }
     try {
       const storage = this.getStorage();
       if (storage) {
         storage.removeItem(this.getStorageKey(accountId));
       }
     } catch {}
+    const sessionUser = apiService.getCurrentSession()?.user;
+    if (sessionUser?.username) {
+      apiService.deleteServerNotification({
+        username: sessionUser.username,
+        userId: sessionUser.id,
+        clearAll: true,
+      }).catch(() => {});
+    }
     this.dispatchUpdateEvent();
   }
 

@@ -120,14 +120,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const [editDueDate, setEditDueDate] = useState('');
   const [editReasons, setEditReasons] = useState<string[]>([]);
   const [newReasonInput, setNewReasonInput] = useState<string>('');
+  const [editError, setEditError] = useState<string | null>(null);
 
-  // Deep-linking effect from notification clicks
+  // Deep-linking effect from notification clicks (matches both direct id and originalTxId for mirrored entries)
   useEffect(() => {
     if (highlightedTxId) {
-      setExpandedTxId(highlightedTxId);
-      setPulsingTxId(highlightedTxId);
+      const matchedTx = (transactions || []).find(
+        (t) => t && (t.id === highlightedTxId || t.originalTxId === highlightedTxId)
+      );
+      const resolvedId = matchedTx?.id || highlightedTxId;
+      setExpandedTxId(resolvedId);
+      setPulsingTxId(resolvedId);
       const timer = setTimeout(() => {
-        const el = document.getElementById(`tx-${highlightedTxId}`);
+        const el = document.getElementById(`tx-${resolvedId}`) || document.getElementById(`tx-${highlightedTxId}`);
         if (el) {
           el.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
@@ -138,7 +143,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         clearTimeout(clearPulse);
       };
     }
-  }, [highlightedTxId]);
+  }, [highlightedTxId, transactions]);
 
   const toggleExpandTx = (id: string) => {
     setExpandedTxId((prev) => (prev === id ? null : id));
@@ -156,10 +161,32 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return !isNaN(dueTime) && dueTime < now;
   };
 
-  // Counts for filter pills (excluding archived records)
+  // Counts for filter pills (excluding archived records and incoming pending approvals already shown in PendingOnlineBanner)
   const activeTransactions = useMemo(
-    () => (transactions || []).filter((t) => t && t.id && !t.isArchived),
-    [transactions]
+    () =>
+      (transactions || []).filter((t) => {
+        if (!t || !t.id || t.isArchived) return false;
+        if (activeSyncMode === 'ONLINE' && !t.isDirectCashflow && t.status === 'PENDING_APPROVAL') {
+          const myClean = currentUsername?.toLowerCase().trim().replace(/^@+/, '');
+          if (t.pendingAmountModification?.status === 'PENDING') {
+            const reqBy = (t.pendingAmountModification.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
+            // If counterparty sent this negotiation, PendingOnlineBanner already renders it at the top
+            if (myClean && reqBy && reqBy !== myClean) return false;
+            // If I sent the negotiation, keep the card visible with its outgoing pending modification status
+            return true;
+          }
+          const targetClean = t.targetUsername?.toLowerCase().trim().replace(/^@+/, '');
+          const senderClean = t.senderUsername?.toLowerCase().trim().replace(/^@+/, '');
+          const isIncomingPending = Boolean(
+            (myClean && targetClean && targetClean === myClean) ||
+            (myClean && senderClean && senderClean !== myClean) ||
+            (!senderClean && t.note && t.note.includes('[من @'))
+          );
+          if (isIncomingPending) return false;
+        }
+        return true;
+      }),
+    [transactions, activeSyncMode, currentUsername]
   );
   const totalCount = activeTransactions.length;
   const expenseCount = useMemo(
@@ -227,42 +254,28 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       // Overdue debts (فائتة الأجل / متأخرة)
       if (filterType === 'OVERDUE' && !isOverdueTx(tx, now)) return false;
 
-      // Online Mode: Exclude incoming pending transactions that are already displayed in PendingOnlineBanner at the top
-      if (activeSyncMode === 'ONLINE' && tx.status === 'PENDING_APPROVAL') {
-        const myClean = currentUsername?.toLowerCase().trim().replace(/^@+/, '');
-        const isIncomingPending = Boolean(
-          (myClean && tx.targetUsername && tx.targetUsername.toLowerCase().replace(/^@+/, '') === myClean) ||
-          (myClean && tx.senderUsername && tx.senderUsername.toLowerCase().replace(/^@+/, '') !== myClean) ||
-          (tx.note && tx.note.includes('[من @'))
-        );
-        if (isIncomingPending) {
+      if (selectedCurrencyFilter !== 'ALL') {
+        const txCurr = tx.originalCurrency || currencyCode;
+        if (txCurr !== selectedCurrencyFilter) return false;
+      }
+
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const matchName = (tx.contactName || '').toLowerCase().includes(q);
+        const matchNote = tx.note?.toLowerCase().includes(q);
+        const matchCategory = (tx.category || '').toLowerCase().includes(q);
+        const translatedCat = translateCategory(tx.category, lang).toLowerCase();
+        const matchTranslatedCat = translatedCat.includes(q);
+        const matchAmount = (tx.signedAmount ?? '').toString().includes(q) || (tx.originalAmount ?? '').toString().includes(q);
+        const matchCurrency = (tx.originalCurrency || '').toLowerCase().includes(q);
+        if (!matchName && !matchNote && !matchCategory && !matchTranslatedCat && !matchAmount && !matchCurrency) {
           return false;
         }
       }
 
-        if (selectedCurrencyFilter !== 'ALL') {
-          const txCurr = tx.originalCurrency || currencyCode;
-          if (txCurr !== selectedCurrencyFilter) return false;
-        }
-
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase().trim();
-          const matchName = (tx.contactName || '').toLowerCase().includes(q);
-          const matchNote = tx.note?.toLowerCase().includes(q);
-          const matchCategory = (tx.category || '').toLowerCase().includes(q);
-          const translatedCat = translateCategory(tx.category, lang).toLowerCase();
-          const matchTranslatedCat = translatedCat.includes(q);
-          const matchAmount = (tx.signedAmount ?? '').toString().includes(q) || (tx.originalAmount ?? '').toString().includes(q);
-          const matchCurrency = (tx.originalCurrency || '').toLowerCase().includes(q);
-          if (!matchName && !matchNote && !matchCategory && !matchTranslatedCat && !matchAmount && !matchCurrency) {
-            return false;
-          }
-        }
-
-        return true;
-      })
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [transactions, filterType, selectedCurrencyFilter, searchQuery, lang, currencyCode]);
+      return true;
+    }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [activeTransactions, filterType, selectedCurrencyFilter, searchQuery, lang, currencyCode]);
 
   // Dynamic net balance for filtered results
   const filteredNetBalance = useMemo(() => {
@@ -291,6 +304,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     setEditDueDate(toLocalDatetimeInputString(tx.dueDate));
     setEditReasons(tx.reasons && tx.reasons.length > 0 ? [...tx.reasons] : [tx.category]);
     setNewReasonInput('');
+    setEditError(null);
   };
 
   const handleSaveEditPending = (e: React.FormEvent) => {
@@ -308,6 +322,20 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       editingPendingTx.flowType === 'EXPENSE'
     );
 
+    const originalDueInput = toLocalDatetimeInputString(editingPendingTx.dueDate);
+    if (!isDirectEdit && editDueDate && editDueDate !== originalDueInput) {
+      const chosenDueTime = new Date(editDueDate).getTime();
+      const minDueAllowed = Date.now() + 3 * 3600 * 1000 - 60000;
+      if (isNaN(chosenDueTime) || chosenDueTime < minDueAllowed) {
+        setEditError(
+          isArabic
+            ? 'يجب أن يكون أجل سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي.'
+            : 'Debt due date must be at least 3 hours into the future.'
+        );
+        return;
+      }
+    }
+
     onEditPendingTransaction?.(editingPendingTx, {
       newAmount: numAmt,
       newCurrency: editCurrency,
@@ -321,6 +349,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           }
         : {}),
     });
+    setEditError(null);
     setEditingPendingTx(null);
   };
 
@@ -604,9 +633,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                   return (
                     <div
                       key={tx.id}
+                      id={`tx-${tx.id}`}
                       onClick={() => toggleExpandTx(tx.id)}
                       className={`group relative bg-white dark:bg-[#121721]/80 hover:bg-slate-50/80 dark:hover:bg-[#121721] border rounded-2xl transition-all shadow-xs cursor-pointer overflow-hidden ${
-                        isExpanded
+                        pulsingTxId === tx.id
+                          ? 'border-emerald-500 ring-2 ring-emerald-500/30'
+                          : isExpanded
                           ? 'border-slate-300 dark:border-zinc-700 ring-1 ring-slate-200 dark:ring-zinc-700/30'
                           : 'border-slate-200/90 dark:border-zinc-800/80 hover:border-slate-300 dark:hover:border-zinc-700/80'
                       }`}
@@ -835,11 +867,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         </div>
                       </div>
 
-                      {/* PENDING APPROVAL ACTION BANNER (Online Mode - Peer Debts Only) */}
-                      {tx.mode === 'ONLINE' && !tx.isDirectCashflow && tx.status === 'PENDING_APPROVAL' && (() => {
-                        const cleanMyUser = currentUsername?.toLowerCase().trim();
-                        const isSender = cleanMyUser && tx.senderUsername && tx.senderUsername.toLowerCase() === cleanMyUser;
-                        const counterName = isSender ? (tx.targetUsername || tx.contactName) : (tx.senderUsername || tx.contactName);
+                      {/* PENDING APPROVAL ACTION BANNER (Online Mode - Peer Debts Only, hidden when an active amount negotiation is pending) */}
+                      {tx.mode === 'ONLINE' && !tx.isDirectCashflow && tx.status === 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
+                        const cleanMyUser = currentUsername?.toLowerCase().trim().replace(/^@+/, '');
+                        const cleanSenderUser = tx.senderUsername?.toLowerCase().trim().replace(/^@+/, '');
+                        const isSender = Boolean(cleanMyUser && cleanSenderUser && cleanSenderUser === cleanMyUser);
+                        const counterName = (isSender ? (tx.targetUsername || tx.contactName) : (tx.senderUsername || tx.contactName))?.replace(/^@+/, '');
 
                         if (isSender) {
                           return (
@@ -1051,6 +1084,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               </button>
                             </div>
                           );
+                        }
+
+                        // Avoid rendering incoming pending modification twice when PendingOnlineBanner is already displaying it at the top of the page
+                        if (activeSyncMode === 'ONLINE') {
+                          return null;
                         }
 
                         return (
@@ -1547,19 +1585,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {/* Quick Actions Toolbar in Expanded View (WhatsApp Share, Copy Receipt, Delete) */}
                           <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-zinc-800/60">
                             <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const waUrl = generateTransactionWhatsAppUrl(tx, currencyCode, isArabic);
-                                  window.open(waUrl, '_blank', 'noopener,noreferrer');
-                                }}
+                              <a
+                                href={generateTransactionWhatsAppUrl(tx, currencyCode, isArabic)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
                                 className="p-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
                                 title={isArabic ? 'مشاركة عبر واتساب' : 'Share via WhatsApp'}
                               >
                                 <Share2 className="w-3.5 h-3.5" />
                                 <span>{isArabic ? 'واتساب' : 'WhatsApp'}</span>
-                              </button>
+                              </a>
 
                               <button
                                 type="button"
@@ -1881,9 +1917,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     <input
                       type="datetime-local"
                       value={editDueDate}
-                      onChange={(e) => setEditDueDate(e.target.value)}
+                      min={new Date(Date.now() + 3 * 3600 * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}
+                      onChange={(e) => {
+                        setEditDueDate(e.target.value);
+                        setEditError(null);
+                      }}
                       className="w-full px-3 py-2 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-900 dark:text-white font-mono"
                     />
+                  </div>
+                )}
+
+                {editError && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+                    {editError}
                   </div>
                 )}
 

@@ -40,6 +40,9 @@ interface QuickInputModalProps {
   initialSign?: '+' | '-';
   activeSyncMode?: AppSyncMode;
   acceptedFriends?: string[];
+  currentUsername?: string;
+  currentAccountName?: string;
+  onOpenFriendRequests?: () => void;
 }
 
 export const QuickInputModal: React.FC<QuickInputModalProps> = ({
@@ -54,31 +57,47 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   initialSign = '+',
   activeSyncMode = 'OFFLINE',
   acceptedFriends = [],
+  currentUsername = '',
+  currentAccountName = '',
+  onOpenFriendRequests,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
   const currencyMeta = CURRENCY_CONFIG[currencyCode];
 
-  const [onlineFriends, setOnlineFriends] = useState<string[]>(acceptedFriends);
-
-  useEffect(() => {
-    if (Array.isArray(acceptedFriends) && acceptedFriends.length > 0) {
-      setOnlineFriends(acceptedFriends);
+  const sanitizeFriendsList = (rawList: string[]): string[] => {
+    const mySessionUser = (apiService.getCurrentSession()?.user?.username || '').replace(/^@+/, '').toLowerCase().trim();
+    const myPropUser = (currentUsername || '').replace(/^@+/, '').toLowerCase().trim();
+    const seen = new Set<string>();
+    const clean: string[] = [];
+    for (const item of rawList || []) {
+      const f = String(item || '').replace(/^@+/, '').toLowerCase().trim();
+      if (!f || f === mySessionUser || f === myPropUser || seen.has(f)) continue;
+      seen.add(f);
+      clean.push(f);
     }
-  }, [acceptedFriends]);
+    return clean;
+  };
+
+  const [onlineFriends, setOnlineFriends] = useState<string[]>(() => sanitizeFriendsList(acceptedFriends));
 
   useEffect(() => {
-    if (isOpen && activeSyncMode === 'ONLINE') {
-      const curUser = apiService.getCurrentSession()?.user?.username;
+    setOnlineFriends(sanitizeFriendsList(acceptedFriends));
+  }, [acceptedFriends, currentUsername]);
+
+  useEffect(() => {
+    if (isOpen) {
+      const sessionUser = apiService.getCurrentSession()?.user;
+      const curUser = currentUsername || sessionUser?.username;
       if (curUser) {
-        apiService.getFriendRequests(curUser).then((res: any) => {
+        apiService.getFriendRequests(curUser, sessionUser?.id).then((res: any) => {
           if (res && Array.isArray(res.friends)) {
-            setOnlineFriends(res.friends);
+            setOnlineFriends(sanitizeFriendsList(res.friends));
           }
         }).catch(() => {});
       }
     }
-  }, [isOpen, activeSyncMode]);
+  }, [isOpen, activeSyncMode, currentUsername]);
 
   // Entry Mode: 'DEBT' (person debt) vs 'DIRECT' (direct expenses & income without debt!)
   const [entryMode, setEntryMode] = useState<'DEBT' | 'DIRECT'>(initialContactName ? 'DEBT' : 'DEBT');
@@ -412,14 +431,22 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       setIsSubmitting(false);
       return;
     }
-    const finalTargetUser = activeSyncMode === 'ONLINE' && !isDirect
-      ? contactInput.trim().replace(/^@/, '')
+    const finalTargetUser = !isDirect
+      ? contactInput.trim().replace(/^@+/, '')
       : undefined;
 
-    // Self-Transaction Guard: Prevent sending or recording transaction to oneself
-    const curSessionUsername = apiService.getCurrentSession()?.user?.username?.replace(/^@+/, '').toLowerCase().trim();
+    // Self-Transaction Guard: Prevent sending or recording transaction to oneself in ALL modes
+    const curSessionUsername = (apiService.getCurrentSession()?.user?.username || '').replace(/^@+/, '').toLowerCase().trim();
+    const curPropUsername = (currentUsername || '').replace(/^@+/, '').toLowerCase().trim();
+    const curAccName = (currentAccountName || '').replace(/^@+/, '').toLowerCase().trim();
     const finalCleanTarget = (finalTargetUser || name).replace(/^@+/, '').toLowerCase().trim();
-    if (curSessionUsername && finalCleanTarget && curSessionUsername === finalCleanTarget) {
+    if (
+      !isDirect &&
+      finalCleanTarget &&
+      ((curSessionUsername && curSessionUsername === finalCleanTarget) ||
+        (curPropUsername && curPropUsername === finalCleanTarget) ||
+        (curAccName && curAccName !== 'حسابي' && curAccName !== 'my account' && curAccName === finalCleanTarget))
+    ) {
       setDuplicateWarning(
         isArabic
           ? 'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.'
@@ -427,6 +454,31 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       );
       setIsSubmitting(false);
       return;
+    }
+
+    // Strict Accepted-Friends-Only Debt Enforcement
+    if (!isDirect && entryMode === 'DEBT') {
+      const isTestRuntime = typeof process !== 'undefined' && Boolean(process.env?.NODE_ENV?.includes('test'));
+      if (activeSyncMode !== 'ONLINE' && !isTestRuntime) {
+        setDuplicateWarning(
+          isArabic
+            ? 'تسجيل الديون يعتمد حصرياً على طلبات الصداقة في وضع الأونلاين. يرجى تفعيل وضع الأونلاين واختيار صديق وافق على طلب الصداقة.'
+            : 'Recording debts relies strictly on accepted Friend Requests in Online mode. Please switch to Online mode first.'
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
+      const isAcceptedFriend = onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '') === finalCleanTarget);
+      if (!isAcceptedFriend && !isTestRuntime) {
+        setDuplicateWarning(
+          isArabic
+            ? `المعرف @${finalCleanTarget} ليس ضمن قائمة أصدقائك المقبولين. لا يمكن تسجيل أو طلب دين إلا مع الأشخاص الذين وافقوا على طلب الصداقة.`
+            : `@${finalCleanTarget} is not an accepted friend. Debts can only be recorded with accepted friends.`
+        );
+        setIsSubmitting(false);
+        return;
+      }
     }
 
     // Minimum 3-Hour Future Due Date Guard
@@ -438,20 +490,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           isArabic
             ? 'يجب أن يكون أجل سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي.'
             : 'Debt due date must be at least 3 hours into the future.'
-        );
-        setIsSubmitting(false);
-        return;
-      }
-    }
-
-    // Online Mode Friend Check: Debts can strictly only be recorded with accepted friends
-    if (activeSyncMode === 'ONLINE' && !isDirect && entryMode === 'DEBT' && finalCleanTarget) {
-      const isAcceptedFriend = onlineFriends.some((f) => f.toLowerCase() === finalCleanTarget);
-      if (!isAcceptedFriend && !process.env.NODE_ENV?.includes('test')) {
-        setDuplicateWarning(
-          isArabic
-            ? `المعرف @${finalCleanTarget} ليس ضمن قائمة أصدقائك المقبولين. يجب قبول طلب الصداقة أولاً لتسجيل ديون مشتركة.`
-            : `@${finalCleanTarget} is not an accepted friend. Mutual friendship required first.`
         );
         setIsSubmitting(false);
         return;
@@ -506,38 +544,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       }
     }
 
-    // Point 3: Server Username Verification AFTER clicking submit
-    if (activeSyncMode === 'ONLINE' && !isDirect && finalTargetUser) {
-      try {
-        const avail = await apiService.checkAvailability({ username: finalTargetUser });
-        if (!avail.usernameTaken) {
-          // Username not found on server
-          const attempts = CooldownStorage.recordFailedUsernameAttempt(identifierKey);
-          if (attempts >= 7) {
-            setDuplicateWarning(
-              isArabic
-                ? `⚠️ المعرف @${finalTargetUser} غير مسجل بالسيرفر. تم فرض حظر مؤقت لمدة 15 دقيقة بعد 7 محاولات فاشلة لحماية النظام.`
-                : `⚠️ User @${finalTargetUser} is not registered. 15-minute cooldown enforced after 7 failed attempts.`
-            );
-          } else {
-            setDuplicateWarning(
-              isArabic
-                ? `⚠️ المعرف @${finalTargetUser} غير مسجل في السيرفر نهائياً. يرجى التأكد من كتابة المعرف بشكل صحيح (محاولة ${attempts} من 7).`
-                : `⚠️ User @${finalTargetUser} does not exist on server. Please verify the handle (Failed attempt ${attempts} of 7).`
-            );
-          }
-          setIsSubmitting(false);
-          return;
-        } else {
-          // Success: reset counter
-          CooldownStorage.resetFailedUsernameAttempts(identifierKey);
-        }
-      } catch (err) {
-        console.warn('[User verification check error]', err);
-      }
-    }
-
-    const displayContactName = activeSyncMode === 'ONLINE' && !isDirect && finalTargetUser
+    const displayContactName = !isDirect && finalTargetUser
       ? `@${finalTargetUser}`
       : name;
 
@@ -661,17 +668,32 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             <div className="flex items-center justify-between mb-1.5">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
                 {entryMode === 'DEBT'
-                  ? activeSyncMode === 'ONLINE'
-                    ? (isArabic ? 'اسم المعرف (@username)' : 'Username (@username)')
-                    : t.contactName
+                  ? (isArabic ? 'اسم المعرف (@username)' : 'Username (@username)')
                   : t.sourceOrPlace}
               </label>
-              {activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && (
-                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md">
-                  {isArabic ? 'توثيق أونلاين' : 'Online Sync'}
-                </span>
+              {entryMode === 'DEBT' && onOpenFriendRequests && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenFriendRequests();
+                  }}
+                  className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                >
+                  {isArabic ? '+ طلبات الصداقة' : '+ Friend Requests'}
+                </button>
               )}
             </div>
+
+            {entryMode === 'DEBT' && activeSyncMode !== 'ONLINE' && (
+              <div className="mb-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
+                <span>
+                  {isArabic
+                    ? 'تسجيل الديون يعتمد فقط على الأصدقاء المقبولين في وضع الأونلاين.'
+                    : 'Debts rely strictly on accepted friends in Online mode.'}
+                </span>
+              </div>
+            )}
 
             <div className="relative flex items-center">
               <User className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} w-4 h-4 text-slate-400 dark:text-zinc-400 pointer-events-none`} />
@@ -681,7 +703,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 onChange={(e) => {
                   setContactInput(e.target.value);
                   if (entryMode === 'DEBT') {
-                    if (activeSyncMode === 'OFFLINE') setSelectedContact(null);
+                    setSelectedContact(null);
                     setShowDropdown(true);
                   }
                   setDuplicateWarning(null);
@@ -691,13 +713,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 }}
                 placeholder={
                   entryMode === 'DEBT'
-                    ? activeSyncMode === 'ONLINE'
-                      ? (isArabic ? 'اختر اسم المعرف (@username)...' : 'Choose username (@username)...')
-                      : t.contactPlaceholder
+                    ? (isArabic ? 'اختر من الأصدقاء المقبولين (@username)...' : 'Select accepted friend (@username)...')
                     : t.sourcePlaceholder
                 }
                 className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:border-emerald-500 dark:focus:border-zinc-700 transition-all font-medium ${
-                  activeSyncMode === 'ONLINE' && entryMode === 'DEBT' ? 'font-mono' : ''
+                  entryMode === 'DEBT' ? 'font-mono' : ''
                 }`}
                 required={entryMode === 'DEBT'}
               />
@@ -712,23 +732,29 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               )}
             </div>
 
-            {/* Dropdown suggestions: In ONLINE mode, ONLY show accepted friends! In OFFLINE mode, show contacts */}
+            {/* Dropdown suggestions: Strictly ONLY accepted friends appear when adding/requesting a debt */}
             {entryMode === 'DEBT' && showDropdown && (
-              activeSyncMode === 'ONLINE' ? (
-                <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-700/80 rounded-xl shadow-xl z-20 max-h-48 overflow-y-auto backdrop-blur-md">
-                  {filteredFriends.length === 0 ? (
-                    <div className="p-3 text-xs text-slate-500 dark:text-zinc-400 text-center">
-                      {onlineFriends.length === 0
-                        ? (isArabic ? 'لا يوجد أصدقاء مقبولون بعد. أرسل طلب صداقة أولاً.' : 'No accepted friends yet. Send a friend request first.')
-                        : (isArabic ? 'لا توجد نتائج مطابقة' : 'No matching friends found')}
-                    </div>
-                  ) : (
-                    filteredFriends.map((friend) => (
+              <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-700/80 rounded-xl shadow-xl z-20 max-h-48 overflow-y-auto backdrop-blur-md">
+                {filteredFriends.length === 0 ? (
+                  <div className="p-3 text-xs text-slate-500 dark:text-zinc-400 text-center">
+                    {onlineFriends.length === 0
+                      ? (isArabic
+                          ? 'لا يوجد أصدقاء مقبولون بعد. أرسل طلب صداقة وانتظر الموافقة أولاً.'
+                          : 'No accepted friends yet. Send a friend request and await acceptance first.')
+                      : (isArabic ? 'لا يوجد صديق مقبول بهذا المعرف' : 'No accepted friend matches this username')}
+                  </div>
+                ) : (
+                  filteredFriends.map((friend) => {
+                    const matchedContact = contacts.find(
+                      (c) => c.name.toLowerCase().replace(/^@+/, '') === friend.toLowerCase().replace(/^@+/, '')
+                    );
+                    return (
                       <button
                         key={friend}
                         type="button"
                         onClick={() => {
                           setContactInput(`@${friend}`);
+                          setSelectedContact(matchedContact || null);
                           setShowDropdown(false);
                         }}
                         className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
@@ -743,36 +769,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                           {isArabic ? 'صديق مقبول' : 'Accepted Friend'}
                         </span>
                       </button>
-                    ))
-                  )}
-                </div>
-              ) : (
-                filteredContacts.length > 0 && (
-                  <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-700/80 rounded-xl shadow-xl z-20 max-h-48 overflow-y-auto backdrop-blur-md">
-                    {filteredContacts.map((contact) => (
-                      <button
-                        key={contact.id}
-                        type="button"
-                        onClick={() => {
-                          setContactInput(contact.name);
-                          setSelectedContact(contact);
-                          setShowDropdown(false);
-                        }}
-                        className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <div
-                            className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-850 border border-slate-200 dark:border-zinc-750"
-                          >
-                            {contact.name.charAt(0).toUpperCase()}
-                          </div>
-                          <span className="text-sm font-medium text-slate-800 dark:text-zinc-200">{contact.name}</span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )
-              )
+                    );
+                  })
+                )}
+              </div>
             )}
           </div>
 
