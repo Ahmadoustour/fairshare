@@ -9004,6 +9004,25 @@ app.post(['/api/notifications/delete', '/notifications/delete'], (req, res) => {
   }
 });
 
+// Standard USD-anchored reference rates for unambiguous directional cross-currency settlement
+export const SERVER_CURRENCY_RATES_FROM_USD: Record<string, number> = {
+  USD: 1.0,
+  EUR: 0.92,
+  GBP: 0.79,
+  SAR: 3.75,
+  AED: 3.67,
+  QAR: 3.64,
+  KWD: 0.307,
+  CAD: 1.36,
+  AUD: 1.52,
+  TRY: 34.2,
+  EGP: 48.5,
+  INR: 83.5,
+  IQD: 1310.0,
+  JOD: 0.709,
+  LBP: 89500.0,
+};
+
 // 6. ONLINE TRANSACTION CREATION & REAL RECIPIENT NOTIFICATION
 app.post(['/api/transactions/create-online', '/transactions/create-online'], async (req, res) => {
   try {
@@ -10463,13 +10482,17 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
               (targetTx?.originalTxId && (tx.id === targetTx.originalTxId || tx.originalTxId === targetTx.originalTxId)) ||
               (targetTx?.id && (tx.id === targetTx.id || tx.originalTxId === targetTx.id))) {
             tx.originalCurrency = targetCurr;
+            tx.currency = targetCurr;
+            if (req.body?.settlementRateType) {
+              tx.settlementRateType = req.body.settlementRateType;
+            }
             if (newAmount !== undefined) {
               const numAmt = Number(newAmount);
               const rate = SERVER_CURRENCY_RATES_FROM_USD[targetCurr] || 1.0;
               const baseUsd = Math.round((numAmt / rate) * 100) / 100;
               const isNegative = (tx.signedAmount || 0) < 0;
               tx.originalAmount = numAmt;
-              tx.signedAmount = isNegative ? -baseUsd : baseUsd;
+              tx.signedAmount = isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd);
               if (tx.remainingAmount !== undefined) {
                 tx.remainingAmount = numAmt;
               }
@@ -10477,7 +10500,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
               const rate = SERVER_CURRENCY_RATES_FROM_USD[targetCurr] || 1.0;
               const baseUsd = Math.round((Number(tx.originalAmount) / rate) * 100) / 100;
               const isNegative = (tx.signedAmount || 0) < 0;
-              tx.signedAmount = isNegative ? -baseUsd : baseUsd;
+              tx.signedAmount = isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd);
             }
             if (newNote !== undefined) tx.note = newNote;
             if (newDueDate !== undefined) tx.dueDate = newDueDate;
@@ -11412,23 +11435,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
   }
 });
 
-// Standard USD-anchored reference rates for unambiguous directional cross-currency settlement
-const SERVER_CURRENCY_RATES_FROM_USD: Record<string, number> = {
-  USD: 1.0,
-  EUR: 0.92,
-  GBP: 0.79,
-  SAR: 3.75,
-  AED: 3.67,
-  QAR: 3.64,
-  KWD: 0.307,
-  CAD: 1.36,
-  AUD: 1.52,
-  TRY: 34.2,
-  EGP: 48.5,
-  INR: 83.5,
-  IQD: 1310.0,
-  LBP: 89500.0,
-};
+// Reference rates already declared above as SERVER_CURRENCY_RATES_FROM_USD
 
 function convertCrossCurrencyToDebt(
   payAmount: number,

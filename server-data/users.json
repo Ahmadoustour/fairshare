@@ -1,15 +1,28 @@
 [
   {
-    "id": "usr_1793469368618_9jgj",
-    "username": "submit_u_355006h",
-    "email": "submit_exist_355006h@gmail.com",
+    "id": "usr_1793474971668_pa6t",
+    "username": "submit_u_mvwsowsy",
+    "email": "submit_exist_mvwsowsy@gmail.com",
     "passwordHash": "Password123!",
     "passwordHistory": [
       "Password123!"
     ],
     "name": "First User",
     "avatarColor": "from-emerald-500 to-teal-600",
-    "createdAt": "2026-10-31T17:56:08.618Z",
+    "createdAt": "2026-10-31T19:29:31.668Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793474971674_lg6p",
+    "username": "dot_sub_mvwsowt4",
+    "email": "dot_submit_mvwsowt4@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Base Dot User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-31T19:29:31.674Z",
     "emailVerified": false
   }
 ]

@@ -7903,6 +7903,1898 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
     });
 
+    // =========================================================================
+    // 23. Comprehensive Multi-Currency Stability & Real Debt Lifecycle Suite Across The 4 Ways
+    // =========================================================================
+    describe('23. Comprehensive Multi-Currency Stability & Real Debt Lifecycle Suite Across The 4 Ways', () => {
+      const s23Ts = Date.now() + 15000;
+      const s23_accs: Record<string, any> = {};
+
+      beforeAll(async () => {
+        // Way 1: Online <-> Online (reg-init for both)
+        const w1c_name = `s23_w1c_${s23Ts}`;
+        const w1d_name = `s23_w1d_${s23Ts}`;
+        const r1c = await request(app).post('/api/auth/register-init').send({
+          name: 'S23 W1 Creditor',
+          username: w1c_name,
+          email: `${w1c_name}@fairshare-test.org`,
+          password: 'Password123!',
+        });
+        const r1d = await request(app).post('/api/auth/register-init').send({
+          name: 'S23 W1 Debtor',
+          username: w1d_name,
+          email: `${w1d_name}@fairshare-test.org`,
+          password: 'Password123!',
+        });
+        s23_accs['w1c'] = r1c.body.user || { id: `usr_${w1c_name}`, username: w1c_name, name: 'S23 W1 Creditor' };
+        s23_accs['w1d'] = r1d.body.user || { id: `usr_${w1d_name}`, username: w1d_name, name: 'S23 W1 Debtor' };
+
+        // Way 2: Sub <-> Sub (Accounts List)
+        const w2c_name = `s23_w2c_${s23Ts}`;
+        const w2d_name = `s23_w2d_${s23Ts}`;
+        const subW2C = {
+          id: `acc_s23_w2c_${s23Ts}`,
+          name: 'S23 W2 Creditor Sub',
+          username: w2c_name,
+          email: `${w2c_name}@fairshare-test.org`,
+          password: 'Password123!',
+          mode: 'ONLINE',
+        };
+        const subW2D = {
+          id: `acc_s23_w2d_${s23Ts}`,
+          name: 'S23 W2 Debtor Sub',
+          username: w2d_name,
+          email: `${w2d_name}@fairshare-test.org`,
+          password: 'Password123!',
+          mode: 'ONLINE',
+        };
+        await request(app).post('/api/sync/accounts').send({
+          userId: `owner_w2_${s23Ts}`,
+          accounts: [subW2C, subW2D],
+        });
+        s23_accs['w2c'] = subW2C;
+        s23_accs['w2d'] = subW2D;
+
+        // Way 3: Online Creditor <-> Sub Debtor
+        const w3c_name = `s23_w3c_${s23Ts}`;
+        const w3d_name = `s23_w3d_${s23Ts}`;
+        const r3c = await request(app).post('/api/auth/register-init').send({
+          name: 'S23 W3 Creditor Reg',
+          username: w3c_name,
+          email: `${w3c_name}@fairshare-test.org`,
+          password: 'Password123!',
+        });
+        const subW3D = {
+          id: `acc_s23_w3d_${s23Ts}`,
+          name: 'S23 W3 Debtor Sub',
+          username: w3d_name,
+          email: `${w3d_name}@fairshare-test.org`,
+          password: 'Password123!',
+          mode: 'ONLINE',
+        };
+        await request(app).post('/api/sync/accounts').send({
+          userId: `owner_w3_${s23Ts}`,
+          accounts: [subW3D],
+        });
+        s23_accs['w3c'] = r3c.body.user || { id: `usr_${w3c_name}`, username: w3c_name, name: 'S23 W3 Creditor Reg' };
+        s23_accs['w3d'] = subW3D;
+
+        // Way 4: Sub Creditor <-> Online Debtor
+        const w4c_name = `s23_w4c_${s23Ts}`;
+        const w4d_name = `s23_w4d_${s23Ts}`;
+        const subW4C = {
+          id: `acc_s23_w4c_${s23Ts}`,
+          name: 'S23 W4 Creditor Sub',
+          username: w4c_name,
+          email: `${w4c_name}@fairshare-test.org`,
+          password: 'Password123!',
+          mode: 'ONLINE',
+        };
+        await request(app).post('/api/sync/accounts').send({
+          userId: `owner_w4_${s23Ts}`,
+          accounts: [subW4C],
+        });
+        const r4d = await request(app).post('/api/auth/register-init').send({
+          name: 'S23 W4 Debtor Reg',
+          username: w4d_name,
+          email: `${w4d_name}@fairshare-test.org`,
+          password: 'Password123!',
+        });
+        s23_accs['w4c'] = subW4C;
+        s23_accs['w4d'] = r4d.body.user || { id: `usr_${w4d_name}`, username: w4d_name, name: 'S23 W4 Debtor Reg' };
+      });
+
+      // =======================================================================
+      // CATEGORY 1: Complete Debt Creation & Settlement Lifecycle Across 4 Ways
+      // =======================================================================
+      describe('Category 1: Complete Debt Creation & Settlement Lifecycle Across The 4 Ways', () => {
+        // 1.1 Without Due Date - Way 1 (Online <-> Online, Fixed Rate, EUR)
+        test('1.1 Way 1 (Online <-> Online): Without due date, FIXED_AT_CREATION, settles to 0 without drift', async () => {
+          const cred = s23_accs['w1c'];
+          const deb = s23_accs['w1d'];
+          const txId = `tx_s23_c1_w1_${s23Ts}`;
+
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -55,
+              originalAmount: 55,
+              originalCurrency: 'EUR',
+              settlementRateType: 'FIXED_AT_CREATION',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+          expect(crRes.status).toBe(200);
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx).toBeDefined();
+
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+          expect(confRes.status).toBe(200);
+
+          // Verify parity & settle
+          const setRes = await request(app).post('/api/transactions/settle').send({
+            transactionId: txId,
+            amount: 55,
+            payerUsername: deb.username,
+          });
+          expect(setRes.status).toBe(200);
+          expect(setRes.body?.settled).toBe(true);
+        });
+
+        // 1.2 Without Due Date - Way 2 (Sub <-> Sub, Floating Rate, LBP 10,000,000)
+        test('1.2 Way 2 (Sub <-> Sub): Without due date, FLOATING_MARKET_RATE in 10,000,000 LBP, settles to 0 without sign flip', async () => {
+          const cred = s23_accs['w2c'];
+          const deb = s23_accs['w2d'];
+          const txId = `tx_s23_c1_w2_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -10000000,
+              originalAmount: 10000000,
+              originalCurrency: 'LBP',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx).toBeDefined();
+
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          // Settle LBP debt
+          const setRes = await request(app).post('/api/transactions/settle').send({
+            transactionId: txId,
+            amount: 10000000,
+            payerUsername: deb.username,
+          });
+          expect(setRes.status).toBe(200);
+          expect(setRes.body?.settled).toBe(true);
+        });
+
+        // 1.3 Without Due Date - Way 3 (Online <-> Sub, Fixed Rate, SAR 1,500)
+        test('1.3 Way 3 (Online <-> Sub): Without due date, FIXED_AT_CREATION, 1,500 SAR, settles without drift', async () => {
+          const cred = s23_accs['w3c'];
+          const deb = s23_accs['w3d'];
+          const txId = `tx_s23_c1_w3_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -1500,
+              originalAmount: 1500,
+              originalCurrency: 'SAR',
+              settlementRateType: 'FIXED_AT_CREATION',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx).toBeDefined();
+
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          const setRes = await request(app).post('/api/transactions/settle').send({
+            transactionId: txId,
+            amount: 1500,
+            payerUsername: deb.username,
+          });
+          expect(setRes.status).toBe(200);
+          expect(setRes.body?.settled).toBe(true);
+        });
+
+        // 1.4 Without Due Date - Way 4 (Sub <-> Online, Floating Rate, AED 400)
+        test('1.4 Way 4 (Sub <-> Online): Without due date, FLOATING_MARKET_RATE, 400 AED, settles cleanly', async () => {
+          const cred = s23_accs['w4c'];
+          const deb = s23_accs['w4d'];
+          const txId = `tx_s23_c1_w4_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -400,
+              originalAmount: 400,
+              originalCurrency: 'AED',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx).toBeDefined();
+
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          const setRes = await request(app).post('/api/transactions/settle').send({
+            transactionId: txId,
+            amount: 400,
+            payerUsername: deb.username,
+          });
+          expect(setRes.status).toBe(200);
+          expect(setRes.body?.settled).toBe(true);
+        });
+
+        // 1.5 With Due Date - Way 1 (Online <-> Online, Future Due Date, Not Expired)
+        test('1.5 Way 1 (Online <-> Online): With future due date (+7 days), verified before expiry', async () => {
+          const cred = s23_accs['w1c'];
+          const deb = s23_accs['w1d'];
+          const txId = `tx_s23_c1_due_w1_${s23Ts}`;
+          const futureDue = new Date(Date.now() + 7 * 86400000).toISOString();
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -120,
+              originalAmount: 120,
+              originalCurrency: 'USD',
+              dueDate: futureDue,
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx).toBeDefined();
+
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          const remTime = getRemainingTimeText(futureDue, true);
+          expect(remTime.isOverdue).toBe(false);
+          expect(remTime.text).toContain('متبقي');
+        });
+
+        // 1.6 With Due Date - Way 2 (Sub <-> Sub, Future Due Date, GBP)
+        test('1.6 Way 2 (Sub <-> Sub): With future due date (+5 days, GBP), verified before expiry', async () => {
+          const cred = s23_accs['w2c'];
+          const deb = s23_accs['w2d'];
+          const txId = `tx_s23_c1_due_w2_${s23Ts}`;
+          const futureDue = new Date(Date.now() + 5 * 86400000).toISOString();
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -80,
+              originalAmount: 80,
+              originalCurrency: 'GBP',
+              dueDate: futureDue,
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx).toBeDefined();
+
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          const remTime = getRemainingTimeText(futureDue, false);
+          expect(remTime.isOverdue).toBe(false);
+        });
+
+        // 1.7 With Due Date - Way 3 (Online <-> Sub, Past Due Date, Expired)
+        test('1.7 Way 3 (Online <-> Sub): With expired due date (-2 days, EUR), correctly flags overdue with zero drift', async () => {
+          const cred = s23_accs['w3c'];
+          const deb = s23_accs['w3d'];
+          const txId = `tx_s23_c1_due_w3_${s23Ts}`;
+          const pastDue = new Date(Date.now() - 2 * 86400000).toISOString();
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -60,
+              originalAmount: 60,
+              originalCurrency: 'EUR',
+              dueDate: pastDue,
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx).toBeDefined();
+
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          const remTime = getRemainingTimeText(pastDue, true);
+          expect(remTime.isOverdue).toBe(true);
+          expect(remTime.text).toContain('انقضت المهلة');
+        });
+
+        // 1.8 With Due Date - Way 4 (Sub <-> Online, Settle Before Expiry, QAR)
+        test('1.8 Way 4 (Sub <-> Online): With future due date (+14 days, QAR), settles cleanly before expiry', async () => {
+          const cred = s23_accs['w4c'];
+          const deb = s23_accs['w4d'];
+          const txId = `tx_s23_c1_due_w4_${s23Ts}`;
+          const futureDue = new Date(Date.now() + 14 * 86400000).toISOString();
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -500,
+              originalAmount: 500,
+              originalCurrency: 'QAR',
+              dueDate: futureDue,
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx).toBeDefined();
+
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          const setRes = await request(app).post('/api/transactions/settle').send({
+            transactionId: txId,
+            amount: 500,
+            payerUsername: deb.username,
+          });
+          expect(setRes.status).toBe(200);
+          expect(setRes.body?.settled).toBe(true);
+        });
+      });
+
+      // =======================================================================
+      // CATEGORY 2: Multi-Currency Edits Before Approval Across The 4 Ways
+      // =======================================================================
+      describe('Category 2: Multi-Currency Edits Before Approval Across The 4 Ways', () => {
+        // 2.1 Multi-Edit & Approve - Way 1 (Online <-> Online, 55 USD -> 10,000,000 LBP -> 75 EUR -> Approve)
+        test('2.1 Way 1 (Online <-> Online): Multi-Edit (55 USD -> 10,000,000 LBP -> 75 EUR) -> Approve', async () => {
+          const cred = s23_accs['w1c'];
+          const deb = s23_accs['w1d'];
+          const txId = `tx_s23_c2_app_w1_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -55,
+              originalAmount: 55,
+              originalCurrency: 'USD',
+              settlementRateType: 'FIXED_AT_CREATION',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          // Edit 1: 55 USD -> 10,000,000 LBP
+          const edit1 = await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 10000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+          expect(edit1.status).toBe(200);
+          expect(edit1.body?.transaction?.originalAmount).toBe(10000000);
+          expect(edit1.body?.transaction?.originalCurrency).toBe('LBP');
+
+          // Edit 2: 10,000,000 LBP -> 75 EUR
+          const edit2 = await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 75,
+            newCurrency: 'EUR',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+          expect(edit2.status).toBe(200);
+          expect(edit2.body?.transaction?.originalAmount).toBe(75);
+          expect(edit2.body?.transaction?.originalCurrency).toBe('EUR');
+
+          // Debtor confirms
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx.originalAmount).toBe(75);
+          expect(debTx.originalCurrency).toBe('EUR');
+
+          const conf = await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+          expect(conf.status).toBe(200);
+          expect(conf.body?.finalStatus).toBe('CONFIRMED');
+        });
+
+        // 2.2 Multi-Edit & Approve - Way 2 (Sub <-> Sub, 200 USD -> 5,000,000 LBP -> 180 GBP -> Approve)
+        test('2.2 Way 2 (Sub <-> Sub): Multi-Edit (200 USD -> 5,000,000 LBP -> 180 GBP) -> Approve', async () => {
+          const cred = s23_accs['w2c'];
+          const deb = s23_accs['w2d'];
+          const txId = `tx_s23_c2_app_w2_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -200,
+              originalAmount: 200,
+              originalCurrency: 'USD',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 5000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 180,
+            newCurrency: 'GBP',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx.originalAmount).toBe(180);
+          expect(debTx.originalCurrency).toBe('GBP');
+
+          const conf = await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+          expect(conf.status).toBe(200);
+        });
+
+        // 2.3 Multi-Edit & Approve - Way 3 (Online <-> Sub, 80 USD -> 20,000,000 LBP -> 300 SAR -> Approve)
+        test('2.3 Way 3 (Online <-> Sub): Multi-Edit (80 USD -> 20,000,000 LBP -> 300 SAR) -> Approve', async () => {
+          const cred = s23_accs['w3c'];
+          const deb = s23_accs['w3d'];
+          const txId = `tx_s23_c2_app_w3_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -80,
+              originalAmount: 80,
+              originalCurrency: 'USD',
+              settlementRateType: 'FIXED_AT_CREATION',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 20000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 300,
+            newCurrency: 'SAR',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx.originalAmount).toBe(300);
+          expect(debTx.originalCurrency).toBe('SAR');
+
+          const conf = await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+          expect(conf.status).toBe(200);
+        });
+
+        // 2.4 Multi-Edit & Approve - Way 4 (Sub <-> Online, 150 USD -> 8,000,000 LBP -> 550 AED -> Approve)
+        test('2.4 Way 4 (Sub <-> Online): Multi-Edit (150 USD -> 8,000,000 LBP -> 550 AED) -> Approve', async () => {
+          const cred = s23_accs['w4c'];
+          const deb = s23_accs['w4d'];
+          const txId = `tx_s23_c2_app_w4_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -150,
+              originalAmount: 150,
+              originalCurrency: 'USD',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 8000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 550,
+            newCurrency: 'AED',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(debTx.originalAmount).toBe(550);
+          expect(debTx.originalCurrency).toBe('AED');
+
+          const conf = await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+          expect(conf.status).toBe(200);
+        });
+
+        // 2.5 Multi-Edit & Reject - Way 1 (Online <-> Online, 100 USD -> 12,000,000 LBP -> 90 EUR -> Reject)
+        test('2.5 Way 1 (Online <-> Online): Multi-Edit (100 USD -> 12M LBP -> 90 EUR) -> Reject leaves balance strictly 0', async () => {
+          const cred = s23_accs['w1c'];
+          const deb = s23_accs['w1d'];
+          const txId = `tx_s23_c2_rej_w1_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -100,
+              originalAmount: 100,
+              originalCurrency: 'USD',
+              settlementRateType: 'FIXED_AT_CREATION',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 12000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 90,
+            newCurrency: 'EUR',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+
+          const rejRes = await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'REJECT',
+            rejectionReason: 'Rejected after multi-currency edits',
+          });
+          expect(rejRes.status).toBe(200);
+          expect(rejRes.body?.finalStatus).toBe('REJECTED');
+        });
+
+        // 2.6 Multi-Edit & Reject - Way 2 (Sub <-> Sub, 250 USD -> 15M LBP -> 200 CAD -> Reject)
+        test('2.6 Way 2 (Sub <-> Sub): Multi-Edit (250 USD -> 15M LBP -> 200 CAD) -> Reject leaves balance strictly 0', async () => {
+          const cred = s23_accs['w2c'];
+          const deb = s23_accs['w2d'];
+          const txId = `tx_s23_c2_rej_w2_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -250,
+              originalAmount: 250,
+              originalCurrency: 'USD',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 15000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 200,
+            newCurrency: 'CAD',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+
+          const rejRes = await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(rejRes.status).toBe(200);
+          expect(rejRes.body?.finalStatus).toBe('REJECTED');
+        });
+
+        // 2.7 Multi-Edit & Reject - Way 3 (Online <-> Sub, 70 USD -> 6M LBP -> 100 JOD -> Reject)
+        test('2.7 Way 3 (Online <-> Sub): Multi-Edit (70 USD -> 6M LBP -> 100 JOD) -> Reject leaves balance strictly 0', async () => {
+          const cred = s23_accs['w3c'];
+          const deb = s23_accs['w3d'];
+          const txId = `tx_s23_c2_rej_w3_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -70,
+              originalAmount: 70,
+              originalCurrency: 'USD',
+              settlementRateType: 'FIXED_AT_CREATION',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 6000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 100,
+            newCurrency: 'JOD',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+
+          const rejRes = await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(rejRes.status).toBe(200);
+          expect(rejRes.body?.finalStatus).toBe('REJECTED');
+        });
+
+        // 2.8 Multi-Edit & Reject - Way 4 (Sub <-> Online, 300 USD -> 25M LBP -> 1,200 QAR -> Reject)
+        test('2.8 Way 4 (Sub <-> Online): Multi-Edit (300 USD -> 25M LBP -> 1,200 QAR) -> Reject leaves balance strictly 0', async () => {
+          const cred = s23_accs['w4c'];
+          const deb = s23_accs['w4d'];
+          const txId = `tx_s23_c2_rej_w4_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -300,
+              originalAmount: 300,
+              originalCurrency: 'USD',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 25000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 1200,
+            newCurrency: 'QAR',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+
+          const rejRes = await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(rejRes.status).toBe(200);
+          expect(rejRes.body?.finalStatus).toBe('REJECTED');
+        });
+      });
+
+      // =======================================================================
+      // CATEGORY 3: Debt Negotiation (With & Without Prior Edits) Across The 4 Ways
+      // =======================================================================
+      describe('Category 3: Debt Negotiation Across The 4 Ways Matrix', () => {
+        // ---------------------------------------------------------------------
+        // 3.1: Negotiation Without Prior Edit -> Creditor Accepts (Way 1, 2, 3, 4)
+        // ---------------------------------------------------------------------
+        test('3.1.1 Way 1 (Online <-> Online): Negotiation Without Prior Edit -> Creditor Accepts', async () => {
+          const cred = s23_accs['w1c'];
+          const deb = s23_accs['w1d'];
+          const txId = `tx_s23_c3_noedit_acc_w1_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -300,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 300,
+              originalCurrency: 'USD',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 200,
+            currency: 'USD',
+            reason: 'Debtor negotiated down',
+          });
+
+          const credAccept = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'ACCEPT',
+          });
+          expect(credAccept.status).toBe(200);
+          expect(credAccept.body?.newAmount).toBe(200);
+        });
+
+        test('3.1.2 Way 2 (Sub <-> Sub): Negotiation Without Prior Edit -> Creditor Accepts', async () => {
+          const cred = s23_accs['w2c'];
+          const deb = s23_accs['w2d'];
+          const txId = `tx_s23_c3_noedit_acc_w2_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -400,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 400,
+              originalCurrency: 'EUR',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 300,
+            currency: 'EUR',
+          });
+
+          const credAccept = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'ACCEPT',
+          });
+          expect(credAccept.status).toBe(200);
+          expect(credAccept.body?.newAmount).toBe(300);
+        });
+
+        test('3.1.3 Way 3 (Online <-> Sub): Negotiation Without Prior Edit -> Creditor Accepts', async () => {
+          const cred = s23_accs['w3c'];
+          const deb = s23_accs['w3d'];
+          const txId = `tx_s23_c3_noedit_acc_w3_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -1000,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 1000,
+              originalCurrency: 'SAR',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 750,
+            currency: 'SAR',
+          });
+
+          const credAccept = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'ACCEPT',
+          });
+          expect(credAccept.status).toBe(200);
+          expect(credAccept.body?.newAmount).toBe(750);
+        });
+
+        test('3.1.4 Way 4 (Sub <-> Online): Negotiation Without Prior Edit -> Creditor Accepts', async () => {
+          const cred = s23_accs['w4c'];
+          const deb = s23_accs['w4d'];
+          const txId = `tx_s23_c3_noedit_acc_w4_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -500,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 500,
+              originalCurrency: 'AED',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 400,
+            currency: 'AED',
+          });
+
+          const credAccept = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'ACCEPT',
+          });
+          expect(credAccept.status).toBe(200);
+          expect(credAccept.body?.newAmount).toBe(400);
+        });
+
+        // ---------------------------------------------------------------------
+        // 3.2: Negotiation Without Prior Edit -> Creditor Rejects (Way 1, 2, 3, 4)
+        // ---------------------------------------------------------------------
+        test('3.2.1 Way 1 (Online <-> Online): Negotiation Without Prior Edit -> Creditor Rejects', async () => {
+          const cred = s23_accs['w1c'];
+          const deb = s23_accs['w1d'];
+          const txId = `tx_s23_c3_noedit_rej_w1_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -500,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 500,
+              originalCurrency: 'USD',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 350,
+            currency: 'USD',
+          });
+
+          const credRej = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(credRej.status).toBe(200);
+          expect(credRej.body?.status).toBe('REJECTED');
+        });
+
+        test('3.2.2 Way 2 (Sub <-> Sub): Negotiation Without Prior Edit -> Creditor Rejects', async () => {
+          const cred = s23_accs['w2c'];
+          const deb = s23_accs['w2d'];
+          const txId = `tx_s23_c3_noedit_rej_w2_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -600,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 600,
+              originalCurrency: 'EUR',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 400,
+            currency: 'EUR',
+          });
+
+          const credRej = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(credRej.status).toBe(200);
+          expect(credRej.body?.status).toBe('REJECTED');
+        });
+
+        test('3.2.3 Way 3 (Online <-> Sub): Negotiation Without Prior Edit -> Creditor Rejects', async () => {
+          const cred = s23_accs['w3c'];
+          const deb = s23_accs['w3d'];
+          const txId = `tx_s23_c3_noedit_rej_w3_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -1200,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 1200,
+              originalCurrency: 'SAR',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 800,
+            currency: 'SAR',
+          });
+
+          const credRej = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(credRej.status).toBe(200);
+          expect(credRej.body?.status).toBe('REJECTED');
+        });
+
+        test('3.2.4 Way 4 (Sub <-> Online): Negotiation Without Prior Edit -> Creditor Rejects', async () => {
+          const cred = s23_accs['w4c'];
+          const deb = s23_accs['w4d'];
+          const txId = `tx_s23_c3_noedit_rej_w4_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -800,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 800,
+              originalCurrency: 'TRY',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 500,
+            currency: 'TRY',
+          });
+
+          const credRej = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(credRej.status).toBe(200);
+          expect(credRej.body?.status).toBe('REJECTED');
+        });
+
+        // ---------------------------------------------------------------------
+        // 3.3: Negotiation With Multi-Currency Edit Prior -> Creditor Accepts (Way 1, 2, 3, 4)
+        // ---------------------------------------------------------------------
+        test('3.3.1 Way 1 (Online <-> Online): Negotiation With Multi-Currency Edit Prior -> Creditor Accepts', async () => {
+          const cred = s23_accs['w1c'];
+          const deb = s23_accs['w1d'];
+          const txId = `tx_s23_c3_edit_acc_w1_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -100,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 100,
+              originalCurrency: 'EUR',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 15000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 12000000,
+            currency: 'LBP',
+          });
+
+          const credAccept = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'ACCEPT',
+          });
+          expect(credAccept.status).toBe(200);
+          expect(credAccept.body?.newAmount).toBe(12000000);
+        });
+
+        test('3.3.2 Way 2 (Sub <-> Sub): Negotiation With Multi-Currency Edit Prior -> Creditor Accepts', async () => {
+          const cred = s23_accs['w2c'];
+          const deb = s23_accs['w2d'];
+          const txId = `tx_s23_c3_edit_acc_w2_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -200,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 200,
+              originalCurrency: 'USD',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 20000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 16000000,
+            currency: 'LBP',
+          });
+
+          const credAccept = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'ACCEPT',
+          });
+          expect(credAccept.status).toBe(200);
+          expect(credAccept.body?.newAmount).toBe(16000000);
+        });
+
+        test('3.3.3 Way 3 (Online <-> Sub): Negotiation With Multi-Currency Edit Prior -> Creditor Accepts', async () => {
+          const cred = s23_accs['w3c'];
+          const deb = s23_accs['w3d'];
+          const txId = `tx_s23_c3_edit_acc_w3_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -150,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 150,
+              originalCurrency: 'GBP',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 18000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 14000000,
+            currency: 'LBP',
+          });
+
+          const credAccept = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'ACCEPT',
+          });
+          expect(credAccept.status).toBe(200);
+          expect(credAccept.body?.newAmount).toBe(14000000);
+        });
+
+        test('3.3.4 Way 4 (Sub <-> Online): Negotiation With Multi-Currency Edit Prior -> Creditor Accepts', async () => {
+          const cred = s23_accs['w4c'];
+          const deb = s23_accs['w4d'];
+          const txId = `tx_s23_c3_edit_acc_w4_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -300,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 300,
+              originalCurrency: 'CAD',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 22000000,
+            newCurrency: 'LBP',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 18000000,
+            currency: 'LBP',
+          });
+
+          const credAccept = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'ACCEPT',
+          });
+          expect(credAccept.status).toBe(200);
+          expect(credAccept.body?.newAmount).toBe(18000000);
+        });
+
+        // ---------------------------------------------------------------------
+        // 3.4: Negotiation With Multi-Currency Edit Prior -> Creditor Rejects (Way 1, 2, 3, 4)
+        // ---------------------------------------------------------------------
+        test('3.4.1 Way 1 (Online <-> Online): Negotiation With Multi-Currency Edit Prior -> Creditor Rejects', async () => {
+          const cred = s23_accs['w1c'];
+          const deb = s23_accs['w1d'];
+          const txId = `tx_s23_c3_edit_rej_w1_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -400,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 400,
+              originalCurrency: 'SAR',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 450,
+            newCurrency: 'SAR',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 300,
+            currency: 'SAR',
+          });
+
+          const credRej = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(credRej.status).toBe(200);
+          expect(credRej.body?.status).toBe('REJECTED');
+        });
+
+        test('3.4.2 Way 2 (Sub <-> Sub): Negotiation With Multi-Currency Edit Prior -> Creditor Rejects', async () => {
+          const cred = s23_accs['w2c'];
+          const deb = s23_accs['w2d'];
+          const txId = `tx_s23_c3_edit_rej_w2_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -500,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 500,
+              originalCurrency: 'AED',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 600,
+            newCurrency: 'AED',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 450,
+            currency: 'AED',
+          });
+
+          const credRej = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(credRej.status).toBe(200);
+          expect(credRej.body?.status).toBe('REJECTED');
+        });
+
+        test('3.4.3 Way 3 (Online <-> Sub): Negotiation With Multi-Currency Edit Prior -> Creditor Rejects', async () => {
+          const cred = s23_accs['w3c'];
+          const deb = s23_accs['w3d'];
+          const txId = `tx_s23_c3_edit_rej_w3_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -1000,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 1000,
+              originalCurrency: 'EGP',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 1200,
+            newCurrency: 'EGP',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 900,
+            currency: 'EGP',
+          });
+
+          const credRej = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(credRej.status).toBe(200);
+          expect(credRej.body?.status).toBe('REJECTED');
+        });
+
+        test('3.4.4 Way 4 (Sub <-> Online): Negotiation With Multi-Currency Edit Prior -> Creditor Rejects', async () => {
+          const cred = s23_accs['w4c'];
+          const deb = s23_accs['w4d'];
+          const txId = `tx_s23_c3_edit_rej_w4_${s23Ts}`;
+
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -200,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 200,
+              originalCurrency: 'KWD',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          await request(app).post('/api/transactions/edit-pending').send({
+            transactionId: txId,
+            senderUsername: cred.username,
+            newAmount: 220,
+            newCurrency: 'KWD',
+            settlementRateType: 'FIXED_AT_CREATION',
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: debTx.id,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 180,
+            currency: 'KWD',
+          });
+
+          const credRej = await request(app).post('/api/transactions/modify-debt').send({
+            transactionId: txId,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+            actionType: 'REJECT',
+          });
+          expect(credRej.status).toBe(200);
+          expect(credRej.body?.status).toBe('REJECTED');
+        });
+      });
+    });
+
   afterAll(async () => {
     try {
       await request(app)

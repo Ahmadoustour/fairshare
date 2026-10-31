@@ -230,13 +230,6 @@ export default function App() {
         const isExistingMyContact = String(existing.contactName || '').toLowerCase().replace(/^@+/, '') !== myUsername;
         const isTxMyContact = String(tx.contactName || '').toLowerCase().replace(/^@+/, '') !== myUsername;
 
-        // Rock-Solid Directional Anchor: Never let a mirror copy flip the user's role between Creditor (-) and Debtor (+)
-        const sign = isExistingMyContact
-          ? ((existing.signedAmount || 0) < 0 ? -1 : 1)
-          : isTxMyContact
-          ? ((tx.signedAmount || 0) < 0 ? -1 : 1)
-          : ((existing.signedAmount || 0) < 0 ? -1 : 1);
-
         let chosen: Transaction;
         if (txFinal && !existingFinal) {
           chosen = tx;
@@ -248,9 +241,33 @@ export default function App() {
           chosen = txTime >= exTime ? tx : existing;
         }
 
-        const baseVal = Math.abs(chosen.signedAmount !== undefined ? chosen.signedAmount : (chosen.originalAmount || 0));
+        const cleanSender = String(chosen.senderUsername || existing.senderUsername || tx.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
+        const cleanTarget = String(chosen.targetUsername || existing.targetUsername || tx.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
+
+        // Deterministic directional anchor:
+        // Sender of debt is creditor (positive in ledger).
+        // Target is debtor (negative in ledger).
+        let sign = 1;
+        if (myUsername && cleanSender && myUsername === cleanSender) {
+          sign = 1;
+        } else if (myUsername && cleanTarget && myUsername === cleanTarget) {
+          sign = -1;
+        } else {
+          sign = isExistingMyContact
+            ? ((existing.signedAmount || 0) < 0 ? -1 : 1)
+            : isTxMyContact
+            ? ((tx.signedAmount || 0) < 0 ? -1 : 1)
+            : ((existing.signedAmount || 0) < 0 ? -1 : 1);
+        }
+
+        const targetCurr = (chosen.originalCurrency || existing.originalCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
+        const baseVal = chosen.signedAmount !== undefined && !isNaN(chosen.signedAmount) && chosen.signedAmount !== 0
+          ? Math.abs(chosen.signedAmount)
+          : Math.abs(convertToBase(chosen.originalAmount || 0, targetCurr));
+
         result[matchIndex] = {
           ...chosen,
+          originalCurrency: targetCurr,
           signedAmount: sign * baseVal,
           contactName: isExistingMyContact ? existing.contactName : (isTxMyContact ? tx.contactName : chosen.contactName),
         };
@@ -2798,7 +2815,7 @@ export default function App() {
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       // Set extended mutation cooldown so background polling doesn't overwrite the edit with stale server data
-      mutationCooldownUntilRef.current = Date.now() + 4500;
+      mutationCooldownUntilRef.current = Date.now() + 6000;
       try {
         const res = await runTrackedMutation(
           apiService.editPendingTransaction({
