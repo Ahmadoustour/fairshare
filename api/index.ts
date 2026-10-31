@@ -1305,32 +1305,83 @@ let lastLedgersFileSize = -1;
 let isPurgingUnverified = false;
 
 function getUsers(): ServerUser[] {
-  const filePath = fs.existsSync(USERS_FILE)
-    ? USERS_FILE
-    : (!isTest && ROOT_SERVER_DATA && fs.existsSync(path.join(ROOT_SERVER_DATA, 'users.json')))
-      ? path.join(ROOT_SERVER_DATA, 'users.json')
-      : USERS_FILE;
+  const candidateFiles = isTest
+    ? [USERS_FILE]
+    : Array.from(new Set([
+        USERS_FILE,
+        path.join(ROOT_SERVER_DATA, 'users.json'),
+        path.join(process.cwd(), 'api', 'server-data', 'users.json'),
+        path.join(appDir, 'server-data', 'users.json'),
+      ].filter(Boolean)));
 
-  if (fs.existsSync(filePath)) {
+  let foundNewer = false;
+  let highestMtime = lastUsersFileMtime;
+  let loadedUsers: ServerUser[] | null = null;
+  let anyFileEmpty = false;
+
+  for (const fp of candidateFiles) {
+    if (!fs.existsSync(fp)) continue;
     try {
-      const stat = fs.statSync(filePath);
-      if (memoryUsers === null || stat.mtimeMs !== lastUsersFileMtime || stat.size !== lastUsersFileSize) {
-        lastUsersFileMtime = stat.mtimeMs;
-        lastUsersFileSize = stat.size;
-        const raw = fs.readFileSync(filePath, 'utf-8');
-        const parsed = JSON.parse(raw);
-        memoryUsers = Array.isArray(parsed) ? parsed : [];
+      const stat = fs.statSync(fp);
+      if (stat.mtimeMs > highestMtime || memoryUsers === null) {
+        const raw = fs.readFileSync(fp, 'utf-8').trim();
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) {
+          if (parsed.length === 0 && memoryUsers !== null && memoryUsers.length > 0) {
+            // A candidate file was explicitly cleared by user/script!
+            anyFileEmpty = true;
+            loadedUsers = [];
+            highestMtime = stat.mtimeMs;
+            lastUsersFileSize = stat.size;
+            foundNewer = true;
+            break;
+          }
+          if (stat.mtimeMs > highestMtime || memoryUsers === null) {
+            loadedUsers = parsed;
+            highestMtime = stat.mtimeMs;
+            lastUsersFileSize = stat.size;
+            foundNewer = true;
+          }
+        }
       }
-    } catch {
-      if (!Array.isArray(memoryUsers)) memoryUsers = [];
-    }
-  } else {
-    memoryUsers = [];
-    lastUsersFileMtime = 0;
-    lastUsersFileSize = -1;
+    } catch {}
   }
 
-  if (!isPurgingUnverified) {
+  if (anyFileEmpty) {
+    memoryUsers = [];
+    lastUsersFileMtime = highestMtime;
+    // Mirror empty state across all candidate files
+    const emptyPayload = '[]';
+    for (const fp of candidateFiles) {
+      try {
+        if (fs.existsSync(fp)) fs.writeFileSync(fp, emptyPayload, 'utf-8');
+      } catch {}
+    }
+    // Also clean up any pending registrations or in-memory state
+    pendingRegistrations.clear();
+    pendingEmailChanges.clear();
+    pendingEmailVerifications.clear();
+  } else if (foundNewer && loadedUsers !== null) {
+    memoryUsers = loadedUsers;
+    lastUsersFileMtime = highestMtime;
+    if (loadedUsers.length === 0) {
+      pendingRegistrations.clear();
+      pendingEmailChanges.clear();
+      pendingEmailVerifications.clear();
+    }
+  } else if (memoryUsers === null) {
+    // Check if any candidate exists
+    const anyExist = candidateFiles.some((fp) => fs.existsSync(fp));
+    if (!anyExist) {
+      memoryUsers = [];
+      lastUsersFileMtime = 0;
+      lastUsersFileSize = -1;
+    } else {
+      memoryUsers = [];
+    }
+  }
+
+  if (!isPurgingUnverified && memoryUsers && memoryUsers.length > 0) {
     purgeExpiredUnverifiedAccounts();
   }
 
@@ -3661,6 +3712,12 @@ function isEmailTakenOnServer(
 
   // 1. Check users.json (registered accounts - both verified and unverified)
   const users = getUsers();
+  // CRITICAL ZERO-ZOMBIE INVARIANT: If all accounts are deleted from the server (zero registered users),
+  // no email is ever considered taken!
+  if (!users || users.length === 0) {
+    return { taken: false };
+  }
+
   const ledgers = getLedgers();
   const myAccountsLedger = effectiveExId
     ? (ledgers[`${effectiveExId}_accounts_list`] || (cleanExUser ? ledgers[`${cleanExUser}_accounts_list`] : null))
@@ -4259,6 +4316,12 @@ function isUsernameTakenOnServer(
 
   // 1. Check users.json
   const users = getUsers();
+  // CRITICAL ZERO-ZOMBIE INVARIANT: If all accounts are deleted from the server (zero registered users),
+  // no username is ever considered taken!
+  if (!users || users.length === 0) {
+    return { taken: false };
+  }
+
   for (const u of users) {
     const uName = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
     if (!uName || uName !== cleanTarget) continue;
@@ -4367,6 +4430,12 @@ async function checkCloudUserExists(
   };
 
   const localUsers = getUsers();
+  // CRITICAL ZERO-ZOMBIE INVARIANT: If all accounts are deleted from the server (zero registered users),
+  // neither username nor email can be taken. Stale KV edge cache MUST NEVER block registration!
+  if (!localUsers || localUsers.length === 0) {
+    return { usernameTaken: false, emailTaken: false };
+  }
+
   const localById = new Map<string, ServerUser>();
   const localByUsername = new Map<string, ServerUser>();
   for (const lu of localUsers) {
@@ -4386,9 +4455,15 @@ async function checkCloudUserExists(
           const rawCfUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
           const localMatch = (uId ? localById.get(uId) : undefined) || (rawCfUser ? localByUsername.get(rawCfUser) : undefined);
 
+          // If this user does not exist locally on the server (was deleted), local disk is authoritative!
+          // NEVER let a deleted user from Cloudflare KV edge cache block registration!
+          if (!localMatch) {
+            continue;
+          }
+
           // If this user exists locally on the server, trust its authoritative updated email/username over cached KV edge state
-          let effectiveEmail = localMatch ? String(localMatch.email || '').trim().toLowerCase() : String(u.email || '').trim().toLowerCase();
-          const effectiveUser = localMatch ? String(localMatch.username || '').trim().toLowerCase().replace(/^@+/, '') : rawCfUser;
+          let effectiveEmail = String(localMatch.email || '').trim().toLowerCase();
+          const effectiveUser = String(localMatch.username || '').trim().toLowerCase().replace(/^@+/, '');
 
           if (effectiveEmail) {
             const retired = getRetiredEmailInfo(effectiveEmail);
@@ -7098,6 +7173,25 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
       deleteCloudflareKV(`fairshare_user_${encodeURIComponent(targetUid.toLowerCase())}`).catch(() => {});
       if (targetUemail) {
         deleteCloudflareKV(`fairshare_otp_${encodeURIComponent(targetUemail.toLowerCase())}`).catch(() => {});
+      }
+    }
+
+    // Clean registration locks
+    for (const u of [cleanUser, targetUname].filter(Boolean)) {
+      activeRegistrationLocks.delete(`reg_user_${u}`);
+    }
+    for (const em of [cleanEmail, targetUemail].filter(Boolean)) {
+      activeRegistrationLocks.delete(`reg_email_${em}`);
+    }
+
+    if (remainingUsers.length === 0) {
+      memoryUsers = [];
+      memoryLedgers = {};
+      pendingRegistrations.clear();
+      pendingEmailChanges.clear();
+      pendingEmailVerifications.clear();
+      if (isCloudflareConfigured()) {
+        clearCloudflareDatabase().catch(() => {});
       }
     }
 

@@ -103,6 +103,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [usernameCheckMsg, setUsernameCheckMsg] = useState<string | null>(null);
   const usernameDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
+  // Live Server Email Availability State
+  const [emailCheckStatus, setEmailCheckStatus] = useState<'IDLE' | 'CHECKING' | 'AVAILABLE' | 'TAKEN'>('IDLE');
+  const [emailCheckMsg, setEmailCheckMsg] = useState<string | null>(null);
+  const emailDebounceRef = useRef<NodeJS.Timeout | null>(null);
+
   // 1-second debounce live server verification for username
   useEffect(() => {
     if (authMode !== 'REGISTER') return;
@@ -154,6 +159,52 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
     };
   }, [username, authMode, isArabic]);
+
+  // 1-second debounce live server verification for email
+  useEffect(() => {
+    if (authMode !== 'REGISTER') return;
+    const clean = email.trim().toLowerCase();
+
+    if (emailDebounceRef.current) {
+      clearTimeout(emailDebounceRef.current);
+    }
+
+    if (!clean || !isValidEmailFormat(clean)) {
+      setEmailCheckStatus('IDLE');
+      setEmailCheckMsg(null);
+      return;
+    }
+
+    emailDebounceRef.current = setTimeout(async () => {
+      setEmailCheckStatus('CHECKING');
+      try {
+        const avail = await apiService.checkAvailability({ email: clean });
+        if (avail.emailTaken) {
+          setEmailCheckStatus('TAKEN');
+          const msg = isArabic
+            ? 'البريد الإلكتروني مستخدم بالفعل، يرجى اختيار بريد آخر أو تسجيل الدخول'
+            : 'Email is already in use, please choose another or login';
+          setEmailCheckMsg(msg);
+          setRegisterFieldErrors((prev) => ({ ...prev, email: msg }));
+        } else {
+          setEmailCheckStatus('AVAILABLE');
+          const msg = isArabic
+            ? 'البريد الإلكتروني متاح'
+            : 'Email is available';
+          setEmailCheckMsg(msg);
+          setRegisterFieldErrors((prev) => ({ ...prev, email: undefined }));
+        }
+      } catch {
+        setEmailCheckStatus('IDLE');
+      }
+    }, 1000);
+
+    return () => {
+      if (emailDebounceRef.current) {
+        clearTimeout(emailDebounceRef.current);
+      }
+    };
+  }, [email, authMode, isArabic]);
 
   // Verification OTP Fields
   const [otpInput, setOtpInput] = useState('');
@@ -1353,6 +1404,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     type="text"
                     required
                     maxLength={25}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-form-type="other"
                     value={username}
                     dir="ltr"
                     onChange={(e) => {
@@ -1423,6 +1480,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     type="email"
                     required
                     maxLength={128}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-form-type="other"
                     value={email}
                     dir="ltr"
                     onChange={(e) => {
@@ -1434,22 +1497,49 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       if (errorMessage) setErrorMessage(null);
                     }}
                     placeholder="user@example.com"
-                    className={`w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#161B28] border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-colors text-left ${
-                      registerFieldErrors.email
-                        ? 'border-rose-500 dark:border-rose-500 focus:border-rose-500'
-                        : 'border-slate-200 dark:border-slate-800 focus:border-indigo-500 dark:focus:border-indigo-500'
+                    className={`w-full pl-10 pr-10 py-2.5 rounded-xl border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-all text-left ${
+                      emailCheckStatus === 'TAKEN' || registerFieldErrors.email
+                        ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/20 text-rose-900 dark:text-rose-100 focus:border-rose-500'
+                        : emailCheckStatus === 'AVAILABLE'
+                        ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-100 focus:border-emerald-500'
+                        : emailCheckStatus === 'CHECKING'
+                        ? 'border-indigo-400/80 bg-slate-50 dark:bg-[#161B28] focus:border-indigo-500'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#161B28] focus:border-indigo-500 dark:focus:border-indigo-500'
                     }`}
                   />
                   <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center pointer-events-none z-10">
-                    {registerFieldErrors.email && (
+                    {emailCheckStatus === 'CHECKING' && (
+                      <Loader2 className="w-4 h-4 text-indigo-500 animate-spin" />
+                    )}
+                    {emailCheckStatus === 'TAKEN' && (
+                      <X className="w-4 h-4 text-rose-500 stroke-[2.5]" />
+                    )}
+                    {emailCheckStatus === 'AVAILABLE' && (
+                      <Check className="w-4 h-4 text-emerald-500 stroke-[3]" />
+                    )}
+                    {emailCheckStatus === 'IDLE' && registerFieldErrors.email && (
                       <AlertCircle className="w-4 h-4 text-rose-500" />
                     )}
                   </div>
                 </div>
 
-                {registerFieldErrors.email && (
+                {/* Live verification status or error message for email */}
+                {(emailCheckStatus === 'TAKEN' || registerFieldErrors.email) && (
                   <p className="text-[11px] text-rose-500 flex items-center gap-1 mt-1 font-semibold">
-                    <span>{registerFieldErrors.email}</span>
+                    <X className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span>{emailCheckMsg || registerFieldErrors.email}</span>
+                  </p>
+                )}
+                {emailCheckStatus === 'AVAILABLE' && (
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1 mt-1 font-semibold">
+                    <Check className="w-3.5 h-3.5 flex-shrink-0 stroke-[2.5]" />
+                    <span>{emailCheckMsg || (isArabic ? 'البريد متاح' : 'Email is available')}</span>
+                  </p>
+                )}
+                {emailCheckStatus === 'CHECKING' && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-1 font-medium">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-500" />
+                    <span>{isArabic ? 'جارٍ التحقق من السيرفر مباشرة...' : 'Checking server availability directly...'}</span>
                   </p>
                 )}
               </div>

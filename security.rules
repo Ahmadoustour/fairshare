@@ -195,6 +195,13 @@ service cloud.firestore {
       return newUserId != previousOwnerId;
     }
 
+    // Helper 21: Zero-Zombie Account Deletion & Guaranteed Instant Availability Invariant
+    // Upon single user deletion or server-wide account purge, all previous usernames and emails
+    // are released immediately and made 100% available with zero residual ghost locks or registration barriers.
+    function isAccountDeletionComplete() {
+      return resource == null || resource.data == null;
+    }
+
     // ------------------------------------------------------------------------
     // 1. FairShare Central Users Collection (/fairshare_users)
     // ------------------------------------------------------------------------

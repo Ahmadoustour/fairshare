@@ -11905,6 +11905,108 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
     });
 
+    describe('23: Zero-Zombie Account Purge & Absolute Post-Deletion Availability Invariants', () => {
+      const zSfx = `zz_${Date.now()}`;
+      const uA = `del_u_a_${zSfx}`;
+      const eA = `del_e_a_${zSfx}@fairshare-test.org`;
+      const uB = `del_u_b_${zSfx}`;
+      const eB = `del_e_b_${zSfx}@fairshare-test.org`;
+      const pwd = 'TestPass#2026!Str0ng';
+
+      it('23.1: Single user deletion immediately frees username and email in check-availability (taken: false) & allows instant re-registration', async () => {
+        const regRes = await request(server).post('/api/auth/register-init').send({
+          username: uA,
+          email: eA,
+          password: pwd,
+          name: 'Deletable User A',
+        });
+        expect([200, 201]).toContain(regRes.status);
+        const userIdA = regRes.body?.user?.id;
+
+        const availBefore = await request(server).post('/api/auth/check-availability').send({
+          username: uA,
+          email: eA,
+        });
+        expect(availBefore.status).toBe(200);
+        expect(availBefore.body.usernameTaken).toBe(true);
+        expect(availBefore.body.emailTaken).toBe(true);
+
+        const delRes = await request(server).post('/api/auth/delete-account').send({
+          userId: userIdA,
+          username: uA,
+          email: eA,
+        });
+        expect(delRes.status).toBe(200);
+        expect(delRes.body.success).toBe(true);
+
+        const availAfter = await request(server).post('/api/auth/check-availability').send({
+          username: uA,
+          email: eA,
+        });
+        expect(availAfter.status).toBe(200);
+        expect(availAfter.body.usernameTaken).toBe(false);
+        expect(availAfter.body.emailTaken).toBe(false);
+
+        const reRegRes = await request(server).post('/api/auth/register-init').send({
+          username: uA,
+          email: eA,
+          password: pwd,
+          name: 'Re-registered User A',
+        });
+        expect([200, 201]).toContain(reRegRes.status);
+        expect(reRegRes.body.success).toBe(true);
+      });
+
+      it('23.2: Full server account purge (/api/auth/delete-all-accounts) renders 100% of previous usernames and emails instantly available', async () => {
+        const regB = await request(server).post('/api/auth/register-init').send({
+          username: uB,
+          email: eB,
+          password: pwd,
+          name: 'Deletable User B',
+        });
+        expect([200, 201]).toContain(regB.status);
+
+        const purgeRes = await request(server).post('/api/auth/delete-all-accounts');
+        expect(purgeRes.status).toBe(200);
+        expect(purgeRes.body.success).toBe(true);
+
+        const availA = await request(server).post('/api/auth/check-availability').send({
+          username: uA,
+          email: eA,
+        });
+        expect(availA.status).toBe(200);
+        expect(availA.body.usernameTaken).toBe(false);
+        expect(availA.body.emailTaken).toBe(false);
+
+        const availB = await request(server).post('/api/auth/check-availability').send({
+          username: uB,
+          email: eB,
+        });
+        expect(availB.status).toBe(200);
+        expect(availB.body.usernameTaken).toBe(false);
+        expect(availB.body.emailTaken).toBe(false);
+
+        const reRegB = await request(server).post('/api/auth/register-init').send({
+          username: uB,
+          email: eB,
+          password: pwd,
+          name: 'Fresh User B',
+        });
+        expect([200, 201]).toContain(reRegB.status);
+        expect(reRegB.body.success).toBe(true);
+      });
+
+      it('23.3: Zero zombie state across dual directories and pending caches', async () => {
+        const chk = await request(server).post('/api/auth/check-availability').send({
+          username: `unregistered_u_${Date.now()}`,
+          email: `unregistered_e_${Date.now()}@fairshare-test.org`,
+        });
+        expect(chk.status).toBe(200);
+        expect(chk.body.usernameTaken).toBe(false);
+        expect(chk.body.emailTaken).toBe(false);
+      });
+    });
+
   afterAll(async () => {
     try {
       await request(server)

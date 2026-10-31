@@ -12436,6 +12436,72 @@ export async function runLiveBotSuite(options = {}) {
 
     log('✅ Section 19.J: All 7 Gmail Canonical, Dot-Trick, Plus-Addressing & Anti-Hijack Invariants verified 100% on live bot!');
 
+    // Section 19.K: The Zero-Zombie Account Deletion & Guaranteed Instant Availability Invariants Suite
+    currentSection = 'Section 19.K: Zero-Zombie Account Deletion & Immediate Availability Invariants';
+    log(`\n--- ${currentSection} ---`);
+
+    const zzSfx = `zz_${ts.toString().slice(-6)}`;
+    const zzUserA = `bot_zza_${zzSfx}`;
+    const zzEmailA = `bot_zza_${zzSfx}@fairshare-test.org`;
+    const zzUserB = `bot_zzb_${zzSfx}`;
+    const zzEmailB = `bot_zzb_${zzSfx}@fairshare-test.org`;
+    const zzPwd = 'ZzPass#2026!Str0ng';
+
+    // 1. Initial registration of User A
+    const zzRegA = await api('/api/auth/register-init', 'POST', { username: zzUserA, email: zzEmailA, password: zzPwd, name: 'Zero Zombie User A' });
+    assert([200, 201].includes(zzRegA.status), '19.K Check 1: User A registered successfully (HTTP 200/201)');
+    const zzIdA = zzRegA.body?.user?.id;
+    assert(Boolean(zzIdA), '19.K Check 2: User A assigned valid user ID');
+
+    // 2. Verify availability check indicates username & email are taken while account exists
+    const zzChkBefore = await api('/api/auth/check-availability', 'POST', { username: zzUserA, email: zzEmailA });
+    assert(zzChkBefore.body?.usernameTaken === true, '19.K Check 3: Active User A username correctly marked as taken');
+    assert(zzChkBefore.body?.emailTaken === true, '19.K Check 4: Active User A email correctly marked as taken');
+
+    // 3. Single user deletion
+    const zzDelA = await api('/api/auth/delete-account', 'POST', { userId: zzIdA, username: zzUserA, email: zzEmailA });
+    assert(zzDelA.status === 200 && zzDelA.body?.success === true, '19.K Check 5: User A deleted completely from server (HTTP 200)');
+
+    // 4. Verify username and email are immediately free (taken: false)
+    const zzChkAfterDel = await api('/api/auth/check-availability', 'POST', { username: zzUserA, email: zzEmailA });
+    assert(zzChkAfterDel.body?.usernameTaken === false, '19.K Check 6: Deleted User A username is strictly and immediately free (available: true)');
+    assert(zzChkAfterDel.body?.emailTaken === false, '19.K Check 7: Deleted User A email is strictly and immediately free (available: true)');
+
+    // 5. Re-register immediately with the exact same username & email
+    const zzReRegA = await api('/api/auth/register-init', 'POST', { username: zzUserA, email: zzEmailA, password: zzPwd, name: 'Reborn User A' });
+    assert([200, 201].includes(zzReRegA.status), '19.K Check 8: Immediate re-registration with previously deleted username & email succeeds (HTTP 200/201)');
+    const zzRebornIdA = zzReRegA.body?.user?.id;
+    assert(Boolean(zzRebornIdA), '19.K Check 9: Reborn User A assigned valid user ID');
+
+    // 6. Verify login with newly re-registered account
+    const zzLogReborn = await api('/api/auth/login', 'POST', { identifier: zzUserA, password: zzPwd });
+    assert(zzLogReborn.status === 200 && Boolean(zzLogReborn.body?.user), '19.K Check 10: Reborn User A logs in successfully with username');
+
+    // 7. Register User B
+    const zzRegB = await api('/api/auth/register-init', 'POST', { username: zzUserB, email: zzEmailB, password: zzPwd, name: 'Zero Zombie User B' });
+    assert([200, 201].includes(zzRegB.status), '19.K Check 11: User B registered successfully (HTTP 200/201)');
+
+    // 8. Verify User B is taken
+    const zzChkB = await api('/api/auth/check-availability', 'POST', { username: zzUserB, email: zzEmailB });
+    assert(zzChkB.body?.usernameTaken === true && zzChkB.body?.emailTaken === true, '19.K Check 12: Active User B credentials marked as taken');
+
+    // 9. Full server accounts purge test
+    const zzPurgeAll = await api('/api/auth/delete-all-accounts', 'POST');
+    assert(zzPurgeAll.status === 200 && zzPurgeAll.body?.success === true, '19.K Check 13: Full server accounts purge succeeds (HTTP 200)');
+
+    // 10. Verify 100% of previous usernames and emails are immediately free
+    const zzChkPostPurgeA = await api('/api/auth/check-availability', 'POST', { username: zzUserA, email: zzEmailA });
+    assert(zzChkPostPurgeA.body?.usernameTaken === false && zzChkPostPurgeA.body?.emailTaken === false, '19.K Check 14: Post-purge User A username and email strictly available (zero zombies)');
+
+    const zzChkPostPurgeB = await api('/api/auth/check-availability', 'POST', { username: zzUserB, email: zzEmailB });
+    assert(zzChkPostPurgeB.body?.usernameTaken === false && zzChkPostPurgeB.body?.emailTaken === false, '19.K Check 15: Post-purge User B username and email strictly available (zero zombies)');
+
+    // 11. Re-register after full purge succeeds completely
+    const zzReRegB = await api('/api/auth/register-init', 'POST', { username: zzUserB, email: zzEmailB, password: zzPwd, name: 'Reborn User B' });
+    assert([200, 201].includes(zzReRegB.status), '19.K Check 16: Re-registration after server-wide purge succeeds with 100% clean slate');
+
+    log('✅ Section 19.K: All 16 Zero-Zombie Account Deletion & Immediate Availability Invariants verified 100% on live bot!');
+
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
     log(`\n--- ${currentSection} ---`);
@@ -12470,9 +12536,13 @@ export async function runLiveBotSuite(options = {}) {
         regFDeb?.body?.user?.id,
         ...gFlapWays.map(w => w.userId),
         ...gPhantomWays.map(w => w.userId),
+        zzIdA,
+        zzRebornIdA,
       ].filter(Boolean),
       usernames: [
         ...sec19I_usernames,
+        zzUserA,
+        zzUserB,
         testUser.username,
         diffUserSameEmail.username,
         diffEmailSameUser.username,
@@ -12521,6 +12591,8 @@ export async function runLiveBotSuite(options = {}) {
       ].filter(Boolean),
       emails: [
         ...sec19I_emails,
+        zzEmailA,
+        zzEmailB,
         testUser.email,
         diffEmailSameUser.email,
         emUser.email,
