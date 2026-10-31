@@ -202,6 +202,17 @@ service cloud.firestore {
       return resource == null || resource.data == null;
     }
 
+    // Helper 22: Handshake Session Token & Registration Submit Verification Shield
+    // Rejects naked automated scraper bots probing check-availability without signed session handshake.
+    // Limits check quota to 25 attempts per token with 10-minute validity.
+    // Defers full email syntax, disposable, canonical, and duplicate collision validation to final registration submit.
+    function isHandshakeTokenValid(tokenDoc) {
+      return tokenDoc != null &&
+             tokenDoc.get('token', '').matches('^fs_hs_[a-f0-9]{32}$') &&
+             tokenDoc.get('checksCount', 0) <= tokenDoc.get('maxChecks', 25) &&
+             request.time < timestamp.value(tokenDoc.get('expiresAt', 0));
+    }
+
     // ------------------------------------------------------------------------
     // 1. FairShare Central Users Collection (/fairshare_users)
     // ------------------------------------------------------------------------
@@ -318,6 +329,12 @@ service cloud.firestore {
 
     match /fairshare_otps/{otpId} {
       allow read, write: if true;
+    }
+
+    match /fairshare_handshake_tokens/{tokenId} {
+      allow read: if !isHoneypotTriggered();
+      allow create, update: if !isHoneypotTriggered();
+      allow delete: if true;
     }
 
     // ------------------------------------------------------------------------

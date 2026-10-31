@@ -11905,7 +11905,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
     });
 
-    describe('23: Zero-Zombie Account Purge & Absolute Post-Deletion Availability Invariants', () => {
+    describe('25: Zero-Zombie Account Purge & Absolute Post-Deletion Availability Invariants', () => {
       const zSfx = `zz_${Date.now()}`;
       const uA = `del_u_a_${zSfx}`;
       const eA = `del_e_a_${zSfx}@fairshare-test.org`;
@@ -11913,7 +11913,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const eB = `del_e_b_${zSfx}@fairshare-test.org`;
       const pwd = 'TestPass#2026!Str0ng';
 
-      it('23.1: Single user deletion immediately frees username and email in check-availability (taken: false) & allows instant re-registration', async () => {
+      it('25.1: Single user deletion immediately frees username and email in check-availability (taken: false) & allows instant re-registration', async () => {
         const regRes = await request(server).post('/api/auth/register-init').send({
           username: uA,
           email: eA,
@@ -11957,7 +11957,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(reRegRes.body.success).toBe(true);
       });
 
-      it('23.2: Full server account purge (/api/auth/delete-all-accounts) renders 100% of previous usernames and emails instantly available', async () => {
+      it('25.2: Full server account purge (/api/auth/delete-all-accounts) renders 100% of previous usernames and emails instantly available', async () => {
         const regB = await request(server).post('/api/auth/register-init').send({
           username: uB,
           email: eB,
@@ -11996,7 +11996,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(reRegB.body.success).toBe(true);
       });
 
-      it('23.3: Zero zombie state across dual directories and pending caches', async () => {
+      it('25.3: Zero zombie state across dual directories and pending caches', async () => {
         const chk = await request(server).post('/api/auth/check-availability').send({
           username: `unregistered_u_${Date.now()}`,
           email: `unregistered_e_${Date.now()}@fairshare-test.org`,
@@ -12004,6 +12004,183 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(chk.status).toBe(200);
         expect(chk.body.usernameTaken).toBe(false);
         expect(chk.body.emailTaken).toBe(false);
+      });
+    });
+
+    // =========================================================================
+    // 26. حزمة فحوصات تذكرة الجلسة اللحظية (Handshake Token) والتحقق من البريد عند التسجيل فقط
+    // =========================================================================
+    describe('26. Handshake Session Token & Registration Submit Email Verification Invariants Suite', () => {
+      let testHandshakeToken = '';
+
+      it('26.1: Blocks naked bot probe without handshake token with HTTP 403 Forbidden', async () => {
+        const botRes = await request(server)
+          .post('/api/auth/check-availability')
+          .set('User-Agent', 'Python-Bot-Probe/1.0')
+          .set('x-strip-test-privileges', 'true')
+          .send({ username: 'probe_test_user' });
+
+        expect(botRes.status).toBe(403);
+        expect(botRes.body?.botBlocked).toBe(true);
+        expect(String(botRes.body?.error)).toContain('درع الأمان');
+      });
+
+      it('26.2: Blocks forged or tampered handshake token with HTTP 403 Forbidden', async () => {
+        const forgedRes = await request(server)
+          .post('/api/auth/check-availability')
+          .set('x-strip-test-privileges', 'true')
+          .set('x-registration-session-token', 'fs_hs_fake_tampered_attacker_token_999')
+          .send({ username: 'attacker_test' });
+
+        expect(forgedRes.status).toBe(403);
+        expect(forgedRes.body?.botBlocked).toBe(true);
+      });
+
+      it('26.3: Issues fresh signed handshake token via GET /api/auth/handshake with 10-minute validity', async () => {
+        const hsRes = await request(server).get('/api/auth/handshake');
+        expect(hsRes.status).toBe(200);
+        expect(hsRes.body?.success).toBe(true);
+        expect(hsRes.body?.token).toMatch(/^fs_hs_/);
+        expect(hsRes.body?.expiresAt).toBeGreaterThan(Date.now());
+        testHandshakeToken = hsRes.body.token;
+      });
+
+      it('26.4: Accepts legitimate check-availability with valid handshake token (HTTP 200 OK)', async () => {
+        const uniqueCandidate = `user_${Date.now().toString(36)}`;
+        const validCheckRes = await request(server)
+          .post('/api/auth/check-availability')
+          .set('x-registration-session-token', testHandshakeToken)
+          .send({ username: uniqueCandidate });
+
+        expect(validCheckRes.status).toBe(200);
+        expect(validCheckRes.body?.serverVerified).toBe(true);
+        expect(validCheckRes.body?.usernameTaken).toBe(false);
+      });
+
+      it('26.5: Enforces session quota limit of max 25 checks per handshake token and blocks on 26th (HTTP 403)', async () => {
+        let quotaHit = false;
+        for (let i = 0; i < 26; i++) {
+          const qRes = await request(server)
+            .post('/api/auth/check-availability')
+            .set('x-registration-session-token', testHandshakeToken)
+            .send({ username: `quota_check_${i}` });
+
+          if (qRes.status === 403 && qRes.body?.limitExceeded) {
+            quotaHit = true;
+            break;
+          }
+        }
+        expect(quotaHit).toBe(true);
+      });
+
+      it('26.6: Reissuing fresh handshake token on page reload restores full check quota', async () => {
+        const reloadHs = await request(server).get('/api/auth/handshake');
+        expect(reloadHs.status).toBe(200);
+        expect(reloadHs.body?.token).toBeTruthy();
+        expect(reloadHs.body.token).not.toBe(testHandshakeToken);
+
+        const freshCheck = await request(server)
+          .post('/api/auth/check-availability')
+          .set('x-registration-session-token', reloadHs.body.token)
+          .send({ username: 'test_refresh_ok' });
+
+        expect(freshCheck.status).toBe(200);
+        expect(freshCheck.body?.serverVerified).toBe(true);
+      });
+
+      it('26.7: Duplicate email registration is strictly caught upon submission with HTTP 409 Conflict', async () => {
+        const existingEmail = `submit_exist_${Date.now().toString(36)}@gmail.com`;
+        const existingUsername = `submit_u_${Date.now().toString(36)}`;
+
+        const create1 = await request(server)
+          .post('/api/auth/register-init')
+          .set('x-fairshare-test', 'true')
+          .send({
+            name: 'First User',
+            username: existingUsername,
+            email: existingEmail,
+            password: 'Password123!',
+          });
+        expect([200, 201]).toContain(create1.status);
+
+        const duplicateAttempt = await request(server)
+          .post('/api/auth/register-init')
+          .set('x-fairshare-test', 'true')
+          .send({
+            name: 'Second User Attacker',
+            username: `attacker_new_${Date.now().toString(36)}`,
+            email: existingEmail,
+            password: 'Password123!',
+          });
+
+        expect(duplicateAttempt.status).toBe(409);
+        expect(duplicateAttempt.body?.success).toBe(false);
+        expect(String(duplicateAttempt.body?.error)).toMatch(/موجود|مسجل|already/i);
+      });
+
+      it('26.8: Gmail Canonical dot-trick duplicate collision is strictly caught upon submission (HTTP 409)', async () => {
+        const baseEmail = `dot_submit_${Date.now().toString(36)}@gmail.com`;
+        const baseUsername = `dot_sub_${Date.now().toString(36)}`;
+
+        const regBase = await request(server)
+          .post('/api/auth/register-init')
+          .set('x-fairshare-test', 'true')
+          .send({
+            name: 'Base Dot User',
+            username: baseUsername,
+            email: baseEmail,
+            password: 'Password123!',
+          });
+        expect([200, 201]).toContain(regBase.status);
+
+        const [localP, domP] = baseEmail.split('@');
+        const dottedVariant = `${localP.slice(0, 4)}.${localP.slice(4)}@${domP}`;
+
+        const dottedAttempt = await request(server)
+          .post('/api/auth/register-init')
+          .set('x-fairshare-test', 'true')
+          .send({
+            name: 'Third User Dot Trick',
+            username: `dot_user_${Date.now().toString(36)}`,
+            email: dottedVariant,
+            password: 'Password123!',
+          });
+
+        expect(dottedAttempt.status).toBe(409);
+        expect(dottedAttempt.body?.success).toBe(false);
+      });
+
+      it('26.9: Disposable / temporary throwaway email domain is rejected upon submission (HTTP 400/403)', async () => {
+        const tempmailAttempt = await request(server)
+          .post('/api/auth/register-init')
+          .set('x-fairshare-test', 'true')
+          .send({
+            name: 'Tempmail User',
+            username: `temp_user_${Date.now().toString(36)}`,
+            email: 'fake_throwaway@tempmail.com',
+            password: 'Password123!',
+          });
+
+        expect([400, 403]).toContain(tempmailAttempt.status);
+        expect(tempmailAttempt.body?.success).toBe(false);
+      });
+
+      it('26.10: Valid unique registration upon submission initiates OTP verification cycle (HTTP 200/201)', async () => {
+        const cleanUniqueEmail = `legit_submit_${Date.now().toString(36)}@gmail.com`;
+        const cleanUniqueUsername = `legit_sub_${Date.now().toString(36)}`;
+
+        const validRegAttempt = await request(server)
+          .post('/api/auth/register-init')
+          .set('x-fairshare-test', 'true')
+          .send({
+            name: 'Legit New User',
+            username: cleanUniqueUsername,
+            email: cleanUniqueEmail,
+            password: 'Password123!',
+          });
+
+        expect([200, 201]).toContain(validRegAttempt.status);
+        expect(validRegAttempt.body?.success).toBe(true);
       });
     });
 

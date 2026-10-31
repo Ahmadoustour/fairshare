@@ -12502,6 +12502,136 @@ export async function runLiveBotSuite(options = {}) {
 
     log('✅ Section 19.K: All 16 Zero-Zombie Account Deletion & Immediate Availability Invariants verified 100% on live bot!');
 
+    // 19.L: Handshake Session Token & Registration Submit Email Verification Suite
+    currentSection = 'Section 19.L: Handshake Session Token & Registration Submit Email Verification Suite';
+    log(`\n--- ${currentSection} ---`);
+
+    const hsSfx = `${ts.toString().slice(-6)}h`;
+    const sec19L_userIds = [];
+
+    // 1. Naked Bot Probe (No Handshake Token)
+    const botRes = await api('/api/auth/check-availability', 'POST', { username: `probe_bot_${hsSfx}` }, {
+      'User-Agent': 'Python-Bot-Probe/1.0',
+      'x-strip-test-privileges': 'true',
+      'x-fairshare-live-bot': '',
+      'x-fairshare-test': '',
+    });
+    assert(botRes.status === 403, '19.L Check 1: Naked bot probe blocked with HTTP 403 Forbidden');
+    assert(botRes.body?.botBlocked === true, '19.L Check 2: Server response confirms botBlocked: true');
+    assert(String(botRes.body?.error).includes('درع الأمان'), '19.L Check 3: Security shield message displayed against automated activity');
+
+    // 2. Forged / Fake Handshake Token
+    const forgedRes = await api('/api/auth/check-availability', 'POST', { username: `attacker_${hsSfx}` }, {
+      'x-strip-test-privileges': 'true',
+      'x-fairshare-live-bot': '',
+      'x-fairshare-test': '',
+      'x-registration-session-token': 'fs_hs_fake_tampered_attacker_token_999',
+    });
+    assert(forgedRes.status === 403, '19.L Check 4: Forged or tampered handshake token blocked with HTTP 403 Forbidden');
+    assert(forgedRes.body?.botBlocked === true, '19.L Check 5: Tampered token flagged as bot and rejected immediately');
+
+    // 3. Request Fresh Handshake Token
+    const hsRes = await api('/api/auth/handshake', 'GET');
+    assert(hsRes.status === 200, '19.L Check 6: Ephemeral registration handshake token issued with HTTP 200 OK');
+    assert(hsRes.body?.success === true, '19.L Check 7: Handshake response indicates success: true');
+    assert(Boolean(hsRes.body?.token?.startsWith('fs_hs_')), '19.L Check 8: Handshake token is cryptographically formatted with fs_hs_ prefix');
+    assert(hsRes.body?.expiresAt > Date.now(), '19.L Check 9: Handshake token carries valid future expiration timestamp (10 minutes)');
+    const hsToken = hsRes.body?.token;
+
+    // 4. Legitimate Check with Valid Handshake Token
+    const hsCandidate = `user_${Date.now().toString(36)}`;
+    const validCheckRes = await api('/api/auth/check-availability', 'POST', { username: hsCandidate }, {
+      'x-registration-session-token': hsToken,
+    });
+    assert(validCheckRes.status === 200, '19.L Check 10: Legitimate visitor check-availability accepted with HTTP 200 OK');
+    assert(validCheckRes.body?.serverVerified === true, '19.L Check 11: Server confirms serverVerified: true');
+    assert(validCheckRes.body?.usernameTaken === false, '19.L Check 12: Fresh candidate username marked available');
+
+    // 5. Session Quota Protection (Max 25 checks limit per session)
+    let quotaHit = false;
+    for (let i = 0; i < 26; i++) {
+      const qRes = await api('/api/auth/check-availability', 'POST', { username: `hs_chk_${i}` }, {
+        'x-registration-session-token': hsToken,
+      });
+      if (qRes.status === 403 && qRes.body?.limitExceeded) {
+        quotaHit = true;
+        break;
+      }
+    }
+    assert(quotaHit === true, '19.L Check 13: Handshake session token strictly blocked after consuming 25 checks quota (limitExceeded: true)');
+
+    // 6. Fresh Token on Page Reload Simulation
+    const reloadHs = await api('/api/auth/handshake', 'GET');
+    assert(reloadHs.status === 200 && Boolean(reloadHs.body?.token), '19.L Check 14: Page reload issues brand new handshake session token (HTTP 200 OK)');
+    assert(reloadHs.body?.token !== hsToken, '19.L Check 15: New handshake token is unique and distinct from exhausted session token');
+
+    const freshCheck = await api('/api/auth/check-availability', 'POST', { username: 'test_refresh_ok' }, {
+      'x-registration-session-token': reloadHs.body?.token,
+    });
+    assert(freshCheck.status === 200 && freshCheck.body?.serverVerified === true, '19.L Check 16: New handshake token functions with full quota (HTTP 200 OK)');
+
+    // 7. Duplicate Email Registration on Submit
+    const hsExistEmail = `submit_exist_${hsSfx}@gmail.com`;
+    const hsExistUser = `submit_u_${hsSfx}`;
+    const create1 = await api('/api/auth/register-init', 'POST', {
+      name: 'First User',
+      username: hsExistUser,
+      email: hsExistEmail,
+      password: 'Password123!',
+    });
+    assert([200, 201].includes(create1.status), '19.L Check 17: Initial account created for submit-stage collision testing');
+    if (create1.body?.user?.id) sec19L_userIds.push(create1.body.user.id);
+
+    const dupAttempt = await api('/api/auth/register-init', 'POST', {
+      name: 'Second User Attacker',
+      username: `hs_atk_${hsSfx}`,
+      email: hsExistEmail,
+      password: 'Password123!',
+    });
+    assert(dupAttempt.status === 409, '19.L Check 18: Registration with existing email strictly rejected on submit with HTTP 409 Conflict');
+    assert(dupAttempt.body?.success === false, '19.L Check 19: Duplicate email submission returns success: false');
+    assert(
+      String(dupAttempt.body?.error).includes('الحساب موجود') ||
+      String(dupAttempt.body?.error).includes('مسجل') ||
+      String(dupAttempt.body?.error).toLowerCase().includes('already'),
+      '19.L Check 20: User alerted that account or email already exists'
+    );
+
+    // 8. Gmail Canonical Dot Trick on Submit
+    const [localP, domP] = hsExistEmail.split('@');
+    const dottedVariant = `${localP.slice(0, 4)}.${localP.slice(4)}@${domP}`;
+    const dottedAttempt = await api('/api/auth/register-init', 'POST', {
+      name: 'Third User Dot Trick',
+      username: `hs_dot_${hsSfx}`,
+      email: dottedVariant,
+      password: 'Password123!',
+    });
+    assert(dottedAttempt.status === 409, '19.L Check 21: Gmail dot-trick collision strictly caught on registration submit with HTTP 409 Conflict');
+
+    // 9. Disposable / Fake Tempmail Rejected on Submit
+    const tempmailAttempt = await api('/api/auth/register-init', 'POST', {
+      name: 'Tempmail User',
+      username: `hs_tmp_${hsSfx}`,
+      email: 'fake_throwaway@tempmail.com',
+      password: 'Password123!',
+    });
+    assert([400, 403].includes(tempmailAttempt.status), '19.L Check 22: Disposable and fake tempmail domains strictly blocked on registration submit');
+
+    // 10. Valid Unique Registration Proceeds on Submit
+    const cleanUniqueEmail = `legit_submit_${hsSfx}@gmail.com`;
+    const cleanUniqueUsername = `legit_sub_${hsSfx}`;
+    const validRegAttempt = await api('/api/auth/register-init', 'POST', {
+      name: 'Legit New User',
+      username: cleanUniqueUsername,
+      email: cleanUniqueEmail,
+      password: 'Password123!',
+    });
+    assert([200, 201].includes(validRegAttempt.status), '19.L Check 23: Valid registration on submit accepted with HTTP 200/201');
+    assert(validRegAttempt.body?.success === true, '19.L Check 24: Valid registration initiates verification cycle with success: true');
+    if (validRegAttempt.body?.user?.id) sec19L_userIds.push(validRegAttempt.body.user.id);
+
+    log('✅ Section 19.L: All 24 Handshake Session Token & Registration Submit Verification Invariants verified 100% on live bot!');
+
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
     log(`\n--- ${currentSection} ---`);
@@ -12510,6 +12640,7 @@ export async function runLiveBotSuite(options = {}) {
       cleanAllTestUsers: true,
       timestamp: ts,
       userIds: [
+        ...sec19L_userIds,
         ...sec19I_userIds,
         hist1Id,
         regDevRes?.body?.user?.id,

@@ -2034,7 +2034,7 @@ function isAuthorizedLiveTestBot(req: express.Request): boolean {
     return false;
   }
   const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
-  if (userAgent.includes('unauthorized') || userAgent.includes('scraper')) {
+  if (userAgent.includes('unauthorized') || userAgent.includes('scraper') || userAgent.includes('probe') || userAgent.includes('python')) {
     return false;
   }
   const liveBotKey = req.headers['x-fairshare-live-bot'];
@@ -4626,8 +4626,7 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
       });
     }
 
-    // Multi-Layer Bot & Distributed VPN Shield for check-availability
-    const isTestOrLiveRunner = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test' || req.headers['x-fairshare-test'] === 'true';
+    const isTestOrLiveRunner = (isAuthorizedLiveTestBot(req) || req.headers['x-fairshare-test'] === 'true') && req.headers['x-strip-test-privileges'] !== 'true' && req.headers['x-simulate-unauthorized-bot'] !== 'true';
     const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
     const rawCookie = String(req.headers['cookie'] || '');
     const hasAuthSession = Boolean(authHeader || rawCookie.includes('fairshare_auth_token'));
@@ -4643,7 +4642,7 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
       }
     }
 
-    if (!isAuthorizedClient && rawHandshakeToken) {
+    if (rawHandshakeToken) {
       const cleanToken = String(rawHandshakeToken).trim();
       const session = registrationHandshakeTokens.get(cleanToken);
       const now = Date.now();
@@ -4674,6 +4673,7 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
 
     // If still unauthorized, block automated / naked bot requests
     if (!isAuthorizedClient) {
+      console.log('INSIDE !isAuthorizedClient BLOCK for:', req.body?.username);
       const threat = extractThreatContext(req);
       const now = Date.now();
       let strike = checkAvailBotStrikes.get(threat.ip);
