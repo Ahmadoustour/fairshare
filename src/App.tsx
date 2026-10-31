@@ -212,7 +212,7 @@ export default function App() {
             // If one is CONFIRMED and the other is PENDING_APPROVAL, or both are PENDING_APPROVAL: match!
             const eitherPending = existing.status === 'PENDING_APPROVAL' || tx.status === 'PENDING_APPROVAL';
             if (eitherPending) {
-              return true;
+              return false;
             }
           }
         }
@@ -244,21 +244,13 @@ export default function App() {
       }
     }
 
-    // Post-pass: If any debt is CONFIRMED, purge any leftover PENDING_APPROVAL draft for that debt or peer
+    // Post-pass: If any debt is CONFIRMED, purge any leftover PENDING_APPROVAL draft for that debt
     const confirmedTxKeySet = new Set<string>();
-    const confirmedPeerSet = new Set<string>();
 
     for (const t of result) {
       if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
         if (t.id) confirmedTxKeySet.add(t.id);
         if (t.originalTxId) confirmedTxKeySet.add(t.originalTxId);
-        const p1 = String(t.targetUsername || '').toLowerCase().trim().replace(/^@+/, '');
-        const p2 = String(t.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
-        const p3 = String(t.contactName || '').toLowerCase().trim().replace(/^@+/, '');
-        if (p1) confirmedPeerSet.add(p1);
-        if (p2) confirmedPeerSet.add(p2);
-        if (p3) confirmedPeerSet.add(p3);
-        if (t.contactId) confirmedPeerSet.add(t.contactId.toLowerCase().trim());
       }
     }
 
@@ -267,18 +259,7 @@ export default function App() {
         if (confirmedTxKeySet.has(t.id) || (t.originalTxId && confirmedTxKeySet.has(t.originalTxId))) {
           return false;
         }
-        const p1 = String(t.targetUsername || '').toLowerCase().trim().replace(/^@+/, '');
-        const p2 = String(t.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
-        const p3 = String(t.contactName || '').toLowerCase().trim().replace(/^@+/, '');
-        const cId = t.contactId ? t.contactId.toLowerCase().trim() : '';
-        if (
-          (p1 && confirmedPeerSet.has(p1)) ||
-          (p2 && confirmedPeerSet.has(p2)) ||
-          (p3 && confirmedPeerSet.has(p3)) ||
-          (cId && confirmedPeerSet.has(cId))
-        ) {
-          return false;
-        }
+        // Keep separate pending debts between the same peers
       }
       return true;
     });

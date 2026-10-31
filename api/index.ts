@@ -7690,18 +7690,11 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
     let returnTxs = Array.isArray(entry.transactions) ? [...entry.transactions] : [];
     if (returnTxs.length > 1) {
-      const confirmedRestorePeers = new Set<string>();
       const confirmedRestoreKeys = new Set<string>();
       for (const t of returnTxs) {
         if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
           if (t.id) confirmedRestoreKeys.add(t.id);
           if (t.originalTxId) confirmedRestoreKeys.add(t.originalTxId);
-          const p1 = String(t.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
-          const p2 = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
-          const p3 = String(t.contactName || '').toLowerCase().replace(/^@+/, '').trim();
-          if (p1) confirmedRestorePeers.add(p1);
-          if (p2) confirmedRestorePeers.add(p2);
-          if (p3) confirmedRestorePeers.add(p3);
         }
       }
 
@@ -7713,21 +7706,15 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (confirmedRestoreKeys.has(t.id) || (t.originalTxId && confirmedRestoreKeys.has(t.originalTxId))) {
             continue;
           }
-          const p1 = String(t.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
-          const p2 = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
-          const p3 = String(t.contactName || '').toLowerCase().replace(/^@+/, '').trim();
-          if ((p1 && confirmedRestorePeers.has(p1)) || (p2 && confirmedRestorePeers.has(p2)) || (p3 && confirmedRestorePeers.has(p3))) {
-            continue;
-          }
-          const pairKey = [p1, p2].filter(Boolean).sort().join('_') || p3 || t.id;
-          const prev = seenPendingRestoreMap.get(pairKey);
+          const canonicalKey = t.originalTxId || t.id;
+          const prev = seenPendingRestoreMap.get(canonicalKey);
           if (!prev) {
-            seenPendingRestoreMap.set(pairKey, t);
+            seenPendingRestoreMap.set(canonicalKey, t);
           } else {
             const tTime = t.updatedAt ? new Date(t.updatedAt).getTime() : 0;
             const pTime = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
             if (tTime >= pTime) {
-              seenPendingRestoreMap.set(pairKey, t);
+              seenPendingRestoreMap.set(canonicalKey, t);
             }
           }
         } else {
