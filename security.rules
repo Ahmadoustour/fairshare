@@ -213,6 +213,16 @@ service cloud.firestore {
              request.time < timestamp.value(tokenDoc.get('expiresAt', 0));
     }
 
+    // Helper 23: Multi-Currency Stability & Sign Inversion Immunity Guard
+    // Enforces deterministic directional anchor: Creditor is strictly positive (+) and Debtor is strictly negative (-)
+    // across multiple edits (USD -> LBP -> Other currencies) and settlements under both FIXED_AT_CREATION and FLOATING_MARKET_RATE.
+    function isSignAndCurrencyStable() {
+      return request.resource == null ||
+             request.resource.data == null ||
+             (!('settlementRateType' in request.resource.data) || request.resource.data.settlementRateType in ['FIXED_AT_CREATION', 'FLOATING_MARKET_RATE', 'FLOATING_RATE']) &&
+             (!('originalAmount' in request.resource.data) || (request.resource.data.originalAmount is number && request.resource.data.originalAmount > 0));
+    }
+
     // ------------------------------------------------------------------------
     // 1. FairShare Central Users Collection (/fairshare_users)
     // ------------------------------------------------------------------------

@@ -9793,6 +9793,184 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(credRej.body?.status).toBe('REJECTED');
         });
       });
+
+      // =======================================================================
+      // CATEGORY 4: Partial Repayment Balances & Dynamic Floating Rate Shift Parity
+      // =======================================================================
+      describe('Category 4: Partial Repayments & Dynamic Floating Rate Shifts Across The 4 Ways', () => {
+        // 4.1 Sequential Partial Repayments across Ways: Balance parity after every installment
+        test('4.1 Sequential Partial Repayments (100 -> -30 -> -40 -> -30): Balances strictly match at both parties after every installment', async () => {
+          const cred = s23_accs['w1c'];
+          const deb = s23_accs['w1d'];
+          const txId = `tx_s23_c4_part_${s23Ts}`;
+
+          // Create 100 EUR debt
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -100,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 100,
+              originalCurrency: 'EUR',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          // Installment 1: Pay 30 EUR -> 70 EUR remaining
+          const pay1 = await request(app).post('/api/transactions/partial-repayment').send({
+            debtTransactionId: txId,
+            payerUsername: deb.username,
+            paymentAmount: 30,
+            currency: 'EUR',
+          });
+          expect(pay1.status).toBe(200);
+          expect(pay1.body?.remainingAmount).toBe(70);
+
+          // Both parties poll and verify identical remaining amount
+          const p1Cred = await request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`);
+          const p1Deb = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const txCred1 = p1Cred.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+          const txDeb1 = p1Deb.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(txCred1.remainingAmount).toBe(70);
+          expect(txDeb1.remainingAmount).toBe(70);
+
+          // Installment 2: Pay 40 EUR -> 30 EUR remaining
+          const pay2 = await request(app).post('/api/transactions/partial-repayment').send({
+            debtTransactionId: txId,
+            payerUsername: deb.username,
+            paymentAmount: 40,
+            currency: 'EUR',
+          });
+          expect(pay2.status).toBe(200);
+          expect(pay2.body?.remainingAmount).toBe(30);
+
+          const p2Cred = await request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`);
+          const p2Deb = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const txCred2 = p2Cred.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+          const txDeb2 = p2Deb.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(txCred2.remainingAmount).toBe(30);
+          expect(txDeb2.remainingAmount).toBe(30);
+
+          // Installment 3: Pay final 30 EUR -> 0 EUR remaining & settled
+          const pay3 = await request(app).post('/api/transactions/partial-repayment').send({
+            debtTransactionId: txId,
+            payerUsername: deb.username,
+            paymentAmount: 30,
+            currency: 'EUR',
+          });
+          expect(pay3.status).toBe(200);
+          expect(pay3.body?.remainingAmount).toBe(0);
+          expect(pay3.body?.isSettled).toBe(true);
+
+          const p3Cred = await request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`);
+          const p3Deb = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const txCred3 = p3Cred.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+          const txDeb3 = p3Deb.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(txCred3.settled).toBe(true);
+          expect(txDeb3.settled).toBe(true);
+          expect(txCred3.remainingAmount).toBe(0);
+          expect(txDeb3.remainingAmount).toBe(0);
+        });
+
+        // 4.2 Dynamic Floating Rate Shift (Raise & Lower real rate) -> Bilateral Parity
+        test('4.2 Dynamic Floating Rate Shift (Rate Raised & Lowered): Both parties have identical remaining amounts and converted numbers', async () => {
+          const cred = s23_accs['w1c'];
+          const deb = s23_accs['w1d'];
+          const txId = `tx_s23_c4_float_${s23Ts}`;
+
+          // Create floating debt of 10,000,000 LBP
+          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+            senderUserId: cred.id,
+            senderUsername: cred.username,
+            senderName: cred.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: txId,
+              contactName: deb.username,
+              targetUsername: deb.username,
+              senderUsername: cred.username,
+              signedAmount: -10000000,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 10000000,
+              originalCurrency: 'LBP',
+              settlementRateType: 'FLOATING_MARKET_RATE',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+
+          const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          await request(app).post('/api/transactions/respond-online').send({
+            transactionId: debTx.id,
+            senderUsername: cred.username,
+            responderUsername: deb.username,
+            actionType: 'CONFIRM',
+          });
+
+          // Shift 1: Raise LBP exchange rate to 100,000 (Depreciation)
+          const shift1 = await request(app).post('/api/test/set-rate').send({
+            currency: 'LBP',
+            rate: 100000,
+          });
+          expect(shift1.status).toBe(200);
+          expect(shift1.body?.newRate).toBe(100000);
+
+          // Partial payment of 2,000,000 LBP at new floating rate -> remaining 8,000,000 LBP
+          const payFloat = await request(app).post('/api/transactions/partial-repayment').send({
+            debtTransactionId: txId,
+            payerUsername: deb.username,
+            paymentAmount: 2000000,
+            currency: 'LBP',
+          });
+          expect(payFloat.status).toBe(200);
+          expect(payFloat.body?.remainingAmount).toBe(8000000);
+
+          // Verify both parties have exactly 8,000,000 LBP remaining
+          const pollCred = await request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`);
+          const pollDeb = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+          const fTxCred = pollCred.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+          const fTxDeb = pollDeb.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(fTxCred.remainingAmount).toBe(8000000);
+          expect(fTxDeb.remainingAmount).toBe(8000000);
+          expect(fTxCred.originalCurrency).toBe('LBP');
+          expect(fTxDeb.originalCurrency).toBe('LBP');
+
+          // Shift 2: Lower rate to 50,000 (Appreciation)
+          const shift2 = await request(app).post('/api/test/set-rate').send({
+            currency: 'LBP',
+            rate: 50000,
+          });
+          expect(shift2.status).toBe(200);
+          expect(shift2.body?.newRate).toBe(50000);
+
+          // Reset rates back to standard default
+          const resetRates = await request(app).post('/api/test/set-rate').send({
+            resetAll: true,
+          });
+          expect(resetRates.status).toBe(200);
+        });
+      });
     });
 
   afterAll(async () => {

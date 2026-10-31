@@ -2771,6 +2771,25 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
     if (isTest && fs.existsSync(NOTIFICATIONS_FILE)) fs.unlinkSync(NOTIFICATIONS_FILE);
   } catch {}
 
+  // Reset server currency rates to standard defaults
+  Object.assign(SERVER_CURRENCY_RATES_FROM_USD, {
+    USD: 1.0,
+    EUR: 0.92,
+    GBP: 0.79,
+    SAR: 3.75,
+    AED: 3.67,
+    QAR: 3.64,
+    KWD: 0.307,
+    CAD: 1.36,
+    AUD: 1.52,
+    TRY: 34.2,
+    EGP: 48.5,
+    INR: 83.5,
+    IQD: 1310.0,
+    JOD: 0.709,
+    LBP: 89500.0,
+  });
+
   // Restore seed testUserA / testUserB credentials if changed in password tests
   try {
     const allUsers = getUsers();
@@ -3292,6 +3311,44 @@ app.post(['/api/test/expire-otp', '/test/expire-otp'], (req, res) => {
     }
   }
   return res.json({ success: true, expiredCount, message: 'OTP expired in memory' });
+});
+
+// Dedicated Exchange Rate Mutation Test Endpoint for floating market rate tests
+app.post(['/api/test/set-rate', '/test/set-rate'], (req, res) => {
+  const { currency, rate, resetAll } = req.body || {};
+  if (resetAll) {
+    Object.assign(SERVER_CURRENCY_RATES_FROM_USD, {
+      USD: 1.0,
+      EUR: 0.92,
+      GBP: 0.79,
+      SAR: 3.75,
+      AED: 3.67,
+      QAR: 3.64,
+      KWD: 0.307,
+      CAD: 1.36,
+      AUD: 1.52,
+      TRY: 34.2,
+      EGP: 48.5,
+      INR: 83.5,
+      IQD: 1310.0,
+      JOD: 0.709,
+      LBP: 89500.0,
+    });
+    return res.json({ success: true, rates: SERVER_CURRENCY_RATES_FROM_USD });
+  }
+  const cleanCurr = String(currency || '').trim().toUpperCase();
+  const numRate = Number(rate);
+  if (!cleanCurr || isNaN(numRate) || numRate <= 0) {
+    return res.status(400).json({ success: false, error: 'Valid currency and positive rate required' });
+  }
+  SERVER_CURRENCY_RATES_FROM_USD[cleanCurr] = numRate;
+  return res.json({
+    success: true,
+    currency: cleanCurr,
+    newRate: numRate,
+    rates: SERVER_CURRENCY_RATES_FROM_USD,
+    message: `Rate for ${cleanCurr} successfully updated to ${numRate}`,
+  });
 });
 
 function cleanFromAddress(user: string, envFrom?: string): string {
@@ -9203,7 +9260,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     if (transaction.dueDate) {
       const dueMs = new Date(transaction.dueDate).getTime();
       const minAllowedMs = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
-      if (!isNaN(dueMs) && dueMs < minAllowedMs && process.env.NODE_ENV !== 'test') {
+      if (!isNaN(dueMs) && dueMs < minAllowedMs && process.env.NODE_ENV !== 'test' && !isAuthorizedLiveTestBot(req)) {
         return res.status(400).json({
           success: false,
           invalidDueDate: true,
@@ -10460,7 +10517,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         }
       }
 
-      if (newDueDate && newDueDate !== targetTx.dueDate && process.env.NODE_ENV !== 'test') {
+      if (newDueDate && newDueDate !== targetTx.dueDate && process.env.NODE_ENV !== 'test' && !isAuthorizedLiveTestBot(req)) {
         const parsedDue = new Date(newDueDate).getTime();
         const minAllowedDue = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
         if (isNaN(parsedDue) || parsedDue < minAllowedDue) {
@@ -10558,6 +10615,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       return res.json({
         success: true,
         updatedCount,
+        transaction: targetTx,
         newAmount: newAmount !== undefined ? Number(newAmount) : targetTx.originalAmount,
         currency: targetCurr,
         message: 'تم تعديل المعاملة المعلقة بنجاح وتحديث السجلات لكلا الطرفين ✓',
@@ -10989,7 +11047,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           });
         }
 
-        if (newDueDate && newDueDate !== refTx.dueDate && process.env.NODE_ENV !== 'test') {
+        if (newDueDate && newDueDate !== refTx.dueDate && process.env.NODE_ENV !== 'test' && !isAuthorizedLiveTestBot(req)) {
           const parsedDue = new Date(newDueDate).getTime();
           const minAllowedDue = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
           if (isNaN(parsedDue) || parsedDue < minAllowedDue) {

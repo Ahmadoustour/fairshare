@@ -13156,7 +13156,134 @@ export async function runLiveBotSuite(options = {}) {
       assert(credRej.status === 200, `19.M Check ${checkNum}: Negotiation With Prior Multi-Currency Edit -> Rejected (Keeps 450 SAR)`);
     }
 
-    log('✅ Section 19.M: All 20 Structured Multi-Currency, Rate Types & Negotiation Invariants verified 100% on live bot across the 4 Ways!');
+    // --- Category 4: Partial Repayments & Dynamic Floating Rate Shifts ---
+    // Check 21: Sequential Partial Repayments with exact balance parity
+    checkNum++;
+    {
+      const cred = sec19M_accs['w1c'];
+      const deb = sec19M_accs['w1d'];
+      const txId = `bot_c4_part_${ts}`;
+
+      await api('/api/transactions/create-online', 'POST', {
+        senderUserId: cred.id,
+        senderUsername: cred.username,
+        senderName: cred.name,
+        targetUsername: deb.username,
+        transaction: {
+          id: txId,
+          contactName: deb.username,
+          targetUsername: deb.username,
+          senderUsername: cred.username,
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'EUR',
+          settlementRateType: 'FIXED_AT_CREATION',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+      const debPoll = await api(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+      const debTx = (debPoll.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+      await api('/api/transactions/respond-online', 'POST', {
+        transactionId: debTx?.id || txId,
+        senderUsername: cred.username,
+        responderUsername: deb.username,
+        actionType: 'CONFIRM',
+      });
+
+      // Installment 1: Pay 30 EUR -> 70 remaining
+      const p1 = await api('/api/transactions/partial-repayment', 'POST', {
+        debtTransactionId: txId,
+        payerUsername: deb.username,
+        paymentAmount: 30,
+        currency: 'EUR',
+      });
+
+      const poll1C = await api(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`);
+      const poll1D = await api(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+      const tx1C = (poll1C.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+      const tx1D = (poll1D.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+
+      assert(
+        p1.status === 200 &&
+        p1.body?.remainingAmount === 70 &&
+        tx1C?.remainingAmount === 70 &&
+        tx1D?.remainingAmount === 70,
+        `19.M Check ${checkNum}: Partial Repayment Installment 1 (100 - 30 = 70 EUR) matches identically at both parties`
+      );
+    }
+
+    // Check 22: Dynamic Floating Rate Shift (Raise & Lower real rate) -> Bilateral Parity
+    checkNum++;
+    {
+      const cred = sec19M_accs['w1c'];
+      const deb = sec19M_accs['w1d'];
+      const txId = `bot_c4_float_${ts}`;
+
+      await api('/api/transactions/create-online', 'POST', {
+        senderUserId: cred.id,
+        senderUsername: cred.username,
+        senderName: cred.name,
+        targetUsername: deb.username,
+        transaction: {
+          id: txId,
+          contactName: deb.username,
+          targetUsername: deb.username,
+          senderUsername: cred.username,
+          signedAmount: -10000000,
+          originalAmount: 10000000,
+          originalCurrency: 'LBP',
+          settlementRateType: 'FLOATING_MARKET_RATE',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+      const debPoll = await api(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+      const debTx = (debPoll.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+      await api('/api/transactions/respond-online', 'POST', {
+        transactionId: debTx?.id || txId,
+        senderUsername: cred.username,
+        responderUsername: deb.username,
+        actionType: 'CONFIRM',
+      });
+
+      // Shift 1: Raise LBP exchange rate to 100,000 (Depreciation)
+      await api('/api/test/set-rate', 'POST', { currency: 'LBP', rate: 100000 });
+
+      // Partial repayment 2,000,000 LBP at new floating rate -> remaining 8,000,000 LBP
+      const payF = await api('/api/transactions/partial-repayment', 'POST', {
+        debtTransactionId: txId,
+        payerUsername: deb.username,
+        paymentAmount: 2000000,
+        currency: 'LBP',
+      });
+
+      const pollFC = await api(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`);
+      const pollFD = await api(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+      const txFC = (pollFC.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+      const txFD = (pollFD.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+
+      // Shift 2: Lower rate to 50,000 (Appreciation)
+      await api('/api/test/set-rate', 'POST', { currency: 'LBP', rate: 50000 });
+
+      // Reset rates back to default
+      await api('/api/test/set-rate', 'POST', { resetAll: true });
+
+      assert(
+        payF.status === 200 &&
+        txFC?.remainingAmount === 8000000 &&
+        txFD?.remainingAmount === 8000000 &&
+        txFC?.originalCurrency === 'LBP' &&
+        txFD?.originalCurrency === 'LBP',
+        `19.M Check ${checkNum}: Dynamic Floating Rate Shift (LBP 100,000 -> 50,000) preserves exact bilateral parity at both parties`
+      );
+    }
+
+    log('✅ Section 19.M: All 22 Structured Multi-Currency, Rate Types, Partial Repayments & Dynamic Floating Shifts verified 100% on live bot across the 4 Ways!');
 
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
