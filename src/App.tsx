@@ -4130,6 +4130,20 @@ export default function App() {
     if (targetToDelete?.username) {
       removeLocalCredential(targetToDelete.username);
     }
+
+    // Call server to completely delete this account from server database
+    fetch('/api/auth/delete-account', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        userId: id,
+        email: targetToDelete?.email,
+        username: targetToDelete?.username,
+      }),
+    }).catch(() => {});
+
     const nextActive = storageService.deleteAccount(id);
     setActiveAccount(nextActive);
     const updatedAccountsList = storageService.getAccounts();
@@ -4137,24 +4151,29 @@ export default function App() {
     syncUserAccounts(updatedAccountsList);
     loadAccountLedger(nextActive);
 
-    if (authUser && authUser.id === id && nextActive && (nextActive.username || nextActive.email)) {
-      const nextAuth: AuthUser = {
-        id: nextActive.id,
-        username: nextActive.username || nextActive.name,
-        email: nextActive.email || '',
-        name: nextActive.name,
-        phone: nextActive.phone || '',
-        age: nextActive.age,
-        avatarColor: nextActive.avatarColor,
-        avatarImage: nextActive.avatarImage,
-        createdAt: nextActive.createdAt,
-        emailVerified: Boolean(nextActive.emailVerified),
-      };
-      setAuthUser(nextAuth);
-      apiService.saveSession(nextAuth, `tok_${nextActive.id}_${Date.now()}`);
+    if (authUser && authUser.id === id) {
+      if (nextActive && (nextActive.username || nextActive.email)) {
+        const nextAuth: AuthUser = {
+          id: nextActive.id,
+          username: nextActive.username || nextActive.name,
+          email: nextActive.email || '',
+          name: nextActive.name,
+          phone: nextActive.phone || '',
+          age: nextActive.age,
+          avatarColor: nextActive.avatarColor,
+          avatarImage: nextActive.avatarImage,
+          createdAt: nextActive.createdAt,
+          emailVerified: Boolean(nextActive.emailVerified),
+        };
+        setAuthUser(nextAuth);
+        apiService.saveSession(nextAuth, `tok_${nextActive.id}_${Date.now()}`);
+      } else {
+        setAuthUser(null);
+        apiService.clearSession();
+      }
     }
 
-    showToast(isArabic ? 'تم حذف الحساب' : 'Account deleted');
+    showToast(isArabic ? 'تم حذف الحساب بنجاح' : 'Account deleted successfully');
   };
 
   const handleAuthSuccess = async (user: AuthUser, isNewRegistration: boolean = false) => {
