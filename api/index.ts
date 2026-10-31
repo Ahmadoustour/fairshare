@@ -7572,28 +7572,42 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       const serverMatch = serverExistingTxs.find(
         (stx) =>
           stx.id === clientTx.id ||
-          (clientTx.originalTxId && (stx.id === clientTx.originalTxId || stx.originalTxId === clientTx.originalTxId)) ||
-          (stx.originalTxId && (stx.originalTxId === clientTx.id || stx.originalTxId === clientTx.originalTxId))
+          (clientTx.originalTxId && stx.id === clientTx.originalTxId) ||
+          (clientTx.id && stx.originalTxId === clientTx.id)
       );
       if (serverMatch) {
         const serverFinalized = serverMatch.status === 'CONFIRMED' || serverMatch.status === 'REJECTED';
-        const clientPending = clientTx.status === 'PENDING_APPROVAL';
-        const serverNewer = Boolean(
-          serverMatch.updatedAt &&
-          (!clientTx.updatedAt ||
-            new Date(serverMatch.updatedAt).getTime() > new Date(clientTx.updatedAt).getTime())
-        );
-        const serverHasNewerLifecycle = Boolean(
-          (serverMatch.settled && !clientTx.settled) ||
-          (serverMatch.pendingExtension &&
-            !clientTx.pendingExtension &&
-            (clientTx.extensionHistory?.length || 0) <= (serverMatch.extensionHistory?.length || 0)) ||
-          (serverMatch.pendingAmountModification &&
-            !clientTx.pendingAmountModification &&
-            (clientTx.negotiationCount || 0) < (serverMatch.negotiationCount || 0))
-        );
-        if ((serverFinalized && clientPending) || serverNewer || serverHasNewerLifecycle) {
-          mergedTransactions.push({ ...clientTx, ...serverMatch });
+        const clientSign = (clientTx.signedAmount || 0) < 0 ? -1 : 1;
+
+        if (serverFinalized) {
+          const finalBaseAmt = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
+          mergedTransactions.push({
+            ...clientTx,
+            status: serverMatch.status,
+            isImmutable: serverMatch.isImmutable ?? true,
+            confirmedBy: serverMatch.confirmedBy,
+            rejectedBy: serverMatch.rejectedBy,
+            settled: Boolean(clientTx.settled || serverMatch.settled),
+            repaymentHistory: serverMatch.repaymentHistory || clientTx.repaymentHistory,
+            remainingAmount: serverMatch.remainingAmount !== undefined ? serverMatch.remainingAmount : clientTx.remainingAmount,
+            signedAmount: clientSign * finalBaseAmt,
+            originalAmount: serverMatch.originalAmount !== undefined ? serverMatch.originalAmount : clientTx.originalAmount,
+            originalCurrency: serverMatch.originalCurrency || clientTx.originalCurrency || 'USD',
+          });
+          continue;
+        }
+
+        const clientTime = clientTx.updatedAt ? new Date(clientTx.updatedAt).getTime() : 0;
+        const serverTime = serverMatch.updatedAt ? new Date(serverMatch.updatedAt).getTime() : 0;
+
+        if (serverTime > clientTime) {
+          const serverBase = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
+          mergedTransactions.push({
+            ...serverMatch,
+            settled: Boolean(clientTx.settled || serverMatch.settled),
+            signedAmount: clientSign * serverBase,
+            originalCurrency: serverMatch.originalCurrency || clientTx.originalCurrency || 'USD',
+          });
           continue;
         }
       }
@@ -7606,60 +7620,46 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           t.id === oldTx.id ||
           t.id === oldTx.originalTxId ||
           t.originalTxId === oldTx.id ||
-          (oldTx.originalTxId && (t.originalTxId === oldTx.originalTxId || t.id === oldTx.originalTxId)) ||
-          (t.originalTxId && (t.originalTxId === oldTx.id || t.id === oldTx.originalTxId))
+          (oldTx.originalTxId && t.originalTxId === oldTx.originalTxId)
       );
       if (!alreadyInMerged) {
         mergedTransactions.push(oldTx);
       }
     }
 
-    // Ensure mergedTransactions never accumulates duplicate pending revisions between the same users
-    const confirmedBackupPeers = new Set<string>();
+    // Ensure mergedTransactions never accumulates duplicate pending revisions for the same transaction
     const confirmedBackupKeys = new Set<string>();
     for (const t of mergedTransactions) {
       if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
         if (t.id) confirmedBackupKeys.add(t.id);
         if (t.originalTxId) confirmedBackupKeys.add(t.originalTxId);
-        const p1 = String(t.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
-        const p2 = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
-        const p3 = String(t.contactName || '').toLowerCase().replace(/^@+/, '').trim();
-        if (p1) confirmedBackupPeers.add(p1);
-        if (p2) confirmedBackupPeers.add(p2);
-        if (p3) confirmedBackupPeers.add(p3);
       }
     }
 
     const cleanMergedTransactions: any[] = [];
-    const seenPendingPeerRevisions = new Map<string, any>();
+    const seenPendingCanonicalKeys = new Map<string, any>();
 
     for (const t of mergedTransactions) {
       if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
         if (confirmedBackupKeys.has(t.id) || (t.originalTxId && confirmedBackupKeys.has(t.originalTxId))) {
           continue;
         }
-        const p1 = String(t.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
-        const p2 = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
-        const p3 = String(t.contactName || '').toLowerCase().replace(/^@+/, '').trim();
-        if ((p1 && confirmedBackupPeers.has(p1)) || (p2 && confirmedBackupPeers.has(p2)) || (p3 && confirmedBackupPeers.has(p3))) {
-          continue; // Suppressed by confirmed debt with this peer
-        }
-        const peerKey = [p1, p2].filter(Boolean).sort().join('_') || p3 || t.id;
-        const prev = seenPendingPeerRevisions.get(peerKey);
+        const canonicalKey = t.originalTxId || t.id;
+        const prev = seenPendingCanonicalKeys.get(canonicalKey);
         if (!prev) {
-          seenPendingPeerRevisions.set(peerKey, t);
+          seenPendingCanonicalKeys.set(canonicalKey, t);
         } else {
           const tTime = t.updatedAt ? new Date(t.updatedAt).getTime() : 0;
           const pTime = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
           if (tTime >= pTime) {
-            seenPendingPeerRevisions.set(peerKey, t);
+            seenPendingCanonicalKeys.set(canonicalKey, t);
           }
         }
       } else {
         cleanMergedTransactions.push(t);
       }
     }
-    cleanMergedTransactions.push(...seenPendingPeerRevisions.values());
+    cleanMergedTransactions.push(...seenPendingCanonicalKeys.values());
 
     const mergedContacts = Array.isArray(contacts) ? [...contacts] : [];
     if (currentMode === 'ONLINE') {
@@ -9927,6 +9927,8 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
 
     // 1. Locate transaction to validate state and permissions
     let matchedTargetTx: any = null;
+    let anySettled = false;
+    let anyRejected = false;
     for (const entry of Object.values(ledgers)) {
       if (Array.isArray(entry.transactions)) {
         const found = entry.transactions.find((tx: any) =>
@@ -9935,11 +9937,15 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))
         );
         if (found) {
-          if (!matchedTargetTx || found.settled || found.status === 'REJECTED') {
+          if (!matchedTargetTx) {
             matchedTargetTx = found;
           }
-          if (found.settled || found.status === 'REJECTED') {
-            break;
+          if (found.settled) {
+            anySettled = true;
+            matchedTargetTx = found;
+          }
+          if (found.status === 'REJECTED') {
+            anyRejected = true;
           }
         }
       }
@@ -9949,14 +9955,14 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
     }
 
-    if (matchedTargetTx.settled) {
+    if (matchedTargetTx.settled || anySettled) {
       return res.status(400).json({
         success: false,
         error: 'لا يمكن تمديد مهلة معاملة دين تمت تسويتها وسدادها بالفعل',
       });
     }
 
-    if (matchedTargetTx.status === 'REJECTED') {
+    if (matchedTargetTx.status === 'REJECTED' || anyRejected) {
       return res.status(400).json({
         success: false,
         error: 'لا يمكن تمديد مهلة معاملة مالية مرفوضة بالسجل المالي',
@@ -10322,11 +10328,12 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
 // 10. EDIT PENDING TRANSACTION (Creator edits details while status is PENDING_APPROVAL)
 app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async (req, res) => {
   try {
-    const { transactionId, senderUsername, newAmount, newCurrency, newNote, newDueDate, newReasons, reason } = req.body || {};
-    if (!transactionId || !senderUsername) {
+    const { transactionId, senderUsername, requestedBy, editorUsername, username, newAmount, newCurrency, currency, targetCurrency, newNote, newDueDate, newReasons, reason } = req.body || {};
+    const effSender = senderUsername || requestedBy || editorUsername || username;
+    if (!transactionId || !effSender) {
       return res.status(400).json({ success: false, error: 'معرف المعاملة واسم المنشئ مطلوبان' });
     }
-    const cleanSender = String(senderUsername).trim().toLowerCase().replace(/^@/, '');
+    const cleanSender = String(effSender).trim().toLowerCase().replace(/^@/, '');
     const cleanTxId = String(transactionId).trim();
 
     const isRaceOrConcurrent = 
@@ -10395,8 +10402,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       for (const entry of Object.values(ledgers)) {
         if (Array.isArray(entry.transactions)) {
           const found = entry.transactions.find((tx: any) =>
-            tx.id === cleanTxId || tx.originalTxId === cleanTxId ||
-            (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))
+            tx.id === cleanTxId || tx.originalTxId === cleanTxId
           );
           if (found) {
             targetTx = found;
@@ -10447,6 +10453,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         }
       }
 
+      const targetCurr = String(newCurrency || currency || targetCurrency || targetTx.originalCurrency || 'USD').toUpperCase();
       let updatedCount = 0;
       for (const [key, entry] of Object.entries(ledgers)) {
         if (!Array.isArray(entry.transactions)) continue;
@@ -10454,21 +10461,24 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         for (const tx of entry.transactions) {
           if (tx.id === cleanTxId || tx.originalTxId === cleanTxId ||
               (targetTx?.originalTxId && (tx.id === targetTx.originalTxId || tx.originalTxId === targetTx.originalTxId)) ||
-              (targetTx?.id && (tx.id === targetTx.id || tx.originalTxId === targetTx.id)) ||
-              (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))) {
+              (targetTx?.id && (tx.id === targetTx.id || tx.originalTxId === targetTx.id))) {
+            tx.originalCurrency = targetCurr;
             if (newAmount !== undefined) {
               const numAmt = Number(newAmount);
-              const isNegative = (tx.signedAmount || 0) < 0;
-              tx.originalAmount = numAmt;
-              const targetCurr = String(newCurrency || tx.originalCurrency || 'USD').toUpperCase();
               const rate = SERVER_CURRENCY_RATES_FROM_USD[targetCurr] || 1.0;
               const baseUsd = Math.round((numAmt / rate) * 100) / 100;
+              const isNegative = (tx.signedAmount || 0) < 0;
+              tx.originalAmount = numAmt;
               tx.signedAmount = isNegative ? -baseUsd : baseUsd;
               if (tx.remainingAmount !== undefined) {
                 tx.remainingAmount = numAmt;
               }
+            } else if ((newCurrency || currency || targetCurrency) && tx.originalAmount !== undefined) {
+              const rate = SERVER_CURRENCY_RATES_FROM_USD[targetCurr] || 1.0;
+              const baseUsd = Math.round((Number(tx.originalAmount) / rate) * 100) / 100;
+              const isNegative = (tx.signedAmount || 0) < 0;
+              tx.signedAmount = isNegative ? -baseUsd : baseUsd;
             }
-            if (newCurrency) tx.originalCurrency = newCurrency;
             if (newNote !== undefined) tx.note = newNote;
             if (newDueDate !== undefined) tx.dueDate = newDueDate;
             if (Array.isArray(newReasons) && newReasons.length > 0) {
@@ -10525,6 +10535,8 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       return res.json({
         success: true,
         updatedCount,
+        newAmount: newAmount !== undefined ? Number(newAmount) : targetTx.originalAmount,
+        currency: targetCurr,
         message: 'تم تعديل المعاملة المعلقة بنجاح وتحديث السجلات لكلا الطرفين ✓',
       });
     } finally {
@@ -10865,8 +10877,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         if (!tx) continue;
         const isMatch =
           tx.id === cleanTxId ||
-          tx.originalTxId === cleanTxId ||
-          (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)));
+          tx.originalTxId === cleanTxId;
         if (isMatch) {
           if (!fallbackTx) fallbackTx = tx;
           if (isActorLedger) {
@@ -10924,7 +10935,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     }
 
     const nowIso = new Date().toISOString();
-    const baseCurr = String(refTx.originalCurrency || currency || 'USD').toUpperCase();
+    const baseCurr = String(currency || refTx.originalCurrency || 'USD').toUpperCase();
     const rawRateFromUsd = SERVER_CURRENCY_RATES_FROM_USD[baseCurr];
     const rateFromUsd = (rawRateFromUsd && rawRateFromUsd > 0) ? rawRateFromUsd : 1.0;
 
@@ -11004,12 +11015,11 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
                   : Number(tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
 
               if (isDecrease) {
-                const nextOrig = Math.max(normalizedNew, Number(tx.originalAmount || 0) - absReduction);
                 tx.originalAmount = normalizedNew;
                 tx.remainingAmount = normalizedNew;
+                tx.originalCurrency = baseCurr;
                 const newBaseUsd = Math.round((normalizedNew / rateFromUsd) * 100) / 100;
                 tx.signedAmount = isEntryCreditor ? -Math.abs(newBaseUsd) : Math.abs(newBaseUsd);
-                void nextOrig;
 
                 tx.negotiationCount = (tx.negotiationCount || 0) + 1;
                 if (!Array.isArray(tx.amountModificationHistory)) tx.amountModificationHistory = [];
@@ -11219,6 +11229,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             );
             tx.originalAmount = Math.round((approvedNewAmt + alreadyRepaid) * 100) / 100;
             tx.remainingAmount = approvedNewAmt;
+            tx.originalCurrency = modCurr;
             const totalBaseUsd = Math.round(((approvedNewAmt + alreadyRepaid) / modRate) * 100) / 100;
             tx.signedAmount = isEntryCreditor ? -Math.abs(totalBaseUsd) : Math.abs(totalBaseUsd);
             if (wasPendingApproval) {

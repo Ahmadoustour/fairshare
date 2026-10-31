@@ -190,8 +190,7 @@ export default function App() {
         if (
           existing.id === tx.id ||
           (tx.originalTxId && (existing.id === tx.originalTxId || existing.originalTxId === tx.originalTxId)) ||
-          (existing.originalTxId && (existing.originalTxId === tx.id || existing.originalTxId === tx.originalTxId)) ||
-          (tx.id && existing.id && (tx.id.includes(existing.id) || existing.id.includes(tx.id)))
+          (existing.originalTxId && (existing.originalTxId === tx.id || existing.originalTxId === tx.originalTxId))
         ) {
           return true;
         }
@@ -227,20 +226,34 @@ export default function App() {
         const existingFinal = existing.status === 'CONFIRMED' || existing.status === 'REJECTED';
         const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
 
+        const myUsername = String(authUser?.username || activeAccount?.name || '').toLowerCase().trim().replace(/^@+/, '');
+        const isExistingMyContact = String(existing.contactName || '').toLowerCase().replace(/^@+/, '') !== myUsername;
+        const isTxMyContact = String(tx.contactName || '').toLowerCase().replace(/^@+/, '') !== myUsername;
+
+        // Rock-Solid Directional Anchor: Never let a mirror copy flip the user's role between Creditor (-) and Debtor (+)
+        const sign = isExistingMyContact
+          ? ((existing.signedAmount || 0) < 0 ? -1 : 1)
+          : isTxMyContact
+          ? ((tx.signedAmount || 0) < 0 ? -1 : 1)
+          : ((existing.signedAmount || 0) < 0 ? -1 : 1);
+
+        let chosen: Transaction;
         if (txFinal && !existingFinal) {
-          // Finalized confirmation strictly supersedes pending
-          result[matchIndex] = tx;
+          chosen = tx;
         } else if (!txFinal && existingFinal) {
-          // Do not allow pending duplicate to overwrite confirmed record
-          continue;
+          chosen = existing;
         } else {
-          // Both final or both pending: keep newest revision
           const txTime = tx.updatedAt ? new Date(tx.updatedAt).getTime() : (tx.date ? new Date(tx.date).getTime() : 0);
           const exTime = existing.updatedAt ? new Date(existing.updatedAt).getTime() : (existing.date ? new Date(existing.date).getTime() : 0);
-          if (txTime >= exTime) {
-            result[matchIndex] = tx;
-          }
+          chosen = txTime >= exTime ? tx : existing;
         }
+
+        const baseVal = Math.abs(chosen.signedAmount !== undefined ? chosen.signedAmount : (chosen.originalAmount || 0));
+        result[matchIndex] = {
+          ...chosen,
+          signedAmount: sign * baseVal,
+          contactName: isExistingMyContact ? existing.contactName : (isTxMyContact ? tx.contactName : chosen.contactName),
+        };
       }
     }
 
@@ -2744,10 +2757,7 @@ export default function App() {
       const isTarget =
         t.id === tx.id ||
         (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
-        (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId)) ||
-        (tx.id && t.id && (tx.id.includes(t.id) || t.id.includes(tx.id))) ||
-        (!t.isDirectCashflow && t.status === 'PENDING_APPROVAL' &&
-          String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '').trim() === targetPeerClean);
+        (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId));
 
       if (isTarget) {
         if (!replacedOne) {
@@ -2773,7 +2783,6 @@ export default function App() {
           });
           replacedOne = true;
         }
-        // Older intermediate duplicates for this pending debt are collapsed and discarded
       } else {
         updatedTxs.push(t);
       }
@@ -2786,9 +2795,10 @@ export default function App() {
 
     setTransactions(dedupedUpdatedTxs);
     storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, settings.currentWalletCashUSD);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
+      // Set extended mutation cooldown so background polling doesn't overwrite the edit with stale server data
+      mutationCooldownUntilRef.current = Date.now() + 4500;
       try {
         const res = await runTrackedMutation(
           apiService.editPendingTransaction({
@@ -2803,11 +2813,14 @@ export default function App() {
         );
         if (res.success && res.message) {
           showToast(res.message);
+          // Sync backup only after server successfully applies edit-pending
+          syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, settings.currentWalletCashUSD);
         } else if (res.error) {
           showToast(res.error);
         }
       } catch {}
     } else {
+      syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, settings.currentWalletCashUSD);
       showToast(settings.language === 'ar' ? 'تم تعديل المعاملة المعلقة بنجاح ✓' : 'Pending transaction updated successfully');
     }
   };

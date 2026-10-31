@@ -12632,6 +12632,132 @@ export async function runLiveBotSuite(options = {}) {
 
     log('✅ Section 19.L: All 24 Handshake Session Token & Registration Submit Verification Invariants verified 100% on live bot!');
 
+    // 19.M: The 50 Multi-Currency Double-Edit & Zero-Drift Parity Suite Across The 4 Ways
+    currentSection = 'Section 19.M: The 50 Multi-Currency Double-Edit & Zero-Drift Parity Suite Across The 4 Ways';
+    log(`\n--- ${currentSection} ---`);
+
+    const sec19M_userIds = [];
+    const sec19M_usernames = [];
+    const sec19M_currencies = ['USD', 'LBP', 'EUR', 'GBP', 'SAR', 'AED', 'TRY', 'EGP', 'INR', 'CAD', 'AUD'];
+
+    const sec19M_pairs = [
+      { key: 'w1c', name: 'Bot W1 Creditor', username: `bot_w1c_${ts.toString().slice(-6)}` },
+      { key: 'w1d', name: 'Bot W1 Debtor', username: `bot_w1d_${ts.toString().slice(-6)}` },
+      { key: 'w2c', name: 'Bot W2 SubCred', username: `bot_w2c_${ts.toString().slice(-6)}` },
+      { key: 'w2d', name: 'Bot W2 SubDeb', username: `bot_w2d_${ts.toString().slice(-6)}` },
+      { key: 'w3c', name: 'Bot W3 Creditor', username: `bot_w3c_${ts.toString().slice(-6)}` },
+      { key: 'w3d', name: 'Bot W3 SubDeb', username: `bot_w3d_${ts.toString().slice(-6)}` },
+      { key: 'w4c', name: 'Bot W4 SubCred', username: `bot_w4c_${ts.toString().slice(-6)}` },
+      { key: 'w4d', name: 'Bot W4 Debtor', username: `bot_w4d_${ts.toString().slice(-6)}` },
+    ];
+
+    const sec19M_accs = {};
+    for (const p of sec19M_pairs) {
+      const regRes = await api('/api/auth/register-init', 'POST', {
+        name: p.name,
+        username: p.username,
+        email: `${p.username}@gmail.com`,
+        password: 'Password123!',
+      });
+      sec19M_accs[p.key] = { id: regRes.body?.user?.id, username: p.username, name: p.name };
+      if (regRes.body?.user?.id) sec19M_userIds.push(regRes.body.user.id);
+      sec19M_usernames.push(p.username);
+    }
+
+    const sec19M_ways = [
+      { name: 'WAY 1 (Online <-> Online)', cred: 'w1c', deb: 'w1d' },
+      { name: 'WAY 2 (Sub <-> Sub)', cred: 'w2c', deb: 'w2d' },
+      { name: 'WAY 3 (Online <-> Sub)', cred: 'w3c', deb: 'w3d' },
+      { name: 'WAY 4 (Sub <-> Online)', cred: 'w4c', deb: 'w4d' },
+    ];
+
+    for (let i = 1; i <= 50; i++) {
+      const way = sec19M_ways[(i - 1) % 4];
+      const cred = sec19M_accs[way.cred];
+      const deb = sec19M_accs[way.deb];
+
+      const currA = sec19M_currencies[(i - 1) % sec19M_currencies.length];
+      const currB = sec19M_currencies[i % sec19M_currencies.length];
+      const currC = sec19M_currencies[(i + 1) % sec19M_currencies.length];
+
+      const amtA = 10 * i + 5;
+      const amtB = currB === 'LBP' ? 10000000 : (20 * i + 10);
+      const amtC = currC === 'LBP' ? 15000000 : (15 * i + 25);
+      const txId = `bot_tx_mc_${ts}_${i}`;
+
+      // 1. Initial Creation
+      await api('/api/transactions/create-online', 'POST', {
+        senderUserId: cred.id,
+        senderUsername: cred.username,
+        senderName: cred.name,
+        targetUsername: deb.username,
+        transaction: {
+          id: txId,
+          contactName: deb.username,
+          targetUsername: deb.username,
+          senderUsername: cred.username,
+          signedAmount: amtA,
+          originalAmount: amtA,
+          originalCurrency: currA,
+          category: 'General',
+          date: new Date().toISOString(),
+          dueDate: new Date(Date.now() + 864000000).toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+      // 2. Edit 1: e.g. USD -> LBP
+      const edit1Res = await api('/api/transactions/edit-pending', 'POST', {
+        transactionId: txId,
+        senderUsername: cred.username,
+        newAmount: amtB,
+        newCurrency: currB,
+        currency: currB,
+        targetCurrency: currB,
+        category: 'Shopping',
+        description: `Edit 1 to ${currB} ${amtB}`,
+      });
+
+      // 3. Edit 2: e.g. LBP -> EUR/GBP/SAR
+      const edit2Res = await api('/api/transactions/edit-pending', 'POST', {
+        transactionId: txId,
+        senderUsername: cred.username,
+        newAmount: amtC,
+        newCurrency: currC,
+        currency: currC,
+        targetCurrency: currC,
+        category: 'Services',
+        description: `Edit 2 to ${currC} ${amtC}`,
+      });
+
+      // 4. Verify ledgers
+      const pollCred = await api(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`);
+      const credTx = (pollCred.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+
+      const pollDeb = await api(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+      const debTx = (pollDeb.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+
+      const isStableAndParity = 
+        edit1Res.status === 200 &&
+        edit2Res.status === 200 &&
+        credTx &&
+        debTx &&
+        Number(credTx.signedAmount) > 0 &&
+        Number(debTx.signedAmount) < 0 &&
+        Number(credTx.originalAmount) === amtC &&
+        Number(debTx.originalAmount) === amtC &&
+        credTx.originalCurrency === currC &&
+        debTx.originalCurrency === currC;
+
+      assert(
+        isStableAndParity,
+        `19.M Check ${i}: Tx #${i} [${way.name}] 2+ edits (${currA} -> ${currB} ${amtB} -> ${currC} ${amtC}) strictly maintains sign, currency & counterparty parity with zero drift`
+      );
+    }
+
+    log('✅ Section 19.M: All 50 Multi-Currency Double-Edit & Zero-Drift Parity checks verified 100% on live bot across the 4 Ways!');
+
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
     log(`\n--- ${currentSection} ---`);
@@ -12640,6 +12766,7 @@ export async function runLiveBotSuite(options = {}) {
       cleanAllTestUsers: true,
       timestamp: ts,
       userIds: [
+        ...sec19M_userIds,
         ...sec19L_userIds,
         ...sec19I_userIds,
         hist1Id,
@@ -12671,6 +12798,7 @@ export async function runLiveBotSuite(options = {}) {
         zzRebornIdA,
       ].filter(Boolean),
       usernames: [
+        ...sec19M_usernames,
         ...sec19I_usernames,
         zzUserA,
         zzUserB,
