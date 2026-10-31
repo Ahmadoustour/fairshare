@@ -203,6 +203,9 @@ export default function App() {
 
           const isSamePeerDebt =
             (txTargetClean && exTargetClean && (txTargetClean === exTargetClean || txTargetClean.includes(exTargetClean) || exTargetClean.includes(txTargetClean))) ||
+            (txSenderClean && exSenderClean && (txSenderClean === exSenderClean || txSenderClean.includes(exSenderClean) || exSenderClean.includes(txSenderClean))) ||
+            (txTargetClean && exSenderClean && (txTargetClean === exSenderClean || txTargetClean.includes(exSenderClean) || exSenderClean.includes(txTargetClean))) ||
+            (txSenderClean && exTargetClean && (txSenderClean === exTargetClean || txSenderClean.includes(exTargetClean) || exTargetClean.includes(txSenderClean))) ||
             (tx.contactId && existing.contactId && tx.contactId === existing.contactId);
 
           if (isSamePeerDebt) {
@@ -250,9 +253,11 @@ export default function App() {
         if (t.id) confirmedTxKeySet.add(t.id);
         if (t.originalTxId) confirmedTxKeySet.add(t.originalTxId);
         const p1 = String(t.targetUsername || '').toLowerCase().trim().replace(/^@+/, '');
-        const p2 = String(t.contactName || '').toLowerCase().trim().replace(/^@+/, '');
+        const p2 = String(t.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
+        const p3 = String(t.contactName || '').toLowerCase().trim().replace(/^@+/, '');
         if (p1) confirmedPeerSet.add(p1);
         if (p2) confirmedPeerSet.add(p2);
+        if (p3) confirmedPeerSet.add(p3);
         if (t.contactId) confirmedPeerSet.add(t.contactId.toLowerCase().trim());
       }
     }
@@ -263,9 +268,15 @@ export default function App() {
           return false;
         }
         const p1 = String(t.targetUsername || '').toLowerCase().trim().replace(/^@+/, '');
-        const p2 = String(t.contactName || '').toLowerCase().trim().replace(/^@+/, '');
+        const p2 = String(t.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
+        const p3 = String(t.contactName || '').toLowerCase().trim().replace(/^@+/, '');
         const cId = t.contactId ? t.contactId.toLowerCase().trim() : '';
-        if ((p1 && confirmedPeerSet.has(p1)) || (p2 && confirmedPeerSet.has(p2)) || (cId && confirmedPeerSet.has(cId))) {
+        if (
+          (p1 && confirmedPeerSet.has(p1)) ||
+          (p2 && confirmedPeerSet.has(p2)) ||
+          (p3 && confirmedPeerSet.has(p3)) ||
+          (cId && confirmedPeerSet.has(cId))
+        ) {
           return false;
         }
       }
@@ -1586,7 +1597,7 @@ export default function App() {
       updatedAt: new Date().toISOString(),
     };
 
-    const updatedTxs = [newTx, ...transactions];
+    const updatedTxs = deduplicateLedgerTransactions([newTx, ...transactions]);
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
@@ -1811,7 +1822,7 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       };
 
-      const updatedTxs = [settlementTx, ...transactions];
+      const updatedTxs = deduplicateLedgerTransactions([settlementTx, ...transactions]);
       setTransactions(updatedTxs);
       storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
       syncCurrentLedger(contacts, updatedTxs);
@@ -2744,38 +2755,48 @@ export default function App() {
     }
 
     const editPendingIso = new Date().toISOString();
+    const targetPeerClean = String(tx.targetUsername || tx.contactName || '').toLowerCase().replace(/^@+/, '').trim();
+    let replacedOne = false;
+    const updatedTxs: Transaction[] = [];
+
+    for (const t of transactions) {
       const isTarget =
         t.id === tx.id ||
         (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
         (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId)) ||
         (tx.id && t.id && (tx.id.includes(t.id) || t.id.includes(tx.id))) ||
         (!t.isDirectCashflow && t.status === 'PENDING_APPROVAL' &&
-          String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '') ===
-          String(tx.targetUsername || tx.contactName || '').toLowerCase().replace(/^@+/, ''));
+          String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '').trim() === targetPeerClean);
+
       if (isTarget) {
-        const isNegative = (t.signedAmount || 0) < 0;
-        const targetCurrency = (updates.newCurrency || t.originalCurrency || settings.currency || 'USD') as CurrencyCode;
-        const newAmt = updates.newAmount !== undefined ? updates.newAmount : (t.originalAmount || Math.abs(t.signedAmount));
-        const baseUsd = convertToBase(newAmt, targetCurrency);
-        const updatedReasons =
-          Array.isArray(updates.newReasons) && updates.newReasons.length > 0
-            ? updates.newReasons
-            : t.reasons;
-        return {
-          ...t,
-          originalAmount: newAmt,
-          signedAmount: isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd),
-          originalCurrency: targetCurrency,
-          note: updates.newNote !== undefined ? updates.newNote : t.note,
-          dueDate: updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate,
-          reasons: updatedReasons,
-          category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
-          remainingAmount: t.remainingAmount !== undefined ? newAmt : undefined,
-          updatedAt: editPendingIso,
-        };
+        if (!replacedOne) {
+          const isNegative = (t.signedAmount || 0) < 0;
+          const targetCurrency = (updates.newCurrency || t.originalCurrency || settings.currency || 'USD') as CurrencyCode;
+          const newAmt = updates.newAmount !== undefined ? updates.newAmount : (t.originalAmount || Math.abs(t.signedAmount));
+          const baseUsd = convertToBase(newAmt, targetCurrency);
+          const updatedReasons =
+            Array.isArray(updates.newReasons) && updates.newReasons.length > 0
+              ? updates.newReasons
+              : t.reasons;
+          updatedTxs.push({
+            ...t,
+            originalAmount: newAmt,
+            signedAmount: isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd),
+            originalCurrency: targetCurrency,
+            note: updates.newNote !== undefined ? updates.newNote : t.note,
+            dueDate: updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate,
+            reasons: updatedReasons,
+            category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
+            remainingAmount: t.remainingAmount !== undefined ? newAmt : undefined,
+            updatedAt: editPendingIso,
+          });
+          replacedOne = true;
+        }
+        // Older intermediate duplicates for this pending debt are collapsed and discarded
+      } else {
+        updatedTxs.push(t);
       }
-      return t;
-    });
+    }
 
     const dedupedUpdatedTxs = deduplicateLedgerTransactions(updatedTxs);
     const updatedContacts = recalculateContactBalances(contacts, dedupedUpdatedTxs);
@@ -3152,13 +3173,14 @@ export default function App() {
       }
     });
 
-    updatedContacts = recalculateContactBalances(updatedContacts, updated);
+    const dedupedUpdated = deduplicateLedgerTransactions(updated);
+    updatedContacts = recalculateContactBalances(updatedContacts, dedupedUpdated);
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
-    setTransactions(updated);
-    storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContacts, updated, settings.currentWalletCashUSD);
+    setTransactions(dedupedUpdated);
+    storageService.saveTransactions(dedupedUpdated, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(updatedContacts, dedupedUpdated, settings.currentWalletCashUSD);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       const counterTarget = isSenderCancelling

@@ -7288,6 +7288,53 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
+    // Ensure mergedTransactions never accumulates duplicate pending revisions between the same users
+    const confirmedBackupPeers = new Set<string>();
+    const confirmedBackupKeys = new Set<string>();
+    for (const t of mergedTransactions) {
+      if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
+        if (t.id) confirmedBackupKeys.add(t.id);
+        if (t.originalTxId) confirmedBackupKeys.add(t.originalTxId);
+        const p1 = String(t.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
+        const p2 = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
+        const p3 = String(t.contactName || '').toLowerCase().replace(/^@+/, '').trim();
+        if (p1) confirmedBackupPeers.add(p1);
+        if (p2) confirmedBackupPeers.add(p2);
+        if (p3) confirmedBackupPeers.add(p3);
+      }
+    }
+
+    const cleanMergedTransactions: any[] = [];
+    const seenPendingPeerRevisions = new Map<string, any>();
+
+    for (const t of mergedTransactions) {
+      if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
+        if (confirmedBackupKeys.has(t.id) || (t.originalTxId && confirmedBackupKeys.has(t.originalTxId))) {
+          continue;
+        }
+        const p1 = String(t.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
+        const p2 = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
+        const p3 = String(t.contactName || '').toLowerCase().replace(/^@+/, '').trim();
+        if ((p1 && confirmedBackupPeers.has(p1)) || (p2 && confirmedBackupPeers.has(p2)) || (p3 && confirmedBackupPeers.has(p3))) {
+          continue; // Suppressed by confirmed debt with this peer
+        }
+        const peerKey = [p1, p2].filter(Boolean).sort().join('_') || p3 || t.id;
+        const prev = seenPendingPeerRevisions.get(peerKey);
+        if (!prev) {
+          seenPendingPeerRevisions.set(peerKey, t);
+        } else {
+          const tTime = t.updatedAt ? new Date(t.updatedAt).getTime() : 0;
+          const pTime = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+          if (tTime >= pTime) {
+            seenPendingPeerRevisions.set(peerKey, t);
+          }
+        }
+      } else {
+        cleanMergedTransactions.push(t);
+      }
+    }
+    cleanMergedTransactions.push(...seenPendingPeerRevisions.values());
+
     const mergedContacts = Array.isArray(contacts) ? [...contacts] : [];
     if (currentMode === 'ONLINE') {
       for (const sc of serverExistingContacts) {
@@ -7302,7 +7349,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     const unifiedPayload = {
       contacts: mergedContacts,
-      transactions: mergedTransactions,
+      transactions: cleanMergedTransactions,
       walletCash: finalWalletCash,
       currency: finalCurrency,
       walletCurrency: finalWalletCurrency,
@@ -7641,11 +7688,61 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       });
     }
 
+    let returnTxs = Array.isArray(entry.transactions) ? [...entry.transactions] : [];
+    if (returnTxs.length > 1) {
+      const confirmedRestorePeers = new Set<string>();
+      const confirmedRestoreKeys = new Set<string>();
+      for (const t of returnTxs) {
+        if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
+          if (t.id) confirmedRestoreKeys.add(t.id);
+          if (t.originalTxId) confirmedRestoreKeys.add(t.originalTxId);
+          const p1 = String(t.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
+          const p2 = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
+          const p3 = String(t.contactName || '').toLowerCase().replace(/^@+/, '').trim();
+          if (p1) confirmedRestorePeers.add(p1);
+          if (p2) confirmedRestorePeers.add(p2);
+          if (p3) confirmedRestorePeers.add(p3);
+        }
+      }
+
+      const cleanRestoreTxs: any[] = [];
+      const seenPendingRestoreMap = new Map<string, any>();
+
+      for (const t of returnTxs) {
+        if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
+          if (confirmedRestoreKeys.has(t.id) || (t.originalTxId && confirmedRestoreKeys.has(t.originalTxId))) {
+            continue;
+          }
+          const p1 = String(t.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
+          const p2 = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
+          const p3 = String(t.contactName || '').toLowerCase().replace(/^@+/, '').trim();
+          if ((p1 && confirmedRestorePeers.has(p1)) || (p2 && confirmedRestorePeers.has(p2)) || (p3 && confirmedRestorePeers.has(p3))) {
+            continue;
+          }
+          const pairKey = [p1, p2].filter(Boolean).sort().join('_') || p3 || t.id;
+          const prev = seenPendingRestoreMap.get(pairKey);
+          if (!prev) {
+            seenPendingRestoreMap.set(pairKey, t);
+          } else {
+            const tTime = t.updatedAt ? new Date(t.updatedAt).getTime() : 0;
+            const pTime = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+            if (tTime >= pTime) {
+              seenPendingRestoreMap.set(pairKey, t);
+            }
+          }
+        } else {
+          cleanRestoreTxs.push(t);
+        }
+      }
+      cleanRestoreTxs.push(...seenPendingRestoreMap.values());
+      returnTxs = cleanRestoreTxs;
+    }
+
     return res.json({
       success: true,
       hasData: true,
       contacts: entry.contacts || [],
-      transactions: entry.transactions || [],
+      transactions: returnTxs,
       walletCash: finalWalletCash,
       currency: finalCurrency,
       walletCurrency: finalWalletCurrency,

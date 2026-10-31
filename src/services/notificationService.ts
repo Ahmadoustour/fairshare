@@ -390,10 +390,24 @@ class NotificationService {
       }
     } catch {}
 
-    // Prune any existing premature deadline alerts (DEBT_DUE_SOON, DEBT_EXPIRED) for transactions that are NOT CONFIRMED!
+    // Helper to identify debts that have not yet been accepted/confirmed by the counterparty
+    const isUnconfirmedDebt = (tx: Transaction): boolean => {
+      if (tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED' || (tx as any).status === 'PENDING') {
+        return true;
+      }
+      if (tx.mode === 'ONLINE' && tx.status !== 'CONFIRMED') {
+        return true;
+      }
+      if ((tx.targetUsername || tx.senderUsername) && tx.status !== 'CONFIRMED') {
+        return true;
+      }
+      return false;
+    };
+
+    // Prune any existing premature deadline alerts (DEBT_DUE_SOON, DEBT_EXPIRED) for transactions that are unconfirmed/pending approval!
     const unconfirmedTxIdSet = new Set<string>();
     transactions.forEach((tx) => {
-      if (tx.status !== 'CONFIRMED') {
+      if (isUnconfirmedDebt(tx)) {
         if (tx.id) unconfirmedTxIdSet.add(tx.id);
         if (tx.originalTxId) unconfirmedTxIdSet.add(tx.originalTxId);
       }
@@ -402,7 +416,8 @@ class NotificationService {
     if (unconfirmedTxIdSet.size > 0) {
       const allNotifs = this.getNotifications(accountId);
       const filtered = allNotifs.filter((n) => {
-        if ((n.type === 'DEBT_DUE_SOON' || n.type === 'DEBT_EXPIRED') && n.transactionId && unconfirmedTxIdSet.has(n.transactionId)) {
+        const notifTxId = n.transactionId || (n.meta as any)?.transactionId;
+        if ((n.type === 'DEBT_DUE_SOON' || n.type === 'DEBT_EXPIRED') && notifTxId && unconfirmedTxIdSet.has(notifTxId)) {
           return false;
         }
         return true;
@@ -421,9 +436,16 @@ class NotificationService {
     const now = Date.now();
 
     for (const tx of transactions) {
-      // STRICT REQUIREMENT: Only debt transactions that are ALREADY CONFIRMED by the counterparty can trigger deadline reminders!
-      // Debts that are pending approval (status !== 'CONFIRMED') MUST NEVER trigger deadline alerts!
-      if (tx.status !== 'CONFIRMED' || !tx.dueDate || tx.settled || tx.isDirectCashflow || tx.signedAmount === 0) {
+      // STRICT REQUIREMENT: Debts that are pending approval by the counterparty or rejected MUST NEVER trigger deadline alerts!
+      if (
+        isUnconfirmedDebt(tx) ||
+        !tx.dueDate ||
+        tx.settled ||
+        tx.isDirectCashflow ||
+        tx.flowType === 'INCOME' ||
+        tx.flowType === 'EXPENSE' ||
+        tx.signedAmount === 0
+      ) {
         continue;
       }
 

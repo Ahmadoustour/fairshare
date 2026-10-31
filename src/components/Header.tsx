@@ -117,6 +117,9 @@ export const Header: React.FC<HeaderProps> = ({
   const seenPendingTxKeys = new Set<string>();
   const peerPendingMap = new Map<string, Transaction>();
 
+  const myUsername = (activeAccount?.username || activeAccount?.name || '').toLowerCase().trim().replace(/^@+/, '');
+  const myId = (activeAccount?.id || '').toLowerCase().trim();
+
   // 1. Gather all confirmed transaction IDs and confirmed peer identifiers
   const confirmedTxKeys = new Set<string>();
   const confirmedPeerKeys = new Set<string>();
@@ -132,6 +135,22 @@ export const Header: React.FC<HeaderProps> = ({
       if (peerB) confirmedPeerKeys.add(peerB);
       if (peerC) confirmedPeerKeys.add(peerC);
       if (tx.contactId) confirmedPeerKeys.add(tx.contactId.toLowerCase().trim());
+
+      // Map through contacts so contact name and contact id are in confirmedPeerKeys
+      const matchedC = contacts.find((c) => {
+        const cName = String(c.name || '').toLowerCase().trim().replace(/^@+/, '');
+        const cId = String(c.id || '').toLowerCase().trim();
+        return (
+          (tx.contactId && cId === tx.contactId.toLowerCase().trim()) ||
+          (peerA && (cName === peerA || cName.includes(peerA) || peerA.includes(cName))) ||
+          (peerB && (cName === peerB || cName.includes(peerB) || peerB.includes(cName))) ||
+          (peerC && (cName === peerC || cName.includes(peerC) || peerC.includes(cName)))
+        );
+      });
+      if (matchedC) {
+        if (matchedC.id) confirmedPeerKeys.add(matchedC.id.toLowerCase().trim());
+        if (matchedC.name) confirmedPeerKeys.add(matchedC.name.toLowerCase().trim().replace(/^@+/, ''));
+      }
     }
   });
 
@@ -155,25 +174,45 @@ export const Header: React.FC<HeaderProps> = ({
       const contactNameClean = String(tx.contactName || '').toLowerCase().trim().replace(/^@+/, '');
       const contactIdClean = String(tx.contactId || '').toLowerCase().trim();
 
+      // Determine the counterparty (who is NOT the active user)
+      let peerIdentifier = '';
+      if (targetClean && targetClean !== myUsername && targetClean !== myId) {
+        peerIdentifier = targetClean;
+      } else if (senderClean && senderClean !== myUsername && senderClean !== myId) {
+        peerIdentifier = senderClean;
+      } else if (contactNameClean && contactNameClean !== myUsername && contactNameClean !== myId) {
+        peerIdentifier = contactNameClean;
+      }
+
       const matchedContact = contacts.find((c) => {
         const cName = String(c.name || '').toLowerCase().trim().replace(/^@+/, '');
+        const cId = String(c.id || '').toLowerCase().trim();
         return (
-          (contactIdClean && c.id.toLowerCase() === contactIdClean) ||
+          (contactIdClean && cId === contactIdClean) ||
+          (peerIdentifier && (cName === peerIdentifier || cName.includes(peerIdentifier) || peerIdentifier.includes(cName))) ||
           (targetClean && (cName === targetClean || cName.includes(targetClean) || targetClean.includes(cName))) ||
+          (senderClean && (cName === senderClean || cName.includes(senderClean) || senderClean.includes(cName))) ||
           (contactNameClean && (cName === contactNameClean || cName.includes(contactNameClean) || contactNameClean.includes(cName)))
         );
       });
 
-      const peerKey = matchedContact
-        ? matchedContact.id.toLowerCase().trim()
-        : (targetClean || contactNameClean || contactIdClean || senderClean || canonicalKey);
+      const peerKey = (matchedContact && matchedContact.name ? matchedContact.name.toLowerCase().trim().replace(/^@+/, '') : '') ||
+        peerIdentifier ||
+        targetClean ||
+        senderClean ||
+        contactNameClean ||
+        contactIdClean ||
+        canonicalKey;
 
       // If a confirmed debt already exists for this peer, skip any pending draft for this peer
       if (
         confirmedPeerKeys.has(peerKey) ||
+        (peerIdentifier && confirmedPeerKeys.has(peerIdentifier)) ||
         (targetClean && confirmedPeerKeys.has(targetClean)) ||
+        (senderClean && confirmedPeerKeys.has(senderClean)) ||
         (contactNameClean && confirmedPeerKeys.has(contactNameClean)) ||
-        (contactIdClean && confirmedPeerKeys.has(contactIdClean))
+        (contactIdClean && confirmedPeerKeys.has(contactIdClean)) ||
+        (matchedContact && (confirmedPeerKeys.has(matchedContact.id.toLowerCase().trim()) || confirmedPeerKeys.has(matchedContact.name.toLowerCase().trim().replace(/^@+/, ''))))
       ) {
         return;
       }

@@ -7779,14 +7779,37 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             status: 'PENDING_APPROVAL',
             mode: 'ONLINE',
           },
+          {
+            id: 'tx_pending_no_status',
+            contactName: 'Counterparty Unapproved',
+            targetUsername: 'otheruser',
+            signedAmount: 80,
+            originalAmount: 80,
+            originalCurrency: 'USD',
+            dueDate: pastDate,
+            mode: 'ONLINE',
+          },
         ];
 
         notificationService.checkDebtDeadlines(transactions, testAccId, 'testuser', true);
         const notifs = notificationService.getNotifications(testAccId);
 
-        // Neither overdue nor due-soon notifications should ever be generated for PENDING_APPROVAL debts!
+        // Neither overdue nor due-soon notifications should ever be generated for unapproved debts!
         expect(notifs.some((n) => n.type === 'DEBT_EXPIRED' || n.type === 'DEBT_DUE_SOON')).toBe(false);
         expect(notifs.length).toBe(0);
+
+        // Test automatic pruning of any premature notification for unapproved debt
+        notificationService.addNotification({
+          type: 'DEBT_DUE_SOON',
+          title: 'Premature Alert',
+          message: 'This should be pruned',
+          transactionId: 'tx_pending_duesoon',
+        }, testAccId);
+        expect(notificationService.getNotifications(testAccId).length).toBe(1);
+
+        // Re-run checkDebtDeadlines -> it must prune the premature alert
+        notificationService.checkDebtDeadlines(transactions, testAccId, 'testuser', true);
+        expect(notificationService.getNotifications(testAccId).length).toBe(0);
 
         // If the same transactions become CONFIRMED, they trigger alerts as expected
         const confirmedTxs = transactions.map((t) => ({ ...t, status: 'CONFIRMED' }));
