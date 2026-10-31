@@ -72,6 +72,8 @@ interface UnifiedExpensesAndGroupsProps {
     action: 'ACCEPT' | 'REJECT' | 'CANCEL'
   ) => void;
   onOpenNegotiateModal?: (tx: Transaction) => void;
+  externalEditingTx?: Transaction | null;
+  onClearExternalEditingTx?: () => void;
 }
 
 export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> = ({
@@ -93,6 +95,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   onEditPendingTransaction,
   onRespondDebtModification,
   onOpenNegotiateModal,
+  externalEditingTx,
+  onClearExternalEditingTx,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -161,40 +165,25 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return !isNaN(dueTime) && dueTime < now;
   };
 
-  // Counts for filter pills (excluding archived records and incoming pending approvals/negotiations already shown in PendingOnlineBanner)
+  // Counts for filter pills (excluding archived records and unaccepted pending approvals/negotiations pinned at the top in PendingOnlineBanner)
   const activeTransactions = useMemo(
     () =>
       (transactions || []).filter((t) => {
         if (!t || !t.id || t.isArchived) return false;
         if (activeSyncMode === 'ONLINE' && !t.isDirectCashflow) {
-          const myClean = (
-            currentUsername ||
-            (typeof window !== 'undefined'
-              ? JSON.parse(localStorage.getItem('fairshare_auth_session') || '{}')?.user?.username
-              : '') ||
-            ''
-          ).toLowerCase().trim().replace(/^@+/, '');
-
-          // 1. Incoming pending debt amount modification / negotiation:
-          // PendingOnlineBanner already renders this at the top of the feed. Exclude here to prevent double rendering!
-          if (t.pendingAmountModification?.status === 'PENDING') {
-            const reqBy = (t.pendingAmountModification.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
-            if (!myClean || !reqBy || reqBy !== myClean) {
-              return false;
-            }
-          }
-
-          // 2. Incoming pending approval transaction:
-          // PendingOnlineBanner already renders this at the top of the feed. Exclude here to prevent double rendering!
+          // Unaccepted transactions (both pending approvals and active modifications)
+          // are strictly displayed AT THE TOP in PendingOnlineBanner.
+          // They must not appear down in the regular ledger feed.
           if (t.status === 'PENDING_APPROVAL') {
-            const senderClean = t.senderUsername?.toLowerCase().trim().replace(/^@+/, '');
-            const isSender = Boolean(myClean && senderClean && senderClean === myClean);
-            if (!isSender) return false;
+            return false;
+          }
+          if (t.pendingAmountModification?.status === 'PENDING') {
+            return false;
           }
         }
         return true;
       }),
-    [transactions, activeSyncMode, currentUsername]
+    [transactions, activeSyncMode]
   );
   const totalCount = activeTransactions.length;
   const expenseCount = useMemo(
@@ -314,6 +303,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     setNewReasonInput('');
     setEditError(null);
   };
+
+  useEffect(() => {
+    if (externalEditingTx) {
+      handleStartEditPending(externalEditingTx);
+      onClearExternalEditingTx?.();
+    }
+  }, [externalEditingTx, onClearExternalEditingTx]);
 
   const handleSaveEditPending = (e: React.FormEvent) => {
     e.preventDefault();

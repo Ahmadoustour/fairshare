@@ -13283,7 +13283,87 @@ export async function runLiveBotSuite(options = {}) {
       );
     }
 
-    log('✅ Section 19.M: All 22 Structured Multi-Currency, Rate Types, Partial Repayments & Dynamic Floating Shifts verified 100% on live bot across the 4 Ways!');
+    // Check 23: Exact Screenshot Flow (50 -> 5000 IQD Counter-Negotiation & Top-Placement Parity)
+    checkNum++;
+    {
+      const cred = sec19M_accs['w1c'];
+      const deb = sec19M_accs['w1d'];
+      const txId = `bot_screenshot_mod_${ts}`;
+
+      // 1. Creditor sends 50 IQD debt to Debtor (Pending Approval)
+      const createRes = await api('/api/transactions/create-online', 'POST', {
+        senderUserId: cred.id,
+        senderUsername: cred.username,
+        senderName: cred.name,
+        targetUsername: deb.username,
+        transaction: {
+          id: txId,
+          contactName: deb.username,
+          targetUsername: deb.username,
+          senderUsername: cred.username,
+          signedAmount: -50,
+          originalAmount: 50,
+          originalCurrency: 'IQD',
+          settlementRateType: 'FIXED_AT_CREATION',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          note: 'دفعت لك بالدينار العراقي 50 د.ع',
+        },
+      });
+      assert(createRes.status === 200, `19.M Check ${checkNum}.1: Creditor sends 50 IQD pending debt to Debtor successfully`);
+
+      // 2. Debtor submits counter-proposal / negotiation to raise the amount to 5000 IQD (+4950 IQD)
+      const modRes = await api('/api/transactions/modify-debt', 'POST', {
+        transactionId: txId,
+        actorUsername: deb.username,
+        counterpartyUsername: cred.username,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 5000,
+        currency: 'IQD',
+        reason: 'اقتراح مفاوضة (الجولة 1 من 3)',
+      });
+      assert(modRes.status === 200 && modRes.body?.requiresApproval === true, `19.M Check ${checkNum}.2: Debtor negotiation proposal (50 -> 5000 IQD) created successfully`);
+      assert(modRes.body?.pendingAmountModification?.deltaAmount === 4950, `19.M Check ${checkNum}.3: Delta amount strictly computed as +4950 IQD`);
+
+      // 3. Verify both parties maintain the pending modification and neither drops it
+      const pollCred = await api(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`);
+      const pollDeb = await api(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+      const txCred = (pollCred.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+      const txDeb = (pollDeb.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+
+      assert(txCred?.pendingAmountModification?.status === 'PENDING', `19.M Check ${checkNum}.4: Creditor receives pending amount modification proposal`);
+      assert(txDeb?.pendingAmountModification?.status === 'PENDING', `19.M Check ${checkNum}.5: Debtor retains pending amount modification proposal`);
+
+      // 4. Creditor accepts the negotiation modification
+      const accRes = await api('/api/transactions/modify-debt', 'POST', {
+        transactionId: txId,
+        actorUsername: cred.username,
+        counterpartyUsername: deb.username,
+        actionType: 'ACCEPT',
+      });
+      assert(accRes.status === 200, `19.M Check ${checkNum}.6: Creditor accepts the 5000 IQD modification successfully`);
+
+      // 5. Final sync confirms bilateral parity at 5000 IQD
+      const finalCred = await api(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`);
+      const finalDeb = await api(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
+      const fTxC = (finalCred.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+      const fTxD = (finalDeb.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
+
+      assert(
+        fTxC?.status === 'CONFIRMED' &&
+        fTxD?.status === 'CONFIRMED' &&
+        fTxC?.remainingAmount === 5000 &&
+        fTxD?.remainingAmount === 5000 &&
+        fTxC?.originalCurrency === 'IQD' &&
+        fTxD?.originalCurrency === 'IQD' &&
+        !fTxC?.pendingAmountModification &&
+        !fTxD?.pendingAmountModification,
+        `19.M Check ${checkNum}.7: Both parties smoothly transition to CONFIRMED 5000 IQD with zero flickering or transaction loss`
+      );
+    }
+
+    log('✅ Section 19.M: All 23 Structured Multi-Currency, Rate Types, Partial Repayments & Dynamic Floating Shifts verified 100% on live bot across the 4 Ways!');
 
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';

@@ -153,6 +153,7 @@ export default function App() {
   const [reminderModalTx, setReminderModalTx] = useState<Transaction | null>(null);
   const [debtReductionModalTx, setDebtReductionModalTx] = useState<Transaction | null>(null);
   const [negotiateModalTx, setNegotiateModalTx] = useState<Transaction | null>(null);
+  const [externalEditPendingTx, setExternalEditPendingTx] = useState<Transaction | null>(null);
   const [isFriendRequestsOpen, setIsFriendRequestsOpen] = useState(false);
   const [friendRequestsCount, setFriendRequestsCount] = useState<number>(0);
   const [acceptedFriends, setAcceptedFriends] = useState<string[]>([]);
@@ -4660,6 +4661,8 @@ export default function App() {
             onVerifyTransaction={handleOpenVerifyModal}
             onRespondDebtModification={handleRespondDebtModification}
             onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
+            onStartEditPending={(tx) => setExternalEditPendingTx(tx)}
+            onCancelPendingTransaction={(tx) => handleDeleteTransaction(tx.id)}
           />
         )}
 
@@ -4713,6 +4716,8 @@ export default function App() {
               onEditPendingTransaction={handleEditPendingTransaction}
               onRespondDebtModification={handleRespondDebtModification}
               onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
+              externalEditingTx={externalEditPendingTx}
+              onClearExternalEditingTx={() => setExternalEditPendingTx(null)}
             />
           )}
 

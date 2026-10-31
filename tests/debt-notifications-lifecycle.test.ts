@@ -9973,6 +9973,118 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
     });
 
+    // 27. Exact Screenshot Counter-Negotiation & Top-Placement Stability Invariant (50 IQD -> 5000 IQD)
+    describe('27. Exact Screenshot Scenario: Counter-Proposal / Negotiation (50 IQD -> 5000 IQD) & Pinned Top Placement', () => {
+      const snapTs = Date.now();
+      const userA_Name = `snap_a_${snapTs}`;
+      const userB_Name = `snap_b_${snapTs}`;
+      let userA: any;
+      let userB: any;
+
+      beforeAll(async () => {
+        const regA = await request(app).post('/api/auth/register-init').send({
+          username: userA_Name,
+          email: `${userA_Name}@gmail.com`,
+          password: 'Password123!',
+          name: 'User A Snap',
+        });
+        userA = regA.body.user;
+
+        const regB = await request(app).post('/api/auth/register-init').send({
+          username: userB_Name,
+          email: `${userB_Name}@gmail.com`,
+          password: 'Password123!',
+          name: 'User B Snap',
+        });
+        userB = regB.body.user;
+      });
+
+      test('Step 1 & 2: User A creates 50 IQD debt to User B, User B negotiates amount increase to 5000 IQD (+4950 IQD)', async () => {
+        const txId = `tx_snap_${snapTs}`;
+
+        // User A sends 50 IQD debt to User B
+        const createRes = await request(app).post('/api/transactions/create-online').send({
+          senderUserId: userA.id,
+          senderUsername: userA.username,
+          senderName: userA.name,
+          targetUsername: userB.username,
+          transaction: {
+            id: txId,
+            contactName: userB.username,
+            targetUsername: userB.username,
+            senderUsername: userA.username,
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'IQD',
+            settlementRateType: 'FIXED_AT_CREATION',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+            note: 'دفعت لك بالدينار العراقي',
+          },
+        });
+        expect(createRes.status).toBe(200);
+
+        // User B sends negotiation proposal to raise the debt from 50 to 5000 IQD
+        const modRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: txId,
+          actorUsername: userB.username,
+          counterpartyUsername: userA.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 5000,
+          currency: 'IQD',
+          reason: 'اقتراح مفاوضة (الجولة 1 من 3)',
+        });
+        expect(modRes.status).toBe(200);
+        expect(modRes.body.requiresApproval).toBe(true);
+        expect(modRes.body.pendingAmountModification).toBeDefined();
+        expect(modRes.body.pendingAmountModification.deltaAmount).toBe(4950);
+        expect(modRes.body.pendingAmountModification.newAmount).toBe(5000);
+        expect(modRes.body.pendingAmountModification.previousAmount).toBe(50);
+        expect(modRes.body.pendingAmountModification.currency).toBe('IQD');
+        expect(modRes.body.pendingAmountModification.requestedBy).toBe(userB.username);
+
+        // Verify both User A and User B retain the transaction with pendingAmountModification
+        const pollA = await request(app).get(`/api/sync/pull?userId=${userA.id}&mode=ONLINE`);
+        const pollB = await request(app).get(`/api/sync/pull?userId=${userB.id}&mode=ONLINE`);
+        const txA = pollA.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+        const txB = pollB.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+
+        expect(txA).toBeDefined();
+        expect(txB).toBeDefined();
+        expect(txA.pendingAmountModification?.status).toBe('PENDING');
+        expect(txB.pendingAmountModification?.status).toBe('PENDING');
+        expect(txA.pendingAmountModification?.deltaAmount).toBe(4950);
+        expect(txB.pendingAmountModification?.deltaAmount).toBe(4950);
+
+        // Step 3: User A accepts the modification
+        const acceptRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: txId,
+          actorUsername: userA.username,
+          counterpartyUsername: userB.username,
+          actionType: 'ACCEPT',
+        });
+        expect(acceptRes.status).toBe(200);
+
+        // Verify both parties now have confirmed 5000 IQD debt with bilateral parity
+        const pollA2 = await request(app).get(`/api/sync/pull?userId=${userA.id}&mode=ONLINE`);
+        const pollB2 = await request(app).get(`/api/sync/pull?userId=${userB.id}&mode=ONLINE`);
+        const finalTxA = pollA2.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+        const finalTxB = pollB2.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+
+        expect(finalTxA.status).toBe('CONFIRMED');
+        expect(finalTxB.status).toBe('CONFIRMED');
+        expect(finalTxA.originalAmount).toBe(5000);
+        expect(finalTxB.originalAmount).toBe(5000);
+        expect(finalTxA.remainingAmount).toBe(5000);
+        expect(finalTxB.remainingAmount).toBe(5000);
+        expect(finalTxA.originalCurrency).toBe('IQD');
+        expect(finalTxB.originalCurrency).toBe('IQD');
+        expect(finalTxA.pendingAmountModification).toBeUndefined();
+        expect(finalTxB.pendingAmountModification).toBeUndefined();
+      });
+    });
+
   afterAll(async () => {
     try {
       await request(app)
