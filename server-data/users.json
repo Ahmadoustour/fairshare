@@ -1,1 +1,93 @@
-[]
+[
+  {
+    "id": "usr_1793461461927_xg6u",
+    "username": "ex_usr_mvwkncmd",
+    "email": "existing_tester_for_audit@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "First User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-31T15:44:21.927Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793461483166_vuev",
+    "username": "ex_usr_mvwknt0c",
+    "email": "existing_tester_mvwknt0c@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "First User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-31T15:44:43.166Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793461483171_gxgj",
+    "username": "dot_user_mvwknt0i",
+    "email": "existing_tester_mvwknt0c.dots@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Third User Dot Trick",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-31T15:44:43.171Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793461500793_8ia5",
+    "username": "ex_usr_mvwko6lz",
+    "email": "existing_tester_mvwko6lz@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "First User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-31T15:45:00.793Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793461500800_6nsf",
+    "username": "legit_mvwko6m7",
+    "email": "legit_user_mvwko6m7@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Legit New User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-31T15:45:00.800Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793461514626_abqp",
+    "username": "ex_usr_mvwkoha9",
+    "email": "existing_tester_mvwkoha9@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "First User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-31T15:45:14.626Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793461514634_1npf",
+    "username": "legit_mvwkohag",
+    "email": "legit_user_mvwkohag@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Legit New User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-10-31T15:45:14.634Z",
+    "emailVerified": false
+  }
+]

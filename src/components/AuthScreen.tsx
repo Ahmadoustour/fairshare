@@ -103,10 +103,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [usernameCheckMsg, setUsernameCheckMsg] = useState<string | null>(null);
   const usernameDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Live Server Email Availability State
-  const [emailCheckStatus, setEmailCheckStatus] = useState<'IDLE' | 'CHECKING' | 'AVAILABLE' | 'TAKEN'>('IDLE');
-  const [emailCheckMsg, setEmailCheckMsg] = useState<string | null>(null);
-  const emailDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   // 1-second debounce live server verification for username
   useEffect(() => {
@@ -133,6 +129,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setUsernameCheckStatus('CHECKING');
       try {
         const avail = await apiService.checkAvailability({ username: clean });
+        if (avail.botBlocked || avail.tokenExpired) {
+          setUsernameCheckStatus('TAKEN');
+          const botMsg = isArabic
+            ? 'فشل التحقق: تم رصد نشاط غير معتاد أو محاولة آلية. يرجى إكمال فحص الأمان البشري للمتابعة.'
+            : 'Verification failed: Automated activity detected. Please complete human verification to proceed.';
+          setUsernameCheckMsg(botMsg);
+          setRegisterFieldErrors((prev) => ({ ...prev, username: botMsg }));
+          return;
+        }
         if (avail.usernameTaken) {
           setUsernameCheckStatus('TAKEN');
           const msg = isArabic
@@ -160,51 +165,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     };
   }, [username, authMode, isArabic]);
 
-  // 1-second debounce live server verification for email
+  // Pre-fetch handshake session token when entering registration flow
   useEffect(() => {
-    if (authMode !== 'REGISTER') return;
-    const clean = email.trim().toLowerCase();
-
-    if (emailDebounceRef.current) {
-      clearTimeout(emailDebounceRef.current);
+    if (authMode === 'REGISTER') {
+      apiService.getHandshakeToken().catch(() => {});
     }
+  }, [authMode]);
 
-    if (!clean || !isValidEmailFormat(clean)) {
-      setEmailCheckStatus('IDLE');
-      setEmailCheckMsg(null);
-      return;
-    }
-
-    emailDebounceRef.current = setTimeout(async () => {
-      setEmailCheckStatus('CHECKING');
-      try {
-        const avail = await apiService.checkAvailability({ email: clean });
-        if (avail.emailTaken) {
-          setEmailCheckStatus('TAKEN');
-          const msg = isArabic
-            ? 'البريد الإلكتروني مستخدم بالفعل، يرجى اختيار بريد آخر أو تسجيل الدخول'
-            : 'Email is already in use, please choose another or login';
-          setEmailCheckMsg(msg);
-          setRegisterFieldErrors((prev) => ({ ...prev, email: msg }));
-        } else {
-          setEmailCheckStatus('AVAILABLE');
-          const msg = isArabic
-            ? 'البريد الإلكتروني متاح'
-            : 'Email is available';
-          setEmailCheckMsg(msg);
-          setRegisterFieldErrors((prev) => ({ ...prev, email: undefined }));
-        }
-      } catch {
-        setEmailCheckStatus('IDLE');
-      }
-    }, 1000);
-
-    return () => {
-      if (emailDebounceRef.current) {
-        clearTimeout(emailDebounceRef.current);
-      }
-    };
-  }, [email, authMode, isArabic]);
 
   // Verification OTP Fields
   const [otpInput, setOtpInput] = useState('');
@@ -722,13 +689,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         const existsMsg = isArabic
           ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
           : 'Account already exists. Please login instead.';
+        const emailMsg = isArabic
+          ? 'البريد الإلكتروني مستخدم بالفعل، يرجى اختيار بريد آخر أو تسجيل الدخول'
+          : 'Email is already in use, please choose another or login';
         if (availCheck.usernameTaken) {
           setRegisterFieldErrors((prev) => ({ ...prev, username: existsMsg }));
         }
         if (availCheck.emailTaken) {
-          setRegisterFieldErrors((prev) => ({ ...prev, email: existsMsg }));
+          setRegisterFieldErrors((prev) => ({ ...prev, email: emailMsg }));
         }
-        setErrorMessage(existsMsg);
+        setErrorMessage(availCheck.emailTaken && !availCheck.usernameTaken ? emailMsg : existsMsg);
         if (containerRef.current) containerRef.current.scrollTop = 0;
         return;
       }
@@ -1498,48 +1468,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     }}
                     placeholder="user@example.com"
                     className={`w-full pl-10 pr-10 py-2.5 rounded-xl border text-xs text-slate-900 dark:text-white focus:outline-none font-mono transition-all text-left ${
-                      emailCheckStatus === 'TAKEN' || registerFieldErrors.email
+                      registerFieldErrors.email
                         ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/20 text-rose-900 dark:text-rose-100 focus:border-rose-500'
-                        : emailCheckStatus === 'AVAILABLE'
-                        ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-100 focus:border-emerald-500'
-                        : emailCheckStatus === 'CHECKING'
-                        ? 'border-indigo-400/80 bg-slate-50 dark:bg-[#161B28] focus:border-indigo-500'
                         : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#161B28] focus:border-indigo-500 dark:focus:border-indigo-500'
                     }`}
                   />
                   <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center pointer-events-none z-10">
-                    {emailCheckStatus === 'CHECKING' && (
-                      <Loader2 className="w-4 h-4 text-indigo-500 animate-spin" />
-                    )}
-                    {emailCheckStatus === 'TAKEN' && (
-                      <X className="w-4 h-4 text-rose-500 stroke-[2.5]" />
-                    )}
-                    {emailCheckStatus === 'AVAILABLE' && (
-                      <Check className="w-4 h-4 text-emerald-500 stroke-[3]" />
-                    )}
-                    {emailCheckStatus === 'IDLE' && registerFieldErrors.email && (
+                    {registerFieldErrors.email && (
                       <AlertCircle className="w-4 h-4 text-rose-500" />
                     )}
                   </div>
                 </div>
 
-                {/* Live verification status or error message for email */}
-                {(emailCheckStatus === 'TAKEN' || registerFieldErrors.email) && (
+                {/* Error message for email (only on submit) */}
+                {registerFieldErrors.email && (
                   <p className="text-[11px] text-rose-500 flex items-center gap-1 mt-1 font-semibold">
                     <X className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span>{emailCheckMsg || registerFieldErrors.email}</span>
-                  </p>
-                )}
-                {emailCheckStatus === 'AVAILABLE' && (
-                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1 mt-1 font-semibold">
-                    <Check className="w-3.5 h-3.5 flex-shrink-0 stroke-[2.5]" />
-                    <span>{emailCheckMsg || (isArabic ? 'البريد متاح' : 'Email is available')}</span>
-                  </p>
-                )}
-                {emailCheckStatus === 'CHECKING' && (
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-1 font-medium">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-500" />
-                    <span>{isArabic ? 'جارٍ التحقق من السيرفر مباشرة...' : 'Checking server availability directly...'}</span>
+                    <span>{registerFieldErrors.email}</span>
                   </p>
                 )}
               </div>
@@ -1674,7 +1619,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {/* In-App Randomized Anti-Bot Challenge */}
               <AntiBotChallenge
                 lang={lang}
-                onVerified={(ok) => setIsRegBotVerified(ok)}
+                onVerified={(ok) => {
+                  setIsRegBotVerified(ok);
+                  if (ok) {
+                    apiService.getHandshakeToken(true).then(() => {
+                      const cleanU = username.trim().toLowerCase().replace(/^@+/, '');
+                      if (cleanU.length >= 3) {
+                        apiService.checkAvailability({ username: cleanU }).then((res) => {
+                          if (!res.usernameTaken && !res.botBlocked) {
+                            setUsernameCheckStatus('AVAILABLE');
+                            setUsernameCheckMsg(isArabic ? 'اسم المستخدم متاح' : 'Username is available');
+                            setRegisterFieldErrors((prev) => ({ ...prev, username: undefined }));
+                          }
+                        }).catch(() => {});
+                      }
+                    }).catch(() => {});
+                  }
+                }}
                 className="my-1"
               />
 

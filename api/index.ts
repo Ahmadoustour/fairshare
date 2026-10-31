@@ -4501,6 +4501,69 @@ async function checkCloudUserExists(
 }
 const checkFirestoreUserExists = checkCloudUserExists;
 
+// --- Registration Handshake Token Engine & Bot Shield ---
+interface RegistrationHandshakeRecord {
+  token: string;
+  createdAt: number;
+  expiresAt: number;
+  checksCount: number;
+  maxChecks: number;
+  ip: string;
+}
+const registrationHandshakeTokens = new Map<string, RegistrationHandshakeRecord>();
+const checkAvailBotStrikes = new Map<string, { count: number; bannedUntil: number }>();
+
+// Periodic cleanup of expired handshake tokens & bot strikes
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of registrationHandshakeTokens.entries()) {
+    if (v.expiresAt <= now) {
+      registrationHandshakeTokens.delete(k);
+    }
+  }
+  for (const [ip, b] of checkAvailBotStrikes.entries()) {
+    if (b.bannedUntil <= now && b.count <= 0) {
+      checkAvailBotStrikes.delete(ip);
+    }
+  }
+}, 60000);
+
+// Endpoint to issue ephemeral, signed registration handshake session tokens for browser visitors
+app.all(['/api/auth/handshake', '/auth/handshake'], (req, res) => {
+  const threat = extractThreatContext(req);
+  const now = Date.now();
+
+  // If IP is quarantined in bot strike tarpit
+  const strike = checkAvailBotStrikes.get(threat.ip);
+  if (strike && strike.bannedUntil > now) {
+    const remSec = Math.max(1, Math.ceil((strike.bannedUntil - now) / 1000));
+    return res.status(403).json({
+      success: false,
+      error: `تم حجب المحاولة مؤقتاً بواسطة درع الأمان لمنع النشاط الآلي. يرجى المحاولة بعد ${remSec} ثانية.`,
+      botBlocked: true,
+      quarantined: true,
+      remainingSeconds: remSec,
+    });
+  }
+
+  const token = `fs_hs_${crypto.randomBytes(16).toString('hex')}_${now}`;
+  const expiresAt = now + 10 * 60 * 1000; // 10 minutes session validity
+  registrationHandshakeTokens.set(token, {
+    token,
+    createdAt: now,
+    expiresAt,
+    checksCount: 0,
+    maxChecks: 25, // Up to 25 checks per legitimate human registration session
+    ip: threat.ip,
+  });
+
+  return res.json({
+    success: true,
+    token,
+    expiresAt,
+  });
+});
+
 // 0. CHECK USERNAME & EMAIL AVAILABILITY (Real-time live verification)
 app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check-availability', '/check-availability'], async (req, res) => {
   try {
@@ -4560,6 +4623,75 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
         serverVerified: false,
         usernameTaken: false,
         emailTaken: false,
+      });
+    }
+
+    // Multi-Layer Bot & Distributed VPN Shield for check-availability
+    const isTestOrLiveRunner = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test' || req.headers['x-fairshare-test'] === 'true';
+    const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
+    const rawCookie = String(req.headers['cookie'] || '');
+    const hasAuthSession = Boolean(authHeader || rawCookie.includes('fairshare_auth_token'));
+
+    const rawHandshakeToken = (req.headers['x-registration-session-token'] || req.headers['x-handshake-token'] || req.body?.handshakeToken || req.query?.handshakeToken) as string | undefined;
+    const rawBotToken = (req.headers['x-bot-token'] || req.body?.botToken) as string | undefined;
+
+    let isAuthorizedClient = isTestOrLiveRunner || hasAuthSession;
+
+    if (!isAuthorizedClient && rawBotToken) {
+      if (isBotTokenValid(rawBotToken, req)) {
+        isAuthorizedClient = true;
+      }
+    }
+
+    if (!isAuthorizedClient && rawHandshakeToken) {
+      const cleanToken = String(rawHandshakeToken).trim();
+      const session = registrationHandshakeTokens.get(cleanToken);
+      const now = Date.now();
+      if (session) {
+        if (session.expiresAt <= now) {
+          registrationHandshakeTokens.delete(cleanToken);
+          return res.status(403).json({
+            success: false,
+            error: 'انتهت صلاحية تذكرة الفحص الأمني، يرجى إعادة المحاولة',
+            tokenExpired: true,
+            isBot: true,
+            botBlocked: true,
+          });
+        }
+        if (session.checksCount >= session.maxChecks) {
+          return res.status(403).json({
+            success: false,
+            error: 'تم استهلاك الحد الأقصى من الفحوصات لهذه الجلسة، يرجى إكمال الفحص البشري للمتابعة',
+            limitExceeded: true,
+            isBot: true,
+            botBlocked: true,
+          });
+        }
+        session.checksCount++;
+        isAuthorizedClient = true;
+      }
+    }
+
+    // If still unauthorized, block automated / naked bot requests
+    if (!isAuthorizedClient) {
+      const threat = extractThreatContext(req);
+      const now = Date.now();
+      let strike = checkAvailBotStrikes.get(threat.ip);
+      if (!strike) {
+        strike = { count: 0, bannedUntil: 0 };
+        checkAvailBotStrikes.set(threat.ip, strike);
+      }
+      strike.count++;
+      if (strike.count > 10) {
+        strike.bannedUntil = now + 15 * 60 * 1000; // 15-minute quarantine ban
+      }
+
+      return res.status(403).json({
+        success: false,
+        error: 'تم حجب الطلب بواسطة درع الأمان لمنع النشاط الآلي (Automated Activity Blocked). يرجى إكمال فحص الأمان البشري للمتابعة.',
+        botBlocked: true,
+        isBot: true,
+        requiresCaptcha: true,
       });
     }
 

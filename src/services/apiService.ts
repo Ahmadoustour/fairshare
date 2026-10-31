@@ -13,6 +13,9 @@ import { Contact, Transaction, AppSyncMode, UserAccount, CurrencyCode } from '..
 import { safeString } from '../utils/safeString';
 import { canonicalizeEmail, areEmailsEqual } from '../utils/canonicalEmail';
 
+let cachedRegistrationHandshake: { token: string; expiresAt: number } | null = null;
+let handshakeFetchPromise: Promise<string | null> | null = null;
+
 export function getOrCreateDeviceId(): string {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -735,6 +738,50 @@ export const apiService = {
   },
 
   /**
+   * Ephemeral registration handshake token for browser sessions (bot & VPN protection)
+   */
+  async getHandshakeToken(force: boolean = false): Promise<string | null> {
+    const now = Date.now();
+    if (!force && cachedRegistrationHandshake && cachedRegistrationHandshake.expiresAt > now + 30000) {
+      return cachedRegistrationHandshake.token;
+    }
+    if (handshakeFetchPromise) {
+      return handshakeFetchPromise;
+    }
+    handshakeFetchPromise = (async () => {
+      try {
+        const res = await fetch('/api/auth/handshake', {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'Cache-Control': 'no-cache',
+          },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.success && data.token) {
+            cachedRegistrationHandshake = {
+              token: data.token,
+              expiresAt: data.expiresAt || (Date.now() + 10 * 60 * 1000),
+            };
+            return data.token;
+          }
+        }
+      } catch (e) {
+        console.warn('[Handshake Token Fetch Error]', e);
+      } finally {
+        handshakeFetchPromise = null;
+      }
+      return null;
+    })();
+    return handshakeFetchPromise;
+  },
+
+  clearHandshakeToken(): void {
+    cachedRegistrationHandshake = null;
+  },
+
+  /**
    * Real-time availability check for username and email — 100% Server-Authoritative (never gated by localStorage)
    */
   async checkAvailability(
@@ -747,9 +794,18 @@ export const apiService = {
       excludeEmail?: string;
       currentUsername?: string;
       excludeUsername?: string;
+      handshakeToken?: string;
+      botToken?: string;
     },
     signal?: AbortSignal
-  ): Promise<{ usernameTaken: boolean; emailTaken: boolean; serverVerified: boolean }> {
+  ): Promise<{
+    usernameTaken: boolean;
+    emailTaken: boolean;
+    serverVerified: boolean;
+    botBlocked?: boolean;
+    tokenExpired?: boolean;
+    errorMessage?: string;
+  }> {
     const cleanUser = params.username ? params.username.trim().toLowerCase().replace(/^@+/, '') : '';
     const cleanEmail = params.email ? params.email.trim().toLowerCase() : '';
     const cleanUserId = (params.userId || params.excludeUserId || '').trim().toLowerCase();
@@ -761,6 +817,11 @@ export const apiService = {
     }
 
     try {
+      let hsToken = params.handshakeToken;
+      if (!hsToken && typeof window !== 'undefined') {
+        hsToken = (await this.getHandshakeToken().catch(() => null)) || undefined;
+      }
+
       const q = new URLSearchParams();
       if (cleanUser) q.set('username', cleanUser);
       if (cleanEmail) q.set('email', cleanEmail);
@@ -775,13 +836,21 @@ export const apiService = {
         signal.addEventListener('abort', () => controller.abort(), { once: true });
       }
 
+      const reqHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Cache-Control': 'no-cache',
+      };
+      if (hsToken) {
+        reqHeaders['x-registration-session-token'] = hsToken;
+      }
+      if (params.botToken) {
+        reqHeaders['x-bot-token'] = params.botToken;
+      }
+
       const res = await fetch(`/api/auth/check-availability?${q.toString()}`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'Cache-Control': 'no-cache',
-        },
+        headers: reqHeaders,
         body: JSON.stringify({
           username: cleanUser,
           email: cleanEmail,
@@ -791,6 +860,8 @@ export const apiService = {
           currentEmail: cleanExEmail,
           excludeUsername: cleanExUser || undefined,
           currentUsername: cleanExUser || undefined,
+          handshakeToken: hsToken,
+          botToken: params.botToken,
         }),
         signal: controller.signal,
       });
@@ -813,6 +884,19 @@ export const apiService = {
             usernameTaken,
             emailTaken,
             serverVerified: true,
+          };
+        }
+      } else {
+        const errData = await res.json().catch(() => null);
+        if (res.status === 403 && (errData?.botBlocked || errData?.isBot || errData?.tokenExpired)) {
+          this.clearHandshakeToken();
+          return {
+            usernameTaken: false,
+            emailTaken: false,
+            serverVerified: false,
+            botBlocked: Boolean(errData?.botBlocked || errData?.isBot),
+            tokenExpired: Boolean(errData?.tokenExpired),
+            errorMessage: errData?.error,
           };
         }
       }
