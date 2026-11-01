@@ -1355,6 +1355,17 @@ function getUsers(): ServerUser[] {
   let loadedUsers: ServerUser[] | null = null;
   let anyFileEmpty = false;
 
+  const existingFiles = candidateFiles.filter((fp) => fs.existsSync(fp));
+  if (existingFiles.length === 0) {
+    memoryUsers = [];
+    lastUsersFileMtime = 0;
+    lastUsersFileSize = -1;
+    pendingRegistrations.clear();
+    pendingEmailChanges.clear();
+    pendingEmailVerifications.clear();
+    return [];
+  }
+
   for (const fp of candidateFiles) {
     if (!fs.existsSync(fp)) continue;
     try {
@@ -4740,7 +4751,6 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
 
     // If still unauthorized, block automated / naked bot requests
     if (!isAuthorizedClient) {
-      console.log('INSIDE !isAuthorizedClient BLOCK for:', req.body?.username);
       const threat = extractThreatContext(req);
       const now = Date.now();
       let strike = checkAvailBotStrikes.get(threat.ip);
@@ -7367,11 +7377,21 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
       otpRateLimits.delete(id);
     }
 
-    // Delete user from Cloudflare KV edge storage
-    if (isCloudflareConfigured() && targetUid) {
-      deleteCloudflareKV(`fairshare_user_${encodeURIComponent(targetUid.toLowerCase())}`).catch(() => {});
+    // Delete user from Cloudflare KV edge storage & D1
+    if (isCloudflareConfigured()) {
+      if (targetUid) {
+        deleteCloudflareKV(`fairshare_user_${encodeURIComponent(targetUid.toLowerCase())}`).catch(() => {});
+      }
       if (targetUemail) {
         deleteCloudflareKV(`fairshare_otp_${encodeURIComponent(targetUemail.toLowerCase())}`).catch(() => {});
+      }
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId && (targetUid || targetUemail || targetUname)) {
+        queryCloudflareD1('DELETE FROM users WHERE LOWER(id) = ? OR LOWER(email) = ? OR LOWER(username) = ?;', [
+          targetUid || '',
+          targetUemail || '',
+          targetUname || '',
+        ]).catch(() => {});
       }
     }
 
