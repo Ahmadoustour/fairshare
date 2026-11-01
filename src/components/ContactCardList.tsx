@@ -23,7 +23,7 @@ import { EditContactModal } from './EditContactModal';
 import { AddContactModal } from './AddContactModal';
 import { formatLocalDate } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
-import { isTransactionForContact, calculateContactDebtMetrics } from '../utils/debtMatching';
+import { isTransactionForContact, calculateContactDebtMetrics, cleanUsername } from '../utils/debtMatching';
 
 interface ContactCardListProps {
   contacts: Contact[];
@@ -103,8 +103,39 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
       seen.add(key);
       deduplicated.push(c);
     }
+
+    // Ensure counterparties of confirmed active debts are never missing from contact list
+    const myClean = cleanUsername(currentUsername);
+    for (const tx of transactions || []) {
+      if (!tx || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
+      const sClean = cleanUsername(tx.senderUsername);
+      const tgClean = cleanUsername(tx.targetUsername);
+      const isSenderMe = Boolean(myClean && sClean === myClean);
+      const isTargetMe = Boolean(myClean && tgClean === myClean);
+      let peer = '';
+      if (isSenderMe) peer = tgClean || cleanUsername(tx.contactName);
+      else if (isTargetMe) peer = sClean || cleanUsername(tx.contactName);
+      else peer = sClean !== myClean ? sClean : tgClean;
+
+      if (!peer || peer === 'حسابي' || peer === 'my account' || peer === myClean) continue;
+      if (!seen.has(peer)) {
+        seen.add(peer);
+        deduplicated.push({
+          id: `c-online-${peer}`,
+          name: `@${peer}`,
+          username: peer,
+          avatarColor: 'from-emerald-500 to-teal-600',
+          createdAt: tx.date || new Date().toISOString(),
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          isOnlineVerified: true,
+        });
+      }
+    }
+
     return deduplicated;
-  }, [contacts]);
+  }, [contacts, transactions, currentUsername]);
 
   const toggleExpand = (contactId: string) => {
     setExpandedContactId((prev) => (prev === contactId ? null : contactId));
@@ -140,14 +171,12 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         let totalGiven = contact.totalGivenUSD ?? 0;
         let totalPaid = contact.totalPaidUSD ?? 0;
 
-        // If balance in contact was 0, calculate deterministically from transactions as a fail-safe
-        if (Math.abs(netAmount) < 0.001 && contactTxs.length > 0) {
-          const metrics = calculateContactDebtMetrics(contact, transactions, currentUsername);
-          if (Math.abs(metrics.netBalanceUSD) > 0.001) {
-            netAmount = metrics.netBalanceUSD;
-            totalGiven = metrics.totalGivenUSD;
-            totalPaid = metrics.totalPaidUSD;
-          }
+        // Authoritatively calculate from active confirmed debt transactions
+        const metrics = calculateContactDebtMetrics(contact, transactions, currentUsername);
+        if (Math.abs(metrics.netBalanceUSD) > 0.001 || Math.abs(netAmount) < 0.001) {
+          netAmount = metrics.netBalanceUSD;
+          totalGiven = metrics.totalGivenUSD;
+          totalPaid = metrics.totalPaidUSD;
         }
 
         const formattedAbs = formatCurrencyValue(Math.abs(netAmount), currencyCode, isArabic);

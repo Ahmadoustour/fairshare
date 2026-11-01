@@ -123,5 +123,40 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       expect(metrics.netBalanceUSD).toBe(150);
       expect(metrics.totalGivenUSD).toBe(150);
     });
+
+    test('Bob calculates exact net balance of 150 USD even if contact has generic name "حسابي" but has peer id/username', () => {
+      const contactWithGenericName: Contact = {
+        id: 'c-online-alice',
+        name: 'حسابي',
+        username: 'alice',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+
+      expect(isTransactionForContact(mirroredTxForBob, contactWithGenericName, userB_username)).toBe(true);
+
+      const metrics = calculateContactDebtMetrics(contactWithGenericName, [mirroredTxForBob], userB_username);
+      expect(metrics.netBalanceUSD).toBe(150);
+      expect(metrics.totalGivenUSD).toBe(150);
+      expect(metrics.totalPaidUSD).toBe(0);
+    });
+
+    test('Alice (sender) calculates exact net balance of -150 USD (people owe her)', () => {
+      const contactBob: Contact = {
+        id: 'c-online-bob',
+        name: '@bob',
+        username: 'bob',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+
+      const metrics = calculateContactDebtMetrics(contactBob, [txFromAlice], userA_username);
+      expect(metrics.netBalanceUSD).toBe(-150);
+      expect(metrics.totalPaidUSD).toBe(150);
+    });
   });
 });

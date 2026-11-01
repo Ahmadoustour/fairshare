@@ -22,21 +22,52 @@ export function isTransactionForContact(
   if (!tx || !contact) return false;
   if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return false;
 
+  const rawCName = String(contact.name || '').trim();
+  const rawCUser = String(contact.username || '').trim();
   const cName = cleanUsername(contact.name);
   const cUsername = cleanUsername(contact.username);
   const cId = String(contact.id || '').trim().toLowerCase();
-  const myUser = cleanUsername(myUsername);
-  const myUserId = String(myId || '').trim().toLowerCase();
+  
+  // Ignore self-account generic placeholders
+  const isGenericContactName = cName === 'حسابي' || cName === 'my account' || cName === 'حساب جديد';
 
   // 1. Direct contact ID match
   if (cId && tx.contactId && String(tx.contactId).trim().toLowerCase() === cId) {
     return true;
   }
 
+  // Extract contact peer handle from ID (e.g. 'c-online-alice' or 'cnt_peer_alice')
+  let peerFromContactId = '';
+  if (cId.startsWith('c-online-')) {
+    peerFromContactId = cleanUsername(cId.replace('c-online-', ''));
+  } else if (cId.startsWith('cnt_peer_')) {
+    peerFromContactId = cleanUsername(cId.replace('cnt_peer_', ''));
+  }
+
+  // Sanitize myUsername so generic account names are ignored
+  let myUser = cleanUsername(myUsername);
+  if (myUser === 'حسابي' || myUser === 'my account' || myUser === 'حساب جديد') {
+    myUser = '';
+  }
+  const myUserId = String(myId || '').trim().toLowerCase();
+
   // 2. Extract transaction participant usernames
   const senderClean = cleanUsername(tx.senderUsername);
   const targetClean = cleanUsername(tx.targetUsername);
   const contactNameClean = cleanUsername(tx.contactName);
+  const isGenericTxContactName = contactNameClean === 'حسابي' || contactNameClean === 'my account' || contactNameClean === 'حساب جديد';
+
+  // Direct username match if contact has username
+  if (cUsername) {
+    if (senderClean && senderClean === cUsername) return true;
+    if (targetClean && targetClean === cUsername) return true;
+  }
+
+  if (peerFromContactId) {
+    if (senderClean && senderClean === peerFromContactId) return true;
+    if (targetClean && targetClean === peerFromContactId) return true;
+    if (!isGenericTxContactName && contactNameClean && contactNameClean === peerFromContactId) return true;
+  }
 
   const isSenderMe = Boolean((myUser && senderClean === myUser) || (myUserId && String(tx.senderUserId).toLowerCase() === myUserId));
   const isTargetMe = Boolean((myUser && targetClean === myUser) || (myUserId && String(tx.targetUserId).toLowerCase() === myUserId));
@@ -47,25 +78,37 @@ export function isTransactionForContact(
     counterpartyUser = targetClean;
   } else if (isTargetMe && senderClean) {
     counterpartyUser = senderClean;
-  } else if (senderClean && senderClean !== myUser) {
+  } else if (senderClean && myUser && senderClean !== myUser) {
     counterpartyUser = senderClean;
-  } else if (targetClean && targetClean !== myUser) {
+  } else if (targetClean && myUser && targetClean !== myUser) {
     counterpartyUser = targetClean;
-  } else if (contactNameClean && contactNameClean !== myUser) {
+  } else if (contactNameClean && !isGenericTxContactName && myUser && contactNameClean !== myUser) {
     counterpartyUser = contactNameClean;
   }
 
   const matchCandidate = (candidate: string): boolean => {
     if (!candidate) return false;
-    if (cName && (cName === candidate || cName.includes(candidate) || candidate.includes(cName))) return true;
-    if (cUsername && (cUsername === candidate || cUsername.includes(candidate) || candidate.includes(cUsername))) return true;
+    if (peerFromContactId && (peerFromContactId === candidate || peerFromContactId.includes(candidate) || candidate.includes(peerFromContactId))) {
+      return true;
+    }
+    if (cUsername && (cUsername === candidate || cUsername.includes(candidate) || candidate.includes(cUsername))) {
+      return true;
+    }
+    if (!isGenericContactName && cName && (cName === candidate || cName.includes(candidate) || candidate.includes(cName))) {
+      return true;
+    }
     return false;
   };
 
   if (counterpartyUser && matchCandidate(counterpartyUser)) return true;
-  if (contactNameClean && matchCandidate(contactNameClean)) return true;
-  if (senderClean && senderClean !== myUser && matchCandidate(senderClean)) return true;
-  if (targetClean && targetClean !== myUser && matchCandidate(targetClean)) return true;
+  if (!isGenericTxContactName && contactNameClean && matchCandidate(contactNameClean)) return true;
+  if (senderClean && (!myUser || senderClean !== myUser) && matchCandidate(senderClean)) return true;
+  if (targetClean && (!myUser || targetClean !== myUser) && matchCandidate(targetClean)) return true;
+
+  // Fallback: If contact name or contact ID matches contactName from tx (and not generic)
+  if (!isGenericTxContactName && !isGenericContactName && contactNameClean && cName && (contactNameClean === cName || contactNameClean.includes(cName) || cName.includes(contactNameClean))) {
+    return true;
+  }
 
   return false;
 }
@@ -82,12 +125,19 @@ export function getNormalizedSignedAmount(
   const rawAmt = Number(tx.signedAmount || 0);
   if (isNaN(rawAmt) || rawAmt === 0) return 0;
 
-  const myUser = cleanUsername(myUsername);
-  if (!myUser) return rawAmt;
+  let myUser = cleanUsername(myUsername);
+  if (myUser === 'حسابي' || myUser === 'my account' || myUser === 'حساب جديد') {
+    myUser = '';
+  }
 
+  const isMirror = Boolean(tx.id && tx.id.startsWith('tx_mirror_'));
   const senderClean = cleanUsername(tx.senderUsername);
   const targetClean = cleanUsername(tx.targetUsername);
-  const isMirror = Boolean(tx.id && tx.id.startsWith('tx_mirror_'));
+  const contactNameClean = cleanUsername(tx.contactName);
+
+  if (!myUser) {
+    return rawAmt;
+  }
 
   const isSenderMe = senderClean === myUser;
   const isTargetMe = targetClean === myUser;
@@ -101,6 +151,11 @@ export function getNormalizedSignedAmount(
   if (isTargetMe && !isSenderMe) {
     // Current user is the recipient/target of this debt
     // If it's NOT a mirror copy (i.e. original sender copy), invert for recipient
+    return isMirror ? rawAmt : -rawAmt;
+  }
+
+  // Fallback: If tx.contactName is myUser, current user was the counterparty
+  if (contactNameClean && contactNameClean === myUser) {
     return isMirror ? rawAmt : -rawAmt;
   }
 

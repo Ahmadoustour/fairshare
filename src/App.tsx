@@ -243,10 +243,19 @@ export default function App() {
         result.push(tx);
       } else {
         const existing = result[matchIndex];
+        const clientExisting = transactionsRef.current?.find(
+          (t) =>
+            t.id === existing.id ||
+            t.id === tx.id ||
+            (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
+            (existing.originalTxId && (t.id === existing.originalTxId || t.originalTxId === existing.originalTxId))
+        );
+
+        const isConfirmed = existing.status === 'CONFIRMED' || tx.status === 'CONFIRMED' || clientExisting?.status === 'CONFIRMED';
         const existingFinal = existing.status === 'CONFIRMED' || existing.status === 'REJECTED';
         const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
 
-        const myUsername = cleanUsername(authUser?.username || activeAccount?.name);
+        const myUsername = cleanUsername(authUser?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : ''));
 
         let chosen: Transaction;
         if (txFinal && !existingFinal) {
@@ -272,15 +281,12 @@ export default function App() {
         const cleanTarget = cleanUsername(chosen.targetUsername || existing.targetUsername || tx.targetUsername);
 
         // Stabilize transaction ID:
-        // If current user is sender, prioritize the original non-mirror ID so ID never hops
-        // If current user is recipient, stick with existing stable ID if present
+        // Always preserve clientExisting.id if client already has an active stable ID for this transaction
         const nonMirrorTx = (!existing.id.startsWith('tx_mirror_') ? existing : (!tx.id.startsWith('tx_mirror_') ? tx : null));
-        let stableId = existing.id;
+        let stableId = clientExisting?.id || existing.id;
         if (myUsername && cleanSender === myUsername && nonMirrorTx) {
           stableId = nonMirrorTx.id;
-        } else if (existing.id) {
-          stableId = existing.id;
-        } else {
+        } else if (!stableId) {
           stableId = chosen.id;
         }
 
@@ -294,8 +300,8 @@ export default function App() {
           authenticContactName = existing.contactName || tx.contactName || chosen.contactName;
         }
 
-        // Never allow contactName to be the user's own name
-        if (myUsername && cleanUsername(authenticContactName) === myUsername) {
+        // Never allow contactName to be the user's own name or generic placeholder
+        if ((myUsername && cleanUsername(authenticContactName) === myUsername) || authenticContactName === 'حسابي' || authenticContactName === 'my account') {
           if (cleanSender && cleanSender !== myUsername) authenticContactName = `@${cleanSender}`;
           else if (cleanTarget && cleanTarget !== myUsername) authenticContactName = `@${cleanTarget}`;
         }
@@ -305,9 +311,16 @@ export default function App() {
         const normTx = getNormalizedSignedAmount(tx, myUsername);
         const normChosen = getNormalizedSignedAmount(chosen, myUsername);
 
-        let finalSign = normChosen !== 0
-          ? (normChosen < 0 ? -1 : 1)
-          : (normExisting !== 0 ? (normExisting < 0 ? -1 : 1) : (normTx < 0 ? -1 : 1));
+        let finalSign = 0;
+        if (clientExisting && clientExisting.signedAmount !== 0) {
+          finalSign = clientExisting.signedAmount < 0 ? -1 : 1;
+        } else if (normChosen !== 0) {
+          finalSign = normChosen < 0 ? -1 : 1;
+        } else if (normExisting !== 0) {
+          finalSign = normExisting < 0 ? -1 : 1;
+        } else {
+          finalSign = normTx < 0 ? -1 : 1;
+        }
 
         const targetCurr = (chosen.originalCurrency || existing.originalCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
         const baseVal = chosen.signedAmount !== undefined && !isNaN(chosen.signedAmount) && chosen.signedAmount !== 0
@@ -317,6 +330,8 @@ export default function App() {
         result[matchIndex] = {
           ...chosen,
           id: stableId,
+          status: isConfirmed ? 'CONFIRMED' : chosen.status,
+          isImmutable: isConfirmed ? true : Boolean(chosen.isImmutable || existing.isImmutable),
           originalCurrency: targetCurr,
           signedAmount: finalSign * baseVal,
           contactName: authenticContactName || chosen.contactName,
@@ -497,10 +512,23 @@ export default function App() {
     currentContacts: Contact[],
     currentTxs: Transaction[]
   ): Contact[] => {
-    const myUsername = cleanUsername(authUser?.username || activeAccount?.name);
+    const myUsername = cleanUsername(authUser?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : ''));
     const myId = String(authUser?.id || activeAccount?.id || '').trim().toLowerCase();
 
     const mergedContacts = [...(currentContacts || [])];
+
+    // Repair any contacts with generic name 'حسابي' or missing username
+    for (const c of mergedContacts) {
+      if (c.id?.startsWith('c-online-') && !c.username) {
+        c.username = cleanUsername(c.id.replace('c-online-', ''));
+      }
+      if (c.id?.startsWith('cnt_peer_') && !c.username) {
+        c.username = cleanUsername(c.id.replace('cnt_peer_', ''));
+      }
+      if ((!c.name || c.name === 'حسابي' || c.name === 'my account' || c.name === 'حساب جديد') && c.username) {
+        c.name = `@${c.username}`;
+      }
+    }
 
     // Auto-synthesize contacts for counterparties of confirmed debts if missing
     const confirmedDebts = (currentTxs || []).filter((t) =>
@@ -515,12 +543,14 @@ export default function App() {
       const senderClean = cleanUsername(tx.senderUsername);
       const targetClean = cleanUsername(tx.targetUsername);
       const isSenderMe = Boolean(myUsername && senderClean === myUsername);
-      const peerName = isSenderMe
-        ? (tx.targetUsername || tx.contactName || 'Counterparty')
-        : (tx.senderUsername || tx.contactName || 'Counterparty');
+      const isTargetMe = Boolean(myUsername && targetClean === myUsername);
+      let peerName = '';
+      if (isSenderMe) peerName = tx.targetUsername || tx.contactName || 'Counterparty';
+      else if (isTargetMe) peerName = tx.senderUsername || tx.contactName || 'Counterparty';
+      else peerName = senderClean !== myUsername ? (tx.senderUsername || tx.contactName || 'Counterparty') : (tx.targetUsername || tx.contactName || 'Counterparty');
 
       const peerClean = cleanUsername(peerName);
-      if (!peerClean || peerClean === myUsername) continue;
+      if (!peerClean || peerClean === 'حسابي' || peerClean === 'my account' || peerClean === myUsername) continue;
 
       const hasContact = mergedContacts.some((c) =>
         isTransactionForContact(tx, c, myUsername, myId) ||
@@ -530,10 +560,10 @@ export default function App() {
 
       if (!hasContact) {
         mergedContacts.push({
-          id: `cnt_peer_${peerClean}`,
+          id: `c-online-${peerClean}`,
           name: peerName.startsWith('@') ? peerName : `@${peerName}`,
           username: peerClean,
-          avatarColor: 'bg-emerald-600',
+          avatarColor: 'from-emerald-500 to-teal-600',
           createdAt: tx.date || new Date().toISOString(),
           netBalanceUSD: 0,
           totalGivenUSD: 0,
@@ -4748,6 +4778,7 @@ export default function App() {
               : undefined
           }
           friendRequestsCount={activeAccount.mode === 'ONLINE' ? friendRequestsCount : 0}
+          currentUsername={authUser?.username || activeAccount?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : undefined)}
         />
 
         {/* Unverified Account Warning Banner */}

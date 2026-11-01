@@ -8188,15 +8188,39 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         }
       }
 
-      const cleanRestoreTxs: any[] = [];
+      const seenConfirmedRestoreMap = new Map<string, any>();
       const seenPendingRestoreMap = new Map<string, any>();
+      const otherRestoreTxs: any[] = [];
+      const userClean = (user?.username || '').toLowerCase().replace(/^@+/, '');
 
       for (const t of returnTxs) {
-        if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
+        if (!t || !t.id) continue;
+        const canonicalKey = t.originalTxId || t.id;
+
+        if (t.status === 'CONFIRMED' && !t.isDirectCashflow) {
+          const prev = seenConfirmedRestoreMap.get(canonicalKey);
+          if (!prev) {
+            seenConfirmedRestoreMap.set(canonicalKey, t);
+          } else {
+            const tIsMirror = t.id.startsWith('tx_mirror_');
+            const pIsMirror = prev.id.startsWith('tx_mirror_');
+            const sClean = (t.senderUsername || '').toLowerCase().replace(/^@+/, '');
+            if (userClean && sClean === userClean && !tIsMirror && pIsMirror) {
+              seenConfirmedRestoreMap.set(canonicalKey, t);
+            } else if (userClean && sClean === userClean && tIsMirror && !pIsMirror) {
+              // keep prev
+            } else {
+              const tTime = t.updatedAt ? new Date(t.updatedAt).getTime() : 0;
+              const pTime = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+              if (tTime >= pTime) {
+                seenConfirmedRestoreMap.set(canonicalKey, t);
+              }
+            }
+          }
+        } else if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
           if (confirmedRestoreKeys.has(t.id) || (t.originalTxId && confirmedRestoreKeys.has(t.originalTxId))) {
             continue;
           }
-          const canonicalKey = t.originalTxId || t.id;
           const prev = seenPendingRestoreMap.get(canonicalKey);
           if (!prev) {
             seenPendingRestoreMap.set(canonicalKey, t);
@@ -8208,11 +8232,119 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             }
           }
         } else {
-          cleanRestoreTxs.push(t);
+          otherRestoreTxs.push(t);
         }
       }
-      cleanRestoreTxs.push(...seenPendingRestoreMap.values());
-      returnTxs = cleanRestoreTxs;
+      returnTxs = [...seenConfirmedRestoreMap.values(), ...seenPendingRestoreMap.values(), ...otherRestoreTxs];
+    }
+
+    if (!Array.isArray(entry.contacts)) entry.contacts = [];
+    // Sanitize any generic names and ensure usernames
+    for (const c of entry.contacts) {
+      if (c.id?.startsWith('c-online-') && !c.username) {
+        c.username = c.id.replace('c-online-', '');
+      }
+      if (c.id?.startsWith('cnt_peer_') && !c.username) {
+        c.username = c.id.replace('cnt_peer_', '');
+      }
+      if ((!c.name || c.name === 'حسابي' || c.name === 'my account' || c.name === 'حساب جديد') && c.username) {
+        c.name = `@${c.username}`;
+      }
+    }
+
+    // Ensure all confirmed active debt counterparties exist in contacts
+    const currentClean = (user?.username || '').toLowerCase().replace(/^@+/, '');
+    for (const t of returnTxs) {
+      if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
+        const sClean = (t.senderUsername || '').toLowerCase().replace(/^@+/, '');
+        const tgClean = (t.targetUsername || '').toLowerCase().replace(/^@+/, '');
+        const peerClean = currentClean && sClean === currentClean ? tgClean : sClean;
+        if (peerClean && peerClean !== currentClean) {
+          let contact = entry.contacts.find((c: any) => {
+            const cUser = String(c.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '')).toLowerCase().replace(/^@+/, '');
+            const cName = String(c.name || '').toLowerCase().replace(/^@+/, '');
+            return cUser === peerClean || (cName === peerClean && cName !== 'حسابي');
+          });
+          if (!contact) {
+            contact = {
+              id: `c-online-${peerClean}`,
+              name: `@${peerClean}`,
+              username: peerClean,
+              netBalanceUSD: 0,
+              totalGivenUSD: 0,
+              totalPaidUSD: 0,
+              currency: t.originalCurrency || 'USD',
+              avatarColor: 'from-emerald-500 to-teal-600',
+              createdAt: new Date().toISOString(),
+              isOnlineVerified: true,
+            };
+            entry.contacts.push(contact);
+          } else {
+            contact.username = peerClean;
+            if (!contact.name || contact.name === 'حسابي' || contact.name === 'my account') {
+              contact.name = `@${peerClean}`;
+            }
+          }
+        }
+      }
+    }
+
+    // Recalculate contact balances accurately for contacts with confirmed debts
+    for (const contact of entry.contacts) {
+      const cUser = String(contact.username || (contact.id?.startsWith('c-online-') ? contact.id.replace('c-online-', '') : '')).toLowerCase().replace(/^@+/, '');
+      const cName = String(contact.name || '').toLowerCase().replace(/^@+/, '');
+      if (!cUser && (cName === 'حسابي' || cName === 'my account')) continue;
+
+      const seenDebtKeys = new Set<string>();
+      let netUSD = 0;
+      let givenUSD = 0;
+      let paidUSD = 0;
+      let hadConfirmedDebt = false;
+
+      for (const t of returnTxs) {
+        if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow) continue;
+        const cKey = t.originalTxId || t.id;
+        if (!cKey || seenDebtKeys.has(cKey)) continue;
+
+        const sClean = (t.senderUsername || '').toLowerCase().replace(/^@+/, '');
+        const tgClean = (t.targetUsername || '').toLowerCase().replace(/^@+/, '');
+        const tContact = String(t.contactName || '').toLowerCase().replace(/^@+/, '');
+
+        const isSenderMe = currentClean && sClean === currentClean;
+        const isTargetMe = currentClean && tgClean === currentClean;
+
+        let peerCandidate = '';
+        if (isSenderMe) peerCandidate = tgClean || tContact;
+        else if (isTargetMe) peerCandidate = sClean || tContact;
+        else peerCandidate = sClean !== currentClean ? sClean : tgClean;
+
+        const isMatch =
+          (t.contactId && t.contactId === contact.id) ||
+          (cUser && peerCandidate === cUser) ||
+          (cName && peerCandidate === cName) ||
+          (cUser && (sClean === cUser || tgClean === cUser)) ||
+          (cName && cName !== 'حسابي' && (sClean === cName || tgClean === cName));
+
+        if (!isMatch) continue;
+        seenDebtKeys.add(cKey);
+        hadConfirmedDebt = true;
+
+        const rawAmt = Number(t.signedAmount || 0);
+        const isMirror = Boolean(t.id && t.id.startsWith('tx_mirror_'));
+        let normAmt = rawAmt;
+        if (isSenderMe && isMirror) normAmt = -rawAmt;
+        else if (isTargetMe && !isMirror) normAmt = -rawAmt;
+
+        netUSD += normAmt;
+        if (normAmt > 0) givenUSD += normAmt;
+        else if (normAmt < 0) paidUSD += Math.abs(normAmt);
+      }
+
+      if (hadConfirmedDebt) {
+        contact.netBalanceUSD = Math.round(netUSD * 100) / 100;
+        contact.totalGivenUSD = Math.round(givenUSD * 100) / 100;
+        contact.totalPaidUSD = Math.round(paidUSD * 100) / 100;
+      }
     }
 
     return res.json({
@@ -9598,13 +9730,15 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
 
       const nowIso = new Date().toISOString();
+      const isGenericSenderName = !senderName || senderName === 'حسابي' || senderName.toLowerCase() === 'my account' || senderName === 'حساب جديد';
+      const safePeerDisplayName = isGenericSenderName ? `@${cleanSenderUser}` : senderName;
 
       // Invert signed amount for the counterparty
       const mirroredTx = {
         ...transaction,
         id: `tx_mirror_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         originalTxId: transaction.id,
-        contactName: senderName || `@${cleanSenderUser}`,
+        contactName: safePeerDisplayName,
         senderUsername: cleanSenderUser,
         targetUsername: cleanTargetUser,
         signedAmount: -transaction.signedAmount,
@@ -9629,22 +9763,37 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         if (!Array.isArray(targetEntry.transactions)) targetEntry.transactions = [];
 
         // Ensure sender is in target user's contacts
-        const existingContact = targetEntry.contacts.find((c: any) =>
-          c.name?.toLowerCase() === (senderName || cleanSenderUser).toLowerCase() ||
-          (cleanSenderUser && c.name?.toLowerCase().includes(cleanSenderUser.toLowerCase()))
-        );
+        const existingContact = targetEntry.contacts.find((c: any) => {
+          const cUser = String(c.username || '').toLowerCase().replace(/^@+/, '');
+          const cName = String(c.name || '').toLowerCase().replace(/^@+/, '');
+          const cId = String(c.id || '').toLowerCase();
+          return (
+            (cUser && cUser === cleanSenderUser) ||
+            (cId === `c-online-${cleanSenderUser}` || cId === `cnt_peer_${cleanSenderUser}`) ||
+            (!isGenericSenderName && cName === senderName.toLowerCase().replace(/^@+/, '')) ||
+            (cName === cleanSenderUser)
+          );
+        });
 
         if (!existingContact) {
           targetEntry.contacts.push({
-            id: `cnt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-            name: senderName || `@${cleanSenderUser}`,
+            id: `c-online-${cleanSenderUser}`,
+            name: safePeerDisplayName,
+            username: cleanSenderUser,
             phone: sender?.phone || '',
             netBalanceUSD: 0,
+            totalGivenUSD: 0,
+            totalPaidUSD: 0,
             currency: transaction.originalCurrency || 'USD',
             avatarColor: sender?.avatarColor || 'from-emerald-500 to-teal-600',
             createdAt: nowIso,
             isOnlineVerified: !!targetUser,
           });
+        } else {
+          existingContact.username = cleanSenderUser;
+          if (existingContact.name === 'حسابي' || existingContact.name === 'my account' || !existingContact.name) {
+            existingContact.name = safePeerDisplayName;
+          }
         }
 
         // Avoid duplicate mirrored txs
@@ -9989,19 +10138,18 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               const counterName = isSender ? cleanResponder : cleanSender;
               if (counterName) {
                 const hasCounter = entry.contacts.some((contact: any) => {
-                  const cClean = String(contact.name || contact.username || '').toLowerCase().replace(/^@+/, '');
+                  const cUser = String(contact.username || (contact.id?.startsWith('c-online-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
+                  const cName = String(contact.name || '').toLowerCase().replace(/^@+/, '');
+                  const isGeneric = cName === 'حسابي' || cName === 'my account';
                   return (
-                    cClean === counterName ||
-                    cClean === cleanSender ||
-                    cClean === cleanResponder ||
-                    cClean.includes(counterName) ||
-                    counterName.includes(cClean)
+                    (cUser && (cUser === counterName || cUser === cleanSender || cUser === cleanResponder)) ||
+                    (!isGeneric && (cName === counterName || cName === cleanSender || cName === cleanResponder || cName.includes(counterName) || counterName.includes(cName)))
                   );
                 });
 
                 if (!hasCounter) {
                   entry.contacts.push({
-                    id: `cnt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+                    id: `c-online-${counterName}`,
                     name: `@${counterName}`,
                     username: counterName,
                     netBalanceUSD: 0,
@@ -10016,14 +10164,16 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               }
 
               for (const contact of entry.contacts) {
-                const cClean = String(contact.name || contact.username || '').toLowerCase().replace(/^@+/, '');
+                const cUser = String(contact.username || (contact.id?.startsWith('c-online-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
+                const cName = String(contact.name || '').toLowerCase().replace(/^@+/, '');
+                const isGeneric = cName === 'حسابي' || cName === 'my account';
                 const isContactMatch =
-                  cClean === counterName ||
-                  cClean === cleanSender ||
-                  cClean === cleanResponder ||
-                  cClean.includes(counterName) ||
-                  counterName.includes(cClean);
+                  (cUser && (cUser === counterName || cUser === cleanSender || cUser === cleanResponder)) ||
+                  (!isGeneric && (cName === counterName || cName === cleanSender || cName === cleanResponder || cName.includes(counterName) || counterName.includes(cName)));
                 if (!isContactMatch) continue;
+
+                if (!contact.username && counterName) contact.username = counterName;
+                if ((isGeneric || !contact.name) && counterName) contact.name = `@${counterName}`;
 
                 const seenKeys = new Set<string>();
                 let recalculatedNet = 0;
@@ -10038,9 +10188,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   const tClean = String(t.contactName || t.targetUsername || t.senderUsername || '').toLowerCase().replace(/^@+/, '');
                   const tMatch =
                     (t.contactId && t.contactId === contact.id) ||
-                    tClean === cClean ||
-                    tClean.includes(cClean) ||
-                    cClean.includes(tClean) ||
+                    (cUser && (tClean === cUser || tClean.includes(cUser) || cUser.includes(tClean))) ||
+                    (!isGeneric && (tClean === cName || tClean.includes(cName) || cName.includes(tClean))) ||
                     tClean === counterName ||
                     tClean === cleanSender ||
                     tClean === cleanResponder;
@@ -10162,15 +10311,17 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           }
           if (isConfirmed && Array.isArray(entry.contacts)) {
             for (const contact of entry.contacts) {
-              const cClean = String(contact.name || '').toLowerCase().replace(/^@+/, '');
+              const cUser = String(contact.username || (contact.id?.startsWith('c-online-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
+              const cName = String(contact.name || '').toLowerCase().replace(/^@+/, '');
+              const isGeneric = cName === 'حسابي' || cName === 'my account';
               const isContactMatch =
-                cClean === cleanSender ||
-                cClean === cleanResponder ||
-                cClean.includes(cleanSender) ||
-                cClean.includes(cleanResponder) ||
-                cleanSender.includes(cClean) ||
-                cleanResponder.includes(cClean);
+                (cUser && (cUser === cleanSender || cUser === cleanResponder)) ||
+                (!isGeneric && (cName === cleanSender || cName === cleanResponder || cName.includes(cleanSender) || cName.includes(cleanResponder) || cleanSender.includes(cName) || cleanResponder.includes(cName)));
               if (!isContactMatch) continue;
+
+              const peer = cUser || (cleanSender && cleanSender !== cleanResponder ? cleanSender : cleanResponder);
+              if (!contact.username && peer) contact.username = peer;
+              if ((isGeneric || !contact.name) && peer) contact.name = `@${peer}`;
 
               const seenKeys = new Set<string>();
               let recalculatedNet = 0;
@@ -10185,9 +10336,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 const tClean = String(t.contactName || t.targetUsername || t.senderUsername || '').toLowerCase().replace(/^@+/, '');
                 const tMatch =
                   (t.contactId && t.contactId === contact.id) ||
-                  tClean === cClean ||
-                  tClean.includes(cClean) ||
-                  cClean.includes(tClean) ||
+                  (cUser && (tClean === cUser || tClean.includes(cUser) || cUser.includes(tClean))) ||
+                  (!isGeneric && (tClean === cName || tClean.includes(cName) || cName.includes(tClean))) ||
                   tClean === cleanSender ||
                   tClean === cleanResponder;
 

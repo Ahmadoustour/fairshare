@@ -63,6 +63,7 @@ interface HeaderProps {
   onOpenAddContact?: () => void;
   onOpenFriendRequests?: () => void;
   friendRequestsCount?: number;
+  currentUsername?: string;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -94,6 +95,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAddContact,
   onOpenFriendRequests,
   friendRequestsCount = 0,
+  currentUsername,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -103,7 +105,8 @@ export const Header: React.FC<HeaderProps> = ({
   const [editWalletCurrency, setEditWalletCurrency] = useState<CurrencyCode>(walletCurrency);
   const [isSyncingRates, setIsSyncingRates] = useState(false);
 
-  const myUsername = cleanUsername(activeAccount?.username || activeAccount?.name);
+  const rawMyUser = cleanUsername(currentUsername || activeAccount?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : ''));
+  const myUsername = rawMyUser;
   const myId = (activeAccount?.id || '').toLowerCase().trim();
 
   // 1. Calculate persistent Net Debt Position from contacts (debts only!)
@@ -133,9 +136,10 @@ export const Header: React.FC<HeaderProps> = ({
     directConfirmedNetUSD += effSign * effAmt;
   });
 
-  if (Math.abs(netDebtPositionUSD) < 0.001 && Math.abs(directConfirmedNetUSD) > 0.001) {
+  if (seenDirectConfirmed.size > 0) {
     netDebtPositionUSD = Math.round(directConfirmedNetUSD * 100) / 100;
   }
+
 
   // Calculate pending net debts waiting for confirmation/approval (strictly deduplicated so multiple revisions never accumulate)
   let pendingNetDebtUSD = 0;
