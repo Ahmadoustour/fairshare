@@ -11033,9 +11033,27 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         }
 
         if (refTx.pendingAmountModification?.status === 'PENDING') {
-          return res.status(409).json({
-            success: false,
-            error: 'يوجد طلب تعديل مبلغ قيد الانتظار بالفعل لهذه المعاملة، يرجى البت فيه أولاً',
+          const prevRequester = String(refTx.pendingAmountModification?.requestedBy || '').trim().toLowerCase().replace(/^@+/, '');
+          if (prevRequester === cleanActor) {
+            return res.status(409).json({
+              success: false,
+              error: 'طلبك السابق لتعديل مبلغ الدين قيد الانتظار بالفعل، يرجى انتظار رد الطرف الآخر',
+            });
+          }
+          // Bilateral Counter-Negotiation: The counterparty is presenting a counter-proposal
+          // Archive previous proposal in history and advance negotiation round
+          const prevMod = refTx.pendingAmountModification;
+          if (!Array.isArray(refTx.amountModificationHistory)) refTx.amountModificationHistory = [];
+          refTx.amountModificationHistory.push({
+            modifiedBy: prevMod.requestedBy,
+            modifiedByRole: prevMod.requestedByRole,
+            previousAmount: prevMod.previousAmount,
+            newAmount: prevMod.newAmount,
+            deltaAmount: prevMod.deltaAmount,
+            currency: prevMod.currency,
+            modifiedAt: nowIso,
+            reason: prevMod.reason || 'تم تقديم اقتراح مفاوضة مضاد',
+            status: 'REJECTED',
           });
         }
 

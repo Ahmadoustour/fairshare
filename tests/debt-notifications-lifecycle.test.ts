@@ -9997,13 +9997,30 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           name: 'User B Snap',
         });
         userB = regB.body.user;
+
+        // Establish mutual friendship so debts can be shared online
+        const fReq = await request(app).post('/api/friends/send-request').send({
+          senderUsername: userA.username,
+          senderName: userA.name,
+          targetUsername: userB.username,
+        });
+        if (fReq.body?.request?.id) {
+          await request(app).post('/api/friends/respond').send({
+            requestId: fReq.body.request.id,
+            action: 'ACCEPT',
+            username: userB.username,
+          });
+        }
       });
 
       test('Step 1 & 2: User A creates 50 IQD debt to User B, User B negotiates amount increase to 5000 IQD (+4950 IQD)', async () => {
         const txId = `tx_snap_${snapTs}`;
 
         // User A sends 50 IQD debt to User B
-        const createRes = await request(app).post('/api/transactions/create-online').send({
+        const createRes = await request(app)
+          .post('/api/transactions/create-online')
+          .set('x-bypass-cooldown', 'true')
+          .send({
           senderUserId: userA.id,
           senderUsername: userA.username,
           senderName: userA.name,
@@ -10023,6 +10040,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             note: 'دفعت لك بالدينار العراقي',
           },
         });
+        expect(createRes.body.error).toBeUndefined();
         expect(createRes.status).toBe(200);
 
         // User B sends negotiation proposal to raise the debt from 50 to 5000 IQD
@@ -10044,44 +10062,81 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(modRes.body.pendingAmountModification.currency).toBe('IQD');
         expect(modRes.body.pendingAmountModification.requestedBy).toBe(userB.username);
 
-        // Verify both User A and User B retain the transaction with pendingAmountModification
+        // Verify exactly ONE transaction representation exists in each ledger (no ghost duplicates)
         const pollA = await request(app).get(`/api/sync/pull?userId=${userA.id}&mode=ONLINE`);
         const pollB = await request(app).get(`/api/sync/pull?userId=${userB.id}&mode=ONLINE`);
-        const txA = pollA.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
-        const txB = pollB.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+        const matchedTxsA = (pollA.body?.transactions || []).filter((t: any) => t.id === txId || t.originalTxId === txId);
+        const matchedTxsB = (pollB.body?.transactions || []).filter((t: any) => t.id === txId || t.originalTxId === txId);
 
-        expect(txA).toBeDefined();
-        expect(txB).toBeDefined();
+        expect(matchedTxsA.length).toBe(1);
+        expect(matchedTxsB.length).toBe(1);
+
+        const txA = matchedTxsA[0];
+        const txB = matchedTxsB[0];
         expect(txA.pendingAmountModification?.status).toBe('PENDING');
         expect(txB.pendingAmountModification?.status).toBe('PENDING');
         expect(txA.pendingAmountModification?.deltaAmount).toBe(4950);
         expect(txB.pendingAmountModification?.deltaAmount).toBe(4950);
 
-        // Step 3: User A accepts the modification
-        const acceptRes = await request(app).post('/api/transactions/modify-debt').send({
+        // Step 2.5: User A uses the middle negotiation button to counter-propose 4000 IQD (Round 2 of 3)
+        const counterRes = await request(app).post('/api/transactions/modify-debt').send({
           transactionId: txId,
           actorUsername: userA.username,
           counterpartyUsername: userB.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 4000,
+          currency: 'IQD',
+          reason: 'اقتراح مفاوضة (الجولة 2 من 3)',
+        });
+        expect(counterRes.status).toBe(200);
+        expect(counterRes.body.requiresApproval).toBe(true);
+        expect(counterRes.body.pendingAmountModification.newAmount).toBe(4000);
+        expect(counterRes.body.pendingAmountModification.requestedBy).toBe(userA.username);
+
+        // Verify exactly ONE transaction representation remains in each ledger after counter-proposal
+        const pollA_round2 = await request(app).get(`/api/sync/pull?userId=${userA.id}&mode=ONLINE`);
+        const pollB_round2 = await request(app).get(`/api/sync/pull?userId=${userB.id}&mode=ONLINE`);
+        const matchedTxsA_r2 = (pollA_round2.body?.transactions || []).filter((t: any) => t.id === txId || t.originalTxId === txId);
+        const matchedTxsB_r2 = (pollB_round2.body?.transactions || []).filter((t: any) => t.id === txId || t.originalTxId === txId);
+
+        expect(matchedTxsA_r2.length).toBe(1);
+        expect(matchedTxsB_r2.length).toBe(1);
+
+        // Step 3: User B accepts User A's 4000 IQD counter-proposal
+        const acceptRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: txId,
+          actorUsername: userB.username,
+          counterpartyUsername: userA.username,
           actionType: 'ACCEPT',
         });
         expect(acceptRes.status).toBe(200);
 
-        // Verify both parties now have confirmed 5000 IQD debt with bilateral parity
+        // Verify both parties now have confirmed 4000 IQD debt with bilateral parity, exactly 1 card, zero drift
         const pollA2 = await request(app).get(`/api/sync/pull?userId=${userA.id}&mode=ONLINE`);
         const pollB2 = await request(app).get(`/api/sync/pull?userId=${userB.id}&mode=ONLINE`);
-        const finalTxA = pollA2.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
-        const finalTxB = pollB2.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+        const finalMatchesA = (pollA2.body?.transactions || []).filter((t: any) => t.id === txId || t.originalTxId === txId);
+        const finalMatchesB = (pollB2.body?.transactions || []).filter((t: any) => t.id === txId || t.originalTxId === txId);
+
+        expect(finalMatchesA.length).toBe(1);
+        expect(finalMatchesB.length).toBe(1);
+
+        const finalTxA = finalMatchesA[0];
+        const finalTxB = finalMatchesB[0];
 
         expect(finalTxA.status).toBe('CONFIRMED');
         expect(finalTxB.status).toBe('CONFIRMED');
-        expect(finalTxA.originalAmount).toBe(5000);
-        expect(finalTxB.originalAmount).toBe(5000);
-        expect(finalTxA.remainingAmount).toBe(5000);
-        expect(finalTxB.remainingAmount).toBe(5000);
+        expect(finalTxA.originalAmount).toBe(4000);
+        expect(finalTxB.originalAmount).toBe(4000);
+        expect(finalTxA.remainingAmount).toBe(4000);
+        expect(finalTxB.remainingAmount).toBe(4000);
         expect(finalTxA.originalCurrency).toBe('IQD');
         expect(finalTxB.originalCurrency).toBe('IQD');
         expect(finalTxA.pendingAmountModification).toBeUndefined();
         expect(finalTxB.pendingAmountModification).toBeUndefined();
+        // Bilateral sign parity check: creditor is negative, debtor is positive
+        expect(finalTxA.signedAmount).toBeLessThan(0);
+        expect(finalTxB.signedAmount).toBeGreaterThan(0);
+        expect(Math.abs(finalTxA.signedAmount + finalTxB.signedAmount)).toBeLessThan(0.01);
       });
     });
 

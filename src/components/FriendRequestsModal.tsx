@@ -91,16 +91,33 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
       if (reqData.success) {
         hasLoadedOnceRef.current = true;
+        const dedupRequests = (list: any[]) => {
+          const seen = new Set<string>();
+          const out: any[] = [];
+          for (const r of list || []) {
+            if (!r || !r.id) continue;
+            const s = String(r.senderUsername || '').toLowerCase().replace(/^@+/, '');
+            const t = String(r.targetUsername || '').toLowerCase().replace(/^@+/, '');
+            const pair = `${s}:::${t}`;
+            if (seen.has(r.id) || (s && t && seen.has(pair))) continue;
+            seen.add(r.id);
+            if (s && t) seen.add(pair);
+            out.push(r);
+          }
+          return out;
+        };
+
         setIncomingRequests((prev) => {
-          const next = (reqData.incoming || []).filter(
+          const raw = (reqData.incoming || []).filter(
             (r: any) => !respondedIdsRef.current.has(r.id)
           );
+          const next = dedupRequests(raw);
           const prevSig = prev.map((r: any) => `${r.id}:${r.status}`).join('|');
           const nextSig = next.map((r: any) => `${r.id}:${r.status}`).join('|');
           return prevSig === nextSig ? prev : next;
         });
         setOutgoingRequests((prev) => {
-          const next = reqData.outgoing || [];
+          const next = dedupRequests(reqData.outgoing || []);
           const prevSig = prev.map((r: any) => `${r.id}:${r.status}`).join('|');
           const nextSig = next.map((r: any) => `${r.id}:${r.status}`).join('|');
           return prevSig === nextSig ? prev : next;

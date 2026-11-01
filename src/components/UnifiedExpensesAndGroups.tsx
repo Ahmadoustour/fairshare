@@ -165,25 +165,30 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return !isNaN(dueTime) && dueTime < now;
   };
 
+  // Helper: Determine if a transaction is an unaccepted pending debt
+  const isTxPending = (t: Transaction): boolean => {
+    if (!t || t.isDirectCashflow) return false;
+    return (
+      t.status === 'PENDING_APPROVAL' ||
+      t.status === 'PENDING' ||
+      t.pendingAmountModification?.status === 'PENDING'
+    );
+  };
+
   // Counts for filter pills (excluding archived records and unaccepted pending approvals/negotiations pinned at the top in PendingOnlineBanner)
   const activeTransactions = useMemo(
     () =>
       (transactions || []).filter((t) => {
         if (!t || !t.id || t.isArchived) return false;
-        if (activeSyncMode === 'ONLINE' && !t.isDirectCashflow) {
-          // Unaccepted transactions (both pending approvals and active modifications)
-          // are strictly displayed AT THE TOP in PendingOnlineBanner.
-          // They must not appear down in the regular ledger feed.
-          if (t.status === 'PENDING_APPROVAL') {
-            return false;
-          }
-          if (t.pendingAmountModification?.status === 'PENDING') {
-            return false;
-          }
+        // Unaccepted transactions (both pending approvals and active modifications)
+        // are strictly displayed AT THE TOP in PendingOnlineBanner.
+        // They must never appear down in the regular ledger feed.
+        if (isTxPending(t)) {
+          return false;
         }
         return true;
       }),
-    [transactions, activeSyncMode]
+    [transactions]
   );
   const totalCount = activeTransactions.length;
   const expenseCount = useMemo(
@@ -1174,7 +1179,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               )}
 
                               {/* Debt Action Buttons: Extend Time & Professional Reminder & Creditor Actions */}
-                              {!tx.settled && tx.status !== 'REJECTED' && (
+                              {!tx.settled && tx.status !== 'REJECTED' && !isTxPending(tx) && (
                                 <div className="grid grid-cols-2 gap-2">
                                   {tx.pendingExtension?.status === 'PENDING' && tx.signedAmount > 0 ? (
                                     <div className="py-2 px-3 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-bold text-[11px] flex items-center justify-center gap-1.5 opacity-80 cursor-not-allowed select-none">
@@ -1453,7 +1458,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           )}
 
                           {/* Settle Debt Button for this transaction */}
-                          {!tx.isDirectCashflow && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && (
+                          {!tx.isDirectCashflow && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (
                             <div className="pt-1">
                               <button
                                 type="button"
@@ -1509,53 +1514,55 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </div>
                           )}
 
-                          {/* Quick Actions Toolbar in Expanded View (WhatsApp Share, Copy Receipt, Delete) */}
-                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-zinc-800/60">
-                            <div className="flex items-center gap-2">
-                              <a
-                                href={generateTransactionWhatsAppUrl(tx, currencyCode, isArabic)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                className="p-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
-                                title={isArabic ? 'مشاركة عبر واتساب' : 'Share via WhatsApp'}
-                              >
-                                <Share2 className="w-3.5 h-3.5" />
-                                <span>{isArabic ? 'واتساب' : 'WhatsApp'}</span>
-                              </a>
+                          {/* Quick Actions Toolbar in Expanded View (WhatsApp Share, Copy Receipt, Delete) - Only for confirmed/active debts */}
+                          {!isTxPending(tx) && (
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-zinc-800/60">
+                              <div className="flex items-center gap-2">
+                                <a
+                                  href={generateTransactionWhatsAppUrl(tx, currencyCode, isArabic)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="p-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                  title={isArabic ? 'مشاركة عبر واتساب' : 'Share via WhatsApp'}
+                                >
+                                  <Share2 className="w-3.5 h-3.5" />
+                                  <span>{isArabic ? 'واتساب' : 'WhatsApp'}</span>
+                                </a>
 
-                              <button
-                                type="button"
-                                onClick={(e) => handleShareReceipt(tx, e)}
-                                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
-                                title={isArabic ? 'نسخ الإيصال' : 'Copy Receipt'}
-                              >
-                                {copiedTxId === tx.id ? (
-                                  <>
-                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                                    <span className="text-emerald-600 dark:text-emerald-400">{isArabic ? 'تم النسخ!' : 'Copied!'}</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="w-3.5 h-3.5" />
-                                    <span>{isArabic ? 'نسخ الإيصال' : 'Copy'}</span>
-                                  </>
-                                )}
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleShareReceipt(tx, e)}
+                                  className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                  title={isArabic ? 'نسخ الإيصال' : 'Copy Receipt'}
+                                >
+                                  {copiedTxId === tx.id ? (
+                                    <>
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                                      <span className="text-emerald-600 dark:text-emerald-400">{isArabic ? 'تم النسخ!' : 'Copied!'}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3.5 h-3.5" />
+                                      <span>{isArabic ? 'نسخ الإيصال' : 'Copy'}</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+
+                              {(!tx.isImmutable && tx.status !== 'CONFIRMED') && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleDeleteClick(tx, e)}
+                                  className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                  title={isArabic ? 'إلغاء أو حذف المعاملة' : 'Cancel or Delete'}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>{isArabic ? 'إلغاء / حذف' : 'Delete'}</span>
+                                </button>
+                              )}
                             </div>
-
-                            {(!tx.isImmutable && tx.status !== 'CONFIRMED') && (
-                              <button
-                                type="button"
-                                onClick={(e) => handleDeleteClick(tx, e)}
-                                className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
-                                title={isArabic ? 'إلغاء أو حذف المعاملة' : 'Cancel or Delete'}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>{isArabic ? 'إلغاء / حذف' : 'Delete'}</span>
-                              </button>
-                            )}
-                          </div>
+                          )}
 
                           {/* Date, Time, and Category Info */}
                           <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-slate-200/80 dark:border-zinc-800/60 text-slate-500 dark:text-zinc-400">

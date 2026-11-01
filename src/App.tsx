@@ -209,10 +209,15 @@ export default function App() {
             (tx.contactId && existing.contactId && tx.contactId === existing.contactId);
 
           if (isSamePeerDebt) {
-            // If one is CONFIRMED and the other is PENDING_APPROVAL, or both are PENDING_APPROVAL: match!
-            const eitherPending = existing.status === 'PENDING_APPROVAL' || tx.status === 'PENDING_APPROVAL';
-            if (eitherPending) {
-              return false;
+            const hasPendingMod = Boolean(
+              existing.pendingAmountModification?.status === 'PENDING' ||
+              tx.pendingAmountModification?.status === 'PENDING'
+            );
+            const bothPending =
+              (existing.status === 'PENDING_APPROVAL' || existing.status === 'PENDING') &&
+              (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING');
+            if (hasPendingMod || bothPending) {
+              return true;
             }
           }
         }
@@ -237,9 +242,18 @@ export default function App() {
         } else if (!txFinal && existingFinal) {
           chosen = existing;
         } else {
-          const txTime = tx.updatedAt ? new Date(tx.updatedAt).getTime() : (tx.date ? new Date(tx.date).getTime() : 0);
-          const exTime = existing.updatedAt ? new Date(existing.updatedAt).getTime() : (existing.date ? new Date(existing.date).getTime() : 0);
-          chosen = txTime >= exTime ? tx : existing;
+          // If one has active pendingAmountModification and the other doesn't, pick the one with pendingAmountModification!
+          const txHasMod = tx.pendingAmountModification?.status === 'PENDING';
+          const exHasMod = existing.pendingAmountModification?.status === 'PENDING';
+          if (txHasMod && !exHasMod) {
+            chosen = tx;
+          } else if (exHasMod && !txHasMod) {
+            chosen = existing;
+          } else {
+            const txTime = tx.updatedAt ? new Date(tx.updatedAt).getTime() : (tx.date ? new Date(tx.date).getTime() : 0);
+            const exTime = existing.updatedAt ? new Date(existing.updatedAt).getTime() : (existing.date ? new Date(existing.date).getTime() : 0);
+            chosen = txTime >= exTime ? tx : existing;
+          }
         }
 
         const cleanSender = String(chosen.senderUsername || existing.senderUsername || tx.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
@@ -3097,7 +3111,11 @@ export default function App() {
     };
 
     const updatedTxs = transactions.map((t) => {
-      if (t.id === tx.id) {
+      const isTarget =
+        t.id === tx.id ||
+        (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
+        (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId));
+      if (isTarget) {
         return {
           ...t,
           negotiationCount: newRounds,
@@ -3108,9 +3126,10 @@ export default function App() {
       return t;
     });
 
-    setTransactions(updatedTxs);
-    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contacts, updatedTxs);
+    const dedupedUpdatedTxs = deduplicateLedgerTransactions(updatedTxs);
+    setTransactions(dedupedUpdatedTxs);
+    storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, dedupedUpdatedTxs);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       const myClean = authUser.username.toLowerCase().replace(/^@+/, '');
@@ -4652,10 +4671,11 @@ export default function App() {
         )}
 
         {/* Smart In-App Direct Notification Banner for Online Approvals - Displayed strictly on Transactions Log page */}
-        {activeTab === 'FEED' && activeAccount.mode === 'ONLINE' && authUser && (
+        {activeTab === 'FEED' && (
           <PendingOnlineBanner
             transactions={transactions}
             authUser={authUser}
+            activeAccount={activeAccount}
             currencyCode={currencyCode}
             lang={lang}
             onVerifyTransaction={handleOpenVerifyModal}

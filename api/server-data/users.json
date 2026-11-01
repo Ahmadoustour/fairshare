@@ -1,1 +1,28 @@
-[]
+[
+  {
+    "id": "usr_1793493054057_7z1j",
+    "username": "submit_u_mvx3gh9j",
+    "email": "submit_exist_mvx3gh9j@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "First User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-01T00:30:54.057Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793493054067_pod1",
+    "username": "dot_sub_mvx3gh9t",
+    "email": "dot_submit_mvx3gh9t@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Base Dot User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-01T00:30:54.067Z",
+    "emailVerified": false
+  }
+]
