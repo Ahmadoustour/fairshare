@@ -876,54 +876,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         </div>
                       </div>
 
-                      {/* PENDING APPROVAL ACTION BANNER (Online Mode - Peer Debts Only, hidden when an active amount negotiation is pending) */}
-                      {tx.mode === 'ONLINE' && !tx.isDirectCashflow && tx.status === 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
-                        const cleanMyUser = currentUsername?.toLowerCase().trim().replace(/^@+/, '');
-                        const cleanSenderUser = tx.senderUsername?.toLowerCase().trim().replace(/^@+/, '');
-                        const isSender = Boolean(cleanMyUser && cleanSenderUser && cleanSenderUser === cleanMyUser);
-                        const counterName = (isSender ? (tx.targetUsername || tx.contactName) : (tx.senderUsername || tx.contactName))?.replace(/^@+/, '');
-
-                        if (isSender) {
-                          return (
-                            <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
-                              <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300 font-semibold min-w-0">
-                                <Clock className="w-3.5 h-3.5 animate-pulse text-amber-600 dark:text-amber-400 flex-shrink-0" />
-                                <span className="truncate">
-                                  {isArabic
-                                    ? `أرسلت المعاملة إلى @${counterName} - بانتظار موافقته واعتماده`
-                                    : `Sent to @${counterName} - awaiting approval`}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1.5 flex-shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleStartEditPending(tx);
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 border border-blue-500/30 font-semibold text-xs transition-all cursor-pointer flex items-center gap-1"
-                                >
-                                  <Edit2 className="w-3 h-3" />
-                                  <span>{isArabic ? 'تعديل' : 'Edit'}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => handleDeleteClick(tx, e)}
-                                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer flex items-center gap-1"
-                                >
-                                  <XCircle className="w-3 h-3" />
-                                  <span>{isArabic ? 'إلغاء' : 'Cancel'}</span>
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        }
-
-                        // Recipient / Counterparty view:
-                        // PendingOnlineBanner at the top of the Transactions page already displays this with full Accept, Negotiate, and Reject actions.
-                        // We return null here to ensure the incoming transaction is NEVER displayed twice on the page!
-                        return null;
-                      })()}
 
                       {/* PENDING DEBT EXTENSION ACTION BANNER */}
                       {!tx.isDirectCashflow && tx.pendingExtension?.status === 'PENDING' && !tx.settled && (() => {

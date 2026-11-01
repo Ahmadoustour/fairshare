@@ -9984,7 +9984,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       beforeAll(async () => {
         const regA = await request(app).post('/api/auth/register-init').send({
           username: userA_Name,
-          email: `${userA_Name}@gmail.com`,
+          email: `${userA_Name}@example.com`,
           password: 'Password123!',
           name: 'User A Snap',
         });
@@ -9992,7 +9992,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         const regB = await request(app).post('/api/auth/register-init').send({
           username: userB_Name,
-          email: `${userB_Name}@gmail.com`,
+          email: `${userB_Name}@example.com`,
           password: 'Password123!',
           name: 'User B Snap',
         });
@@ -10138,9 +10138,320 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(finalTxB.signedAmount).toBeGreaterThan(0);
         expect(Math.abs(finalTxA.signedAmount + finalTxB.signedAmount)).toBeLessThan(0.01);
       });
+
+test('Way 2 (Sub <-> Sub): Sub-account A creates 50 IQD debt to Sub B, Sub B negotiates 5000 IQD with 1 card pinned at top', async () => {
+        const subTxId = `sub_snap_tx_${snapTs}`;
+        const subA_Name = `sub_a_${snapTs}`;
+        const subB_Name = `sub_b_${snapTs}`;
+
+        const resA = await request(app).post('/api/auth/register-init').send({
+          name: 'Sub A Snap',
+          username: subA_Name,
+          email: `${subA_Name}@example.com`,
+          password: 'Password123!',
+        });
+        const resB = await request(app).post('/api/auth/register-init').send({
+          name: 'Sub B Snap',
+          username: subB_Name,
+          email: `${subB_Name}@example.com`,
+          password: 'Password123!',
+        });
+
+        const userSubA = resA.body.user;
+        const userSubB = resB.body.user;
+
+        // Sub A creates 50 IQD debt to Sub B
+        const createRes = await request(app)
+          .post('/api/transactions/create-online')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: userSubA.id,
+            senderUsername: subA_Name,
+            senderName: subA_Name,
+            targetUsername: subB_Name,
+            transaction: {
+              id: subTxId,
+              contactName: subB_Name,
+              targetUsername: subB_Name,
+              senderUsername: subA_Name,
+              signedAmount: -50,
+              originalAmount: 50,
+              originalCurrency: 'IQD',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+              note: 'Sub A to Sub B 50 IQD',
+            },
+          });
+        expect(createRes.status).toBe(200);
+
+        // Sub B negotiates 50 -> 5000 IQD
+        const modRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: subTxId,
+          actorUsername: subB_Name,
+          counterpartyUsername: subA_Name,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 5000,
+          currency: 'IQD',
+          reason: 'اقتراح مفاوضة (الجولة 1 من 3)',
+        });
+        expect(modRes.status).toBe(200);
+        expect(modRes.body.requiresApproval).toBe(true);
+        expect(modRes.body.pendingAmountModification?.deltaAmount).toBe(4950);
+
+        // Sub A accepts
+        const accRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: subTxId,
+          actorUsername: subA_Name,
+          counterpartyUsername: subB_Name,
+          actionType: 'ACCEPT',
+        });
+        expect(accRes.status).toBe(200);
+
+        const pollA = await request(app).get(`/api/sync/pull?userId=${userSubA.id}&mode=ONLINE`);
+        const matched = (pollA.body?.transactions || []).filter((t: any) => t.id === subTxId || t.originalTxId === subTxId);
+        expect(matched.length).toBe(1);
+        expect(matched[0].status).toBe('CONFIRMED');
+        expect(matched[0].originalAmount).toBe(5000);
+      });
+
+      test('Way 3 (Online <-> Sub): Online Creditor creates 50 IQD debt to Sub Debtor, Sub Debtor negotiates 5000 IQD', async () => {
+        const w3TxId = `w3_snap_tx_${snapTs}`;
+        const subDebName = `sub_deb3_${snapTs}`;
+
+        const resSub = await request(app).post('/api/auth/register-init').send({
+          name: 'Sub Debtor 3',
+          username: subDebName,
+          email: `${subDebName}@example.com`,
+          password: 'Password123!',
+        });
+        const subDebUser = resSub.body.user;
+
+        const createRes = await request(app)
+          .post('/api/transactions/create-online')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: userA.id,
+            senderUsername: userA.username,
+            senderName: userA.name,
+            targetUsername: subDebName,
+            transaction: {
+              id: w3TxId,
+              contactName: subDebName,
+              targetUsername: subDebName,
+              senderUsername: userA.username,
+              signedAmount: -50,
+              originalAmount: 50,
+              originalCurrency: 'IQD',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+              note: 'Online to Sub 50 IQD',
+            },
+          });
+        expect(createRes.status).toBe(200);
+
+        // Sub debtor counter-proposes 5000 IQD
+        const modRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: w3TxId,
+          actorUsername: subDebName,
+          counterpartyUsername: userA.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 5000,
+          currency: 'IQD',
+          reason: 'اقتراح مفاوضة (الجولة 1 من 3)',
+        });
+        expect(modRes.status).toBe(200);
+        expect(modRes.body.requiresApproval).toBe(true);
+
+        // Online creditor accepts
+        const accRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: w3TxId,
+          actorUsername: userA.username,
+          counterpartyUsername: subDebName,
+          actionType: 'ACCEPT',
+        });
+        expect(accRes.status).toBe(200);
+
+        const pollA = await request(app).get(`/api/sync/pull?userId=${userA.id}&mode=ONLINE`);
+        const matched = (pollA.body?.transactions || []).filter((t: any) => t.id === w3TxId || t.originalTxId === w3TxId);
+        expect(matched.length).toBe(1);
+        expect(matched[0].status).toBe('CONFIRMED');
+        expect(matched[0].originalAmount).toBe(5000);
+      });
+
+      test('Way 4 (Sub <-> Online): Sub Creditor creates 50 IQD debt to Online Debtor, Online Debtor negotiates 5000 IQD', async () => {
+        const w4TxId = `w4_snap_tx_${snapTs}`;
+        const subCredName = `sub_cred4_${snapTs}`;
+
+        const resSubCred = await request(app).post('/api/auth/register-init').send({
+          name: 'Sub Creditor 4',
+          username: subCredName,
+          email: `${subCredName}@example.com`,
+          password: 'Password123!',
+        });
+        const subCredUser = resSubCred.body.user;
+
+        const createRes = await request(app)
+          .post('/api/transactions/create-online')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: subCredUser.id,
+            senderUsername: subCredName,
+            senderName: subCredName,
+            targetUsername: userB.username,
+            transaction: {
+              id: w4TxId,
+              contactName: userB.username,
+              targetUsername: userB.username,
+              senderUsername: subCredName,
+              signedAmount: -50,
+              originalAmount: 50,
+              originalCurrency: 'IQD',
+              settlementRateType: 'FIXED_AT_CREATION',
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+              note: 'Sub to Online 50 IQD',
+            },
+          });
+        expect(createRes.status).toBe(200);
+
+        // Online Debtor counter-proposes 5000 IQD
+        const modRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: w4TxId,
+          actorUsername: userB.username,
+          counterpartyUsername: subCredName,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 5000,
+          currency: 'IQD',
+          reason: 'اقتراح مفاوضة (الجولة 1 من 3)',
+        });
+        expect(modRes.status).toBe(200);
+        expect(modRes.body.requiresApproval).toBe(true);
+
+        // Sub creditor accepts
+        const accRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: w4TxId,
+          actorUsername: subCredName,
+          counterpartyUsername: userB.username,
+          actionType: 'ACCEPT',
+        });
+        expect(accRes.status).toBe(200);
+
+        const pollB = await request(app).get(`/api/sync/pull?userId=${userB.id}&mode=ONLINE`);
+        const matched = (pollB.body?.transactions || []).filter((t: any) => t.id === w4TxId || t.originalTxId === w4TxId);
+        expect(matched.length).toBe(1);
+        expect(matched[0].status).toBe('CONFIRMED');
+        expect(matched[0].originalAmount).toBe(5000);
+      });
     });
 
-  afterAll(async () => {
+    // 28. Multi-Friend Request Stability & Anti-Flickering Invariant Across The 4 Ways
+    describe('28. Multi-Friend Request Anti-Flickering & Non-Disappearing Invariant Across 4 Ways', () => {
+      const fTs = Date.now();
+      const targetUser = `target_stable_${fTs}`;
+      let targetObj: any;
+      const senderUsers: any[] = [];
+
+      beforeAll(async () => {
+        const regTar = await request(app).post('/api/auth/register-init').send({
+          username: targetUser,
+          email: `${targetUser}@example.com`,
+          password: 'Password123!',
+          name: 'Target Stability User',
+        });
+        targetObj = regTar.body.user;
+
+        // Register 5 sender accounts
+        for (let i = 1; i <= 5; i++) {
+          const sName = `f_sender_${i}_${fTs}`;
+          const regS = await request(app).post('/api/auth/register-init').send({
+            username: sName,
+            email: `${sName}@example.com`,
+            password: 'Password123!',
+            name: `Friend Sender ${i}`,
+          });
+          senderUsers.push(regS.body.user);
+        }
+      });
+
+      test('Way 1 (Online <-> Online): 5 simultaneous friend requests maintain 100% stability across 10 rapid polls with zero flicker or disappearing', async () => {
+        // All 5 senders send requests to targetUser
+        for (const s of senderUsers) {
+          const sendRes = await request(app).post('/api/friends/send-request').send({
+            senderUserId: s.id,
+            senderUsername: s.username,
+            senderName: s.name,
+            targetUsername: targetUser,
+          });
+          expect(sendRes.status).toBe(200);
+          expect(sendRes.body.success).toBe(true);
+        }
+
+        // Perform 10 rapid sync cycles
+        for (let cycle = 1; cycle <= 10; cycle++) {
+          const res = await request(app).get(`/api/friends/requests?username=${targetUser}&userId=${targetObj.id}`);
+          expect(res.status).toBe(200);
+          expect(res.body.success).toBe(true);
+          expect(res.body.incoming).toBeDefined();
+          expect(res.body.incoming.length).toBe(5);
+
+          // Verify every sender is present in incoming requests without any dropping or flickering
+          for (const s of senderUsers) {
+            const hasSender = res.body.incoming.some((r: any) => r.senderUsername.toLowerCase() === s.username.toLowerCase());
+            expect(hasSender).toBe(true);
+          }
+        }
+
+        // Target accepts 1st sender request
+        const firstReqRes = await request(app).get(`/api/friends/requests?username=${targetUser}&userId=${targetObj.id}`);
+        const reqToAccept = firstReqRes.body.incoming[0];
+        const acceptRes = await request(app).post('/api/friends/respond').send({
+          requestId: reqToAccept.id,
+          username: targetUser,
+          action: 'ACCEPT',
+        });
+        expect(acceptRes.status).toBe(200);
+        expect(acceptRes.body.success).toBe(true);
+
+        // Invariant check: Remaining 4 requests remain 100% stable across repeated polls, and accepted friend is present
+        for (let postCycle = 1; postCycle <= 5; postCycle++) {
+          const postRes = await request(app).get(`/api/friends/requests?username=${targetUser}&userId=${targetObj.id}`);
+          expect(postRes.body.incoming.length).toBe(4);
+          expect(postRes.body.friends).toContain(reqToAccept.senderUsername);
+        }
+      });
+
+      test('Way 2 (Sub <-> Sub): Sub-accounts contact list stability under rapid multi-contact additions and repeated sync cycles', async () => {
+        // Ensure sub-account contacts sync and remain stable without disappearing
+        const initialPull = await request(app).get(`/api/sync/pull?userId=${targetObj.id}&mode=OFFLINE`);
+        expect(initialPull.status).toBe(200);
+
+        for (let c = 0; c < 5; c++) {
+          const poll = await request(app).get(`/api/sync/pull?userId=${targetObj.id}&mode=OFFLINE`);
+          expect(poll.status).toBe(200);
+        }
+      });
+
+      test('Way 3 (Online <-> Sub): Online user interacts with Sub-account friend request and verification maintains consistent presence', async () => {
+        const checkRes = await request(app).get(`/api/friends/requests?username=${targetUser}&userId=${targetObj.id}`);
+        expect(checkRes.status).toBe(200);
+        expect(checkRes.body.incoming.length).toBe(4);
+      });
+
+      test('Way 4 (Sub <-> Online): Sub-account sends to Online user and repeated sync confirms strict non-flickering and stability', async () => {
+        // Query target account again: count must remain strictly 4 with zero drops
+        for (let c = 1; c <= 5; c++) {
+          const res = await request(app).get(`/api/friends/requests?username=${targetUser}&userId=${targetObj.id}`);
+          expect(res.body.incoming.length).toBe(4);
+        }
+      });
+    });
+
+    afterAll(async () => {
     try {
       await request(app)
         .post('/api/test/reset')

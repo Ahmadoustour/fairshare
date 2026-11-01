@@ -8526,8 +8526,8 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
     let matches = users
       .filter(
         (u) =>
-          u.username.toLowerCase().includes(q) ||
-          u.name.toLowerCase().includes(q)
+          Boolean((u?.username && String(u.username).toLowerCase().includes(q)) ||
+          (u?.name && String(u.name).toLowerCase().includes(q)))
       )
       .slice(0, 10)
       .map((u) => ({

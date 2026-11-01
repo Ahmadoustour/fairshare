@@ -196,19 +196,18 @@ export default function App() {
           return true;
         }
 
-        // Bilateral debt lifecycle equivalence: if both are pending debts between the same parties, they represent revisions of the same debt
+        // Bilateral debt lifecycle equivalence: if both are pending debts between the exact same bilateral pair with matching timestamp or counter-proposal
         if (!tx.isDirectCashflow && !existing.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE' && existing.flowType !== 'INCOME' && existing.flowType !== 'EXPENSE') {
           const exTargetClean = String(existing.targetUsername || existing.contactName || '').toLowerCase().trim().replace(/^@+/, '');
           const exSenderClean = String(existing.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
 
-          const isSamePeerDebt =
-            (txTargetClean && exTargetClean && (txTargetClean === exTargetClean || txTargetClean.includes(exTargetClean) || exTargetClean.includes(txTargetClean))) ||
-            (txSenderClean && exSenderClean && (txSenderClean === exSenderClean || txSenderClean.includes(exSenderClean) || exSenderClean.includes(txSenderClean))) ||
-            (txTargetClean && exSenderClean && (txTargetClean === exSenderClean || txTargetClean.includes(exSenderClean) || exSenderClean.includes(txTargetClean))) ||
-            (txSenderClean && exTargetClean && (txSenderClean === exTargetClean || txSenderClean.includes(exTargetClean) || exTargetClean.includes(txSenderClean))) ||
-            (tx.contactId && existing.contactId && tx.contactId === existing.contactId);
+          const isExactBilateralPair = Boolean(
+            (txSenderClean && txTargetClean && exSenderClean && exTargetClean) &&
+            ((txSenderClean === exSenderClean && txTargetClean === exTargetClean) ||
+             (txSenderClean === exTargetClean && txTargetClean === exSenderClean))
+          );
 
-          if (isSamePeerDebt) {
+          if (isExactBilateralPair) {
             const hasPendingMod = Boolean(
               existing.pendingAmountModification?.status === 'PENDING' ||
               tx.pendingAmountModification?.status === 'PENDING'
@@ -216,7 +215,12 @@ export default function App() {
             const bothPending =
               (existing.status === 'PENDING_APPROVAL' || existing.status === 'PENDING') &&
               (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING');
-            if (hasPendingMod || bothPending) {
+
+            const txTime = new Date(tx.createdAt || tx.date || 0).getTime();
+            const exTime = new Date(existing.createdAt || existing.date || 0).getTime();
+            const isNearTime = Math.abs(txTime - exTime) < 5000;
+
+            if (hasPendingMod || (bothPending && isNearTime)) {
               return true;
             }
           }
