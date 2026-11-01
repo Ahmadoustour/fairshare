@@ -208,6 +208,9 @@ export interface Contact {
   netBalanceUSD: number;   // Independent persistent balance
   totalGivenUSD: number;   // Total cash received from this person
   totalPaidUSD: number;    // Total cash paid to this person
+  isOnline?: boolean;
+  username?: string;
+  userId?: string;
 }
 
 export interface NetBalance {

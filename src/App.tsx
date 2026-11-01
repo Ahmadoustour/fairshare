@@ -346,53 +346,107 @@ export default function App() {
         }
 
         if (res && res.success) {
-          const nextIncomingCount = Array.isArray(res.incoming) ? res.incoming.length : 0;
+          const rawFriends = Array.isArray(res.friends) ? res.friends : [];
+          const sanitizedFriends = rawFriends
+            .map((f: string) => String(f || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, ''))
+            .filter((f: string) => Boolean(f) && f !== myClean);
+
+          const contactFriends = (contactsRef.current || [])
+            .map((c) => String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, ''))
+            .filter((n) => Boolean(n) && n !== myClean && (n.startsWith('@') || contactsRef.current.some((c) => c.isOnline)));
+
+          const combinedFriends = Array.from(new Set([...sanitizedFriends, ...contactFriends]));
+          const friendsSet = new Set(combinedFriends.map((x) => x.toLowerCase()));
+
+          const filteredIncoming = (res.incoming || []).filter((req: any) => {
+            const s = String(req.senderUsername || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+            return Boolean(s) && !friendsSet.has(s);
+          });
+
+          const nextIncomingCount = filteredIncoming.length;
           setFriendRequestsCount((prev) => (prev === nextIncomingCount ? prev : nextIncomingCount));
 
-          if (Array.isArray(res.friends)) {
-            const sanitizedFriends = res.friends
-              .map((f: string) => String(f || '').trim().replace(/^@+/, ''))
-              .filter((f: string) => Boolean(f) && f.toLowerCase() !== myClean);
-            storageService.saveFriends(activeAccount.id, sanitizedFriends);
-            setAcceptedFriends((prev) => {
-              const prevSig = prev.map((x) => x.toLowerCase()).sort().join('|');
-              const nextSig = sanitizedFriends.map((x: string) => x.toLowerCase()).sort().join('|');
-              return prevSig === nextSig ? prev : sanitizedFriends;
+          // Ensure all verified friends exist in the local contacts list
+          if (sanitizedFriends.length > 0) {
+            setContacts((prevContacts) => {
+              let updated = false;
+              const nextContacts = [...prevContacts];
+              for (const friendName of sanitizedFriends) {
+                const alreadyInContacts = nextContacts.some(
+                  (c) => String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === friendName
+                );
+                if (!alreadyInContacts) {
+                  nextContacts.push({
+                    id: `c-online-${friendName}`,
+                    name: `@${friendName}`,
+                    username: friendName,
+                    avatarColor: 'bg-emerald-500',
+                    notes: isArabic ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+                    createdAt: new Date().toISOString(),
+                    isOnline: true,
+                    netBalanceUSD: 0,
+                    totalGivenUSD: 0,
+                    totalPaidUSD: 0,
+                  });
+                  updated = true;
+                }
+              }
+              if (updated) {
+                storageService.saveContacts(nextContacts, activeAccount.id, activeAccount.mode);
+                return nextContacts;
+              }
+              return prevContacts;
             });
           }
 
-            // Ensure incoming friend requests reliably trigger a persistent in-app notification
-            if (Array.isArray(res.incoming)) {
-              res.incoming.forEach((req: any) => {
-                const notifId = `freq_${req.id}`;
-                const existingList = notificationService.getNotifications(activeAccount.id);
-                const alreadyNotified = existingList.some(
-                  (n) => n.id === notifId || n.id === `req_${req.id}`
-                );
-                if (!alreadyNotified) {
-                  notificationService.addNotification(
-                    {
-                      id: notifId,
-                      type: 'FRIEND_REQUEST_RECEIVED',
-                      title: isArabic ? 'قام أحد بطلب صداقتك' : 'Someone sent you a friend request',
-                      message: isArabic
-                        ? `قام أحد بطلب صداقتك (@${req.senderUsername})`
-                        : `Someone sent you a friend request (@${req.senderUsername})`,
-                      createdAt: req.createdAt || new Date().toISOString(),
-                      accountId: activeAccount.id,
-                      meta: {
-                        counterUsername: req.senderUsername,
-                      },
-                    },
-                    activeAccount.id
-                  );
-                }
-              });
+          storageService.saveFriends(activeAccount.id, combinedFriends);
+          setAcceptedFriends((prev) => {
+            const prevSig = prev.map((x) => x.toLowerCase()).sort().join('|');
+            const nextSig = combinedFriends.map((x: string) => x.toLowerCase()).sort().join('|');
+            return prevSig === nextSig ? prev : combinedFriends;
+          });
+
+          // Ensure incoming friend requests trigger a persistent in-app notification ONLY if sender is not already a friend
+          filteredIncoming.forEach((req: any) => {
+            const notifId = `freq_${req.id}`;
+            const existingList = notificationService.getNotifications(activeAccount.id);
+            const alreadyNotified = existingList.some(
+              (n) => n.id === notifId || n.id === `req_${req.id}`
+            );
+            if (!alreadyNotified) {
+              notificationService.addNotification(
+                {
+                  id: notifId,
+                  type: 'FRIEND_REQUEST_RECEIVED',
+                  title: isArabic ? 'قام أحد بطلب صداقتك' : 'Someone sent you a friend request',
+                  message: isArabic
+                    ? `قام أحد بطلب صداقتك (@${req.senderUsername})`
+                    : `Someone sent you a friend request (@${req.senderUsername})`,
+                  createdAt: req.createdAt || new Date().toISOString(),
+                  accountId: activeAccount.id,
+                  meta: {
+                    counterUsername: req.senderUsername,
+                  },
+                },
+                activeAccount.id
+              );
             }
-          }
-          // Immediately update notification UI state in real time
-          setNotifications(notificationService.getNotifications(activeAccount.id));
-        } catch {} finally {
+          });
+
+          // Dismiss any friend request notifications for users who are now verified friends
+          const currentNotifs = notificationService.getNotifications(activeAccount.id);
+          currentNotifs.forEach((n) => {
+            if (n.type === 'FRIEND_REQUEST_RECEIVED' && n.meta?.counterUsername) {
+              const u = String(n.meta.counterUsername).trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+              if (friendsSet.has(u)) {
+                notificationService.removeNotification(n.id, activeAccount.id);
+              }
+            }
+          });
+        }
+        // Immediately update notification UI state in real time
+        setNotifications(notificationService.getNotifications(activeAccount.id));
+      } catch {} finally {
           isSyncingFriends = false;
         }
       };
@@ -4956,6 +5010,7 @@ export default function App() {
           lang={lang}
           currentUsername={authUser?.username}
           currentUserId={authUser?.id}
+          existingFriends={acceptedFriends}
           onFriendAccepted={(friendContact) => {
             const cleanFriendUser = String(friendContact.username || friendContact.name || '')
               .toLowerCase()
@@ -4969,17 +5024,24 @@ export default function App() {
               );
             }
             setContacts((prev) => {
-              const exists = prev.some(
-                (c) => c.name.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser
-              );
+              const exists = prev.some((c) => {
+                const cUser = String(c.username || c.name || '')
+                  .toLowerCase()
+                  .replace(/^@+/, '')
+                  .replace(/@+$/, '')
+                  .trim();
+                return cUser === cleanFriendUser;
+              });
               if (exists) return prev;
               const newC: Contact = {
                 id: friendContact.id || `c-${Date.now()}`,
                 name: friendContact.name || `@${cleanFriendUser}`,
+                username: cleanFriendUser,
                 phone: friendContact.phone || undefined,
                 notes: friendContact.notes || undefined,
                 avatarColor: friendContact.avatarColor || 'bg-emerald-500',
                 createdAt: new Date().toISOString(),
+                isOnline: true,
                 netBalanceUSD: 0,
                 totalGivenUSD: 0,
                 totalPaidUSD: 0,

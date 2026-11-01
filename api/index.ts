@@ -988,7 +988,7 @@ function cleanExpiredFriendRequests(list: FriendRequestRecord[]): FriendRequestR
     return true;
   });
   if (active.length !== list.length) {
-    saveFriendRequests(active);
+    saveFriendRequests(active).catch(() => {});
   }
   return active;
 }
@@ -1029,7 +1029,7 @@ function getFriendRequests(): FriendRequestRecord[] {
   return memoryFriendRequests;
 }
 
-function saveFriendRequests(requests: FriendRequestRecord[]) {
+async function saveFriendRequests(requests: FriendRequestRecord[]): Promise<void> {
   memoryFriendRequests = requests;
   localStorageMutatedUntil = Date.now() + 2500;
   const payload = JSON.stringify(requests, null, 2);
@@ -1047,7 +1047,11 @@ function saveFriendRequests(requests: FriendRequestRecord[]) {
     writeTarget(path.join(appDir, 'server-data', 'friend_requests.json'));
   }
   if (isCloudflareConfigured()) {
-    putCloudflareKV('fairshare_friend_requests', requests).catch(() => {});
+    try {
+      await putCloudflareKV('fairshare_friend_requests', requests);
+    } catch (err) {
+      console.warn('[Cloudflare Storage] Error saving friend requests:', err);
+    }
   }
 }
 
@@ -1523,7 +1527,7 @@ function getLedgers(): Record<string, ServerLedgerEntry> {
   return { ...memoryLedgers };
 }
 
-function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
+async function saveLedgers(ledgers: Record<string, ServerLedgerEntry>): Promise<void> {
   memoryLedgers = { ...ledgers };
   localStorageMutatedUntil = Date.now() + 2500;
   const payload = JSON.stringify(ledgers, null, 2);
@@ -1554,9 +1558,11 @@ function saveLedgers(ledgers: Record<string, ServerLedgerEntry>) {
     writeTarget(path.join(appDir, 'server-data', 'ledgers.json'));
   }
   if (isCloudflareConfigured()) {
-    putCloudflareKV('fairshare_ledgers', ledgers).catch((err) => {
+    try {
+      await putCloudflareKV('fairshare_ledgers', ledgers);
+    } catch (err) {
       console.warn('[Cloudflare Storage] Error syncing ledgers:', err);
-    });
+    }
   }
 }
 
@@ -2337,6 +2343,15 @@ export function sanitizeSafeText(input: any): string {
   str = str.replace(/<\s*[a-zA-Z\/!][^>]*>/gi, '');
   str = str.replace(/[\u202A-\u202E\u2066-\u2069]/g, '');
   return str.trim();
+}
+
+export function sanitizeUsername(input: any): string {
+  return String(input || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/@+$/, '')
+    .trim();
 }
 
 // ============================================================================
@@ -8745,9 +8760,66 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
     );
     if (reversePending) {
       reversePending.status = 'ACCEPTED';
-      saveFriendRequests(requests);
+      await saveFriendRequests(requests);
       quota.dailySentTimestamps.push(now);
       saveFriendQuotas();
+
+      // Ensure mutual contacts exist in server ledgers upon mutual auto-accept
+      try {
+        const ledgers = getLedgers();
+        const nowIso = new Date().toISOString();
+        const ensureAutoAcceptContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string) => {
+          if (!owner) return;
+          const ownerKeys = new Set<string>([
+            `${owner.id}_${owner.id}_ONLINE`,
+            `${owner.id}_acc_current_ONLINE`,
+            `${owner.id}_acc_main_ONLINE`,
+          ]);
+          for (const k of Object.keys(ledgers)) {
+            if (k.startsWith(`${owner.id}_`) && k.endsWith('_ONLINE') && !k.endsWith('_accounts_list')) {
+              ownerKeys.add(k);
+            }
+          }
+          for (const key of ownerKeys) {
+            if (!ledgers[key]) {
+              ledgers[key] = {
+                contacts: [],
+                transactions: [],
+                walletCash: typeof owner.walletCash === 'number' ? owner.walletCash : 0,
+                currency: owner.preferredCurrency || 'USD',
+                walletCurrency: owner.walletCurrency || owner.preferredCurrency || 'USD',
+                secondaryCurrency: owner.secondaryCurrency || 'LBP',
+                updatedAt: nowIso,
+              };
+            }
+            const entry = ledgers[key];
+            if (!Array.isArray(entry.contacts)) entry.contacts = [];
+            const hasFriend = entry.contacts.some(
+              (c: any) => sanitizeUsername(c.name || c.username) === sanitizeUsername(friendUsername)
+            );
+            if (!hasFriend) {
+              entry.contacts.push({
+                id: `c-online-${friendUsername}`,
+                name: `@${friendUsername}`,
+                phone: friendPhone,
+                avatarColor: friendColor,
+                notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+                createdAt: nowIso,
+                netBalanceUSD: 0,
+                totalGivenUSD: 0,
+                totalPaidUSD: 0,
+              });
+              entry.updatedAt = nowIso;
+            }
+          }
+        };
+
+        const senderUser = users.find((u) => sanitizeUsername(u.username) === cleanSender);
+        ensureAutoAcceptContact(targetUser, cleanSender, senderUser?.phone || '', senderAvatar || 'bg-emerald-500');
+        ensureAutoAcceptContact(senderUser, cleanTarget, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500');
+        await saveLedgers(ledgers);
+      } catch {}
+
       pushServerNotification(cleanTarget, {
         id: `freq_acc_${reversePending.id}`,
         type: 'FRIEND_REQUEST_ACCEPTED',
@@ -8786,7 +8858,7 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
     };
 
     requests.push(newRequest);
-    saveFriendRequests(requests);
+    await saveFriendRequests(requests);
     quota.dailySentTimestamps.push(now);
     saveFriendQuotas();
 
@@ -8815,7 +8887,7 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
 
 app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
   try {
-    let rawUsername = String(req.query.username || req.headers['x-username'] || '').trim().toLowerCase().replace(/^@+/, '');
+    let rawUsername = sanitizeUsername(req.query.username || req.headers['x-username']);
     const rawUserId = String(req.query.userId || req.headers['x-user-id'] || '').trim().toLowerCase();
 
     if (!rawUsername && !rawUserId) {
@@ -8825,44 +8897,85 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
     if (!rawUsername && rawUserId) {
       const matchedUser = getUsers().find((u) => String(u.id || '').trim().toLowerCase() === rawUserId);
       if (matchedUser?.username) {
-        rawUsername = String(matchedUser.username).trim().toLowerCase().replace(/^@+/, '');
+        rawUsername = sanitizeUsername(matchedUser.username);
       }
     }
 
     const requests = getFriendRequests(); // cleans expired requests silently
-    const incoming = requests
-      .filter(
-        (r) =>
-          r.status === 'PENDING' &&
-          (r.targetUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
-           (rawUserId && r.targetUserId && r.targetUserId.toLowerCase() === rawUserId))
-      )
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-    const outgoing = requests
-      .filter(
-        (r) =>
-          r.status === 'PENDING' &&
-          (r.senderUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
-           (rawUserId && r.senderId && r.senderId.toLowerCase() === rawUserId))
-      )
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
     const acceptedFriends = requests
       .filter(
         (r) =>
           r.status === 'ACCEPTED' &&
-          (r.targetUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
-           r.senderUsername.toLowerCase().replace(/^@+/, '') === rawUsername ||
+          (sanitizeUsername(r.targetUsername) === rawUsername ||
+           sanitizeUsername(r.senderUsername) === rawUsername ||
            (rawUserId && (String(r.targetUserId || '').toLowerCase() === rawUserId || String(r.senderId || '').toLowerCase() === rawUserId)))
       )
       .map((r) => {
-        const s = r.senderUsername.toLowerCase().replace(/^@+/, '');
-        const t = r.targetUsername.toLowerCase().replace(/^@+/, '');
+        const s = sanitizeUsername(r.senderUsername);
+        const t = sanitizeUsername(r.targetUsername);
         return s === rawUsername ? t : s;
       })
       .filter(Boolean);
-    const uniqueFriends = Array.from(new Set(acceptedFriends));
+
+    // Also include verified online friends from server ledgers
+    const ledgers = getLedgers();
+    const ledgerFriends = new Set<string>();
+    for (const [k, lEntry] of Object.entries(ledgers)) {
+      if ((k.startsWith(`${rawUserId}_`) || k.includes(`_${rawUsername}_`)) && k.endsWith('_ONLINE')) {
+        if (Array.isArray(lEntry.contacts)) {
+          for (const c of lEntry.contacts) {
+            const cName = sanitizeUsername(c?.name || c?.username);
+            if (cName && cName !== rawUsername) {
+              ledgerFriends.add(cName);
+            }
+          }
+        }
+      }
+    }
+
+    const uniqueFriends = Array.from(new Set([...acceptedFriends, ...Array.from(ledgerFriends)]));
+    const friendsSet = new Set(uniqueFriends);
+
+    let requestsModified = false;
+    const incoming = requests
+      .filter((r) => {
+        if (r.status !== 'PENDING') return false;
+        const targetClean = sanitizeUsername(r.targetUsername);
+        const targetIdMatch = Boolean(rawUserId && r.targetUserId && r.targetUserId.toLowerCase() === rawUserId);
+        if (targetClean !== rawUsername && !targetIdMatch) return false;
+
+        const senderClean = sanitizeUsername(r.senderUsername);
+        // If the sender is already in friendsSet, they are already verified friends -> heal to ACCEPTED and omit from incoming!
+        if (friendsSet.has(senderClean)) {
+          r.status = 'ACCEPTED';
+          requestsModified = true;
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const outgoing = requests
+      .filter((r) => {
+        if (r.status !== 'PENDING') return false;
+        const senderClean = sanitizeUsername(r.senderUsername);
+        const senderIdMatch = Boolean(rawUserId && r.senderId && r.senderId.toLowerCase() === rawUserId);
+        if (senderClean !== rawUsername && !senderIdMatch) return false;
+
+        const targetClean = sanitizeUsername(r.targetUsername);
+        if (friendsSet.has(targetClean)) {
+          r.status = 'ACCEPTED';
+          requestsModified = true;
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    if (requestsModified) {
+      saveFriendRequests(requests).catch(() => {});
+    }
 
     return res.json({
       success: true,
@@ -8875,7 +8988,7 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
   }
 });
 
-app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
+app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
   try {
     const isAr = (req.headers['accept-language'] || '').includes('ar');
     const { requestId, action, username, userId } = req.body;
@@ -8884,7 +8997,7 @@ app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
       return res.status(400).json({ success: false, error: 'requestId and action are required' });
     }
 
-    const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanUser = sanitizeUsername(username);
     const cleanId = String(userId || '').trim().toLowerCase();
 
     const requests = getFriendRequests();
@@ -8899,7 +9012,7 @@ app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
 
     // Verify recipient authorization
     const isTarget =
-      reqItem.targetUsername.toLowerCase().replace(/^@+/, '') === cleanUser ||
+      sanitizeUsername(reqItem.targetUsername) === cleanUser ||
       (cleanId && reqItem.targetUserId && reqItem.targetUserId.toLowerCase() === cleanId);
 
     if (!isTarget) {
@@ -8911,14 +9024,27 @@ app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
 
     if (action === 'ACCEPT') {
       reqItem.status = 'ACCEPTED';
-      saveFriendRequests(requests);
+      const senderClean = sanitizeUsername(reqItem.senderUsername);
+      const targetClean = sanitizeUsername(reqItem.targetUsername);
+
+      // Auto-resolve and heal all requests between this mutual pair to ACCEPTED
+      for (const r of requests) {
+        if (!r) continue;
+        const s = sanitizeUsername(r.senderUsername);
+        const t = sanitizeUsername(r.targetUsername);
+        if ((s === senderClean && t === targetClean) || (s === targetClean && t === senderClean)) {
+          r.status = 'ACCEPTED';
+        }
+      }
+
+      await saveFriendRequests(requests);
 
       const users = getUsers();
       const senderUser = users.find(
-        (u) => u.username.toLowerCase().replace(/^@+/, '') === reqItem.senderUsername.toLowerCase().replace(/^@+/, '')
+        (u) => sanitizeUsername(u.username) === senderClean
       );
       const targetUser = users.find(
-        (u) => u.username.toLowerCase().replace(/^@+/, '') === reqItem.targetUsername.toLowerCase().replace(/^@+/, '')
+        (u) => sanitizeUsername(u.username) === targetClean
       );
 
       // Push persistent online notification to sender that their friend request was accepted
@@ -8965,7 +9091,7 @@ app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
             const entry = ledgers[key];
             if (!Array.isArray(entry.contacts)) entry.contacts = [];
             const hasFriend = entry.contacts.some(
-              (c: any) => String(c.name || '').toLowerCase().replace(/^@+/, '') === friendUsername.toLowerCase().replace(/^@+/, '')
+              (c: any) => sanitizeUsername(c.name || c.username) === sanitizeUsername(friendUsername)
             );
             if (!hasFriend) {
               entry.contacts.push({
@@ -8986,7 +9112,7 @@ app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
 
         ensureOnlineFriendContact(targetUser, reqItem.senderUsername, senderUser?.phone || '', reqItem.senderAvatar || 'bg-emerald-500');
         ensureOnlineFriendContact(senderUser, reqItem.targetUsername, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500');
-        saveLedgers(ledgers);
+        await saveLedgers(ledgers);
       } catch {}
 
       return res.json({
@@ -9008,7 +9134,7 @@ app.post(['/api/friends/respond', '/friends/respond'], (req, res) => {
       // Reject: retain REJECTED tombstone until 48h expiry so multi-instance/KV merges never resurrect dismissed requests
       reqItem.status = 'REJECTED';
       reqItem.expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
-      saveFriendRequests(requests);
+      await saveFriendRequests(requests);
 
       return res.json({
         success: true,
@@ -9178,8 +9304,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     transaction.exchangeRateTimestamp = transaction.exchangeRateTimestamp || Date.now();
     transaction.exchangeRateUsed = transaction.exchangeRateUsed || 1.0;
 
-    const cleanTargetUser = String(targetUsername).trim().toLowerCase().replace(/^@/, '');
-    const cleanSenderUser = String(senderUsername).trim().toLowerCase().replace(/^@/, '');
+    const cleanTargetUser = sanitizeUsername(targetUsername);
+    const cleanSenderUser = sanitizeUsername(senderUsername);
 
     // Protection 0: Self-Lending Shield (منع إقراض النفس)
     if (cleanTargetUser === cleanSenderUser) {
@@ -9336,14 +9462,41 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       process.env.NODE_ENV !== 'test'
     ) {
       const allRequests = getFriendRequests();
-      const isMutualFriend = allRequests.some(
+      let isMutualFriend = allRequests.some(
         (r) =>
           r.status === 'ACCEPTED' &&
-          ((r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanSenderUser &&
-            r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanTargetUser) ||
-           (r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanTargetUser &&
-            r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanSenderUser))
+          ((sanitizeUsername(r.senderUsername) === cleanSenderUser &&
+            sanitizeUsername(r.targetUsername) === cleanTargetUser) ||
+           (sanitizeUsername(r.senderUsername) === cleanTargetUser &&
+            sanitizeUsername(r.targetUsername) === cleanSenderUser))
       );
+
+      // Fallback: Check if they exist as mutual verified online friends in server ledgers
+      if (!isMutualFriend) {
+        const ledgers = getLedgers();
+        for (const [k, lEntry] of Object.entries(ledgers)) {
+          if (!k.endsWith('_ONLINE')) continue;
+          if (Array.isArray(lEntry.contacts)) {
+            const hasContact = lEntry.contacts.some(
+              (c: any) => sanitizeUsername(c?.name || c?.username) === cleanTargetUser
+            );
+            if (hasContact) {
+              isMutualFriend = true;
+              const matchReq = allRequests.find(
+                (r) =>
+                  (sanitizeUsername(r.senderUsername) === cleanSenderUser && sanitizeUsername(r.targetUsername) === cleanTargetUser) ||
+                  (sanitizeUsername(r.senderUsername) === cleanTargetUser && sanitizeUsername(r.targetUsername) === cleanSenderUser)
+              );
+              if (matchReq) {
+                matchReq.status = 'ACCEPTED';
+                saveFriendRequests(allRequests).catch(() => {});
+              }
+              break;
+            }
+          }
+        }
+      }
+
       if (!isMutualFriend) {
         return res.status(403).json({
           success: false,

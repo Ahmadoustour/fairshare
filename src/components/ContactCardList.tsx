@@ -84,7 +84,24 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   // Add contact modal (Offline mode)
   const [isAddContactOpen, setIsAddContactOpen] = useState(false);
 
-  const activeContacts = useMemo(() => contacts.filter((c) => !c.isArchived), [contacts]);
+  const activeContacts = useMemo(() => {
+    const unarchived = contacts.filter((c) => !c.isArchived);
+    const seen = new Set<string>();
+    const deduplicated: Contact[] = [];
+    for (const c of unarchived) {
+      if (!c) continue;
+      const cleanName = String(c.username || c.name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^@+/, '')
+        .replace(/@+$/, '');
+      const key = cleanName || c.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduplicated.push(c);
+    }
+    return deduplicated;
+  }, [contacts]);
 
   const toggleExpand = (contactId: string) => {
     setExpandedContactId((prev) => (prev === contactId ? null : contactId));

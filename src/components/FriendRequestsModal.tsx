@@ -21,6 +21,7 @@ interface FriendRequestsModalProps {
   lang: Language;
   currentUsername?: string;
   currentUserId?: string;
+  existingFriends?: string[];
   onFriendAccepted?: (friendContact: any) => void;
   onShowToast?: (msg: string) => void;
 }
@@ -31,6 +32,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
   lang,
   currentUsername = '',
   currentUserId = '',
+  existingFriends = [],
   onFriendAccepted,
   onShowToast,
 }) => {
@@ -107,9 +109,20 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           return out.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
         };
 
+        const knownFriendsList = Array.isArray(reqData.friends) ? reqData.friends : [];
+        const friendsSet = new Set([
+          ...knownFriendsList.map((f: string) => String(f || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim()),
+          ...(existingFriends || []).map((f: string) => String(f || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim()),
+        ]);
+
         setIncomingRequests((prev) => {
           const raw = (reqData.incoming || []).filter(
-            (r: any) => !respondedIdsRef.current.has(r.id)
+            (r: any) => {
+              if (respondedIdsRef.current.has(r.id)) return false;
+              const s = String(r.senderUsername || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim();
+              if (friendsSet.has(s)) return false;
+              return true;
+            }
           );
           const next = dedupRequests(raw);
           const prevSig = prev.map((r: any) => `${r.id}:${r.status}`).join('|');
@@ -188,7 +201,20 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
       if (res.success) {
         respondedIdsRef.current.set(requestId, Date.now());
-        setIncomingRequests((prev) => prev.filter((r) => r.id !== requestId));
+        const targetReq = incomingRequests.find((r) => r.id === requestId);
+        const counterUser = targetReq
+          ? String(targetReq.senderUsername || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim()
+          : '';
+        setIncomingRequests((prev) =>
+          prev.filter((r) => {
+            if (r.id === requestId) return false;
+            if (counterUser) {
+              const s = String(r.senderUsername || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim();
+              if (s === counterUser) return false;
+            }
+            return true;
+          })
+        );
 
         if (action === 'ACCEPT') {
           onShowToast?.(

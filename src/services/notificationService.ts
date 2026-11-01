@@ -391,6 +391,10 @@ class NotificationService {
     this.dispatchUpdateEvent();
   }
 
+  removeNotification(id: string, accountId?: string): void {
+    this.deleteNotification(id, accountId);
+  }
+
   removePendingNotifications(_transactionId: string, _accountId?: string): void {
     // Retain notifications: Online notifications must never disappear automatically.
     // They are preserved in the user's notification center until explicitly deleted by the user or 7 days expire.

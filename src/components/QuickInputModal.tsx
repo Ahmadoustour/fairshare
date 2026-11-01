@@ -488,7 +488,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     // Strict Accepted-Friends-Only Debt Enforcement (Online Mode Only)
     if (!isDirect && entryMode === 'DEBT' && activeSyncMode === 'ONLINE') {
       const isTestRuntime = typeof process !== 'undefined' && Boolean(process.env?.NODE_ENV?.includes('test'));
-      const isAcceptedFriend = onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '') === finalCleanTarget);
+      const isContactInList = contacts.some((c) => {
+        const cUser = String(c.username || c.name || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim();
+        return cUser === finalCleanTarget;
+      });
+      const isAcceptedFriend =
+        onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim() === finalCleanTarget) ||
+        isContactInList;
+
       if (!isAcceptedFriend && !isTestRuntime) {
         setDuplicateWarning(
           isArabic
