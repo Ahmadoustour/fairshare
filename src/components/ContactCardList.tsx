@@ -23,6 +23,7 @@ import { EditContactModal } from './EditContactModal';
 import { AddContactModal } from './AddContactModal';
 import { formatLocalDate } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
+import { isTransactionForContact, calculateContactDebtMetrics } from '../utils/debtMatching';
 
 interface ContactCardListProps {
   contacts: Contact[];
@@ -42,6 +43,7 @@ interface ContactCardListProps {
   friendRequestsCount?: number;
   hideBalances?: boolean;
   activeSyncMode?: 'OFFLINE' | 'ONLINE';
+  currentUsername?: string;
 }
 
 export const ContactCardList: React.FC<ContactCardListProps> = ({
@@ -62,6 +64,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   friendRequestsCount = 0,
   hideBalances = false,
   activeSyncMode = 'OFFLINE',
+  currentUsername,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -123,9 +126,30 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     return filteredContacts
       .filter((contact): contact is Contact => Boolean(contact && contact.id && contact.name))
       .map((contact) => {
-        const netAmount = contact.netBalanceUSD ?? 0;
-        const totalGiven = contact.totalGivenUSD ?? 0;
-        const totalPaid = contact.totalPaidUSD ?? 0;
+        const contactTxs = (transactions || [])
+          .filter(
+            (tx) =>
+              tx &&
+              tx.id &&
+              !tx.isDirectCashflow &&
+              isTransactionForContact(tx, contact, currentUsername)
+          )
+          .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+        let netAmount = contact.netBalanceUSD ?? 0;
+        let totalGiven = contact.totalGivenUSD ?? 0;
+        let totalPaid = contact.totalPaidUSD ?? 0;
+
+        // If balance in contact was 0, calculate deterministically from transactions as a fail-safe
+        if (Math.abs(netAmount) < 0.001 && contactTxs.length > 0) {
+          const metrics = calculateContactDebtMetrics(contact, transactions, currentUsername);
+          if (Math.abs(metrics.netBalanceUSD) > 0.001) {
+            netAmount = metrics.netBalanceUSD;
+            totalGiven = metrics.totalGivenUSD;
+            totalPaid = metrics.totalPaidUSD;
+          }
+        }
+
         const formattedAbs = formatCurrencyValue(Math.abs(netAmount), currencyCode, isArabic);
 
         let status: 'YOU_OWE' | 'OWES_YOU' | 'SETTLED' = 'SETTLED';
@@ -147,17 +171,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             : `Net Result: ${contact.name} owes you ${formattedAbs}`;
           shortSummary = `${t.owesYou} ${formattedAbs}`;
         }
-
-        const contactTxs = (transactions || [])
-          .filter(
-            (tx) =>
-              tx &&
-              tx.id &&
-              !tx.isDirectCashflow &&
-              ((tx.contactId && tx.contactId === contact.id) ||
-                (tx.contactName && tx.contactName.toLowerCase() === contact.name.toLowerCase()))
-          )
-          .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
         const net: NetBalance = {
           contactId: contact.id,

@@ -1,0 +1,157 @@
+import { Contact, Transaction } from '../types';
+import { convertToBase } from './currencyRates';
+
+export function cleanUsername(val?: string | null): string {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/@+$/, '');
+}
+
+/**
+ * Checks whether a given transaction belongs to / is associated with a specific contact,
+ * accounting for contact ID, contact names, usernames, and bilateral sender/target roles.
+ */
+export function isTransactionForContact(
+  tx: Transaction,
+  contact: Contact,
+  myUsername?: string | null,
+  myId?: string | null
+): boolean {
+  if (!tx || !contact) return false;
+  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return false;
+
+  const cName = cleanUsername(contact.name);
+  const cUsername = cleanUsername(contact.username);
+  const cId = String(contact.id || '').trim().toLowerCase();
+  const myUser = cleanUsername(myUsername);
+  const myUserId = String(myId || '').trim().toLowerCase();
+
+  // 1. Direct contact ID match
+  if (cId && tx.contactId && String(tx.contactId).trim().toLowerCase() === cId) {
+    return true;
+  }
+
+  // 2. Extract transaction participant usernames
+  const senderClean = cleanUsername(tx.senderUsername);
+  const targetClean = cleanUsername(tx.targetUsername);
+  const contactNameClean = cleanUsername(tx.contactName);
+
+  const isSenderMe = Boolean((myUser && senderClean === myUser) || (myUserId && String(tx.senderUserId).toLowerCase() === myUserId));
+  const isTargetMe = Boolean((myUser && targetClean === myUser) || (myUserId && String(tx.targetUserId).toLowerCase() === myUserId));
+
+  // Determine who the counterparty is from the current user's perspective
+  let counterpartyUser = '';
+  if (isSenderMe && targetClean) {
+    counterpartyUser = targetClean;
+  } else if (isTargetMe && senderClean) {
+    counterpartyUser = senderClean;
+  } else if (senderClean && senderClean !== myUser) {
+    counterpartyUser = senderClean;
+  } else if (targetClean && targetClean !== myUser) {
+    counterpartyUser = targetClean;
+  } else if (contactNameClean && contactNameClean !== myUser) {
+    counterpartyUser = contactNameClean;
+  }
+
+  const matchCandidate = (candidate: string): boolean => {
+    if (!candidate) return false;
+    if (cName && (cName === candidate || cName.includes(candidate) || candidate.includes(cName))) return true;
+    if (cUsername && (cUsername === candidate || cUsername.includes(candidate) || candidate.includes(cUsername))) return true;
+    return false;
+  };
+
+  if (counterpartyUser && matchCandidate(counterpartyUser)) return true;
+  if (contactNameClean && matchCandidate(contactNameClean)) return true;
+  if (senderClean && senderClean !== myUser && matchCandidate(senderClean)) return true;
+  if (targetClean && targetClean !== myUser && matchCandidate(targetClean)) return true;
+
+  return false;
+}
+
+/**
+ * Normalizes the signed amount of a transaction from the perspective of the current user.
+ * - Negative signedAmount (< 0) in FairShare means: You lent / gave money (people owe you / OWES_YOU).
+ * - Positive signedAmount (> 0) in FairShare means: You borrowed / received money (you owe people / YOU_OWE).
+ */
+export function getNormalizedSignedAmount(
+  tx: Transaction,
+  myUsername?: string | null
+): number {
+  const rawAmt = Number(tx.signedAmount || 0);
+  if (isNaN(rawAmt) || rawAmt === 0) return 0;
+
+  const myUser = cleanUsername(myUsername);
+  if (!myUser) return rawAmt;
+
+  const senderClean = cleanUsername(tx.senderUsername);
+  const targetClean = cleanUsername(tx.targetUsername);
+  const isMirror = Boolean(tx.id && tx.id.startsWith('tx_mirror_'));
+
+  const isSenderMe = senderClean === myUser;
+  const isTargetMe = targetClean === myUser;
+
+  if (isSenderMe && !isTargetMe) {
+    // Current user is the sender/creator of this debt
+    // If it's a mirror copy, it was inverted for the recipient, so invert back for the sender
+    return isMirror ? -rawAmt : rawAmt;
+  }
+
+  if (isTargetMe && !isSenderMe) {
+    // Current user is the recipient/target of this debt
+    // If it's NOT a mirror copy (i.e. original sender copy), invert for recipient
+    return isMirror ? rawAmt : -rawAmt;
+  }
+
+  return rawAmt;
+}
+
+/**
+ * Calculates net debt position for a contact strictly from confirmed active debt transactions.
+ */
+export function calculateContactDebtMetrics(
+  contact: Contact,
+  transactions: Transaction[],
+  myUsername?: string | null,
+  myId?: string | null
+): { netBalanceUSD: number; totalGivenUSD: number; totalPaidUSD: number } {
+  const myUser = cleanUsername(myUsername);
+  const seenKeys = new Set<string>();
+
+  let net = 0;
+  let given = 0;
+  let paid = 0;
+
+  for (const t of transactions) {
+    if (!t || t.settled || t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') continue;
+    if (t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') continue;
+
+    if (!isTransactionForContact(t, contact, myUser, myId)) continue;
+
+    const canonicalKey = t.originalTxId || t.id;
+    if (!canonicalKey || seenKeys.has(canonicalKey)) continue;
+    seenKeys.add(canonicalKey);
+
+    const normSigned = getNormalizedSignedAmount(t, myUser);
+    const curr = t.originalCurrency || 'USD';
+    const baseAmt = Math.abs(normSigned);
+    const effAmt = t.remainingAmount !== undefined ? convertToBase(t.remainingAmount, curr) : convertToBase(baseAmt, curr);
+
+    if (normSigned > 0) {
+      // You owe them
+      net += effAmt;
+      given += effAmt;
+    } else {
+      // They owe you
+      net -= effAmt;
+      paid += effAmt;
+    }
+  }
+
+  return {
+    netBalanceUSD: Math.round(net * 100) / 100,
+    totalGivenUSD: Math.round(given * 100) / 100,
+    totalPaidUSD: Math.round(paid * 100) / 100,
+  };
+}

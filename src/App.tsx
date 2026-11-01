@@ -41,6 +41,7 @@ import { AddContactModal } from './components/AddContactModal';
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
 import { areEmailsEqual } from './utils/canonicalEmail';
+import { isTransactionForContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
 
@@ -245,9 +246,7 @@ export default function App() {
         const existingFinal = existing.status === 'CONFIRMED' || existing.status === 'REJECTED';
         const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
 
-        const myUsername = String(authUser?.username || activeAccount?.name || '').toLowerCase().trim().replace(/^@+/, '');
-        const isExistingMyContact = String(existing.contactName || '').toLowerCase().replace(/^@+/, '') !== myUsername;
-        const isTxMyContact = String(tx.contactName || '').toLowerCase().replace(/^@+/, '') !== myUsername;
+        const myUsername = cleanUsername(authUser?.username || activeAccount?.name);
 
         let chosen: Transaction;
         if (txFinal && !existingFinal) {
@@ -269,17 +268,46 @@ export default function App() {
           }
         }
 
-        const cleanSender = String(chosen.senderUsername || existing.senderUsername || tx.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
-        const cleanTarget = String(chosen.targetUsername || existing.targetUsername || tx.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
+        const cleanSender = cleanUsername(chosen.senderUsername || existing.senderUsername || tx.senderUsername);
+        const cleanTarget = cleanUsername(chosen.targetUsername || existing.targetUsername || tx.targetUsername);
 
-        // Preserve authentic signed amount direction without synthetic inversion
-        const sign = chosen.signedAmount !== undefined && !isNaN(chosen.signedAmount) && chosen.signedAmount !== 0
-          ? (chosen.signedAmount < 0 ? -1 : 1)
-          : (existing.signedAmount !== undefined && !isNaN(existing.signedAmount) && existing.signedAmount !== 0
-              ? (existing.signedAmount < 0 ? -1 : 1)
-              : (tx.signedAmount !== undefined && !isNaN(tx.signedAmount) && tx.signedAmount !== 0
-                  ? (tx.signedAmount < 0 ? -1 : 1)
-                  : -1));
+        // Stabilize transaction ID:
+        // If current user is sender, prioritize the original non-mirror ID so ID never hops
+        // If current user is recipient, stick with existing stable ID if present
+        const nonMirrorTx = (!existing.id.startsWith('tx_mirror_') ? existing : (!tx.id.startsWith('tx_mirror_') ? tx : null));
+        let stableId = existing.id;
+        if (myUsername && cleanSender === myUsername && nonMirrorTx) {
+          stableId = nonMirrorTx.id;
+        } else if (existing.id) {
+          stableId = existing.id;
+        } else {
+          stableId = chosen.id;
+        }
+
+        // Determine authentic counterparty contact name
+        let authenticContactName = '';
+        if (myUsername && cleanSender === myUsername) {
+          authenticContactName = cleanTarget ? `@${cleanTarget}` : (existing.contactName || tx.contactName || chosen.contactName);
+        } else if (myUsername && cleanTarget === myUsername) {
+          authenticContactName = cleanSender ? `@${cleanSender}` : (existing.contactName || tx.contactName || chosen.contactName);
+        } else {
+          authenticContactName = existing.contactName || tx.contactName || chosen.contactName;
+        }
+
+        // Never allow contactName to be the user's own name
+        if (myUsername && cleanUsername(authenticContactName) === myUsername) {
+          if (cleanSender && cleanSender !== myUsername) authenticContactName = `@${cleanSender}`;
+          else if (cleanTarget && cleanTarget !== myUsername) authenticContactName = `@${cleanTarget}`;
+        }
+
+        // Compute normalized signed amount strictly from current user perspective
+        const normExisting = getNormalizedSignedAmount(existing, myUsername);
+        const normTx = getNormalizedSignedAmount(tx, myUsername);
+        const normChosen = getNormalizedSignedAmount(chosen, myUsername);
+
+        let finalSign = normChosen !== 0
+          ? (normChosen < 0 ? -1 : 1)
+          : (normExisting !== 0 ? (normExisting < 0 ? -1 : 1) : (normTx < 0 ? -1 : 1));
 
         const targetCurr = (chosen.originalCurrency || existing.originalCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
         const baseVal = chosen.signedAmount !== undefined && !isNaN(chosen.signedAmount) && chosen.signedAmount !== 0
@@ -288,9 +316,12 @@ export default function App() {
 
         result[matchIndex] = {
           ...chosen,
+          id: stableId,
           originalCurrency: targetCurr,
-          signedAmount: sign * baseVal,
-          contactName: isExistingMyContact ? existing.contactName : (isTxMyContact ? tx.contactName : chosen.contactName),
+          signedAmount: finalSign * baseVal,
+          contactName: authenticContactName || chosen.contactName,
+          senderUsername: cleanSender || chosen.senderUsername,
+          targetUsername: cleanTarget || chosen.targetUsername,
         };
       }
     }
@@ -466,43 +497,57 @@ export default function App() {
     currentContacts: Contact[],
     currentTxs: Transaction[]
   ): Contact[] => {
-    return currentContacts.map((c) => {
-      const contactTxs = currentTxs.filter((t) => {
-        if (t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') return false;
-        if (t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
-        const matchId = Boolean(t.contactId && t.contactId === c.id);
-        const matchName = Boolean(t.contactName && t.contactName.trim().toLowerCase().replace(/^@+/, '') === c.name.trim().toLowerCase().replace(/^@+/, ''));
-        const matchUser = Boolean(c.name.startsWith('@') && t.targetUsername && `@${t.targetUsername.toLowerCase()}` === c.name.toLowerCase());
-        return matchId || matchName || matchUser;
-      });
+    const myUsername = cleanUsername(authUser?.username || activeAccount?.name);
+    const myId = String(authUser?.id || activeAccount?.id || '').trim().toLowerCase();
 
-      let net = 0;
-      let given = 0;
-      let paid = 0;
-      const seenTxKeys = new Set<string>();
+    const mergedContacts = [...(currentContacts || [])];
 
-      contactTxs.forEach((t) => {
-        if (t.settled) return;
-        const canonicalKey = t.originalTxId || t.id;
-        if (!canonicalKey || seenTxKeys.has(canonicalKey)) return;
-        seenTxKeys.add(canonicalKey);
+    // Auto-synthesize contacts for counterparties of confirmed debts if missing
+    const confirmedDebts = (currentTxs || []).filter((t) =>
+      !t.isDirectCashflow &&
+      t.flowType !== 'INCOME' &&
+      t.flowType !== 'EXPENSE' &&
+      t.status === 'CONFIRMED' &&
+      !t.settled
+    );
 
-        const baseAmt = Math.abs(t.signedAmount || 0);
-        const effAmt = t.remainingAmount !== undefined ? convertToBase(t.remainingAmount, t.originalCurrency || 'USD') : baseAmt;
-        if (t.signedAmount > 0) {
-          net += effAmt;
-          given += effAmt;
-        } else {
-          net -= effAmt;
-          paid += effAmt;
-        }
-      });
+    for (const tx of confirmedDebts) {
+      const senderClean = cleanUsername(tx.senderUsername);
+      const targetClean = cleanUsername(tx.targetUsername);
+      const isSenderMe = Boolean(myUsername && senderClean === myUsername);
+      const peerName = isSenderMe
+        ? (tx.targetUsername || tx.contactName || 'Counterparty')
+        : (tx.senderUsername || tx.contactName || 'Counterparty');
 
+      const peerClean = cleanUsername(peerName);
+      if (!peerClean || peerClean === myUsername) continue;
+
+      const hasContact = mergedContacts.some((c) =>
+        isTransactionForContact(tx, c, myUsername, myId) ||
+        cleanUsername(c.name) === peerClean ||
+        cleanUsername(c.username) === peerClean
+      );
+
+      if (!hasContact) {
+        mergedContacts.push({
+          id: `cnt_peer_${peerClean}`,
+          name: peerName.startsWith('@') ? peerName : `@${peerName}`,
+          username: peerClean,
+          avatarColor: 'bg-emerald-600',
+          createdAt: tx.date || new Date().toISOString(),
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          isOnlineVerified: true,
+        });
+      }
+    }
+
+    return mergedContacts.map((c) => {
+      const metrics = calculateContactDebtMetrics(c, currentTxs, myUsername, myId);
       return {
         ...c,
-        netBalanceUSD: Math.round(net * 100) / 100,
-        totalGivenUSD: Math.round(given * 100) / 100,
-        totalPaidUSD: Math.round(paid * 100) / 100,
+        ...metrics,
       };
     });
   };
@@ -1487,11 +1532,16 @@ export default function App() {
   };
 
   const syncCurrentLedger = (
-    updatedContacts: Contact[] = contacts,
-    updatedTransactions: Transaction[] = transactions,
-    updatedCash: number = settings.currentWalletCashUSD ?? 0,
-    currentSettings: AppSettings = settings
+    updatedContacts?: Contact[],
+    updatedTransactions?: Transaction[],
+    updatedCash?: number,
+    currentSettings?: AppSettings
   ) => {
+    const effectiveContacts = updatedContacts || contactsRef.current || contacts;
+    const effectiveTransactions = updatedTransactions || transactionsRef.current || transactions;
+    const effectiveCash = updatedCash !== undefined ? updatedCash : (settings.currentWalletCashUSD ?? 0);
+    const effectiveSettings = currentSettings || settings;
+
     if (authUser) {
       inFlightMutationsRef.current += 1;
       mutationCooldownUntilRef.current = Date.now() + 2500;
@@ -1499,12 +1549,12 @@ export default function App() {
         userId: authUser.id,
         accountId: activeAccount.id,
         mode: activeAccount.mode,
-        contacts: updatedContacts,
-        transactions: updatedTransactions,
-        walletCash: updatedCash,
-        currency: currentSettings.currency || 'USD',
-        walletCurrency: currentSettings.walletCurrency || 'USD',
-        secondaryCurrency: currentSettings.secondaryCurrency || 'LBP',
+        contacts: effectiveContacts,
+        transactions: effectiveTransactions,
+        walletCash: effectiveCash,
+        currency: effectiveSettings.currency || 'USD',
+        walletCurrency: effectiveSettings.walletCurrency || 'USD',
+        secondaryCurrency: effectiveSettings.secondaryCurrency || 'LBP',
       })
         .catch((e) => console.warn('[Backup ledger warning]', e))
         .finally(() => {
@@ -4804,6 +4854,7 @@ export default function App() {
               friendRequestsCount={activeAccount.mode === 'ONLINE' ? friendRequestsCount : 0}
               activeSyncMode={activeAccount.mode}
               hideBalances={!!settings.security?.hideBalances}
+              currentUsername={authUser?.username || activeAccount?.name}
             />
           )}
 

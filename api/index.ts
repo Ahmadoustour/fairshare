@@ -7956,6 +7956,10 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       ])).filter((k) => Boolean(ledgers[k]));
 
       if (primarySameModeKeys.length > 0) {
+        const usersList = getUsers();
+        const curUser = usersList.find((u) => u.id === userId);
+        const myUserClean = (curUser?.username || '').trim().toLowerCase().replace(/^@+/, '');
+
         const mergedTxMap = new Map<string, any>();
         const mergedContactsList: any[] = [];
         let latestEntry = ledgers[primarySameModeKeys[0]];
@@ -7978,7 +7982,39 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                 const prevPending = prev.status === 'PENDING_APPROVAL';
                 const txNewer = tx.updatedAt && (!prev.updatedAt || new Date(tx.updatedAt) > new Date(prev.updatedAt));
                 if ((txFinal && prevPending) || txNewer) {
-                  mergedTxMap.set(canonicalTxKey, tx);
+                  const sUser = String(tx.senderUsername || prev.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+                  const tUser = String(tx.targetUsername || prev.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+                  const isSender = Boolean(myUserClean && sUser === myUserClean);
+                  const isTarget = Boolean(myUserClean && tUser === myUserClean);
+
+                  let stableId = prev.id;
+                  let stableSign = (prev.signedAmount || 0) < 0 ? -1 : 1;
+                  let stableContact = prev.contactName;
+
+                  if (isSender) {
+                    const nonMirror = !prev.id.startsWith('tx_mirror_') ? prev : (!tx.id.startsWith('tx_mirror_') ? tx : null);
+                    if (nonMirror) {
+                      stableId = nonMirror.id;
+                      if (nonMirror.signedAmount !== undefined) stableSign = nonMirror.signedAmount < 0 ? -1 : 1;
+                    }
+                    if (tUser) stableContact = `@${tUser}`;
+                  } else if (isTarget) {
+                    stableId = prev.id || tx.id;
+                    const mirror = prev.id.startsWith('tx_mirror_') ? prev : (tx.id.startsWith('tx_mirror_') ? tx : null);
+                    if (mirror && mirror.signedAmount !== undefined) {
+                      stableSign = mirror.signedAmount < 0 ? -1 : 1;
+                    }
+                    if (sUser) stableContact = `@${sUser}`;
+                  }
+
+                  const targetBase = Math.abs(tx.signedAmount !== undefined ? tx.signedAmount : (tx.originalAmount || Math.abs(prev.signedAmount || 0)));
+
+                  mergedTxMap.set(canonicalTxKey, {
+                    ...tx,
+                    id: stableId,
+                    signedAmount: stableSign * targetBase,
+                    contactName: stableContact || tx.contactName,
+                  });
                 }
               }
             }
@@ -9948,10 +9984,39 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             matched = true;
 
             // If confirmed, recalculate the netBalanceUSD of the related contact deterministically from unique confirmed transactions
-            if (isConfirmed && Array.isArray(entry.contacts)) {
+            if (isConfirmed) {
+              if (!Array.isArray(entry.contacts)) entry.contacts = [];
               const counterName = isSender ? cleanResponder : cleanSender;
+              if (counterName) {
+                const hasCounter = entry.contacts.some((contact: any) => {
+                  const cClean = String(contact.name || contact.username || '').toLowerCase().replace(/^@+/, '');
+                  return (
+                    cClean === counterName ||
+                    cClean === cleanSender ||
+                    cClean === cleanResponder ||
+                    cClean.includes(counterName) ||
+                    counterName.includes(cClean)
+                  );
+                });
+
+                if (!hasCounter) {
+                  entry.contacts.push({
+                    id: `cnt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+                    name: `@${counterName}`,
+                    username: counterName,
+                    netBalanceUSD: 0,
+                    totalGivenUSD: 0,
+                    totalPaidUSD: 0,
+                    currency: tx.originalCurrency || 'USD',
+                    avatarColor: 'from-emerald-500 to-teal-600',
+                    createdAt: new Date().toISOString(),
+                    isOnlineVerified: true,
+                  });
+                }
+              }
+
               for (const contact of entry.contacts) {
-                const cClean = String(contact.name || '').toLowerCase().replace(/^@+/, '');
+                const cClean = String(contact.name || contact.username || '').toLowerCase().replace(/^@+/, '');
                 const isContactMatch =
                   cClean === counterName ||
                   cClean === cleanSender ||

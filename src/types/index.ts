@@ -61,6 +61,9 @@ export interface Transaction {
   confirmedBy?: string; // Name of second person who verified it
   senderUsername?: string;
   targetUsername?: string;
+  senderUserId?: string;
+  targetUserId?: string;
+  userId?: string;
   isImmutable?: boolean; // In online mode, confirmed transactions cannot be deleted!
   rejectionReason?: string;
   dueDate?: string; // Optional due date & time ISO string (for debts only)
@@ -209,6 +212,7 @@ export interface Contact {
   totalGivenUSD: number;   // Total cash received from this person
   totalPaidUSD: number;    // Total cash paid to this person
   isOnline?: boolean;
+  isOnlineVerified?: boolean;
   username?: string;
   userId?: string;
 }

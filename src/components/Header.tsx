@@ -31,6 +31,7 @@ import {
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { parseSignedAmount } from '../utils/smartParser';
+import { getNormalizedSignedAmount, cleanUsername } from '../utils/debtMatching';
 
 interface HeaderProps {
   currentCurrency: CurrencyCode;
@@ -102,23 +103,44 @@ export const Header: React.FC<HeaderProps> = ({
   const [editWalletCurrency, setEditWalletCurrency] = useState<CurrencyCode>(walletCurrency);
   const [isSyncingRates, setIsSyncingRates] = useState(false);
 
+  const myUsername = cleanUsername(activeAccount?.username || activeAccount?.name);
+  const myId = (activeAccount?.id || '').toLowerCase().trim();
+
   // 1. Calculate persistent Net Debt Position from contacts (debts only!)
   let netDebtPositionUSD = 0; // Positive = you owe people; Negative = people owe you
   const seenContactNames = new Set<string>();
   contacts.forEach((c) => {
-    const cClean = String(c.name || '').toLowerCase().replace(/^@+/, '').trim();
+    const cClean = cleanUsername(c.name || c.username);
     if (cClean && seenContactNames.has(cClean)) return;
     if (cClean) seenContactNames.add(cClean);
     netDebtPositionUSD += (c.netBalanceUSD ?? 0);
   });
 
+  // Reconcile with active confirmed debt transactions to guarantee exact net debt even while contacts sync
+  let directConfirmedNetUSD = 0;
+  const seenDirectConfirmed = new Set<string>();
+  (transactions || []).forEach((tx) => {
+    if (tx.status !== 'CONFIRMED' || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return;
+    const cKey = tx.originalTxId || tx.id;
+    if (!cKey || seenDirectConfirmed.has(cKey)) return;
+    seenDirectConfirmed.add(cKey);
+
+    const normSigned = getNormalizedSignedAmount(tx, myUsername);
+    const curr = tx.originalCurrency || 'USD';
+    const baseAmt = Math.abs(normSigned);
+    const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, curr) : convertToBase(baseAmt, curr);
+    const effSign = normSigned > 0 ? 1 : -1;
+    directConfirmedNetUSD += effSign * effAmt;
+  });
+
+  if (Math.abs(netDebtPositionUSD) < 0.001 && Math.abs(directConfirmedNetUSD) > 0.001) {
+    netDebtPositionUSD = Math.round(directConfirmedNetUSD * 100) / 100;
+  }
+
   // Calculate pending net debts waiting for confirmation/approval (strictly deduplicated so multiple revisions never accumulate)
   let pendingNetDebtUSD = 0;
   const seenPendingTxKeys = new Set<string>();
   const peerPendingMap = new Map<string, Transaction>();
-
-  const myUsername = (activeAccount?.username || activeAccount?.name || '').toLowerCase().trim().replace(/^@+/, '');
-  const myId = (activeAccount?.id || '').toLowerCase().trim();
 
   // 1. Gather all confirmed transaction IDs and confirmed peer identifiers
   const confirmedTxKeys = new Set<string>();
