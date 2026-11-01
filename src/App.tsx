@@ -263,21 +263,14 @@ export default function App() {
         const cleanSender = String(chosen.senderUsername || existing.senderUsername || tx.senderUsername || '').toLowerCase().replace(/^@+/, '').trim();
         const cleanTarget = String(chosen.targetUsername || existing.targetUsername || tx.targetUsername || '').toLowerCase().replace(/^@+/, '').trim();
 
-        // Deterministic directional anchor:
-        // Sender of debt is creditor (positive in ledger).
-        // Target is debtor (negative in ledger).
-        let sign = 1;
-        if (myUsername && cleanSender && myUsername === cleanSender) {
-          sign = 1;
-        } else if (myUsername && cleanTarget && myUsername === cleanTarget) {
-          sign = -1;
-        } else {
-          sign = isExistingMyContact
-            ? ((existing.signedAmount || 0) < 0 ? -1 : 1)
-            : isTxMyContact
-            ? ((tx.signedAmount || 0) < 0 ? -1 : 1)
-            : ((existing.signedAmount || 0) < 0 ? -1 : 1);
-        }
+        // Preserve authentic signed amount direction without synthetic inversion
+        const sign = chosen.signedAmount !== undefined && !isNaN(chosen.signedAmount) && chosen.signedAmount !== 0
+          ? (chosen.signedAmount < 0 ? -1 : 1)
+          : (existing.signedAmount !== undefined && !isNaN(existing.signedAmount) && existing.signedAmount !== 0
+              ? (existing.signedAmount < 0 ? -1 : 1)
+              : (tx.signedAmount !== undefined && !isNaN(tx.signedAmount) && tx.signedAmount !== 0
+                  ? (tx.signedAmount < 0 ? -1 : 1)
+                  : -1));
 
         const targetCurr = (chosen.originalCurrency || existing.originalCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
         const baseVal = chosen.signedAmount !== undefined && !isNaN(chosen.signedAmount) && chosen.signedAmount !== 0
@@ -300,12 +293,17 @@ export default function App() {
       if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
         if (t.id) confirmedTxKeySet.add(t.id);
         if (t.originalTxId) confirmedTxKeySet.add(t.originalTxId);
+        if (t.parentDebtId) confirmedTxKeySet.add(t.parentDebtId);
       }
     }
 
     return result.filter((t) => {
       if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
-        if (confirmedTxKeySet.has(t.id) || (t.originalTxId && confirmedTxKeySet.has(t.originalTxId))) {
+        if (
+          confirmedTxKeySet.has(t.id) ||
+          (t.originalTxId && confirmedTxKeySet.has(t.originalTxId)) ||
+          (t.parentDebtId && confirmedTxKeySet.has(t.parentDebtId))
+        ) {
           return false;
         }
         // Keep separate pending debts between the same peers

@@ -1,14 +1,1 @@
-{
-  "u123_accounts_list": {
-    "contacts": [],
-    "transactions": [
-      {
-        "id": "acc_7",
-        "username": "u7",
-        "email": "u7@fairshare-test.org"
-      }
-    ],
-    "walletCash": 0,
-    "updatedAt": "2026-11-01T03:01:50.301Z"
-  }
-}
+{}

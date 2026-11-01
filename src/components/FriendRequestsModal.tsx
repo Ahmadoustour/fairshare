@@ -104,7 +104,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
             if (s && t) seen.add(pair);
             out.push(r);
           }
-          return out;
+          return out.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
         };
 
         setIncomingRequests((prev) => {

@@ -677,10 +677,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                             <div className="min-w-0 flex-1">
                               <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
-                                <span className="text-sm font-bold text-slate-900 dark:text-zinc-100 truncate">
+                                <span className="text-sm font-bold text-slate-900 dark:text-zinc-100 break-words">
                                   <bdi>{tx.contactName}</bdi>
                                 </span>
-                                <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium truncate flex-shrink-0">
+                                <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium flex-shrink-0">
                                   {isDirect
                                     ? (isIncome ? (isArabic ? '• عوائد كاش (+)' : '• Cash Income (+)') : (isArabic ? '• مصاريف كاش (-)' : '• Cash Expense (-)'))
                                     : (isCredit
@@ -890,7 +890,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
                               <div className="flex items-center gap-1.5 text-xs text-blue-700 dark:text-blue-300 font-semibold min-w-0">
                                 <Calendar className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 flex-shrink-0" />
-                                <span className="truncate">
+                                <span className="break-words">
                                   {isArabic
                                     ? `طلب تمديد مهلة الدين حتى ${requestedDateFormatted}${tx.pendingExtension.reason ? ` ("${tx.pendingExtension.reason}")` : ''}`
                                     : `Debt extension requested until ${requestedDateFormatted}`}

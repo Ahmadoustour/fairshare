@@ -661,30 +661,24 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                   </button>
                 </div>
 
-                {/* Interactive Action Buttons inside notification */}
-                {item.type === 'DEBT_EXTENSION_REQUESTED' && item.transactionId && (
+                {/* Direct link to transaction page for resolving requests exclusively per transaction */}
+                {item.transactionId && onOpenTransactionDetails && (
+                  item.type === 'DEBT_EXTENSION_REQUESTED' ||
+                  item.type === 'DEBT_MODIFICATION_REQUESTED' ||
+                  item.type === 'TRANSACTION_PENDING'
+                ) && (
                   <div className="mt-3 pt-2.5 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center gap-2">
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onAcceptExtension?.(item.transactionId!);
+                        onClose();
+                        onOpenTransactionDetails(item.transactionId!);
                       }}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition-all active:scale-95 cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{isArabic ? 'قبول تمديد الأجل ✓' : 'Accept Extension'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRejectExtension?.(item.transactionId!);
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs flex items-center gap-1 transition-all active:scale-95 cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>{isArabic ? 'رفض الطلب' : 'Reject'}</span>
+                      <Clock className="w-3 h-3 flex-shrink-0" />
+                      <span>{isArabic ? 'عرض في صفحة المعاملات للبت بالطلب 📋' : 'View in Transactions to Respond 📋'}</span>
                     </button>
                   </div>
                 )}

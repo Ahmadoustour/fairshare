@@ -10352,7 +10352,7 @@ test('Way 2 (Sub <-> Sub): Sub-account A creates 50 IQD debt to Sub B, Sub B neg
     // 28. Multi-Friend Request Stability & Anti-Flickering Invariant Across The 4 Ways
     describe('28. Multi-Friend Request Anti-Flickering & Non-Disappearing Invariant Across 4 Ways', () => {
       const fTs = Date.now();
-      const targetUser = `target_stable_${fTs}`;
+      const targetUser = `tar_stab_${fTs.toString().slice(-8)}`;
       let targetObj: any;
       const senderUsers: any[] = [];
 
@@ -10367,7 +10367,7 @@ test('Way 2 (Sub <-> Sub): Sub-account A creates 50 IQD debt to Sub B, Sub B neg
 
         // Register 5 sender accounts
         for (let i = 1; i <= 5; i++) {
-          const sName = `f_sender_${i}_${fTs}`;
+          const sName = `f_snd_${i}_${fTs.toString().slice(-8)}`;
           const regS = await request(app).post('/api/auth/register-init').send({
             username: sName,
             email: `${sName}@example.com`,
