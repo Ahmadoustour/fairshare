@@ -38,6 +38,7 @@ import {
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, toLocalDatetimeInputString } from '../utils/dateUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
+import { getNormalizedSignedAmount } from '../utils/debtMatching';
 
 interface UnifiedExpensesAndGroupsProps {
   transactions: Transaction[];
@@ -1409,28 +1410,40 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </div>
                           )}
 
-                          {/* Settle Debt Button for this transaction */}
+                          {/* Settle Debt Button or Pending Settlement Status for this transaction */}
                           {!tx.isDirectCashflow && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (
                             <div className="pt-1">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onSettleSingleTransaction?.(tx);
-                                }}
-                                className="w-full py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
-                                <span>
-                                  {isArabic
-                                    ? tx.signedAmount < 0
-                                      ? 'تأكيد استلام وتسوية هذا الدين'
-                                      : 'تسديد هذه المعاملة (إرسال طلب)'
-                                    : tx.signedAmount < 0
-                                    ? 'Confirm Receipt & Settle Debt'
-                                    : 'Settle Debt (Send Request)'}
-                                </span>
-                              </button>
+                              {tx.pendingSettlement?.status === 'PENDING' ? (
+                                <div className="w-full py-2.5 px-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs">
+                                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                                  <span>{isArabic ? '⏳ طلب السداد قيد المراجعة وبانتظار موافقة الدائن' : '⏳ Settlement request awaiting creditor approval'}</span>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSettleSingleTransaction?.(tx);
+                                  }}
+                                  className="w-full py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
+                                  <span>
+                                    {(() => {
+                                      const myUserClean = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
+                                      const normVal = getNormalizedSignedAmount(tx, myUserClean);
+                                      const isCreditorRole = normVal < 0 || (normVal === 0 && tx.flowType === 'YOU_PAID_THEM');
+                                      return isArabic
+                                        ? isCreditorRole
+                                          ? 'تأكيد استلام وتسوية هذا الدين'
+                                          : 'تسديد هذه المعاملة (إرسال طلب)'
+                                        : isCreditorRole
+                                        ? 'Confirm Receipt & Settle Debt'
+                                        : 'Settle Debt (Send Request)';
+                                    })()}
+                                  </span>
+                                </button>
+                              )}
                             </div>
                           )}
 

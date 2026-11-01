@@ -9742,6 +9742,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         senderUsername: cleanSenderUser,
         targetUsername: cleanTargetUser,
         signedAmount: -transaction.signedAmount,
+        settled: false,
         status: 'PENDING_APPROVAL',
         isImmutable: false,
         note: transaction.note ? `[من @${cleanSenderUser}] ${transaction.note}` : `[معاملة من @${cleanSenderUser}]`,
@@ -10356,6 +10357,78 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             }
           }
           entry.updatedAt = new Date().toISOString();
+        }
+      }
+
+      // If a debt settlement transaction was confirmed, update the underlying debt and adjust wallet cash
+      const isSettlementConfirmation = Boolean(
+        foundTargetTx && (
+          foundTargetTx.debtTransactionId ||
+          foundTargetTx.type === 'SETTLEMENT' ||
+          foundTargetTx.isSettlementClaim ||
+          (foundTargetTx.id && String(foundTargetTx.id).startsWith('tx-settle-'))
+        )
+      );
+
+      if (isSettlementConfirmation) {
+        const settleAmt = Math.abs(Number(amount || foundTargetTx.originalAmount || foundTargetTx.signedAmount || 0));
+        const debtTargetId = foundTargetTx.debtTransactionId || (String(foundTargetTx.id).startsWith('tx-settle-') ? foundTargetTx.originalTxId : null);
+        const payerUser = cleanSender;
+        const recipientUser = cleanResponder;
+
+        if (debtTargetId) {
+          for (const [lKey, entry] of Object.entries(ledgers)) {
+            if (!Array.isArray(entry.transactions)) continue;
+            let entryModified = false;
+
+            for (const dTx of entry.transactions) {
+              const matchesDebt =
+                dTx.id !== cleanTxId &&
+                (dTx.id === debtTargetId || dTx.originalTxId === debtTargetId);
+
+              if (matchesDebt) {
+                if (isConfirmed) {
+                  const origRem = dTx.remainingAmount !== undefined ? dTx.remainingAmount : (dTx.originalAmount || Math.abs(dTx.signedAmount || 0));
+                  const newRem = Math.max(0, Math.round((origRem - settleAmt) * 100) / 100);
+                  dTx.remainingAmount = newRem;
+                  if (newRem <= 0) {
+                    dTx.settled = true;
+                    delete dTx.pendingExtension;
+                  }
+                  delete dTx.pendingSettlement;
+                  if (!Array.isArray(dTx.repaymentHistory)) dTx.repaymentHistory = [];
+                  dTx.repaymentHistory.push({
+                    repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    payerUsername: payerUser,
+                    amount: settleAmt,
+                    date: new Date().toISOString(),
+                    note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة @${recipientUser} ✓`,
+                  });
+                  dTx.updatedAt = new Date().toISOString();
+                } else {
+                  delete dTx.pendingSettlement;
+                  dTx.updatedAt = new Date().toISOString();
+                }
+                entryModified = true;
+              }
+            }
+
+            if (isConfirmed) {
+              const entryUser = sanitizeUsername(entry.userId);
+              const lKeyLower = lKey.toLowerCase();
+              if (lKeyLower.startsWith(`${recipientUser}_`) || entryUser === recipientUser) {
+                entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + settleAmt) * 100) / 100;
+                entryModified = true;
+              } else if (lKeyLower.startsWith(`${payerUser}_`) || entryUser === payerUser) {
+                entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) - settleAmt) * 100) / 100;
+                entryModified = true;
+              }
+            }
+
+            if (entryModified) {
+              entry.updatedAt = new Date().toISOString();
+            }
+          }
         }
       }
 

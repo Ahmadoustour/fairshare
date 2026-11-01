@@ -4,6 +4,7 @@ import { Contact, NetBalance, CurrencyCode, Transaction } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { formatRawInCurrency, convertFromBase, convertBetweenCurrencies, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning } from '../utils/currencyRates';
 import { parseSignedAmount } from '../utils/smartParser';
+import { getNormalizedSignedAmount } from '../utils/debtMatching';
 
 export interface RepaymentPaymentMeta {
   paidAmount: number;
@@ -19,6 +20,7 @@ interface SettleConfirmModalProps {
   transaction?: Transaction | null;
   currencyCode: CurrencyCode;
   lang: Language;
+  currentUsername?: string;
   onClose: () => void;
   onConfirm: (customAmount?: number, paymentMeta?: RepaymentPaymentMeta) => void;
 }
@@ -30,6 +32,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   transaction,
   currencyCode,
   lang,
+  currentUsername,
   onClose,
   onConfirm,
 }) => {
@@ -40,8 +43,12 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const targetName = transaction?.contactName || contact?.name || '';
   const isSingleTx = !!transaction;
 
+  const myClean = (currentUsername || '').replace(/^@+/, '').trim().toLowerCase();
   const isYouOwe = isSingleTx
-    ? (transaction.signedAmount > 0)
+    ? (() => {
+        const norm = getNormalizedSignedAmount(transaction, myClean);
+        return norm > 0 || (norm === 0 && (transaction.flowType === 'THEY_GAVE_YOU' || (transaction.targetUsername && transaction.targetUsername.toLowerCase() === myClean)));
+      })()
     : (netBalance?.status === 'YOU_OWE');
 
   const debtCurrency: CurrencyCode = transaction?.originalCurrency || currencyCode;

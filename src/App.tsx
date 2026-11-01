@@ -1971,6 +1971,20 @@ export default function App() {
     const isDebtor = netBalance.status === 'YOU_OWE';
 
     if (isOnline && isDebtor) {
+      const hasPendingSettlement = transactions.some(
+        (t) =>
+          (t.contactId === contact.id || t.contactName.toLowerCase() === contact.name.toLowerCase()) &&
+          (t.pendingSettlement?.status === 'PENDING' || (t.status === 'PENDING_APPROVAL' && (t.debtTransactionId || (t.id && t.id.startsWith('tx-settle-')) || (t.category === 'Loan & Repayment' && t.note && (t.note.includes('سداد') || t.note.includes('settle'))))))
+      );
+      if (hasPendingSettlement) {
+        showToast(
+          isArabic
+            ? '⏳ يوجد طلب سداد معلق بالفعل لهذا الحساب وبانتظار موافقة الدائن'
+            : '⏳ A settlement request is already pending creditor approval for this contact'
+        );
+        return;
+      }
+
       const settlementTx: Transaction = {
         id: `tx-settle-${Date.now()}`,
         contactId: contact.id,
@@ -1983,7 +1997,7 @@ export default function App() {
           ? (isPartial ? `طلب تأكيد سداد دفعة جزئية (${settleAmountInDisplay} ${displayCurr})` : 'طلب تأكيد سداد وتصفية كامل الدين')
           : (isPartial ? `Partial debt settlement claim (${settleAmountInDisplay} ${displayCurr})` : 'Full debt settlement claim'),
         date: new Date().toISOString(),
-        settled: !isPartial,
+        settled: false, // NOT settled until creditor approves!
         flowType: 'YOU_PAID_THEM',
         mode: 'ONLINE',
         status: 'PENDING_APPROVAL',
@@ -2038,7 +2052,10 @@ export default function App() {
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     const walletCurr = settings.walletCurrency || 'USD';
-    const deltaInWallet = convertBetweenCurrencies(balancingSignedAmount, 'USD', walletCurr);
+    // If debtor settles: physical cash leaves debtor's wallet (-settleAmountUSD)
+    // If creditor receives repayment: physical cash enters creditor's wallet (+settleAmountUSD)
+    const cashDeltaUSD = isDebtor ? -settleAmountUSD : settleAmountUSD;
+    const deltaInWallet = convertBetweenCurrencies(cashDeltaUSD, 'USD', walletCurr);
     const updatedWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + deltaInWallet) * 100) / 100;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     setSettings(updatedSettings);
@@ -2132,8 +2149,13 @@ export default function App() {
     if (tx.isDirectCashflow || tx.settled || tx.signedAmount === 0) return;
 
     const isOnline = activeAccount.mode === 'ONLINE';
-    const isCreditor = tx.signedAmount < 0;
-    const isDebtor = tx.signedAmount > 0;
+    const myUserClean = (authUser?.username || activeAccount.username || activeAccount.name || '').replace(/^@+/, '').trim().toLowerCase();
+    const normSigned = getNormalizedSignedAmount(tx, myUserClean);
+    // In FairShare:
+    // normSigned > 0 means current user borrowed / owes money -> DEBTOR
+    // normSigned < 0 means current user lent / is owed money -> CREDITOR
+    const isDebtor = normSigned > 0 || (normSigned === 0 && (tx.flowType === 'THEY_GAVE_YOU' || (tx.targetUsername && tx.targetUsername.toLowerCase() === myUserClean)));
+    const isCreditor = !isDebtor;
 
     const targetContact = contacts.find(
       (c) => c.id === tx.contactId || c.name.toLowerCase() === tx.contactName.toLowerCase()
@@ -2155,9 +2177,126 @@ export default function App() {
     const payAmt = isPartial ? rawPayAmt : currentRemaining;
     const newRemaining = isPartial ? Math.max(0, Math.round((currentRemaining - payAmt) * 100) / 100) : 0;
 
+    const isCrossCurrency =
+      Boolean(paymentMeta) &&
+      paymentMeta!.paymentCurrency !== txCurr &&
+      paymentMeta!.paidAmount > 0 &&
+      paymentMeta!.exchangeRate > 0;
+
+    // ==========================================
+    // CASE A: ONLINE DEBTOR REQUESTS SETTLEMENT
+    // ==========================================
+    // The debtor CANNOT settle unilaterally! A formal settlement request MUST be sent to the creditor for confirmation.
+    // The debt remains pending on the debtor's side and wallet cash DOES NOT increase!
+    if (isOnline && isDebtor && authUser) {
+      if (tx.pendingSettlement?.status === 'PENDING') {
+        showToast(
+          isArabic
+            ? '⏳ يوجد طلب سداد معلق بالفعل لهذه المعاملة وبانتظار موافقة الدائن'
+            : '⏳ A settlement request is already pending creditor approval for this transaction'
+        );
+        return;
+      }
+
+      const targetUserClean = (tx.targetUsername && tx.targetUsername.toLowerCase() !== myUserClean)
+        ? tx.targetUsername.replace(/^@+/, '')
+        : (tx.senderUsername && tx.senderUsername.toLowerCase() !== myUserClean)
+        ? tx.senderUsername.replace(/^@+/, '')
+        : tx.contactName.replace(/^@+/, '');
+
+      const repaymentRecord = {
+        repaymentId: `rep_${Date.now()}`,
+        payerUsername: authUser.username,
+        amount: payAmt,
+        paidAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
+        paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
+        debtCurrency: txCurr,
+        exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : 1,
+        date: new Date().toISOString(),
+        note: isPartial
+          ? isCrossCurrency
+            ? `طلب تأكيد سداد جزئي بقيمة ${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} (يعادل ${payAmt} ${txCurr})`
+            : `طلب تأكيد سداد جزئي بقيمة ${payAmt} ${txCurr}`
+          : isCrossCurrency
+          ? `طلب تأكيد سداد وتصفية كامل الدين (${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} = ${payAmt} ${txCurr})`
+          : `طلب تأكيد سداد وتصفية كامل الدين بقيمة ${payAmt} ${txCurr}`,
+      };
+
+      const settlementTx: Transaction = {
+        id: `tx-settle-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        originalTxId: tx.originalTxId || tx.id,
+        debtTransactionId: tx.id,
+        contactId: targetContact?.id || tx.contactId,
+        contactName: tx.contactName,
+        signedAmount: -convertToBase(payAmt, txCurr),
+        originalAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
+        originalCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
+        category: 'Loan & Repayment',
+        note: repaymentRecord.note,
+        date: new Date().toISOString(),
+        settled: false, // NOT settled until creditor approves!
+        flowType: 'YOU_PAID_THEM',
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+        initiatedBy: activeAccount.name,
+        targetUsername: targetUserClean,
+        senderUsername: authUser.username,
+        isImmutable: false,
+        updatedAt: new Date().toISOString(),
+      };
+
+      // Mark the original debt as having a pending settlement
+      const updatedTxs = transactions.map((t) => {
+        if (t.id === tx.id || (tx.originalTxId && t.id === tx.originalTxId)) {
+          return {
+            ...t,
+            pendingSettlement: {
+              requestedBy: authUser.username,
+              requestedAmount: payAmt,
+              paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
+              paidAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
+              status: 'PENDING' as const,
+              requestedAt: new Date().toISOString(),
+              settlementTxId: settlementTx.id,
+              repaymentRecord,
+              isPartial,
+            },
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return t;
+      });
+
+      const dedupedUpdatedTxs = deduplicateLedgerTransactions([settlementTx, ...updatedTxs]);
+      setTransactions(dedupedUpdatedTxs);
+      storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
+      syncCurrentLedger(contacts, dedupedUpdatedTxs);
+
+      runTrackedMutation(
+        apiService.createOnlineTransaction({
+          senderUserId: authUser.id,
+          senderUsername: authUser.username,
+          senderName: activeAccount.name,
+          targetUsername: targetUserClean,
+          transaction: settlementTx,
+        })
+      ).catch(() => {});
+
+      showToast(
+        isArabic
+          ? `✓ تم إرسال طلب السداد (${payAmt} ${txCurr}) إلى الدائن (${tx.contactName}) وبانتظار تأكيد استلامه للمبلغ لتصفية الدين`
+          : `✓ Settlement claim (${payAmt} ${txCurr}) sent to creditor (${tx.contactName}) - awaiting confirmation`
+      );
+      return;
+    }
+
+    // ==========================================
+    // CASE B: CREDITOR SETTLES OR OFFLINE SETTLEMENT
+    // ==========================================
+    // If debtor settles in offline mode: physical cash leaves debtor's wallet (-payAmt).
+    // If creditor confirms receipt: physical cash entered creditor's wallet (+payAmt).
     const actualRepayDelta = isDebtor ? -payAmt : payAmt;
     const walletCurr = settings.walletCurrency || 'USD';
-    // Point 6: Multi-Currency Settlement Rate Option (Fixed Date Rate vs Floating Market Rate)
     const repayDeltaInUSD = (tx.settlementRateType === 'FIXED_AT_CREATION' && origAmount > 0)
       ? (isDebtor ? -1 : 1) * Math.abs(tx.signedAmount) * (payAmt / origAmount)
       : convertBetweenCurrencies(actualRepayDelta, txCurr, 'USD');
@@ -2188,12 +2327,6 @@ export default function App() {
     setSettings(updatedSettings);
     storageService.saveSettings(updatedSettings);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
-
-    const isCrossCurrency =
-      Boolean(paymentMeta) &&
-      paymentMeta!.paymentCurrency !== txCurr &&
-      paymentMeta!.paidAmount > 0 &&
-      paymentMeta!.exchangeRate > 0;
 
     const repaymentRecord = {
       repaymentId: `rep_${Date.now()}`,
@@ -2228,6 +2361,7 @@ export default function App() {
         if (newRemaining <= 0) {
           delete updatedT.pendingExtension;
         }
+        delete updatedT.pendingSettlement;
         return updatedT;
       }
       return t;
@@ -3328,27 +3462,102 @@ export default function App() {
     const isSenderCancelling = currentClean === senderClean || Boolean(reason && (reason.includes('ملغاة') || reason.includes('Cancel')));
 
     const verifyNowIso = new Date().toISOString();
+    const isSettlementTx = Boolean(
+      targetTx && (
+        targetTx.debtTransactionId ||
+        targetTx.id.startsWith('tx-settle-') ||
+        (targetTx.originalTxId && targetTx.originalTxId.startsWith('tx-settle-')) ||
+        targetTx.category === 'Loan & Repayment' ||
+        (targetTx.note && (targetTx.note.includes('سداد') || targetTx.note.includes('settle')))
+      )
+    );
+
+    const settleAmt = Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0);
+    const debtTxId = targetTx?.debtTransactionId || targetTx?.originalTxId;
+    const payerUserClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@+/, '').trim().toLowerCase();
+
+    let originalDebtFound = false;
     const updated = transactions.map((tx) => {
-      if (tx.id !== txId) return tx;
-      if (actionType === 'CONFIRM') {
-        return {
-          ...tx,
-          status: 'CONFIRMED' as const,
-          confirmedBy: activeAccount.name,
-          isImmutable: true,
-          updatedAt: verifyNowIso,
-        };
-      } else {
-        return {
-          ...tx,
-          status: 'REJECTED' as const,
-          canceledBy: isSenderCancelling ? (authUser?.username || activeAccount.name) : undefined,
-          rejectedBy: isSenderCancelling ? undefined : (authUser?.username || activeAccount.name),
-          rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you') : (isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you')),
-          updatedAt: verifyNowIso,
-        };
+      if (tx.id === txId) {
+        if (actionType === 'CONFIRM') {
+          return {
+            ...tx,
+            status: 'CONFIRMED' as const,
+            confirmedBy: activeAccount.name,
+            settled: true,
+            isImmutable: true,
+            updatedAt: verifyNowIso,
+          };
+        } else {
+          return {
+            ...tx,
+            status: 'REJECTED' as const,
+            canceledBy: isSenderCancelling ? (authUser?.username || activeAccount.name) : undefined,
+            rejectedBy: isSenderCancelling ? undefined : (authUser?.username || activeAccount.name),
+            rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you') : (isArabic ? 'مرفوضة من قِبلك (لم يؤكد استلام المبلغ)' : 'Rejected by you')),
+            updatedAt: verifyNowIso,
+          };
+        }
       }
+
+      // If confirming/rejecting a settlement transaction, update the underlying debt
+      if (isSettlementTx) {
+        const matchesDebt =
+          (debtTxId && (tx.id === debtTxId || tx.originalTxId === debtTxId)) ||
+          (!originalDebtFound && tx.id !== txId && !tx.settled && !tx.isDirectCashflow && (
+            (tx.targetUsername?.toLowerCase().replace(/^@+/, '') === payerUserClean) ||
+            (tx.senderUsername?.toLowerCase().replace(/^@+/, '') === payerUserClean) ||
+            (tx.contactName?.toLowerCase().replace(/^@+/, '') === payerUserClean)
+          ));
+
+        if (matchesDebt && !originalDebtFound) {
+          originalDebtFound = true;
+          if (actionType === 'CONFIRM') {
+            const currentRemaining = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
+            const newRemaining = Math.max(0, Math.round((currentRemaining - settleAmt) * 100) / 100);
+            const history = Array.isArray(tx.repaymentHistory) ? [...tx.repaymentHistory] : [];
+            history.push({
+              repaymentId: `rep_${Date.now()}`,
+              payerUsername: payerUserClean,
+              amount: settleAmt,
+              date: new Date().toISOString(),
+              note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة ${activeAccount.name} ✓`,
+            });
+            const updatedDebt: Transaction = {
+              ...tx,
+              remainingAmount: newRemaining,
+              repaymentHistory: history,
+              settled: newRemaining <= 0,
+              updatedAt: verifyNowIso,
+            };
+            if (newRemaining <= 0) {
+              delete updatedDebt.pendingExtension;
+            }
+            delete updatedDebt.pendingSettlement;
+            return updatedDebt;
+          } else {
+            const clearedDebt = { ...tx };
+            delete clearedDebt.pendingSettlement;
+            clearedDebt.updatedAt = verifyNowIso;
+            return clearedDebt;
+          }
+        }
+      }
+
+      return tx;
     });
+
+    // Credit cash to creditor upon confirming receipt of payment
+    let nextWalletCash = settings.currentWalletCashUSD ?? 0;
+    if (isSettlementTx && actionType === 'CONFIRM') {
+      const walletCurr = settings.walletCurrency || 'USD';
+      const cashReceived = convertBetweenCurrencies(settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
+      nextWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + cashReceived) * 100) / 100;
+      const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+      setSettings(updatedSettings);
+      storageService.saveSettings(updatedSettings);
+      storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+    }
 
     const dedupedUpdated = deduplicateLedgerTransactions(updated);
     updatedContacts = recalculateContactBalances(updatedContacts, dedupedUpdated);
@@ -3357,7 +3566,7 @@ export default function App() {
 
     setTransactions(dedupedUpdated);
     storageService.saveTransactions(dedupedUpdated, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContacts, dedupedUpdated, settings.currentWalletCashUSD);
+    syncCurrentLedger(updatedContacts, dedupedUpdated, nextWalletCash);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       const counterTarget = isSenderCancelling
@@ -5168,6 +5377,7 @@ export default function App() {
         transaction={singleTxToSettle}
         currencyCode={currencyCode}
         lang={lang}
+        currentUsername={activeAccount.username || authUser?.username}
         onClose={() => setSingleTxToSettle(null)}
         onConfirm={(customAmt, paymentMeta) => {
           if (singleTxToSettle) {

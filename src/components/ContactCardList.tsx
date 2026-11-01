@@ -499,13 +499,37 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
                         {!isSettled ? (
                           <div className="flex items-center gap-1.5">
-                            <button
-                              onClick={() => setSettleTarget({ contact, netBalance: net })}
-                              className="py-1 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold border border-slate-900 dark:border-zinc-200 text-xs flex items-center gap-1 transition-colors shadow-xs"
-                            >
-                              <CheckCircle className="w-3 h-3 stroke-[2.5]" />
-                              <span>{t.settleBtn}</span>
-                            </button>
+                            {(() => {
+                              const hasPendingSettlement = contactTxs.some(
+                                (t) =>
+                                  t.pendingSettlement?.status === 'PENDING' ||
+                                  (t.status === 'PENDING_APPROVAL' && (
+                                    t.debtTransactionId ||
+                                    (t.id && t.id.startsWith('tx-settle-')) ||
+                                    (t.category === 'Loan & Repayment' && t.note && (t.note.includes('سداد') || t.note.includes('settle')))
+                                  ))
+                              );
+                              if (hasPendingSettlement && isYouOwe && activeSyncMode === 'ONLINE') {
+                                return (
+                                  <div
+                                    className="py-1 px-2.5 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1 select-none"
+                                    title={isArabic ? 'طلب السداد قيد المراجعة وبانتظار موافقة الدائن' : 'Settlement request pending creditor approval'}
+                                  >
+                                    <Clock className="w-3 h-3 text-amber-500 animate-pulse" />
+                                    <span>{isArabic ? 'طلب السداد قيد الانتظار ⏳' : 'Settlement Pending ⏳'}</span>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <button
+                                  onClick={() => setSettleTarget({ contact, netBalance: net })}
+                                  className="py-1 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold border border-slate-900 dark:border-zinc-200 text-xs flex items-center gap-1 transition-colors shadow-xs"
+                                >
+                                  <CheckCircle className="w-3 h-3 stroke-[2.5]" />
+                                  <span>{t.settleBtn}</span>
+                                </button>
+                              );
+                            })()}
 
                             {/* In OFFLINE mode: User has freedom to archive even if not settled */}
                             {activeSyncMode !== 'ONLINE' && onArchiveContact && (
@@ -645,6 +669,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         netBalance={settleTarget?.netBalance || null}
         currencyCode={currencyCode}
         lang={lang}
+        currentUsername={currentUsername}
         onClose={() => setSettleTarget(null)}
         onConfirm={(customAmount) => {
           if (settleTarget) {

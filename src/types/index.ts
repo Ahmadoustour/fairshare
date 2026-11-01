@@ -105,6 +105,19 @@ export interface Transaction {
     status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
     requestedAt: string;
   };
+  debtTransactionId?: string;
+  pendingSettlement?: {
+    requestedBy: string;
+    requestedAmount: number;
+    paymentCurrency?: CurrencyCode | string;
+    paidAmount?: number;
+    exchangeRate?: number;
+    status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
+    requestedAt: string;
+    settlementTxId?: string;
+    repaymentRecord?: any;
+    isPartial?: boolean;
+  };
   amountModificationHistory?: Array<{
     modifiedBy: string;
     modifiedByRole?: 'DEBTOR' | 'CREDITOR';
@@ -133,6 +146,9 @@ export type NotificationType =
   | 'DEBT_EXTENSION_ACCEPTED'
   | 'DEBT_EXTENSION_REJECTED'
   | 'DEBT_EXTENDED'
+  | 'DEBT_SETTLEMENT_REQUESTED'
+  | 'DEBT_SETTLEMENT_ACCEPTED'
+  | 'DEBT_SETTLEMENT_REJECTED'
   | 'DEBT_MODIFICATION_REQUESTED'
   | 'DEBT_MODIFICATION_ACCEPTED'
   | 'DEBT_MODIFICATION_REJECTED'
