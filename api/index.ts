@@ -1363,7 +1363,7 @@ function getUsers(): ServerUser[] {
         const raw = fs.readFileSync(fp, 'utf-8').trim();
         const parsed = raw ? JSON.parse(raw) : [];
         if (Array.isArray(parsed)) {
-          if (parsed.length === 0 && memoryUsers !== null && memoryUsers.length > 0) {
+          if (parsed.length === 0) {
             // A candidate file was explicitly cleared by user/script!
             anyFileEmpty = true;
             loadedUsers = [];
@@ -3902,29 +3902,14 @@ function isEmailTakenOnServer(
     }
   } catch {}
 
-  // 3. Check pending registrations
-  try {
-    const storedPending = getStoredPendingRegistrations();
-    for (const [pEmail, pData] of Object.entries(storedPending || {})) {
-      const cleanPEmail = pEmail.toLowerCase().trim();
-      const cleanDataEmail = String(pData?.userData?.email || '').toLowerCase().trim();
-      if (areEmailsEqual(cleanPEmail, cleanTarget) || areEmailsEqual(cleanDataEmail, cleanTarget)) {
-        if (pData?.expiresAt && Date.now() > pData.expiresAt) continue;
-        const pId = String(pData?.userData?.id || '').trim().toLowerCase();
-        const isSameId = Boolean(cleanExId && pId && pId === cleanExId);
-        const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(cleanExEmail, cleanTarget));
-        if (isSameId || isSameEmail) continue;
-        return { taken: true, reason: 'قيد التسجيل في السيرفر' };
-      }
-    }
-  } catch {}
-
-  // 4. Check active pending email changes
+  // 3. Check active pending email changes for existing accounts only
   try {
     for (const [, pChange] of pendingEmailChanges.entries()) {
       if (pChange && pChange.newEmail && areEmailsEqual(pChange.newEmail, cleanTarget)) {
         if (Date.now() > pChange.expiresAt) continue;
         const changeId = String(pChange.userId || '').trim().toLowerCase();
+        // Ignore if user no longer exists on server
+        if (!users.some((u) => String(u.id || '').toLowerCase() === changeId)) continue;
         const isSameId = Boolean(cleanExId && changeId && changeId === cleanExId);
         const isSameOld = Boolean(cleanExEmail && areEmailsEqual(pChange.oldEmail, cleanExEmail));
         const isSameNew = Boolean(cleanExEmail && areEmailsEqual(pChange.newEmail, cleanExEmail));
@@ -3934,12 +3919,14 @@ function isEmailTakenOnServer(
     }
   } catch {}
 
-  // 5. Check active pending email verifications
+  // 4. Check active pending email verifications for existing accounts only
   try {
     for (const [, pVer] of pendingEmailVerifications.entries()) {
       if (pVer && pVer.email && areEmailsEqual(pVer.email, cleanTarget)) {
         if (Date.now() > pVer.expiresAt) continue;
         const verId = String(pVer.userId || '').trim().toLowerCase();
+        // Ignore if user no longer exists on server
+        if (!users.some((u) => String(u.id || '').toLowerCase() === verId)) continue;
         const isSameId = Boolean(cleanExId && verId && verId === cleanExId);
         const isSameEmail = Boolean(cleanExEmail && areEmailsEqual(pVer.email, cleanExEmail));
         if (isSameId || isSameEmail) continue;
@@ -4452,19 +4439,6 @@ function isUsernameTakenOnServer(
             return { taken: true, reason: 'اسم المستخدم مسجل في أحد الحسابات' };
           }
         }
-      }
-    }
-  } catch {}
-
-  // 3. Check pending registrations
-  try {
-    const storedPending = getStoredPendingRegistrations();
-    for (const [, pData] of Object.entries(storedPending || {})) {
-      if (pData?.expiresAt && Date.now() > pData.expiresAt) continue;
-      const pUser = String(pData?.userData?.username || '').toLowerCase().trim().replace(/^@+/, '');
-      if (pUser === cleanTarget) {
-        if (cleanExUser && cleanExUser === cleanTarget) continue;
-        return { taken: true, reason: 'اسم المستخدم قيد التسجيل' };
       }
     }
   } catch {}
@@ -7404,17 +7378,39 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
     // Clean registration locks
     for (const u of [cleanUser, targetUname].filter(Boolean)) {
       activeRegistrationLocks.delete(`reg_user_${u}`);
+      activeRegistrationLocks.delete(`user:${u}`);
     }
     for (const em of [cleanEmail, targetUemail].filter(Boolean)) {
       activeRegistrationLocks.delete(`reg_email_${em}`);
+      activeRegistrationLocks.delete(`email:${em}`);
     }
 
     if (remainingUsers.length === 0) {
       memoryUsers = [];
       memoryLedgers = {};
+      memoryRetiredEmails = new Map();
+      memoryFriendRequests = [];
+      memoryUserFriendQuotas.clear();
       pendingRegistrations.clear();
       pendingEmailChanges.clear();
       pendingEmailVerifications.clear();
+      pendingPasswordResets.clear();
+      activeRegistrationLocks.clear();
+      saveUsers([]);
+      saveLedgers({});
+      saveFriendRequests([]);
+      try {
+        if (fs.existsSync(PENDING_REG_FILE)) fs.writeFileSync(PENDING_REG_FILE, '{}', 'utf-8');
+        if (fs.existsSync(RETIRED_EMAILS_FILE)) fs.writeFileSync(RETIRED_EMAILS_FILE, '[]', 'utf-8');
+        const rootPending = path.join(ROOT_SERVER_DATA, 'pending_registrations.json');
+        if (fs.existsSync(rootPending)) fs.writeFileSync(rootPending, '{}', 'utf-8');
+        const rootRetired = path.join(ROOT_SERVER_DATA, 'retired_emails.json');
+        if (fs.existsSync(rootRetired)) fs.writeFileSync(rootRetired, '[]', 'utf-8');
+        const apiPending = path.join(process.cwd(), 'api', 'server-data', 'pending_registrations.json');
+        if (fs.existsSync(apiPending)) fs.writeFileSync(apiPending, '{}', 'utf-8');
+        const apiRetired = path.join(process.cwd(), 'api', 'server-data', 'retired_emails.json');
+        if (fs.existsSync(apiRetired)) fs.writeFileSync(apiRetired, '[]', 'utf-8');
+      } catch {}
       if (isCloudflareConfigured()) {
         clearCloudflareDatabase().catch(() => {});
       }
@@ -7450,6 +7446,10 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     globalRateLimitStore.clear();
 
     // Clear disk files
+    lastUsersFileMtime = 0;
+    lastUsersFileSize = -1;
+    lastLedgersFileMtime = 0;
+    lastLedgersFileSize = -1;
     saveUsers([]);
     saveLedgers({});
     saveFriendRequests([]);

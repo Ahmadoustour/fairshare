@@ -4184,13 +4184,17 @@ export default function App() {
   };
 
   const handleDeleteAccount = (id: string) => {
-    const targetToDelete = accounts.find((a) => a.id === id);
-    if (targetToDelete?.email) {
-      freeEmailFromLocalRegistries(targetToDelete.email, undefined, id);
-      removeLocalCredential(targetToDelete.email);
+    const targetToDelete = accounts.find((a) => a.id === id) || (activeAccount?.id === id ? activeAccount : undefined);
+    const targetEmail = targetToDelete?.email || (authUser?.id === id || activeAccount?.id === id ? authUser?.email : '');
+    const targetUsername = targetToDelete?.username || (authUser?.id === id || activeAccount?.id === id ? authUser?.username : '');
+    const serverUserId = (authUser && (authUser.id === id || activeAccount?.id === id)) ? authUser.id : (targetToDelete?.id || id);
+
+    if (targetEmail) {
+      freeEmailFromLocalRegistries(targetEmail, undefined, serverUserId);
+      removeLocalCredential(targetEmail);
     }
-    if (targetToDelete?.username) {
-      removeLocalCredential(targetToDelete.username);
+    if (targetUsername) {
+      removeLocalCredential(targetUsername);
     }
 
     // Call server to completely delete this account from server database
@@ -4200,9 +4204,9 @@ export default function App() {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        userId: id,
-        email: targetToDelete?.email,
-        username: targetToDelete?.username,
+        userId: serverUserId,
+        email: targetEmail,
+        username: targetUsername,
       }),
     }).catch(() => {});
 
@@ -4213,8 +4217,8 @@ export default function App() {
     syncUserAccounts(updatedAccountsList);
     loadAccountLedger(nextActive);
 
-    if (authUser && authUser.id === id) {
-      if (nextActive && (nextActive.username || nextActive.email)) {
+    if (authUser && (authUser.id === id || authUser.id === serverUserId || activeAccount?.id === id)) {
+      if (nextActive && (nextActive.username || nextActive.email) && nextActive.id !== 'acc_current' && nextActive.id !== 'acc_main') {
         const nextAuth: AuthUser = {
           id: nextActive.id,
           username: nextActive.username || nextActive.name,
@@ -4232,6 +4236,10 @@ export default function App() {
       } else {
         setAuthUser(null);
         apiService.clearSession();
+        try {
+          localStorage.removeItem('fairshare_registered_users_registry_v2');
+          localStorage.removeItem('fairshare_registered_users');
+        } catch {}
       }
     }
 

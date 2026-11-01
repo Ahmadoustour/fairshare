@@ -130,12 +130,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       try {
         const avail = await apiService.checkAvailability({ username: clean });
         if (avail.botBlocked || avail.tokenExpired) {
-          setUsernameCheckStatus('TAKEN');
-          const botMsg = isArabic
-            ? 'فشل التحقق: تم رصد نشاط غير معتاد أو محاولة آلية. يرجى إكمال فحص الأمان البشري للمتابعة.'
-            : 'Verification failed: Automated activity detected. Please complete human verification to proceed.';
-          setUsernameCheckMsg(botMsg);
-          setRegisterFieldErrors((prev) => ({ ...prev, username: botMsg }));
+          setUsernameCheckStatus('IDLE');
+          setUsernameCheckMsg(null);
           return;
         }
         if (avail.usernameTaken) {

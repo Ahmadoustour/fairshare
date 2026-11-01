@@ -2572,17 +2572,15 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       </button>
                     )}
 
-                    {/* Delete button (if more than 1) */}
-                    {!isCurrent && accounts.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setAccountToDelete(acc)}
-                        className="p-1.5 text-slate-400 hover:text-rose-500 transition-colors rounded-lg cursor-pointer"
-                        title={isArabic ? 'حذف الحساب' : 'Delete Account'}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+                    {/* Delete button */}
+                    <button
+                      type="button"
+                      onClick={() => setAccountToDelete(acc)}
+                      className="p-1.5 text-slate-400 hover:text-rose-500 transition-colors rounded-lg cursor-pointer"
+                      title={isArabic ? 'حذف الحساب' : 'Delete Account'}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
               );

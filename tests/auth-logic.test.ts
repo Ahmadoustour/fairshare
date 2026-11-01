@@ -11994,6 +11994,15 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         });
         expect([200, 201]).toContain(reRegB.status);
         expect(reRegB.body.success).toBe(true);
+
+        const reRegA = await request(server).post('/api/auth/register-init').send({
+          username: uA,
+          email: eA,
+          password: pwd,
+          name: 'Fresh User A',
+        });
+        expect([200, 201]).toContain(reRegA.status);
+        expect(reRegA.body.success).toBe(true);
       });
 
       it('25.3: Zero zombie state across dual directories and pending caches', async () => {
@@ -12004,6 +12013,23 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(chk.status).toBe(200);
         expect(chk.body.usernameTaken).toBe(false);
         expect(chk.body.emailTaken).toBe(false);
+      });
+
+      afterAll(async () => {
+        try {
+          await request(server).post('/api/auth/delete-account').send({ username: uA, email: eA });
+          await request(server).post('/api/auth/delete-account').send({ username: uB, email: eB });
+        } catch {}
+        try {
+          const usersRes = await request(server).get('/api/users/list');
+          const currentUsers = usersRes.body?.users || [];
+          if (!currentUsers.some((u: any) => u.username === testUserA.username)) {
+            await request(server).post('/api/auth/register-init').send(testUserA);
+          }
+          if (!currentUsers.some((u: any) => u.username === testUserB.username)) {
+            await request(server).post('/api/auth/register-init').send(testUserB);
+          }
+        } catch {}
       });
     });
 
@@ -12046,6 +12072,10 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
 
       it('26.4: Accepts legitimate check-availability with valid handshake token (HTTP 200 OK)', async () => {
+        if (!testHandshakeToken) {
+          const hsRes = await request(server).get('/api/auth/handshake');
+          testHandshakeToken = hsRes.body?.token || '';
+        }
         const uniqueCandidate = `user_${Date.now().toString(36)}`;
         const validCheckRes = await request(server)
           .post('/api/auth/check-availability')
@@ -12058,11 +12088,13 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
 
       it('26.5: Enforces session quota limit of max 25 checks per handshake token and blocks on 26th (HTTP 403)', async () => {
+        const hsRes = await request(server).get('/api/auth/handshake');
+        const quotaToken = hsRes.body?.token || testHandshakeToken;
         let quotaHit = false;
         for (let i = 0; i < 26; i++) {
           const qRes = await request(server)
             .post('/api/auth/check-availability')
-            .set('x-registration-session-token', testHandshakeToken)
+            .set('x-registration-session-token', quotaToken)
             .send({ username: `quota_check_${i}` });
 
           if (qRes.status === 403 && qRes.body?.limitExceeded) {
@@ -12116,6 +12148,11 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(duplicateAttempt.status).toBe(409);
         expect(duplicateAttempt.body?.success).toBe(false);
         expect(String(duplicateAttempt.body?.error)).toMatch(/موجود|مسجل|already/i);
+
+        try {
+          const uid = create1.body?.user?.id;
+          await request(server).post('/api/auth/delete-account').send({ userId: uid, username: existingUsername, email: existingEmail });
+        } catch {}
       });
 
       it('26.8: Gmail Canonical dot-trick duplicate collision is strictly caught upon submission (HTTP 409)', async () => {
@@ -12148,6 +12185,11 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
         expect(dottedAttempt.status).toBe(409);
         expect(dottedAttempt.body?.success).toBe(false);
+
+        try {
+          const uid = regBase.body?.user?.id;
+          await request(server).post('/api/auth/delete-account').send({ userId: uid, username: baseUsername, email: baseEmail });
+        } catch {}
       });
 
       it('26.9: Disposable / temporary throwaway email domain is rejected upon submission (HTTP 400/403)', async () => {
@@ -12181,6 +12223,11 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
         expect([200, 201]).toContain(validRegAttempt.status);
         expect(validRegAttempt.body?.success).toBe(true);
+
+        try {
+          const uid = validRegAttempt.body?.user?.id;
+          await request(server).post('/api/auth/delete-account').send({ userId: uid, username: cleanUniqueUsername, email: cleanUniqueEmail });
+        } catch {}
       });
     });
 

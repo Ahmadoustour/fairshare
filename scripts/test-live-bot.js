@@ -12498,9 +12498,25 @@ export async function runLiveBotSuite(options = {}) {
 
     // 11. Re-register after full purge succeeds completely
     const zzReRegB = await api('/api/auth/register-init', 'POST', { username: zzUserB, email: zzEmailB, password: zzPwd, name: 'Reborn User B' });
-    assert([200, 201].includes(zzReRegB.status), '19.K Check 16: Re-registration after server-wide purge succeeds with 100% clean slate');
+    assert([200, 201].includes(zzReRegB.status), '19.K Check 16: Re-registration of User B after server-wide purge succeeds with 100% clean slate');
 
-    log('✅ Section 19.K: All 16 Zero-Zombie Account Deletion & Immediate Availability Invariants verified 100% on live bot!');
+    const zzReRegPostPurgeA = await api('/api/auth/register-init', 'POST', { username: zzUserA, email: zzEmailA, password: zzPwd, name: 'Reborn User A' });
+    assert([200, 201].includes(zzReRegPostPurgeA.status), '19.K Check 17: Re-registration of User A after server-wide purge succeeds with 100% clean slate');
+
+    // Clean up Section 19.K test accounts from server
+    try {
+      await api('/api/auth/delete-account', 'POST', { username: zzUserA, email: zzEmailA });
+      await api('/api/auth/delete-account', 'POST', { username: zzUserB, email: zzEmailB });
+    } catch {}
+
+    // Restore testUser for downstream suites
+    if (typeof testUser === 'object' && testUser?.username) {
+      try {
+        await api('/api/auth/register-init', 'POST', testUser);
+      } catch {}
+    }
+
+    log('✅ Section 19.K: All 17 Zero-Zombie Account Deletion & Immediate Availability Invariants verified 100% on live bot!');
 
     // 19.L: Handshake Session Token & Registration Submit Email Verification Suite
     currentSection = 'Section 19.L: Handshake Session Token & Registration Submit Email Verification Suite';
@@ -12629,6 +12645,17 @@ export async function runLiveBotSuite(options = {}) {
     assert([200, 201].includes(validRegAttempt.status), '19.L Check 23: Valid registration on submit accepted with HTTP 200/201');
     assert(validRegAttempt.body?.success === true, '19.L Check 24: Valid registration initiates verification cycle with success: true');
     if (validRegAttempt.body?.user?.id) sec19L_userIds.push(validRegAttempt.body.user.id);
+
+    // Clean up temporary collision test accounts
+    for (const uid of sec19L_userIds) {
+      try {
+        await api('/api/auth/delete-account', 'POST', { userId: uid });
+      } catch {}
+    }
+    try {
+      await api('/api/auth/delete-account', 'POST', { username: hsExistUser, email: hsExistEmail });
+      await api('/api/auth/delete-account', 'POST', { username: cleanUniqueUsername, email: cleanUniqueEmail });
+    } catch {}
 
     log('✅ Section 19.L: All 24 Handshake Session Token & Registration Submit Verification Invariants verified 100% on live bot!');
 
