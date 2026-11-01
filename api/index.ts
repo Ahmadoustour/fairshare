@@ -1354,11 +1354,6 @@ function getUsers(): ServerUser[] {
         path.join(appDir, 'server-data', 'users.json'),
       ].filter(Boolean)));
 
-  let foundNewer = false;
-  let highestMtime = lastUsersFileMtime;
-  let loadedUsers: ServerUser[] | null = null;
-  let anyFileEmpty = false;
-
   const existingFiles = candidateFiles.filter((fp) => fs.existsSync(fp));
   if (existingFiles.length === 0) {
     memoryUsers = [];
@@ -1367,68 +1362,127 @@ function getUsers(): ServerUser[] {
     pendingRegistrations.clear();
     pendingEmailChanges.clear();
     pendingEmailVerifications.clear();
+    pendingPasswordResets.clear();
+    activeRegistrationLocks.clear();
     return [];
   }
+
+  // 1. Check if ANY candidate file has changed on disk (mtime or size) or if memoryUsers is null
+  let filesChanged = memoryUsers === null;
+  let anyCandidateExplicitlyEmpty = false;
 
   for (const fp of candidateFiles) {
     if (!fs.existsSync(fp)) continue;
     try {
       const stat = fs.statSync(fp);
-      if (stat.mtimeMs > highestMtime || memoryUsers === null) {
+      if (stat.mtimeMs !== lastUsersFileMtime || stat.size !== lastUsersFileSize || memoryUsers === null) {
+        filesChanged = true;
+      }
+      // Inspect if explicitly empty array or empty file
+      if (stat.size <= 4) {
         const raw = fs.readFileSync(fp, 'utf-8').trim();
-        const parsed = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(parsed)) {
-          if (parsed.length === 0) {
-            // A candidate file was explicitly cleared by user/script!
-            anyFileEmpty = true;
-            loadedUsers = [];
-            highestMtime = stat.mtimeMs;
-            lastUsersFileSize = stat.size;
-            foundNewer = true;
-            break;
-          }
-          if (stat.mtimeMs > highestMtime || memoryUsers === null) {
-            loadedUsers = parsed;
-            highestMtime = stat.mtimeMs;
-            lastUsersFileSize = stat.size;
-            foundNewer = true;
-          }
+        if (!raw || raw === '[]' || raw === '{}') {
+          anyCandidateExplicitlyEmpty = true;
         }
       }
     } catch {}
   }
 
-  if (anyFileEmpty) {
+  // If any file was explicitly emptied or cleared to [] / 0 bytes, EMPTY WINS!
+  if (anyCandidateExplicitlyEmpty) {
     memoryUsers = [];
-    lastUsersFileMtime = highestMtime;
-    // Mirror empty state across all candidate files
-    const emptyPayload = '[]';
+    lastUsersFileMtime = Date.now();
+    lastUsersFileSize = 2;
     for (const fp of candidateFiles) {
       try {
-        if (fs.existsSync(fp)) fs.writeFileSync(fp, emptyPayload, 'utf-8');
+        if (fs.existsSync(fp)) fs.writeFileSync(fp, '[]', 'utf-8');
       } catch {}
     }
-    // Also clean up any pending registrations or in-memory state
     pendingRegistrations.clear();
     pendingEmailChanges.clear();
     pendingEmailVerifications.clear();
-  } else if (foundNewer && loadedUsers !== null) {
-    memoryUsers = loadedUsers;
-    lastUsersFileMtime = highestMtime;
-    if (loadedUsers.length === 0) {
-      pendingRegistrations.clear();
-      pendingEmailChanges.clear();
-      pendingEmailVerifications.clear();
+    pendingPasswordResets.clear();
+    activeRegistrationLocks.clear();
+    return [];
+  }
+
+  // If disk state has changed or memoryUsers is uninitialized, reload from the primary authoritative file
+  if (filesChanged) {
+    let latestUsers: ServerUser[] | null = null;
+    let latestMtime = 0;
+    let latestSize = -1;
+
+    // Check primary authoritative file first
+    const primaryFile = fs.existsSync(USERS_FILE)
+      ? USERS_FILE
+      : (fs.existsSync(path.join(ROOT_SERVER_DATA, 'users.json')) ? path.join(ROOT_SERVER_DATA, 'users.json') : existingFiles[0]);
+
+    if (primaryFile && fs.existsSync(primaryFile)) {
+      try {
+        const stat = fs.statSync(primaryFile);
+        const raw = fs.readFileSync(primaryFile, 'utf-8').trim();
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) {
+          latestUsers = parsed;
+          latestMtime = stat.mtimeMs;
+          latestSize = stat.size;
+        }
+      } catch {}
     }
-  } else if (memoryUsers === null) {
-    // Check if any candidate exists
-    const anyExist = candidateFiles.some((fp) => fs.existsSync(fp));
-    if (!anyExist) {
-      memoryUsers = [];
-      lastUsersFileMtime = 0;
-      lastUsersFileSize = -1;
-    } else {
-      memoryUsers = [];
+
+    // Fallback: check other candidate files only if primary was unreadable or didn't exist
+    if (latestUsers === null) {
+      for (const fp of candidateFiles) {
+        if (!fs.existsSync(fp)) continue;
+        try {
+          const stat = fs.statSync(fp);
+          const raw = fs.readFileSync(fp, 'utf-8').trim();
+          const parsed = raw ? JSON.parse(raw) : [];
+          if (Array.isArray(parsed)) {
+            if (parsed.length === 0) {
+              latestUsers = [];
+              latestMtime = stat.mtimeMs;
+              latestSize = stat.size;
+              break;
+            }
+            if (stat.mtimeMs > latestMtime || latestUsers === null) {
+              latestUsers = parsed;
+              latestMtime = stat.mtimeMs;
+              latestSize = stat.size;
+            }
+          }
+        } catch {}
+      }
+    }
+
+    if (latestUsers !== null) {
+      memoryUsers = latestUsers;
+      lastUsersFileMtime = latestMtime;
+      lastUsersFileSize = latestSize;
+
+      if (latestUsers.length === 0) {
+        pendingRegistrations.clear();
+        pendingEmailChanges.clear();
+        pendingEmailVerifications.clear();
+        pendingPasswordResets.clear();
+        activeRegistrationLocks.clear();
+        for (const fp of candidateFiles) {
+          try {
+            if (fs.existsSync(fp)) fs.writeFileSync(fp, '[]', 'utf-8');
+          } catch {}
+        }
+      } else {
+        // Purge any pending states or locks for accounts that were deleted from disk
+        const activeEmails = new Set(latestUsers.map((u) => String(u.email || '').toLowerCase()));
+        const activeUsers = new Set(latestUsers.map((u) => String(u.username || '').toLowerCase().replace(/^@+/, '')));
+
+        for (const lock of Array.from(activeRegistrationLocks)) {
+          const cleanLock = lock.replace(/^(user:|email:|reg_user_|reg_email_)/, '').toLowerCase();
+          if (!activeUsers.has(cleanLock) && !activeEmails.has(cleanLock)) {
+            activeRegistrationLocks.delete(lock);
+          }
+        }
+      }
     }
   }
 
@@ -4152,7 +4206,7 @@ function updateUserEmailServerWide(
     if (options?.isVerified !== undefined) targetUser.emailVerified = options.isVerified;
     if (options?.name && !targetUser.name) targetUser.name = options.name;
     if (cleanUser && !targetUser.username) targetUser.username = cleanUser;
-    if (options?.passwordHash && !targetUser.passwordHash) targetUser.passwordHash = options.passwordHash;
+    if (options?.passwordHash) targetUser.passwordHash = options.passwordHash;
   } else {
     targetUser = {
       id: cleanUserId || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -8454,6 +8508,8 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
 
         if (existing) {
           if (acc.name && existing.name !== acc.name) { existing.name = acc.name; usersChanged = true; }
+          const pPass = acc.password || acc.passwordHash;
+          if (pPass && existing.passwordHash !== pPass) { existing.passwordHash = pPass; usersChanged = true; }
 
           if (accUser && existing.username !== accUser) {
             const uCheck = isUsernameTakenOnServer(accUser, existing.id, existing.username);
@@ -8493,6 +8549,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
                 const upd = updateUserEmailServerWide(existing.id, accEmail, {
                   username: accUser || existing.username,
                   oldEmail: oldEmailToPurge,
+                  passwordHash: pPass || existing.passwordHash,
                   name: acc.name || existing.name,
                   isVerified: Boolean(acc.emailVerified),
                 });

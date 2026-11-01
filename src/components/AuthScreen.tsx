@@ -738,11 +738,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         const originalErr = safeString(res.error).toLowerCase();
         const existsConflict =
           originalErr.includes('already exists') ||
-          originalErr.includes('مسجل') ||
-          originalErr.includes('موجود');
+          originalErr.includes('مسجل مسبق') ||
+          originalErr.includes('مستخدم بالفعل') ||
+          originalErr.includes('موجود بالفعل') ||
+          originalErr.includes('user already exists') ||
+          originalErr.includes('email already exists');
+        const translatedErr = translateServerMessage(res.error, lang);
+        const genericFallback = isArabic
+          ? 'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً'
+          : 'Could not initiate registration, please try again later';
         const rawErr = existsConflict
           ? (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.')
-          : (translateServerMessage(res.error, lang) || (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.'));
+          : (translatedErr || safeString(res.error) || genericFallback);
         if (
           originalErr.includes('كلمة المرور') ||
           originalErr.includes('password') ||

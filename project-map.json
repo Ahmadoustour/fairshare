@@ -11,6 +11,7 @@
     ".env.example": "نموذج توضيحي لمتغيرات البيئة المطلوبة مثل إعدادات Cloudflare API وKV وSMTP للبريد الإلكتروني ومفاتيح Gemini.",
     ".gitignore": "تحديد الملفات والمجلدات المستبعدة من التتبع في مستودع Git مثل node_modules وحزم البناء.",
     "ai-rules.json": "دستور قواعد ومعايير الأمان الشاملة، المنطق المالي، المصفوفات المتناظرة الأربعة، وحماية الخادم والواجهة وتذاكر الجلسة اللحظية.",
+    "AI_MANDATORY_INVARIANTS.md": "دستور المعايير الإلزامية لأنظمة الذكاء الاصطناعي لمنع عودة مشكلة حجب الحسابات المحذوفة أو تكرار الأخطاء السابقة عند إصلاح الكود.",
     "tests/auth-logic.test.ts": "حزمة اختبارات منطقية شاملة (Jest + Supertest) لفحص دورة حياة الحسابات، الأمان، تذاكر الجلسة اللحظية وحظر فحص البوتات العشوائية، والمصفوفات الأربعة، والقفل الذري للتسوية.",
     "server.ts": "خادم Express الرئيسي المدمج الذي يدير المنفذ 3000 ويدمج Vite Dev Middlewares في التطوير وملفات الإنتاج الثابتة.",
     "api/index.ts": "نقطة توجيه ومعالجة مسارات الخادم السحابية Serverless API للتحقق من الجلسات، حظر السداد الزائد، التسويات متعددة العملات، والتوكنات أحادية الاستخدام.",
@@ -89,6 +90,8 @@
     "src/components/FriendRequestsModal.tsx": "مكون واجهة مستخدم React (FriendRequestsModal) لعرض وإدارة عناصر الشاشة.",
     "src/components/NegotiateDebtModal.tsx": "مكون واجهة مستخدم React (NegotiateDebtModal) لعرض وإدارة عناصر الشاشة.",
     "tests/friend-requests-system.test.ts": "حزمة اختبارات وتحقق مؤتمتة (friend-requests-system.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
-    "src/components/AddContactModal.tsx": "مكون واجهة مستخدم React (AddContactModal) لعرض وإدارة عناصر الشاشة."
+    "src/components/AddContactModal.tsx": "مكون واجهة مستخدم React (AddContactModal) لعرض وإدارة عناصر الشاشة.",
+    "src/utils/debtMatching.ts": "دوال وأدوات مساعدة حسابية ومنطقية (debtMatching).",
+    "tests/debt-acceptance-balance-lifecycle.test.ts": "حزمة اختبارات وتحقق مؤتمتة (debt-acceptance-balance-lifecycle.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
   }
 }

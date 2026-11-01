@@ -1061,7 +1061,13 @@ export const apiService = {
       if (!res.ok) {
         return {
           success: false,
-          error: data?.error ? safeString(data.error) : (data?.message ? safeString(data.message) : 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'),
+          error: data?.error
+            ? safeString(data.error)
+            : data?.message
+            ? safeString(data.message)
+            : res.status === 409
+            ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
+            : 'تعذر إتمام عملية التسجيل، يرجى المحاولة لاحقاً',
         };
       }
 
