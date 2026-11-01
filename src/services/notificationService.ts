@@ -207,26 +207,49 @@ class NotificationService {
       return newNotif;
     }
 
-    // Avoid exact duplicate by ID or identical content within short window
-    const isDup = list.some(
+    // Avoid duplicate by ID, identical content, or transactionId + type for pending request notifications
+    const existingIdx = list.findIndex(
       (n) =>
         n.id === newNotif.id ||
+        (newNotif.transactionId && n.transactionId === newNotif.transactionId && n.type === newNotif.type) ||
+        (newNotif.id.startsWith('mod_req_') && n.id.startsWith('mod_req_') && newNotif.transactionId && n.transactionId === newNotif.transactionId) ||
         (n.type === newNotif.type &&
           n.title === newNotif.title &&
           n.message === newNotif.message &&
           Math.abs(new Date(n.createdAt).getTime() - new Date(newNotif.createdAt).getTime()) < 5000)
     );
 
-    if (!isDup) {
-      const updated = [newNotif, ...list].slice(0, 150);
+    if (existingIdx !== -1) {
+      // Update existing notification in place with latest proposal without spamming duplicates
+      list[existingIdx] = {
+        ...list[existingIdx],
+        id: newNotif.id,
+        title: newNotif.title,
+        message: newNotif.message,
+        createdAt: newNotif.createdAt,
+        meta: newNotif.meta,
+      };
+      const cleaned = list.filter(
+        (n, idx) => idx === existingIdx || !(newNotif.transactionId && n.transactionId === newNotif.transactionId && n.type === newNotif.type)
+      );
       try {
         const storage = this.getStorage();
         if (storage) {
-          storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
+          storage.setItem(this.getStorageKey(accountId), JSON.stringify(cleaned));
         }
       } catch {}
       this.dispatchUpdateEvent();
+      return list[existingIdx];
     }
+
+    const updated = [newNotif, ...list].slice(0, 150);
+    try {
+      const storage = this.getStorage();
+      if (storage) {
+        storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
+      }
+    } catch {}
+    this.dispatchUpdateEvent();
 
     return newNotif;
   }
@@ -248,7 +271,21 @@ class NotificationService {
       const createdMs = new Date(sItem.createdAt).getTime();
       if (!isNaN(createdMs) && createdMs < oneWeekAgo) continue;
 
-      const existing = byId.get(sItem.id);
+      // Deduplicate request notifications by transactionId + type (e.g. pending debt modification or approval)
+      let matchedKey = sItem.id;
+      if (sItem.transactionId && (sItem.type === 'DEBT_MODIFICATION_REQUESTED' || sItem.type === 'TRANSACTION_PENDING')) {
+        for (const [k, existingItem] of byId.entries()) {
+          if (
+            existingItem.transactionId === sItem.transactionId &&
+            existingItem.type === sItem.type
+          ) {
+            matchedKey = k;
+            break;
+          }
+        }
+      }
+
+      const existing = byId.get(matchedKey) || byId.get(sItem.id);
       if (!existing) {
         byId.set(sItem.id, {
           id: sItem.id,
@@ -262,9 +299,20 @@ class NotificationService {
           meta: sItem.meta,
         });
         changed = true;
-      } else if (sItem.read && !existing.read) {
-        byId.set(sItem.id, { ...existing, read: true });
-        changed = true;
+      } else {
+        // Update in-place to reflect updated amount or message without spamming duplicate cards
+        if (existing.message !== sItem.message || existing.title !== sItem.title || (sItem.read && !existing.read)) {
+          byId.set(matchedKey, {
+            ...existing,
+            id: sItem.id,
+            title: sItem.title || existing.title,
+            message: sItem.message || existing.message,
+            createdAt: sItem.createdAt || existing.createdAt,
+            meta: sItem.meta || existing.meta,
+            read: sItem.read ? true : existing.read,
+          });
+          changed = true;
+        }
       }
     }
 

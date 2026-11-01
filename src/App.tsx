@@ -149,6 +149,15 @@ export default function App() {
     notificationService.getNotifications(activeAccount?.id)
   );
   const [deepLinkedTxId, setDeepLinkedTxId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (deepLinkedTxId) {
+      const timer = setTimeout(() => {
+        setDeepLinkedTxId(null);
+      }, 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [deepLinkedTxId]);
   const [debtExtensionModalTx, setDebtExtensionModalTx] = useState<Transaction | null>(null);
   const [reminderModalTx, setReminderModalTx] = useState<Transaction | null>(null);
   const [debtReductionModalTx, setDebtReductionModalTx] = useState<Transaction | null>(null);
@@ -1258,6 +1267,7 @@ export default function App() {
                 const isDec = pm.deltaAmount < 0;
                 const diffAbs = Math.abs(pm.deltaAmount);
                 notificationService.addNotification({
+                  id: `mod_req_${canonicalTxKey}`,
                   type: 'DEBT_MODIFICATION_REQUESTED',
                   title: isArabic
                     ? (isInc ? '📈 طلب زيادة مبلغ الدين' : (isDec ? '📉 طلب تخفيض مبلغ الدين' : '📋 طلب تعديل تفاصيل الدين'))
@@ -4510,6 +4520,21 @@ export default function App() {
         continue;
       }
 
+      if (
+        !tx.settled &&
+        tx.status !== 'REJECTED' &&
+        tx.pendingExtension?.status === 'PENDING' &&
+        myU &&
+        tx.pendingExtension.requestedBy.toLowerCase().replace(/^@+/, '').trim() !== myU
+      ) {
+        const extKey = `ext_${canonicalKey}`;
+        if (!seenKeys.has(extKey)) {
+          seenKeys.add(extKey);
+          count += 1;
+        }
+        continue;
+      }
+
       if (tx.status !== 'PENDING_APPROVAL') continue;
       const targetClean = tx.targetUsername?.toLowerCase().replace(/^@+/, '').trim();
       const senderClean = tx.senderUsername?.toLowerCase().replace(/^@+/, '').trim();
@@ -4680,11 +4705,14 @@ export default function App() {
             activeAccount={activeAccount}
             currencyCode={currencyCode}
             lang={lang}
+            highlightedTxId={deepLinkedTxId}
             onVerifyTransaction={handleOpenVerifyModal}
             onRespondDebtModification={handleRespondDebtModification}
             onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
             onStartEditPending={(tx) => setExternalEditPendingTx(tx)}
             onCancelPendingTransaction={(tx) => handleDeleteTransaction(tx.id)}
+            onAcceptExtension={handleAcceptDebtExtension}
+            onRejectExtension={handleRejectDebtExtension}
           />
         )}
 
@@ -5007,14 +5035,6 @@ export default function App() {
         }}
         lang={lang}
         accountId={activeAccount.id}
-        onAcceptExtension={(txId) => {
-          handleAcceptDebtExtension(txId);
-          setIsNotificationCenterOpen(false);
-        }}
-        onRejectExtension={(txId) => {
-          handleRejectDebtExtension(txId);
-          setIsNotificationCenterOpen(false);
-        }}
         onOpenReminderModal={(txId) => {
           const tx = transactions.find((t) => t.id === txId);
           if (tx) {

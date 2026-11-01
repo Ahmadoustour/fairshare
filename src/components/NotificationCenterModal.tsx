@@ -28,8 +28,6 @@ interface NotificationCenterModalProps {
   onRefreshNotifications: () => void;
   lang: Language;
   accountId?: string;
-  onAcceptExtension?: (txId: string) => void;
-  onRejectExtension?: (txId: string) => void;
   onOpenReminderModal?: (txId: string) => void;
   onOpenTransactionDetails?: (txId: string) => void;
   onOpenFriendRequests?: () => void;
@@ -42,8 +40,6 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onRefreshNotifications,
   lang,
   accountId,
-  onAcceptExtension,
-  onRejectExtension,
   onOpenReminderModal,
   onOpenTransactionDetails,
   onOpenFriendRequests,
@@ -76,6 +72,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
       return;
     }
     if (n.transactionId && onOpenTransactionDetails) {
+      onClose();
       onOpenTransactionDetails(n.transactionId);
     }
   };
@@ -121,6 +118,13 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
       );
     }
     return true;
+  });
+
+  // Strictly sort notifications from newest to oldest (من الأحدث إلى الأقدم)
+  const sortedFiltered = [...filtered].sort((a, b) => {
+    const tA = new Date(a.createdAt).getTime();
+    const tB = new Date(b.createdAt).getTime();
+    return (isNaN(tB) ? 0 : tB) - (isNaN(tA) ? 0 : tA);
   });
 
   const unreadCount = notifications.filter((n) => !n.read).length;
@@ -601,7 +605,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
         {/* List */}
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-          {filtered.length === 0 ? (
+          {sortedFiltered.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center p-8 space-y-3">
               <div className="w-14 h-14 rounded-3xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 dark:text-slate-500">
                 <Bell className="w-6 h-6 stroke-[1.6]" />
@@ -616,7 +620,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               </p>
             </div>
           ) : (
-            filtered.map((item) => {
+            sortedFiltered.map((item) => {
               const localized = getLocalizedNotification(item, isArabic);
               return (
               <div
@@ -690,6 +694,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          onClose();
                           onOpenTransactionDetails?.(item.transactionId!);
                         }}
                         className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"

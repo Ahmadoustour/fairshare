@@ -889,12 +889,48 @@ function pushServerNotification(targetIdentifier: string, notif: Omit<ServerStor
     const deletedMap = store.deletedIdsByUser[uKey] || {};
     if (deletedMap[notif.id]) continue;
 
-    const list = (store.itemsByUser[uKey] || []).filter((item) => {
+    let list = (store.itemsByUser[uKey] || []).filter((item) => {
       const ts = new Date(item.createdAt).getTime();
       return !deletedMap[item.id] && (isNaN(ts) || ts >= cutoff);
     });
 
-    if (!list.some((item) => item.id === notif.id)) {
+    // Anti-spam deduplication:
+    // If a notification of this type already exists for this transaction (e.g. DEBT_MODIFICATION_REQUESTED or TRANSACTION_PENDING),
+    // update the existing notification in place and prune any older duplicate spam!
+    const existingIndex = list.findIndex((item) => {
+      if (item.id === notif.id) return true;
+      if (notif.transactionId && item.transactionId === notif.transactionId && item.type === notif.type) {
+        return true;
+      }
+      if (
+        notif.type === 'DEBT_MODIFICATION_REQUESTED' &&
+        item.type === 'DEBT_MODIFICATION_REQUESTED' &&
+        item.transactionId &&
+        notif.transactionId &&
+        item.transactionId === notif.transactionId
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    if (existingIndex !== -1) {
+      list[existingIndex] = {
+        ...list[existingIndex],
+        id: notif.id,
+        title: notif.title,
+        message: notif.message,
+        createdAt: notif.createdAt || new Date().toISOString(),
+        read: false,
+        transactionId: notif.transactionId,
+        meta: notif.meta,
+      };
+      if (notif.transactionId) {
+        list = list.filter((item, idx) => idx === existingIndex || !(item.transactionId === notif.transactionId && item.type === notif.type));
+      }
+      store.itemsByUser[uKey] = list;
+      changed = true;
+    } else {
       list.unshift({
         id: notif.id,
         type: notif.type,
@@ -11254,7 +11290,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
         if (cleanCounter && cleanCounter !== cleanActor) {
           pushServerNotification(cleanCounter, {
-            id: `mod_req_${cleanTxId}_${Date.now()}`,
+            id: `mod_req_${cleanTxId}`,
             type: 'DEBT_MODIFICATION_REQUESTED',
             title: deltaAmt > 0 ? '📈 طلب زيادة مبلغ الدين' : '📉 طلب تخفيض مبلغ الدين',
             message: `طلب @${cleanActor} تعديل مبلغ الدين من ${currentEffective} إلى ${normalizedNew} ${baseCurr}.`,
