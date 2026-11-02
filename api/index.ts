@@ -10629,7 +10629,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 const isDirectDebtMatch = Boolean(targetDebtId && (debtTx.id === targetDebtId || debtTx.originalTxId === targetDebtId));
                 const debtCleanSender = String(debtTx.senderUsername || '').toLowerCase().replace(/^@+/, '');
                 const debtCleanTarget = String(debtTx.targetUsername || debtTx.contactName || '').toLowerCase().replace(/^@+/, '');
-                const isPeerDebtMatch = !isDirectDebtMatch && !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
+                const isPeerDebtMatch = !targetDebtId && !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
                   (cleanSender && (debtCleanSender === cleanSender || debtCleanTarget === cleanSender)) &&
                   (cleanResponder && (debtCleanSender === cleanResponder || debtCleanTarget === cleanResponder))
                 );
@@ -10867,7 +10867,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 const isDirectDebtMatch = Boolean(targetDebtId && (debtTx.id === targetDebtId || debtTx.originalTxId === targetDebtId));
                 const debtCleanSender = String(debtTx.senderUsername || '').toLowerCase().replace(/^@+/, '');
                 const debtCleanTarget = String(debtTx.targetUsername || debtTx.contactName || '').toLowerCase().replace(/^@+/, '');
-                const isPeerDebtMatch = !isDirectDebtMatch && !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
+                const isPeerDebtMatch = !targetDebtId && !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
                   (cleanSender && (debtCleanSender === cleanSender || debtCleanTarget === cleanSender)) &&
                   (cleanResponder && (debtCleanSender === cleanResponder || debtCleanTarget === cleanResponder))
                 );
@@ -12962,6 +12962,15 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
 // 11c. MULTI-DEBT FIFO REPAYMENT (Cascades repayment across multiple debts: Oldest First)
 let multiDebtLockChain: Promise<any> = Promise.resolve();
 
+const isSameDebt = (a: any, b: any): boolean => {
+  if (!a || !b) return false;
+  if (a.id && b.id && a.id === b.id) return true;
+  if (a.originalTxId && b.id && a.originalTxId === b.id) return true;
+  if (b.originalTxId && a.id && b.originalTxId === a.id) return true;
+  if (a.originalTxId && b.originalTxId && a.originalTxId === b.originalTxId) return true;
+  return false;
+};
+
 app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-debt'], async (req, res) => {
   let unlock: () => void = () => {};
   const prevLock = multiDebtLockChain;
@@ -12987,15 +12996,6 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
     let remainingPool = payAmt;
     const settledTxIds: string[] = [];
     const partiallySettledTxIds: string[] = [];
-
-    const isSameDebt = (a: any, b: any) => {
-      if (!a || !b) return false;
-      if (a.id && b.id && a.id === b.id) return true;
-      if (a.originalTxId && b.id && a.originalTxId === b.id) return true;
-      if (b.originalTxId && a.id && b.originalTxId === a.id) return true;
-      if (a.originalTxId && b.originalTxId && a.originalTxId === b.originalTxId) return true;
-      return false;
-    };
 
     // Gather candidate debts
     const candidates: any[] = [];
@@ -13141,14 +13141,6 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
     }
 
     const ledgers = getLedgers();
-    const isSameDebt = (a: any, b: any) => {
-      if (!a || !b) return false;
-      if (a.id && b.id && a.id === b.id) return true;
-      if (a.originalTxId && b.id && a.originalTxId === b.id) return true;
-      if (b.originalTxId && a.id && b.originalTxId === a.id) return true;
-      if (a.originalTxId && b.originalTxId && a.originalTxId === b.originalTxId) return true;
-      return false;
-    };
 
     // Gather unsettled debts involving both cleanA and cleanB
     const debtsAowesB: any[] = []; // A is debtor (needs to pay B)

@@ -13608,6 +13608,252 @@ export async function runLiveBotSuite(options = {}) {
 
     log('✅ Section 19.N: Universal 0.05 Minimum Amount Invariant & Friends Tab verified 100% on live bot!');
 
+    // 19.O. Zero-Phantom-Debt Settlement Lifecycle & Multi-Debt Target Isolation Invariants
+    currentSection = 'Section 19.O: Zero-Phantom-Debt Settlement Lifecycle & Multi-Debt Target Isolation';
+    log(`\n--- ${currentSection} ---`);
+
+    const sec19O_userA = `stl_cred_${ts.toString().slice(-6)}`;
+    const sec19O_userB = `stl_deb_${ts.toString().slice(-6)}`;
+
+    // 1. Register users and connect friends
+    const reg19OA = await api('/api/auth/register-init', 'POST', {
+      username: sec19O_userA,
+      email: `${sec19O_userA}@test.com`,
+      password: 'Password123!',
+      name: 'Settlement Creditor',
+    });
+    assert(reg19OA.status === 200 || reg19OA.status === 201, '19.O Check 1: Creditor registered');
+
+    const reg19OB = await api('/api/auth/register-init', 'POST', {
+      username: sec19O_userB,
+      email: `${sec19O_userB}@test.com`,
+      password: 'Password123!',
+      name: 'Settlement Debtor',
+    });
+    assert(reg19OB.status === 200 || reg19OB.status === 201, '19.O Check 2: Debtor registered');
+
+    await api('/api/friends/send-request', 'POST', {
+      senderUsername: sec19O_userA,
+      targetUsername: sec19O_userB,
+    });
+    const reqs19O = await api(`/api/friends/requests?username=${sec19O_userB}`, 'GET');
+    const fId19O = reqs19O.body?.incoming?.[0]?.id;
+    if (fId19O) {
+      await api('/api/friends/respond', 'POST', {
+        requestId: fId19O,
+        username: sec19O_userB,
+        action: 'ACCEPT',
+      });
+    }
+
+    // --- Scenario A: The 99 USD Settlement Lifecycle & Elimination of Opposite Phantom Debt ---
+    const txSettle99Id = `tx_stl_99_${ts}`;
+    const createStl99 = await api('/api/transactions/create-online', 'POST', {
+      senderUsername: sec19O_userA,
+      senderName: 'Settlement Creditor',
+      targetUsername: sec19O_userB,
+      transaction: {
+        id: txSettle99Id,
+        signedAmount: -99,
+        originalAmount: 99,
+        originalCurrency: 'USD',
+        status: 'PENDING_APPROVAL',
+        mode: 'ONLINE',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        date: new Date().toISOString(),
+      },
+    });
+    assert(createStl99.status === 200, '19.O Check 3: Initial 99 USD debt created');
+
+    const confirmStl99 = await api('/api/transactions/respond-online', 'POST', {
+      responderUsername: sec19O_userB,
+      senderUsername: sec19O_userA,
+      actionType: 'CONFIRM',
+      transactionId: txSettle99Id,
+    });
+    assert(confirmStl99.status === 200, '19.O Check 4: Initial 99 USD debt confirmed');
+
+    // Debtor sends formal settlement request
+    const settleClaim99Id = `tx-settle-claim-99-${ts}`;
+    const claimStl99 = await api('/api/transactions/create-online', 'POST', {
+      senderUsername: sec19O_userB,
+      senderName: 'Settlement Debtor',
+      targetUsername: sec19O_userA,
+      transaction: {
+        id: settleClaim99Id,
+        debtTransactionId: txSettle99Id,
+        signedAmount: -99,
+        originalAmount: 99,
+        originalCurrency: 'USD',
+        status: 'PENDING_APPROVAL',
+        mode: 'ONLINE',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        subType: 'SETTLEMENT',
+        note: 'طلب تأكيد سداد وتصفية كامل الدين 99$',
+        date: new Date().toISOString(),
+      },
+    });
+    assert(claimStl99.status === 200, '19.O Check 5: Settlement request for 99 USD debt created');
+
+    // Creditor approves settlement
+    const approveStl99 = await api('/api/transactions/respond-online', 'POST', {
+      responderUsername: sec19O_userA,
+      senderUsername: sec19O_userB,
+      actionType: 'CONFIRM',
+      transactionId: settleClaim99Id,
+    });
+    assert(approveStl99.status === 200, '19.O Check 6: Settlement approved by creditor');
+
+    // Verify Creditor ledger: balance is 0, no opposite phantom debt
+    const credLedger99 = await api('/api/sync/restore', 'POST', {
+      userId: sec19O_userA,
+      accountId: sec19O_userA,
+      mode: 'ONLINE',
+    });
+    const debContactInCred99 = credLedger99.body?.contacts?.find(
+      (c) => c.username?.toLowerCase() === sec19O_userB.toLowerCase() || c.name?.includes(sec19O_userB)
+    );
+    assert(debContactInCred99?.netBalanceUSD === 0, '19.O Check 7: Creditor net balance with Debtor is strictly 0.00');
+
+    // Verify Debtor ledger: balance is 0, no lingering debt
+    const debLedger99 = await api('/api/sync/restore', 'POST', {
+      userId: sec19O_userB,
+      accountId: sec19O_userB,
+      mode: 'ONLINE',
+    });
+    const credContactInDeb99 = debLedger99.body?.contacts?.find(
+      (c) => c.username?.toLowerCase() === sec19O_userA.toLowerCase() || c.name?.includes(sec19O_userA)
+    );
+    assert(credContactInDeb99?.netBalanceUSD === 0, '19.O Check 8: Debtor net balance with Creditor is strictly 0.00');
+
+    // --- Scenario B: Multi-Debt Target Isolation (Only Settled Debt Cleared, Others Intact) ---
+    const multiTx1Id = `tx_multi_99_${ts}`;
+    const multiTx2Id = `tx_multi_50_${ts}`;
+
+    // Create Debt 1 (99 USD) and confirm
+    await api('/api/transactions/create-online', 'POST', {
+      senderUsername: sec19O_userA,
+      senderName: 'Settlement Creditor',
+      targetUsername: sec19O_userB,
+      transaction: {
+        id: multiTx1Id,
+        signedAmount: -99,
+        originalAmount: 99,
+        originalCurrency: 'USD',
+        status: 'PENDING_APPROVAL',
+        mode: 'ONLINE',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        date: new Date().toISOString(),
+      },
+    });
+    await api('/api/transactions/respond-online', 'POST', {
+      responderUsername: sec19O_userB,
+      senderUsername: sec19O_userA,
+      actionType: 'CONFIRM',
+      transactionId: multiTx1Id,
+    });
+
+    // Create Debt 2 (50 USD) and confirm
+    await api('/api/transactions/create-online', 'POST', {
+      senderUsername: sec19O_userA,
+      senderName: 'Settlement Creditor',
+      targetUsername: sec19O_userB,
+      transaction: {
+        id: multiTx2Id,
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        status: 'PENDING_APPROVAL',
+        mode: 'ONLINE',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        date: new Date().toISOString(),
+      },
+    });
+    await api('/api/transactions/respond-online', 'POST', {
+      responderUsername: sec19O_userB,
+      senderUsername: sec19O_userA,
+      actionType: 'CONFIRM',
+      transactionId: multiTx2Id,
+    });
+
+    // Verify initial multi-debt balance is 149 USD (Creditor owed 149)
+    const credBeforeMulti = await api('/api/sync/restore', 'POST', {
+      userId: sec19O_userA,
+      accountId: sec19O_userA,
+      mode: 'ONLINE',
+    });
+    const debContactBeforeMulti = credBeforeMulti.body?.contacts?.find(
+      (c) => c.username?.toLowerCase() === sec19O_userB.toLowerCase() || c.name?.includes(sec19O_userB)
+    );
+    assert(debContactBeforeMulti?.netBalanceUSD === -149, '19.O Check 9: Initial total debt is 149 USD (-149 on creditor)');
+
+    // Settle ONLY Debt 1 (99 USD) with target debt ID specified
+    const settleMultiClaimId = `tx-settle-claim-multi-99-${ts}`;
+    await api('/api/transactions/create-online', 'POST', {
+      senderUsername: sec19O_userB,
+      senderName: 'Settlement Debtor',
+      targetUsername: sec19O_userA,
+      transaction: {
+        id: settleMultiClaimId,
+        debtTransactionId: multiTx1Id,
+        signedAmount: -99,
+        originalAmount: 99,
+        originalCurrency: 'USD',
+        status: 'PENDING_APPROVAL',
+        mode: 'ONLINE',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        subType: 'SETTLEMENT',
+        note: 'طلب سداد وتصفية دين 99$ فقط',
+        date: new Date().toISOString(),
+      },
+    });
+
+    await api('/api/transactions/respond-online', 'POST', {
+      responderUsername: sec19O_userA,
+      senderUsername: sec19O_userB,
+      actionType: 'CONFIRM',
+      transactionId: settleMultiClaimId,
+    });
+
+    // Verify Creditor ledger after settling Debt 1: Net balance drops by 99 to exactly -50 USD!
+    const credAfterMulti = await api('/api/sync/restore', 'POST', {
+      userId: sec19O_userA,
+      accountId: sec19O_userA,
+      mode: 'ONLINE',
+    });
+    const debContactAfterMulti = credAfterMulti.body?.contacts?.find(
+      (c) => c.username?.toLowerCase() === sec19O_userB.toLowerCase() || c.name?.includes(sec19O_userB)
+    );
+    assert(debContactAfterMulti?.netBalanceUSD === -50, '19.O Check 10: Multi-Debt Target Isolation: Creditor net balance is exactly -50 USD (50 remaining)');
+
+    const credTx1 = credAfterMulti.body?.transactions?.find((t) => t.id === multiTx1Id || t.originalTxId === multiTx1Id);
+    const credTx2 = credAfterMulti.body?.transactions?.find((t) => t.id === multiTx2Id || t.originalTxId === multiTx2Id);
+    assert(credTx1?.settled === true, '19.O Check 11: Debt 1 (99 USD) marked settled: true');
+    assert(!credTx2?.settled, '19.O Check 12: Debt 2 (50 USD) remains active and NOT settled');
+
+    // Verify Debtor ledger after settling Debt 1: Net balance is exactly 50 USD!
+    const debAfterMulti = await api('/api/sync/restore', 'POST', {
+      userId: sec19O_userB,
+      accountId: sec19O_userB,
+      mode: 'ONLINE',
+    });
+    const credContactInDebMulti = debAfterMulti.body?.contacts?.find(
+      (c) => c.username?.toLowerCase() === sec19O_userA.toLowerCase() || c.name?.includes(sec19O_userA)
+    );
+    assert(credContactInDebMulti?.netBalanceUSD === 50, '19.O Check 13: Multi-Debt Target Isolation: Debtor net balance is exactly 50 USD');
+
+    const debTx1 = debAfterMulti.body?.transactions?.find((t) => t.id === multiTx1Id || t.originalTxId === multiTx1Id);
+    const debTx2 = debAfterMulti.body?.transactions?.find((t) => t.id === multiTx2Id || t.originalTxId === multiTx2Id);
+    assert(debTx1?.settled === true, '19.O Check 14: Debtor copy of Debt 1 marked settled: true');
+    assert(!debTx2?.settled, '19.O Check 15: Debtor copy of Debt 2 remains active and NOT settled');
+
+    log('✅ Section 19.O: Zero-Phantom-Debt Settlement Lifecycle & Multi-Debt Target Isolation verified 100% on live bot!');
+
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
     log(`\n--- ${currentSection} ---`);
@@ -13648,6 +13894,8 @@ export async function runLiveBotSuite(options = {}) {
         zzRebornIdA,
       ].filter(Boolean),
       usernames: [
+        sec19O_userA,
+        sec19O_userB,
         ...sec19M_usernames,
         ...sec19I_usernames,
         zzUserA,

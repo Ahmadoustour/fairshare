@@ -48,9 +48,11 @@ import { AppNotification } from './types';
 const broadcastRealtimeSync = () => {
   try {
     if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel('fairshare_realtime_sync');
-      channel.postMessage({ ts: Date.now() });
-      channel.close();
+      const bc = new BroadcastChannel('fairshare_realtime_sync');
+      bc.postMessage({ type: 'SYNC_NOW', timestamp: Date.now() });
+      setTimeout(() => {
+        try { bc.close(); } catch {}
+      }, 100);
     }
   } catch {}
 };
@@ -1651,18 +1653,6 @@ export default function App() {
         ? (settings.language === 'ar' ? 'تم تفعيل الوضع الليلي' : 'Dark mode enabled')
         : (settings.language === 'ar' ? 'تم تفعيل الوضع الصباحي' : 'Light mode enabled')
     );
-  };
-
-  const broadcastRealtimeSync = () => {
-    try {
-      if (typeof BroadcastChannel !== 'undefined') {
-        const bc = new BroadcastChannel('fairshare_realtime_sync');
-        bc.postMessage({ type: 'SYNC_NOW', timestamp: Date.now() });
-        setTimeout(() => {
-          try { bc.close(); } catch {}
-        }, 100);
-      }
-    } catch {}
   };
 
   const syncCurrentLedger = (
@@ -3701,7 +3691,7 @@ export default function App() {
       if (isSettlementTx) {
         const matchesDebt =
           (debtTxId && (tx.id === debtTxId || tx.originalTxId === debtTxId)) ||
-          (!originalDebtFound && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true) && !tx.settled && !tx.isDirectCashflow && (
+          (!debtTxId && !originalDebtFound && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true) && !tx.settled && !tx.isDirectCashflow && (
             (cleanUsername(tx.targetUsername) === payerUserClean) ||
             (cleanUsername(tx.senderUsername) === payerUserClean) ||
             (cleanUsername(tx.contactName) === payerUserClean) ||

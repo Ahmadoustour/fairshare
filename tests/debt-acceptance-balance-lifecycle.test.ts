@@ -628,6 +628,170 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
         expect(creditorContactInDebtor.totalPaidUSD).toBe(0);
       }
     });
+
+    test('Multi-Debt Target Isolation: settling one specific debt clears ONLY that debt and preserves other active debts with exact remaining balance', async () => {
+      const ts = Date.now();
+      const userCredIso = `iso_cred_${ts}`;
+      const userDebIso = `iso_deb_${ts}`;
+
+      // Register both users
+      await request(app).post('/api/auth/register').send({
+        username: userCredIso,
+        name: 'Isolation Creditor',
+        email: `${userCredIso}@test.com`,
+        password: 'Password123!',
+      });
+      await request(app).post('/api/auth/register').send({
+        username: userDebIso,
+        name: 'Isolation Debtor',
+        email: `${userDebIso}@test.com`,
+        password: 'Password123!',
+      });
+
+      // Friend request & accept
+      await request(app).post('/api/friends/request').send({
+        senderUsername: userCredIso,
+        targetUsername: userDebIso,
+      });
+      const reqList = await request(app).get(`/api/friends/requests?username=${userDebIso}`);
+      const fReqId = reqList.body?.requests?.[0]?.id;
+      if (fReqId) {
+        await request(app).post('/api/friends/respond').send({
+          requestId: fReqId,
+          responderUsername: userDebIso,
+          action: 'ACCEPT',
+        });
+      }
+
+      // Step 1: Create Debt 1 (99 USD) and confirm
+      const tx1Id = `tx-iso-99-${ts}`;
+      await request(app).post('/api/transactions/create-online').send({
+        senderUsername: userCredIso,
+        senderName: 'Isolation Creditor',
+        targetUsername: userDebIso,
+        transaction: {
+          id: tx1Id,
+          originalAmount: 99,
+          signedAmount: -99,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: userDebIso,
+        senderUsername: userCredIso,
+        actionType: 'CONFIRM',
+        transactionId: tx1Id,
+      });
+
+      // Step 2: Create Debt 2 (50 USD) and confirm
+      const tx2Id = `tx-iso-50-${ts}`;
+      await request(app).post('/api/transactions/create-online').send({
+        senderUsername: userCredIso,
+        senderName: 'Isolation Creditor',
+        targetUsername: userDebIso,
+        transaction: {
+          id: tx2Id,
+          originalAmount: 50,
+          signedAmount: -50,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: userDebIso,
+        senderUsername: userCredIso,
+        actionType: 'CONFIRM',
+        transactionId: tx2Id,
+      });
+
+      // Step 3: Verify initial balance before settlement: Creditor is owed 149 USD (-149)
+      const credRestoreBefore = await request(app).post('/api/sync/restore').send({
+        userId: userCredIso,
+        accountId: userCredIso,
+        mode: 'ONLINE',
+      });
+      const debContactBefore = credRestoreBefore.body?.contacts?.find(
+        (c: any) => c.username?.toLowerCase() === userDebIso.toLowerCase() || c.name?.toLowerCase().includes(userDebIso.toLowerCase())
+      );
+      expect(debContactBefore?.netBalanceUSD).toBe(-149);
+
+      // Step 4: Debtor requests settlement ONLY for Debt 1 (99 USD)
+      const settleTx1Id = `tx-settle-claim-99-${ts}`;
+      await request(app).post('/api/transactions/create-online').send({
+        senderUsername: userDebIso,
+        senderName: 'Isolation Debtor',
+        targetUsername: userCredIso,
+        transaction: {
+          id: settleTx1Id,
+          debtTransactionId: tx1Id,
+          originalAmount: 99,
+          signedAmount: -99,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          note: 'طلب تأكيد سداد وتصفية دين 99$',
+          date: new Date().toISOString(),
+        },
+      });
+
+      // Step 5: Creditor confirms settlement for Debt 1 (99 USD)
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: userCredIso,
+        senderUsername: userDebIso,
+        actionType: 'CONFIRM',
+        transactionId: settleTx1Id,
+      });
+
+      // Step 6: Verify Creditor Ledger
+      const credRestoreAfter = await request(app).post('/api/sync/restore').send({
+        userId: userCredIso,
+        accountId: userCredIso,
+        mode: 'ONLINE',
+      });
+      const debContactAfter = credRestoreAfter.body?.contacts?.find(
+        (c: any) => c.username?.toLowerCase() === userDebIso.toLowerCase() || c.name?.toLowerCase().includes(userDebIso.toLowerCase())
+      );
+      // ONLY 99 USD was cleared, 50 USD remains active!
+      expect(debContactAfter?.netBalanceUSD).toBe(-50);
+      expect(debContactAfter?.totalPaidUSD).toBe(50);
+
+      const credTx1 = credRestoreAfter.body?.transactions?.find((t: any) => t.id === tx1Id || t.originalTxId === tx1Id);
+      const credTx2 = credRestoreAfter.body?.transactions?.find((t: any) => t.id === tx2Id || t.originalTxId === tx2Id);
+      expect(credTx1?.settled).toBe(true);
+      expect(credTx1?.remainingAmount).toBe(0);
+      expect(credTx2?.settled).toBeFalsy();
+
+      // Step 7: Verify Debtor Ledger
+      const debRestoreAfter = await request(app).post('/api/sync/restore').send({
+        userId: userDebIso,
+        accountId: userDebIso,
+        mode: 'ONLINE',
+      });
+      const credContactInDeb = debRestoreAfter.body?.contacts?.find(
+        (c: any) => c.username?.toLowerCase() === userCredIso.toLowerCase() || c.name?.toLowerCase().includes(userCredIso.toLowerCase())
+      );
+      // Debtor still owes 50 USD to Creditor!
+      expect(credContactInDeb?.netBalanceUSD).toBe(50);
+      expect(credContactInDeb?.totalGivenUSD).toBe(50);
+
+      const debTx1 = debRestoreAfter.body?.transactions?.find((t: any) => t.id === tx1Id || t.originalTxId === tx1Id);
+      const debTx2 = debRestoreAfter.body?.transactions?.find((t: any) => t.id === tx2Id || t.originalTxId === tx2Id);
+      expect(debTx1?.settled).toBe(true);
+      expect(debTx1?.remainingAmount).toBe(0);
+      expect(debTx2?.settled).toBeFalsy();
+    });
   });
 });
+
 

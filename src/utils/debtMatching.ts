@@ -221,3 +221,16 @@ export function calculateContactDebtMetrics(
     totalPaidUSD: Math.round(paid * 100) / 100,
   };
 }
+
+/**
+ * Checks whether two transaction representations refer to the exact same underlying debt,
+ * handling cross-ledger reflections, mirror IDs, and originalTxId links.
+ */
+export function isSameDebt(a: any, b: any): boolean {
+  if (!a || !b) return false;
+  if (a.id && b.id && a.id === b.id) return true;
+  if (a.originalTxId && b.id && a.originalTxId === b.id) return true;
+  if (b.originalTxId && a.id && b.originalTxId === a.id) return true;
+  if (a.originalTxId && b.originalTxId && a.originalTxId === b.originalTxId) return true;
+  return false;
+}
