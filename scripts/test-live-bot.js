@@ -2267,7 +2267,7 @@ export async function runLiveBotSuite(options = {}) {
     // 2. Sub-Account from Accounts List Email Replacement & Password Reset Isolation
     const subIsoId = `acc_sub_iso_${ts}`;
     const oldSubEmail = `bot_sub_old_${ts}@fairshare-test.org`;
-    const subUsername = `bot_sub_${ts.toString().slice(-6)}`;
+    const subUsername = `bot_sub_iso_${ts.toString().slice(-6)}`;
     const initialSubPass = 'InitSub!Pass#123';
 
     await api('/api/sync/accounts', 'POST', {

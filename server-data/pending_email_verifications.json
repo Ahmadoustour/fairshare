@@ -96,5 +96,96 @@
     "email": "cooldown.test.153065g@gmail.com",
     "otp": "483038",
     "expiresAt": 1793623067604
+  },
+  "sub_cd_1793625370914@fairshare-test.org": {
+    "userId": "acc_sub_cd_1793625370914",
+    "username": "sub_cd_25370914",
+    "email": "sub_cd_1793625370914@fairshare-test.org",
+    "otp": "504071",
+    "expiresAt": 1793626271448
+  },
+  "acc_sub_cd_1793625370914": {
+    "userId": "acc_sub_cd_1793625370914",
+    "username": "sub_cd_25370914",
+    "email": "sub_cd_1793625370914@fairshare-test.org",
+    "otp": "504071",
+    "expiresAt": 1793626271448
+  },
+  "bot_sec_ra_368638@fairshare-test.org": {
+    "userId": "usr_1793625372324_0015",
+    "username": "bot_sec_ra_368638",
+    "email": "bot_sec_ra_368638@fairshare-test.org",
+    "otp": "255365",
+    "expiresAt": 1793626272550
+  },
+  "usr_1793625372324_0015": {
+    "userId": "usr_1793625372324_0015",
+    "username": "bot_sec_ra_368638",
+    "email": "bot_sec_ra_368638@fairshare-test.org",
+    "otp": "255365",
+    "expiresAt": 1793626272550
+  },
+  "bot_smtp_fail_368638@fairshare-test.org": {
+    "userId": "usr_fail_368638",
+    "username": "bot_smtp_fail_368638",
+    "email": "bot_smtp_fail_368638@fairshare-test.org",
+    "otp": "243925",
+    "expiresAt": 1793626272554
+  },
+  "usr_fail_368638": {
+    "userId": "usr_fail_368638",
+    "username": "bot_smtp_fail_368638",
+    "email": "bot_smtp_fail_368638@fairshare-test.org",
+    "otp": "243925",
+    "expiresAt": 1793626272554
+  },
+  "usr_1793625375736_rcsc": {
+    "userId": "usr_1793625375736_rcsc",
+    "username": "otp_exp_w1_1793625368638",
+    "email": "otp_exp_w1_1793625368638@fairshare-test.org",
+    "otp": "818042",
+    "expiresAt": 1793626275737
+  },
+  "usr_1793625375748_5jgs": {
+    "userId": "usr_1793625375748_5jgs",
+    "username": "otp_exp_w2_1793625368638",
+    "email": "otp_exp_w2_1793625368638@fairshare-test.org",
+    "otp": "849917",
+    "expiresAt": 1793626275749
+  },
+  "usr_1793625375758_3k1w": {
+    "userId": "usr_1793625375758_3k1w",
+    "username": "otp_exp_w3_1793625368638",
+    "email": "otp_exp_w3_1793625368638@fairshare-test.org",
+    "otp": "353605",
+    "expiresAt": 1793626275759
+  },
+  "usr_1793625375769_32rg": {
+    "userId": "usr_1793625375769_32rg",
+    "username": "otp_exp_w4_1793625368638",
+    "email": "otp_exp_w4_1793625368638@fairshare-test.org",
+    "otp": "925393",
+    "expiresAt": 1793626275769
+  },
+  "cooldown.test.368638g@gmail.com": {
+    "userId": "usr_1793625381891_w1u8",
+    "username": "gm_rl_368638g",
+    "email": "cooldown.test.368638g@gmail.com",
+    "otp": "815918",
+    "expiresAt": 1793626281893
+  },
+  "cooldowntest368638g@gmail.com": {
+    "userId": "usr_1793625381891_w1u8",
+    "username": "gm_rl_368638g",
+    "email": "cooldown.test.368638g@gmail.com",
+    "otp": "815918",
+    "expiresAt": 1793626281893
+  },
+  "usr_1793625381891_w1u8": {
+    "userId": "usr_1793625381891_w1u8",
+    "username": "gm_rl_368638g",
+    "email": "cooldown.test.368638g@gmail.com",
+    "otp": "815918",
+    "expiresAt": 1793626281893
   }
 }
