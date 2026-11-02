@@ -4454,6 +4454,23 @@ export default function App() {
     const cleanEmail = (data.email || '').trim().toLowerCase();
     const incomingId = (data.id || '').trim().toLowerCase();
 
+    // Prevent duplicate accounts locally: reject creating another account with the same email or username
+    const localAccounts = storageService.getAccounts();
+    const isDupLocal = localAccounts.some((a) => {
+      if (!a || (incomingId && a.id && a.id.toLowerCase() === incomingId)) return false;
+      const uMatch = cleanUsername && a.username && a.username.trim().toLowerCase().replace(/^@+/, '') === cleanUsername;
+      const eMatch = cleanEmail && a.email && areEmailsEqual(a.email, cleanEmail);
+      return uMatch || eMatch;
+    });
+    if (isDupLocal) {
+      showToast(
+        isArabic
+          ? 'عذراً، هذا الاسم أو البريد مسجل بالفعل في أحد حساباتك. لا يمكن تكرار الحسابات بنفس الاسم أو البريد.'
+          : 'An account with this username or email already exists. Duplicates are not allowed.'
+      );
+      return;
+    }
+
     // If this account was not already created on the server (no incoming server ID), verify availability strictly on the server
     if (!incomingId && (cleanUsername || cleanEmail)) {
       try {

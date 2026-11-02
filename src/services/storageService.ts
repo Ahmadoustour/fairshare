@@ -379,7 +379,30 @@ export const storageService = {
   },
 
   saveAccounts(accounts: UserAccount[]): void {
-    safeLocalStorageSet(STORAGE_KEYS.ACCOUNTS, JSON.stringify(accounts));
+    if (!Array.isArray(accounts)) return;
+    const seenIds = new Set<string>();
+    const seenUsers = new Set<string>();
+    const seenEmails = new Set<string>();
+    const deduplicated: UserAccount[] = [];
+
+    for (const acc of accounts) {
+      if (!acc || !acc.id) continue;
+      const cleanId = String(acc.id).trim().toLowerCase();
+      if (seenIds.has(cleanId)) continue;
+
+      const cleanU = (acc.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const cleanE = (acc.email || '').trim().toLowerCase();
+
+      // Never allow two local accounts to share the same non-empty username or email
+      if (cleanU && seenUsers.has(cleanU)) continue;
+      if (cleanE && seenEmails.has(cleanE)) continue;
+
+      seenIds.add(cleanId);
+      if (cleanU) seenUsers.add(cleanU);
+      if (cleanE) seenEmails.add(cleanE);
+      deduplicated.push(acc);
+    }
+    safeLocalStorageSet(STORAGE_KEYS.ACCOUNTS, JSON.stringify(deduplicated));
   },
 
   createDefaultAccount(): UserAccount {
@@ -466,7 +489,7 @@ export const storageService = {
       const merged: UserAccount = {
         ...existing,
         ...accountData,
-        id: accountData.id || existing.id,
+        id: existing.id,
         isCurrent: true,
       };
       const updated = accounts.map((a, idx) => ({ ...a, isCurrent: idx === existingIndex }));
@@ -501,6 +524,24 @@ export const storageService = {
   updateAccount(id: string, updates: Partial<UserAccount>): UserAccount {
     const accounts = this.getAccounts();
     const existingIndex = accounts.findIndex((a) => a && a.id === id);
+
+    // Prevent collision with another existing account's username or email
+    const cleanU = (updates.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanE = (updates.email || '').trim().toLowerCase();
+    if (cleanU || cleanE) {
+      const isDup = accounts.some((a) => {
+        if (!a || a.id === id) return false;
+        const uMatch = cleanU && a.username && a.username.trim().toLowerCase().replace(/^@+/, '') === cleanU;
+        const eMatch = cleanE && a.email && a.email.trim().toLowerCase() === cleanE;
+        return uMatch || eMatch;
+      });
+      if (isDup) {
+        console.warn('[StorageService] Refusing updateAccount with duplicate username/email');
+        if (cleanU) delete (updates as any).username;
+        if (cleanE) delete (updates as any).email;
+      }
+    }
+
     if (existingIndex === -1) {
       const newAcc: UserAccount = {
         id,
