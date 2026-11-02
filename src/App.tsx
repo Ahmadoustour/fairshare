@@ -188,11 +188,12 @@ export default function App() {
   };
 
   const deduplicateLedgerTransactions = (txList: Transaction[]): Transaction[] => {
-    if (!Array.isArray(txList) || txList.length <= 1) return txList || [];
+    if (!Array.isArray(txList) || txList.length === 0) return [];
     const result: Transaction[] = [];
 
-    for (const tx of txList) {
-      if (!tx || !tx.id) continue;
+    for (const rawTx of txList) {
+      if (!rawTx || !rawTx.id) continue;
+      const tx = { ...rawTx };
       const txTargetClean = String(tx.targetUsername || tx.contactName || '').toLowerCase().trim().replace(/^@+/, '');
       const txSenderClean = String(tx.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
 
@@ -201,7 +202,8 @@ export default function App() {
         if (
           existing.id === tx.id ||
           (tx.originalTxId && (existing.id === tx.originalTxId || existing.originalTxId === tx.originalTxId)) ||
-          (existing.originalTxId && (existing.originalTxId === tx.id || existing.originalTxId === tx.originalTxId))
+          (existing.originalTxId && (existing.originalTxId === tx.id || existing.originalTxId === tx.originalTxId)) ||
+          ((existing.originalTxId || existing.id) === (tx.originalTxId || tx.id))
         ) {
           return true;
         }
@@ -239,17 +241,47 @@ export default function App() {
         return false;
       });
 
+      const clientExisting = transactionsRef.current?.find(
+        (t) =>
+          t.id === tx.id ||
+          (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
+          (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId)) ||
+          ((t.originalTxId || t.id) === (tx.originalTxId || tx.id))
+      );
+
       if (matchIndex === -1) {
-        result.push(tx);
+        // Even when tx is the first entry matching this ID in result,
+        // we MUST reconcile it with clientExisting so an already-CONFIRMED transaction
+        // NEVER downgrades back to PENDING_APPROVAL!
+        const stabilizedTx = { ...tx };
+        const myUsername = cleanUsername(authUser?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : ''));
+
+        if (clientExisting && (clientExisting.status === 'CONFIRMED' || clientExisting.status === 'REJECTED') && tx.status === 'PENDING_APPROVAL') {
+          stabilizedTx.status = clientExisting.status;
+          stabilizedTx.isImmutable = clientExisting.isImmutable ?? true;
+          if (clientExisting.confirmedBy) stabilizedTx.confirmedBy = clientExisting.confirmedBy;
+          if (clientExisting.rejectedBy) stabilizedTx.rejectedBy = clientExisting.rejectedBy;
+        }
+
+        if (clientExisting) {
+          if (clientExisting.signedAmount !== 0) {
+            const finalSign = clientExisting.signedAmount < 0 ? -1 : 1;
+            const baseVal = stabilizedTx.signedAmount !== undefined && !isNaN(stabilizedTx.signedAmount) && stabilizedTx.signedAmount !== 0
+              ? Math.abs(stabilizedTx.signedAmount)
+              : Math.abs(convertToBase(stabilizedTx.originalAmount || 0, (stabilizedTx.originalCurrency || settings.currency || 'USD') as CurrencyCode));
+            stabilizedTx.signedAmount = finalSign * baseVal;
+          }
+          if (clientExisting.id && !stabilizedTx.id.startsWith('tx_mirror_')) {
+            stabilizedTx.id = clientExisting.id;
+          }
+          if (clientExisting.contactName) {
+            stabilizedTx.contactName = clientExisting.contactName;
+          }
+        }
+
+        result.push(stabilizedTx);
       } else {
         const existing = result[matchIndex];
-        const clientExisting = transactionsRef.current?.find(
-          (t) =>
-            t.id === existing.id ||
-            t.id === tx.id ||
-            (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
-            (existing.originalTxId && (t.id === existing.originalTxId || t.originalTxId === existing.originalTxId))
-        );
 
         const isConfirmed = existing.status === 'CONFIRMED' || tx.status === 'CONFIRMED' || clientExisting?.status === 'CONFIRMED';
         const existingFinal = existing.status === 'CONFIRMED' || existing.status === 'REJECTED';
@@ -341,27 +373,29 @@ export default function App() {
       }
     }
 
-    // Post-pass: If any debt is CONFIRMED, purge any leftover PENDING_APPROVAL draft for that debt
-    const confirmedTxKeySet = new Set<string>();
+    // Post-pass: If any debt is CONFIRMED or REJECTED, purge any leftover PENDING_APPROVAL draft for that debt
+    const finalizedTxKeySet = new Set<string>();
 
     for (const t of result) {
-      if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
-        if (t.id) confirmedTxKeySet.add(t.id);
-        if (t.originalTxId) confirmedTxKeySet.add(t.originalTxId);
-        if (t.parentDebtId) confirmedTxKeySet.add(t.parentDebtId);
+      if ((t.status === 'CONFIRMED' || t.status === 'REJECTED') && !t.isDirectCashflow) {
+        if (t.id) finalizedTxKeySet.add(t.id);
+        if (t.originalTxId) finalizedTxKeySet.add(t.originalTxId);
+        if (t.parentDebtId) finalizedTxKeySet.add(t.parentDebtId);
+        finalizedTxKeySet.add(t.originalTxId || t.id);
       }
     }
 
     return result.filter((t) => {
       if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
+        const canonicalKey = t.originalTxId || t.id;
         if (
-          confirmedTxKeySet.has(t.id) ||
-          (t.originalTxId && confirmedTxKeySet.has(t.originalTxId)) ||
-          (t.parentDebtId && confirmedTxKeySet.has(t.parentDebtId))
+          finalizedTxKeySet.has(t.id) ||
+          (t.originalTxId && finalizedTxKeySet.has(t.originalTxId)) ||
+          (t.parentDebtId && finalizedTxKeySet.has(t.parentDebtId)) ||
+          finalizedTxKeySet.has(canonicalKey)
         ) {
           return false;
         }
-        // Keep separate pending debts between the same peers
       }
       return true;
     });
@@ -1161,7 +1195,8 @@ export default function App() {
               currentTxs.find((otx) =>
                 otx.id === target.id ||
                 (target.originalTxId && (otx.id === target.originalTxId || otx.originalTxId === target.originalTxId)) ||
-                (otx.originalTxId && otx.originalTxId === target.id)
+                (otx.originalTxId && (otx.originalTxId === target.id || otx.originalTxId === target.originalTxId)) ||
+                ((otx.originalTxId || otx.id) === (target.originalTxId || target.id))
               );
 
             const lengthChanged = newTxs.length !== currentTxs.length;
@@ -4761,8 +4796,9 @@ export default function App() {
         storageService.saveContacts(restored.contacts, targetAcc.id, targetAcc.mode);
       }
       if (restored.transactions && restored.transactions.length > 0) {
-        setTransactions(restored.transactions);
-        storageService.saveTransactions(restored.transactions, targetAcc.id, targetAcc.mode);
+        const cleanRestoredTxs = deduplicateLedgerTransactions(restored.transactions);
+        setTransactions(cleanRestoredTxs);
+        storageService.saveTransactions(cleanRestoredTxs, targetAcc.id, targetAcc.mode);
       }
       if (typeof restored.walletCash === 'number' && (!isNewRegistration || restored.walletCash !== 0)) {
         storageService.saveWalletCash(restored.walletCash, targetAcc.id, targetAcc.mode);

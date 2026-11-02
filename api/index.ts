@@ -1724,21 +1724,25 @@ async function hydrateCloudflareStorage(forceRefresh: boolean = false): Promise<
               const newerList = preferCf ? (cfEntry.transactions || []) : (diskEntry.transactions || []);
               for (const tx of olderList) {
                 if (tx && tx.id) {
-                  const cKey = tx.originalTxId ? `orig_${tx.originalTxId}` : `id_${tx.id}`;
+                  const cKey = tx.originalTxId || tx.id;
                   txMap.set(cKey, tx);
                 }
               }
               for (const tx of newerList) {
                 if (!tx || !tx.id) continue;
-                const cKey = tx.originalTxId ? `orig_${tx.originalTxId}` : `id_${tx.id}`;
+                const cKey = tx.originalTxId || tx.id;
                 const prev = txMap.get(cKey);
                 if (!prev) {
                   txMap.set(cKey, tx);
                 } else {
                   const prevFinal = prev.status === 'CONFIRMED' || prev.status === 'REJECTED';
+                  const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
+                  if (prevFinal && !txFinal) {
+                    continue; // Never overwrite finalized transaction with pending
+                  }
                   const txPending = tx.status === 'PENDING_APPROVAL';
                   const prevNewer = Boolean(prev.updatedAt && tx.updatedAt && new Date(prev.updatedAt) > new Date(tx.updatedAt));
-                  if (!((prevFinal && txPending) || prevNewer)) {
+                  if ((txFinal && txPending) || !prevNewer) {
                     txMap.set(cKey, tx);
                   }
                 }
@@ -8086,17 +8090,21 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     const mergedTransactions: any[] = [];
     for (const clientTx of sanitizedTransactions) {
+      const clientCanonicalKey = clientTx.originalTxId || clientTx.id;
       const serverMatch = serverExistingTxs.find(
         (stx) =>
           stx.id === clientTx.id ||
           (clientTx.originalTxId && stx.id === clientTx.originalTxId) ||
-          (clientTx.id && stx.originalTxId === clientTx.id)
+          (clientTx.id && stx.originalTxId === clientTx.id) ||
+          (clientTx.originalTxId && stx.originalTxId && stx.originalTxId === clientTx.originalTxId) ||
+          ((stx.originalTxId || stx.id) === clientCanonicalKey)
       );
       if (serverMatch) {
         const serverFinalized = serverMatch.status === 'CONFIRMED' || serverMatch.status === 'REJECTED';
+        const clientFinalized = clientTx.status === 'CONFIRMED' || clientTx.status === 'REJECTED';
         const clientSign = (clientTx.signedAmount || 0) < 0 ? -1 : 1;
 
-        if (serverFinalized) {
+        if (serverFinalized && !clientFinalized) {
           const finalBaseAmt = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
           mergedTransactions.push({
             ...clientTx,
@@ -8110,6 +8118,15 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             signedAmount: clientSign * finalBaseAmt,
             originalAmount: serverMatch.originalAmount !== undefined ? serverMatch.originalAmount : clientTx.originalAmount,
             originalCurrency: serverMatch.originalCurrency || clientTx.originalCurrency || 'USD',
+          });
+          continue;
+        }
+
+        if (clientFinalized && !serverFinalized) {
+          mergedTransactions.push({
+            ...clientTx,
+            status: clientTx.status,
+            isImmutable: clientTx.status === 'CONFIRMED',
           });
           continue;
         }
@@ -8137,7 +8154,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           t.id === oldTx.id ||
           t.id === oldTx.originalTxId ||
           t.originalTxId === oldTx.id ||
-          (oldTx.originalTxId && t.originalTxId === oldTx.originalTxId)
+          (oldTx.originalTxId && t.originalTxId === oldTx.originalTxId) ||
+          ((t.originalTxId || t.id) === (oldTx.originalTxId || oldTx.id))
       );
       if (!alreadyInMerged) {
         mergedTransactions.push(oldTx);
@@ -8147,9 +8165,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     // Ensure mergedTransactions never accumulates duplicate pending revisions for the same transaction
     const confirmedBackupKeys = new Set<string>();
     for (const t of mergedTransactions) {
-      if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
+      if ((t.status === 'CONFIRMED' || t.status === 'REJECTED') && !t.isDirectCashflow) {
         if (t.id) confirmedBackupKeys.add(t.id);
         if (t.originalTxId) confirmedBackupKeys.add(t.originalTxId);
+        confirmedBackupKeys.add(t.originalTxId || t.id);
       }
     }
 
@@ -8158,10 +8177,14 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     for (const t of mergedTransactions) {
       if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
-        if (confirmedBackupKeys.has(t.id) || (t.originalTxId && confirmedBackupKeys.has(t.originalTxId))) {
+        const canonicalKey = t.originalTxId || t.id;
+        if (
+          confirmedBackupKeys.has(t.id) ||
+          (t.originalTxId && confirmedBackupKeys.has(t.originalTxId)) ||
+          confirmedBackupKeys.has(canonicalKey)
+        ) {
           continue;
         }
-        const canonicalKey = t.originalTxId || t.id;
         const prev = seenPendingCanonicalKeys.get(canonicalKey);
         if (!prev) {
           seenPendingCanonicalKeys.set(canonicalKey, t);
@@ -8367,7 +8390,15 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               if (!prev) {
                 mergedTxMap.set(canonicalTxKey, tx);
               } else {
+                const prevFinal = prev.status === 'CONFIRMED' || prev.status === 'REJECTED';
                 const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
+
+                // CRITICAL INVARIANT: A transaction that is CONFIRMED or REJECTED must NEVER be downgraded
+                // to PENDING_APPROVAL under any circumstances, even if cand.updatedAt is newer!
+                if (prevFinal && !txFinal) {
+                  continue;
+                }
+
                 const prevPending = prev.status === 'PENDING_APPROVAL';
                 const txNewer = tx.updatedAt && (!prev.updatedAt || new Date(tx.updatedAt) > new Date(prev.updatedAt));
                 if ((txFinal && prevPending) || txNewer) {
@@ -8401,6 +8432,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                   mergedTxMap.set(canonicalTxKey, {
                     ...tx,
                     id: stableId,
+                    status: (txFinal || prevFinal) ? (txFinal ? tx.status : prev.status) : tx.status,
+                    isImmutable: (txFinal || prevFinal) ? true : Boolean(tx.isImmutable || prev.isImmutable),
                     signedAmount: stableSign * targetBase,
                     contactName: stableContact || tx.contactName,
                   });
@@ -8434,6 +8467,18 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       const myId = String(userId || '').trim().toLowerCase();
       const pendingIncoming: any[] = [];
 
+      // Collect all finalized transaction keys already present in entry
+      const existingFinalizedKeys = new Set<string>();
+      if (Array.isArray(entry?.transactions)) {
+        for (const et of entry.transactions) {
+          if (et && (et.status === 'CONFIRMED' || et.status === 'REJECTED')) {
+            if (et.id) existingFinalizedKeys.add(et.id);
+            if (et.originalTxId) existingFinalizedKeys.add(et.originalTxId);
+            existingFinalizedKeys.add(et.originalTxId || et.id);
+          }
+        }
+      }
+
       for (const [pk, pCand] of Object.entries(ledgers)) {
         if (!pk.endsWith('_ONLINE') || pk.endsWith('_accounts_list') || !Array.isArray(pCand?.transactions)) continue;
         for (const ptx of pCand.transactions) {
@@ -8447,6 +8492,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             );
             if (isTargetedToMe) {
               const cKey = ptx.originalTxId || ptx.id;
+              // If already confirmed or rejected, NEVER pull a stale pending copy
+              if (
+                existingFinalizedKeys.has(ptx.id) ||
+                (ptx.originalTxId && existingFinalizedKeys.has(ptx.originalTxId)) ||
+                existingFinalizedKeys.has(cKey)
+              ) {
+                continue;
+              }
               const existsInIncoming = pendingIncoming.some((x) =>
                 x.id === ptx.id ||
                 x.id === ptx.originalTxId ||
@@ -8568,12 +8621,13 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     }
 
     let returnTxs = Array.isArray(entry.transactions) ? [...entry.transactions] : [];
-    if (returnTxs.length > 1) {
+    if (returnTxs.length > 0) {
       const confirmedRestoreKeys = new Set<string>();
       for (const t of returnTxs) {
-        if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
+        if ((t.status === 'CONFIRMED' || t.status === 'REJECTED') && !t.isDirectCashflow) {
           if (t.id) confirmedRestoreKeys.add(t.id);
           if (t.originalTxId) confirmedRestoreKeys.add(t.originalTxId);
+          confirmedRestoreKeys.add(t.originalTxId || t.id);
         }
       }
 
@@ -8586,7 +8640,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         if (!t || !t.id) continue;
         const canonicalKey = t.originalTxId || t.id;
 
-        if (t.status === 'CONFIRMED' && !t.isDirectCashflow) {
+        if ((t.status === 'CONFIRMED' || t.status === 'REJECTED') && !t.isDirectCashflow) {
           const prev = seenConfirmedRestoreMap.get(canonicalKey);
           if (!prev) {
             seenConfirmedRestoreMap.set(canonicalKey, t);
@@ -8607,7 +8661,11 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             }
           }
         } else if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
-          if (confirmedRestoreKeys.has(t.id) || (t.originalTxId && confirmedRestoreKeys.has(t.originalTxId))) {
+          if (
+            confirmedRestoreKeys.has(t.id) ||
+            (t.originalTxId && confirmedRestoreKeys.has(t.originalTxId)) ||
+            confirmedRestoreKeys.has(canonicalKey)
+          ) {
             continue;
           }
           const prev = seenPendingRestoreMap.get(canonicalKey);
@@ -10691,10 +10749,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       for (const [, entry] of Object.entries(ledgers)) {
         if (!Array.isArray(entry.transactions)) continue;
         let matched = false;
+        const targetCanonical = foundTargetTx ? (foundTargetTx.originalTxId || foundTargetTx.id) : transactionId;
         for (const tx of entry.transactions) {
+          const txCanonical = tx.originalTxId || tx.id;
           const isMatch =
             tx.id === transactionId ||
             tx.originalTxId === transactionId ||
+            (targetCanonical && txCanonical === targetCanonical) ||
             (foundTargetTx?.originalTxId && (tx.id === foundTargetTx.originalTxId || tx.originalTxId === foundTargetTx.originalTxId)) ||
             (foundTargetTx?.id && (tx.id === foundTargetTx.id || tx.originalTxId === foundTargetTx.id));
           if (isMatch && tx.status !== finalStatus) {
@@ -10720,9 +10781,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           if (isConfirmed) {
             entry.transactions = entry.transactions.filter((t: any) => {
               if (t.status !== 'PENDING_APPROVAL' || t.isDirectCashflow) return true;
+              const tCanonical = t.originalTxId || t.id;
               const isMatch =
                 t.id === transactionId ||
                 t.originalTxId === transactionId ||
+                (targetCanonical && tCanonical === targetCanonical) ||
                 (foundTargetTx?.originalTxId && (t.id === foundTargetTx.originalTxId || t.originalTxId === foundTargetTx.originalTxId)) ||
                 (foundTargetTx?.id && (t.id === foundTargetTx.id || t.originalTxId === foundTargetTx.id));
               if (isMatch) return false;
