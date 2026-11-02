@@ -451,3 +451,17 @@ export function formatTransactionInCurrency(
   const converted = getTransactionAmountInCurrency(tx, targetCurrency);
   return formatRawInCurrency(converted, targetCurrency, isArabic);
 }
+
+/**
+ * Universal Minimum Transaction / Settlement Amount.
+ * Enforced across online and offline debts, regular transactions, repayments, and negotiations:
+ * Minimum amount is 0.05 in ANY currency.
+ */
+export const MIN_TRANSACTION_AMOUNT = 0.05;
+
+export function isAmountBelowMinimum(amount: number | string | undefined | null): boolean {
+  if (amount === undefined || amount === null || amount === '') return true;
+  const num = typeof amount === 'number' ? amount : parseFloat(String(amount));
+  return isNaN(num) || !isFinite(num) || num < MIN_TRANSACTION_AMOUNT;
+}
+

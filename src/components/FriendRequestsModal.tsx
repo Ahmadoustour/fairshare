@@ -39,9 +39,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
 
-  const [activeTab, setActiveTab] = useState<'INCOMING' | 'OUTGOING' | 'SEND'>('INCOMING');
+  const [activeTab, setActiveTab] = useState<'INCOMING' | 'SEND'>('INCOMING');
   const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
-  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
 
@@ -125,12 +124,6 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
             }
           );
           const next = dedupRequests(raw);
-          const prevSig = prev.map((r: any) => `${r.id}:${r.status}`).join('|');
-          const nextSig = next.map((r: any) => `${r.id}:${r.status}`).join('|');
-          return prevSig === nextSig ? prev : next;
-        });
-        setOutgoingRequests((prev) => {
-          const next = dedupRequests(reqData.outgoing || []);
           const prevSig = prev.map((r: any) => `${r.id}:${r.status}`).join('|');
           const nextSig = next.map((r: any) => `${r.id}:${r.status}`).join('|');
           return prevSig === nextSig ? prev : next;
@@ -349,12 +342,12 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           </button>
         </div>
 
-        {/* Tab Switcher */}
-        <div className="grid grid-cols-3 gap-1 p-2 bg-slate-100/80 dark:bg-zinc-900/80 border-b border-slate-200 dark:border-zinc-800 text-xs font-semibold">
+        {/* Tab Switcher - Only Incoming and Send Request */}
+        <div className="grid grid-cols-2 gap-1.5 p-2 bg-slate-100/80 dark:bg-zinc-900/80 border-b border-slate-200 dark:border-zinc-800 text-xs font-semibold">
           <button
             type="button"
             onClick={() => setActiveTab('INCOMING')}
-            className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+            className={`py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               activeTab === 'INCOMING'
                 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs font-bold'
                 : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
@@ -370,25 +363,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('OUTGOING')}
-            className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'OUTGOING'
-                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs font-bold'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <span>{isArabic ? 'الصادرة' : 'Sent'}</span>
-            {outgoingRequests.length > 0 && (
-              <span className="w-5 h-5 rounded-full bg-slate-200 dark:bg-zinc-700 text-slate-700 dark:text-zinc-300 text-[10px] font-bold flex items-center justify-center font-mono">
-                {outgoingRequests.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveTab('SEND')}
-            className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1 transition-all cursor-pointer ${
+            className={`py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               activeTab === 'SEND'
                 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs font-bold'
                 : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
@@ -484,56 +460,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: OUTGOING REQUESTS */}
-          {activeTab === 'OUTGOING' && (
-            <div className="space-y-2.5">
-              {outgoingRequests.length === 0 ? (
-                <div className="py-12 text-center space-y-2">
-                  <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-zinc-850 flex items-center justify-center mx-auto text-slate-400 dark:text-zinc-500">
-                    <Send className="w-6 h-6 stroke-[1.8]" />
-                  </div>
-                  <h4 className="text-sm font-bold text-slate-700 dark:text-zinc-300">
-                    {isArabic ? 'لا توجد طلبات صادرة معلقة' : 'No pending sent requests'}
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-zinc-500 max-w-xs mx-auto">
-                    {isArabic
-                      ? 'الطلبات التي ترسلها للآخرين ستظهر هنا حتى يتم قبولها أو حذفها تلقائياً بعد 48 ساعة.'
-                      : 'Requests sent to others will stay here until accepted or auto-cleared after 48h.'}
-                  </p>
-                </div>
-              ) : (
-                outgoingRequests.map((req) => (
-                  <div
-                    key={req.id}
-                    className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-900/60 border border-slate-200 dark:border-zinc-800/80 space-y-2 animate-in fade-in"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <div className="w-8 h-8 rounded-xl bg-slate-200 dark:bg-zinc-800 flex items-center justify-center text-slate-700 dark:text-zinc-200 font-bold text-xs">
-                          {req.targetUsername.charAt(0).toUpperCase()}
-                        </div>
-                        <div>
-                          <span className="text-xs font-bold text-slate-900 dark:text-white block font-mono">
-                            @{req.targetUsername}
-                          </span>
-                          <span className="text-[10px] text-slate-500 dark:text-zinc-400">
-                            {isArabic ? 'بانتظار موافقة الطرف الآخر' : 'Awaiting counterparty acceptance'}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 text-[10px] font-semibold">
-                        <Clock className="w-3 h-3 flex-shrink-0" />
-                        <span>{getRemainingTimeText(req.expiresAt)}</span>
-                      </div>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {/* TAB 3: SEND NEW REQUEST */}
+          {/* TAB 2: SEND NEW REQUEST */}
           {activeTab === 'SEND' && (
             <div className="space-y-3.5">
               {/* Ban Warning if triggered */}

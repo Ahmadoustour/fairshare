@@ -1650,10 +1650,12 @@ export default function App() {
       }
     }
 
-    // Protection 2: Zero-Amount Shield
+    // Protection 2: Minimum Amount Shield (Min 0.05 across all currencies and modes)
     const origVal = Number(txData.originalAmount ?? 0);
-    if (origVal <= 0 && Math.abs(Number(txData.signedAmount ?? 0)) <= 0) {
-      showToast(isArabic ? '⚠️ يجب أن يكون مبلغ المعاملة أكبر من الصفر' : '⚠️ Transaction amount must be greater than zero');
+    const signedAbs = Math.abs(Number(txData.signedAmount ?? 0));
+    const effectiveAmt = origVal > 0 ? origVal : signedAbs;
+    if (effectiveAmt < 0.05) {
+      showToast(isArabic ? '⛔ خطأ: لا يمكن تسجيل معاملة أو دين بمبلغ أقل من 0.05 بأي عملة!' : '⛔ Error: Transaction amount cannot be less than 0.05 in any currency!');
       return;
     }
 
@@ -1951,6 +1953,10 @@ export default function App() {
       : Math.round(rawMaxInDisplay * 100) / 100;
 
     const enteredInDisplay = customAmount !== undefined && customAmount > 0 ? Number(customAmount) : maxInDisplay;
+    if (enteredInDisplay < 0.05) {
+      showToast(isArabic ? '⛔ خطأ: لا يمكن سداد مبلغ أقل من 0.05 بأي عملة!' : '⛔ Error: Cannot settle less than 0.05 in any currency!');
+      return;
+    }
     const epsilon = ['LBP', 'IQD'].includes(displayCurr) ? 1 : 0.005;
 
     // Strict Overpayment Guard: Reject payment exceeding remaining net debt
@@ -2166,6 +2172,12 @@ export default function App() {
     const rawPayAmt = customAmount !== undefined && customAmount > 0 ? Number(customAmount) : currentRemaining;
     const txCurr = tx.originalCurrency || settings.currency || 'USD';
     const txEpsilon = ['LBP', 'IQD'].includes(txCurr) ? 1 : 0.005;
+
+    // Minimum Settlement Amount Guard (0.05 in any currency)
+    if (rawPayAmt < 0.05 || (paymentMeta && paymentMeta.paidAmount > 0 && paymentMeta.paidAmount < 0.05)) {
+      showToast(isArabic ? '⛔ خطأ: لا يمكن سداد مبلغ أقل من 0.05 بأي عملة!' : '⛔ Error: Cannot settle less than 0.05 in any currency!');
+      return;
+    }
 
     // Strict Overpayment Guard: Reject payment exceeding remaining debt
     if (rawPayAmt - currentRemaining > txEpsilon) {
@@ -3373,6 +3385,15 @@ export default function App() {
       return;
     }
 
+    if (proposedAmount < 0.05) {
+      showToast(
+        isArabic
+          ? '⛔ لا يمكن أن يكون المبلغ المقترح أقل من 0.05 بأي عملة'
+          : '⛔ Proposed amount cannot be less than 0.05 in any currency'
+      );
+      return;
+    }
+
     const newRounds = currentRounds + 1;
     const isCreditor = (tx.signedAmount || 0) < 0;
     const baseUsd = convertToBase(proposedAmount, currency);
@@ -4119,6 +4140,18 @@ export default function App() {
     const activeCurrency = tx.originalCurrency || settings.currency || 'USD';
     const rawOrig = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
     const waiveAmt = action === 'FULL_WAIVER' ? rawOrig : (reductionAmount || 0);
+
+    if (action === 'PARTIAL_REDUCTION') {
+      if ((reductionAmount || 0) < 0.05) {
+        showToast(isArabic ? '⛔ لا يمكن أن يكون مبلغ التخفيض أقل من 0.05 بأي عملة' : '⛔ Reduction amount cannot be less than 0.05 in any currency');
+        return;
+      }
+      const potentialRem = Math.max(0, Math.round((rawOrig - waiveAmt) * 100) / 100);
+      if (potentialRem > 0 && potentialRem < 0.05) {
+        showToast(isArabic ? '⛔ المبلغ المتبقي بعد التخفيض لا يمكن أن يكون أقل من 0.05' : '⛔ Remaining debt cannot be less than 0.05');
+        return;
+      }
+    }
 
     const newRemaining = Math.max(0, Math.round((rawOrig - waiveAmt) * 100) / 100);
     const isFull = action === 'FULL_WAIVER' || newRemaining <= 0;

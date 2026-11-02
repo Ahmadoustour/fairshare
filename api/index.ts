@@ -9933,12 +9933,21 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       });
     }
 
-    // Protection 2: Zero Amount & Empty Shield (منع المبالغ الصفرية أو الفارغة إلا في حالة الدخل/المصروف المباشر)
+    // Protection 2: Zero Amount & Empty Shield (منع المبالغ الصفرية أو الفارغة)
     if (origAmt === 0 || (!transaction.isDirectCashflow && Math.abs(signedAmt) === 0)) {
       return res.status(400).json({
         success: false,
         zeroAmountBlocked: true,
         error: 'يجب أن يكون مبلغ المعاملة رقماً أكبر تماماً من الصفر (Zero Amount Rejected)',
+      });
+    }
+
+    // Protection 2b: Minimum Amount Shield (Min 0.05 in any currency)
+    if (origAmt < 0.05 || (!transaction.isDirectCashflow && Math.abs(signedAmt) < 0.05)) {
+      return res.status(400).json({
+        success: false,
+        belowMinimumAmount: true,
+        error: 'لا يمكن تسجيل أي معاملة أو دين بمبلغ أقل من 0.05 بأي عملة (Minimum 0.05 Required)',
       });
     }
 
@@ -10341,6 +10350,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     const cleanTxId = String(transactionId || '').trim();
     if (!cleanTxId) {
       return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب' });
+    }
+
+    if (amount !== undefined && (isNaN(Number(amount)) || Number(amount) < 0.05)) {
+      return res.status(400).json({ success: false, error: 'لا يمكن سداد أو اعتماد مبلغ أقل من 0.05 بأي عملة' });
     }
 
     const isRaceOrConcurrent = 
@@ -11421,8 +11434,8 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       // Validate new amount if provided
       if (newAmount !== undefined) {
         const numAmt = Number(newAmount);
-        if (isNaN(numAmt) || !isFinite(numAmt) || numAmt <= 0) {
-          return res.status(400).json({ success: false, error: 'المبلغ الجديد يجب أن يكون رقماً صالحاً وموجباً' });
+        if (isNaN(numAmt) || !isFinite(numAmt) || numAmt < 0.05) {
+          return res.status(400).json({ success: false, error: 'المبلغ الجديد لا يمكن أن يكون أقل من 0.05 بأي عملة' });
         }
       }
 
@@ -11678,8 +11691,8 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
 
     if (updates.originalAmount !== undefined) {
       const numAmt = Number(updates.originalAmount);
-      if (isNaN(numAmt) || !isFinite(numAmt) || numAmt <= 0) {
-        return res.status(400).json({ success: false, error: 'المبلغ المعدل يجب أن يكون رقماً موجباً أكبر من الصفر' });
+      if (isNaN(numAmt) || !isFinite(numAmt) || numAmt < 0.05) {
+        return res.status(400).json({ success: false, error: 'المبلغ المعدل لا يمكن أن يكون أقل من 0.05 بأي عملة' });
       }
     }
 
@@ -11967,10 +11980,10 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         }
 
         const parsedNewAmt = Number(newAmount);
-        if (isNaN(parsedNewAmt) || !isFinite(parsedNewAmt) || parsedNewAmt <= 0) {
+        if (isNaN(parsedNewAmt) || !isFinite(parsedNewAmt) || parsedNewAmt < 0.05) {
           return res.status(400).json({
             success: false,
-            error: 'المبلغ الجديد للدين يجب أن يكون رقماً صالحاً أكبر من الصفر',
+            error: 'لا يمكن أن يكون المبلغ الجديد للدين أقل من 0.05 بأي عملة',
           });
         }
 
@@ -12476,6 +12489,9 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
     if (isNaN(payAmt) || payAmt <= 0) {
       return res.status(400).json({ success: false, error: 'مبلغ السداد يجب أن يكون رقماً موجباً' });
     }
+    if (payAmt < 0.05) {
+      return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
+    }
 
     const ledgers = getLedgers();
     let debtTx: any = null;
@@ -12616,6 +12632,10 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للتسوية' });
   }
 
+  if (amount !== undefined && (typeof amount !== 'number' || isNaN(amount) || amount < 0.05)) {
+    return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
+  }
+
   // 1. ATOMIC MUTEX LOCK: If already processing or recently settled, reject concurrent attempts with 409 Conflict
   if (activeResolvingTransactions.has(cleanTxId) || recentlyResolvedTransactions.has(cleanTxId)) {
     return res.status(409).json({
@@ -12740,6 +12760,9 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
     const payAmt = Number(paymentAmount);
     if (isNaN(payAmt) || payAmt <= 0) {
       return res.status(400).json({ success: false, error: 'مبلغ السداد يجب أن يكون رقماً موجباً' });
+    }
+    if (payAmt < 0.05) {
+      return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
     }
 
     const cleanPayer = String(payerUsername || '').trim().toLowerCase().replace(/^@/, '');
@@ -13151,8 +13174,8 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
     }
 
     const payAmtB = Number(paymentAmountInB);
-    if (isNaN(payAmtB) || payAmtB <= 0) {
-      return res.status(400).json({ success: false, error: 'مبلغ السداد يجب أن يكون رقماً موجباً' });
+    if (isNaN(payAmtB) || payAmtB < 0.05) {
+      return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
     }
 
     const currA = String(debtCurrency || 'EUR').toUpperCase();

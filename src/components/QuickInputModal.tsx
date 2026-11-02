@@ -400,7 +400,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (rawAmountValue.trim() === '' || parseAmountInput(rawAmountValue) <= 0 || isSubmitting) return;
+    if (rawAmountValue.trim() === '' || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting) return;
 
     const isDirect = entryMode === 'DIRECT';
     const fallbackDirectName = amountSign === '+'
@@ -449,8 +449,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
 
     const parsedAmountVal = parseAmountInput(rawAmountValue);
-    if (parsedAmountVal <= 0) {
-      setDuplicateWarning(isArabic ? 'يجب أن يكون المبلغ أكبر من الصفر' : 'Amount must be greater than zero');
+    if (parsedAmountVal < 0.05) {
+      setDuplicateWarning(
+        isArabic
+          ? 'لا يمكن تسجيل أي معاملة أو دين بمبلغ أقل من 0.05 بأي عملة.'
+          : 'Transactions or debts cannot be less than 0.05 in any currency.'
+      );
       setIsSubmitting(false);
       return;
     }
@@ -972,6 +976,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               </div>
             </div>
 
+            {/* Live Minimum Amount Alert */}
+            {rawAmountValue.trim() !== '' && parseAmountInput(rawAmountValue) > 0 && parseAmountInput(rawAmountValue) < 0.05 && (
+              <div className="mt-2 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-semibold text-center">
+                <span>⛔ {isArabic ? 'الحد الأدنى للمبلغ هو 0.05 بأي عملة' : 'Minimum amount is 0.05 in any currency'}</span>
+              </div>
+            )}
+
             {/* Real rate live equivalent indicator if not USD */}
             {rawAmountValue && txCurrency !== 'USD' && (
               <div className="mt-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-850 flex items-center justify-between text-[11px] text-slate-700 dark:text-zinc-300">
@@ -1280,9 +1291,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           <div className="pt-2 pb-2">
             <button
               type="submit"
-              disabled={(entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) <= 0 || isSubmitting}
+              disabled={(entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting}
               className={`w-full py-3.5 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${
-                (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) <= 0 || isSubmitting
+                (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting
                   ? 'bg-slate-200 dark:bg-zinc-900 text-slate-400 dark:text-zinc-600 cursor-not-allowed border border-slate-300 dark:border-zinc-800'
                   : amountSign === '+'
                   ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md active:scale-[0.99]'

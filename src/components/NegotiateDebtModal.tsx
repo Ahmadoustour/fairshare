@@ -73,11 +73,11 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
     }
 
     const val = parseFloat(proposedAmount);
-    if (isNaN(val) || val <= 0) {
+    if (isNaN(val) || val < 0.05) {
       setErrorMessage(
         isArabic
-          ? 'يرجى إدخال مبلغ صحيح أكبر من الصفر'
-          : 'Please enter a valid amount greater than zero'
+          ? 'لا يمكن أن يكون المبلغ المقترح أقل من 0.05 بأي عملة'
+          : 'Proposed amount cannot be less than 0.05 in any currency'
       );
       return;
     }
@@ -188,6 +188,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
                 <div className="relative">
                   <input
                     type="number"
+                    min="0.05"
                     step="any"
                     value={proposedAmount}
                     onChange={(e) => setProposedAmount(e.target.value)}

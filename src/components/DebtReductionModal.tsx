@@ -65,8 +65,8 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
     if (isSubmitting) return;
 
     if (actionType === 'PARTIAL_REDUCTION') {
-      if (validReduction <= 0) {
-        setError(isArabic ? 'يرجى إدخال مبلغ تخفيض أكبر من الصفر' : 'Please enter a reduction amount greater than 0');
+      if (validReduction < 0.05) {
+        setError(isArabic ? 'لا يمكن أن يكون مبلغ التخفيض أقل من 0.05 بأي عملة' : 'Reduction amount cannot be less than 0.05 in any currency');
         return;
       }
       if (validReduction >= rawOriginalAmount) {
@@ -74,6 +74,14 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
           isArabic
             ? 'مبلغ التخفيض يغطي كامل الدين أو يزيد عنه، يرجى اختيار التنازل الكامل بدلاً من ذلك'
             : 'Reduction covers the whole debt, please choose Full Waiver instead'
+        );
+        return;
+      }
+      if (remainingAfter > 0 && remainingAfter < 0.05) {
+        setError(
+          isArabic
+            ? 'المبلغ المتبقي بعد التخفيض لا يمكن أن يكون أقل من 0.05 (يرجى اختيار التنازل الكامل بدلاً من ذلك)'
+            : 'Remaining debt after reduction cannot be less than 0.05 (please choose Full Waiver instead)'
         );
         return;
       }

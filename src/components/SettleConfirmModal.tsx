@@ -164,7 +164,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
             <div className="flex items-center gap-2">
               <input
                 type="number"
-                min="0.01"
+                min="0.05"
                 step="any"
                 value={paymentAmountInput}
                 onChange={(e) => setPaymentAmountInput(e.target.value)}
@@ -183,6 +183,13 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 ))}
               </select>
             </div>
+
+            {/* Below Minimum 0.05 Alert */}
+            {validPayAmt > 0 && validPayAmt < 0.05 && (
+              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-center">
+                <span>⛔ {isArabic ? 'الحد الأدنى للسداد هو 0.05 بأي عملة' : 'Minimum settlement amount is 0.05 in any currency'}</span>
+              </div>
+            )}
 
             {/* Status Feedback / Warnings */}
             {transaction?.settlementRateType && (
@@ -264,9 +271,9 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={isSubmitting || validPayAmt <= 0 || isOver}
+            disabled={isSubmitting || validPayAmt < 0.05 || isOver}
             onClick={() => {
-              if (isSubmitting || validPayAmt <= 0 || isOver) return;
+              if (isSubmitting || validPayAmt < 0.05 || isOver) return;
               setIsSubmitting(true);
               try {
                 const settledInDebt = isExact ? rawAmount : enteredInDebtCurrency;
@@ -295,6 +302,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 : isArabic
                 ? isOver
                   ? 'المبلغ يتجاوز الدين (مرفوض)'
+                  : validPayAmt < 0.05
+                  ? 'الحد الأدنى للسداد 0.05'
                   : isPartial
                   ? 'تسجيل الدفعة الجزئية'
                   : isYouOwe
@@ -302,6 +311,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   : 'تأكيد الاستلام وإغلاق الدين'
                 : isOver
                 ? 'Exceeds Debt (Blocked)'
+                : validPayAmt < 0.05
+                ? 'Min amount is 0.05'
                 : isPartial
                 ? 'Save Partial Payment'
                 : isYouOwe
