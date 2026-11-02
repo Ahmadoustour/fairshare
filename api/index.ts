@@ -680,6 +680,8 @@ const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const LEDGERS_FILE = path.join(DATA_DIR, 'ledgers.json');
 const RETIRED_EMAILS_FILE = path.join(DATA_DIR, 'retired_emails.json');
 const PENDING_REG_FILE = path.join(DATA_DIR, 'pending_registrations.json');
+const PENDING_EMAIL_VERIFICATIONS_FILE = path.join(DATA_DIR, 'pending_email_verifications.json');
+const PENDING_PASSWORD_RESETS_FILE = path.join(DATA_DIR, 'pending_password_resets.json');
 const FRIEND_REQUESTS_FILE = path.join(DATA_DIR, 'friend_requests.json');
 
 export interface FriendRequestRecord {
@@ -2080,6 +2082,76 @@ const pendingRegistrations = new Map<string, PendingRegistration>();
 const pendingPasswordResets = new Map<string, PendingPasswordReset>();
 const pendingEmailChanges = new Map<string, PendingEmailChange>();
 const pendingEmailVerifications = new Map<string, PendingEmailVerification>();
+
+function getStoredPendingEmailVerifications(): Record<string, PendingEmailVerification> {
+  try {
+    if (fs.existsSync(PENDING_EMAIL_VERIFICATIONS_FILE)) {
+      return JSON.parse(fs.readFileSync(PENDING_EMAIL_VERIFICATIONS_FILE, 'utf-8'));
+    }
+  } catch {}
+  return {};
+}
+
+function saveStoredPendingEmailVerification(key: string, data: PendingEmailVerification) {
+  if (!key) return;
+  try {
+    const all = getStoredPendingEmailVerifications();
+    all[key.toLowerCase()] = data;
+    fs.writeFileSync(PENDING_EMAIL_VERIFICATIONS_FILE, JSON.stringify(all, null, 2), 'utf-8');
+    if (isCloudflareConfigured()) {
+      putCloudflareKV('fairshare_pending_verifications', all).catch(() => {});
+    }
+  } catch (err) {
+    console.error('[Storage Error] Failed to write pending email verification:', err);
+  }
+}
+
+function deleteStoredPendingEmailVerification(key: string) {
+  if (!key) return;
+  try {
+    const all = getStoredPendingEmailVerifications();
+    delete all[key.toLowerCase()];
+    fs.writeFileSync(PENDING_EMAIL_VERIFICATIONS_FILE, JSON.stringify(all, null, 2), 'utf-8');
+    if (isCloudflareConfigured()) {
+      putCloudflareKV('fairshare_pending_verifications', all).catch(() => {});
+    }
+  } catch {}
+}
+
+function getStoredPendingPasswordResets(): Record<string, PendingPasswordReset> {
+  try {
+    if (fs.existsSync(PENDING_PASSWORD_RESETS_FILE)) {
+      return JSON.parse(fs.readFileSync(PENDING_PASSWORD_RESETS_FILE, 'utf-8'));
+    }
+  } catch {}
+  return {};
+}
+
+function saveStoredPendingPasswordReset(key: string, data: PendingPasswordReset) {
+  if (!key) return;
+  try {
+    const all = getStoredPendingPasswordResets();
+    all[key.toLowerCase()] = data;
+    fs.writeFileSync(PENDING_PASSWORD_RESETS_FILE, JSON.stringify(all, null, 2), 'utf-8');
+    if (isCloudflareConfigured()) {
+      putCloudflareKV('fairshare_pending_password_resets', all).catch(() => {});
+    }
+  } catch (err) {
+    console.error('[Storage Error] Failed to write pending password reset:', err);
+  }
+}
+
+function deleteStoredPendingPasswordReset(key: string) {
+  if (!key) return;
+  try {
+    const all = getStoredPendingPasswordResets();
+    delete all[key.toLowerCase()];
+    fs.writeFileSync(PENDING_PASSWORD_RESETS_FILE, JSON.stringify(all, null, 2), 'utf-8');
+    if (isCloudflareConfigured()) {
+      putCloudflareKV('fairshare_pending_password_resets', all).catch(() => {});
+    }
+  } catch {}
+}
 
 // Cross-Serverless Cloudflare Cloud Synchronization for OTPs
 async function saveOtpToCloudflareCloud(key: string, data: { otp: string; type: string; email?: string; userId?: string; expiresAt?: number }): Promise<void> {
@@ -5243,9 +5315,18 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       pendingEmailVerifications.set(canonicalizeEmail(targetEmail), pendingData);
     }
 
+    // Persist to disk for cross-process and serverless persistence
+    saveStoredPendingEmailVerification(targetEmail, pendingData);
+    if (canonicalizeEmail(targetEmail) !== targetEmail) {
+      saveStoredPendingEmailVerification(canonicalizeEmail(targetEmail), pendingData);
+    }
+    if (user.id) saveStoredPendingEmailVerification(user.id, pendingData);
+    if (cleanUserId && cleanUserId !== user.id) saveStoredPendingEmailVerification(cleanUserId, pendingData);
+
     // Save OTP to Firestore Cloud for cross-container serverless routing
     saveOtpToFirestoreCloud(targetEmail, { otp, type: 'email_verification', email: targetEmail, userId: user.id });
     if (user.id) saveOtpToFirestoreCloud(user.id, { otp, type: 'email_verification', email: targetEmail, userId: user.id });
+    if (cleanUserId && cleanUserId !== user.id) saveOtpToFirestoreCloud(cleanUserId, { otp, type: 'email_verification', email: targetEmail, userId: user.id });
     if (canonicalizeEmail(targetEmail) !== targetEmail) {
       saveOtpToFirestoreCloud(canonicalizeEmail(targetEmail), { otp, type: 'email_verification', email: targetEmail, userId: user.id });
     }
@@ -5282,18 +5363,114 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
 });
 
 // 3. CONFIRM EMAIL VERIFICATION OTP (After user enters 6-digit OTP inside app)
-app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'], (req, res) => {
+app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'], async (req, res) => {
   try {
-    const { userId, email, otp } = req.body || {};
+    const { userId, email, otp, username } = req.body || {};
     if ((!userId && !email) || !otp) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم ورمز التحقق مطلوبان' });
     }
 
     const cleanOtp = String(otp).trim();
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+    const cleanUserId = userId ? String(userId).trim().toLowerCase() : '';
+    const cleanUsername = username ? String(username).trim().toLowerCase().replace(/^@+/, '') : '';
+    const canonEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';
     
-    // Look up by userId or email
-    let pending = (userId && pendingEmailVerifications.get(userId)) || (cleanEmail && pendingEmailVerifications.get(cleanEmail));
+    // 1. Look up by userId, cleanUserId, cleanEmail, or canonEmail in memory
+    let pending: PendingEmailVerification | undefined =
+      (cleanEmail && pendingEmailVerifications.get(cleanEmail)) ||
+      (canonEmail && pendingEmailVerifications.get(canonEmail)) ||
+      (userId && pendingEmailVerifications.get(userId)) ||
+      (cleanUserId && pendingEmailVerifications.get(cleanUserId));
+
+    if (!pending) {
+      for (const [k, v] of pendingEmailVerifications.entries()) {
+        const vEmail = v.email?.toLowerCase();
+        const vCanon = vEmail ? canonicalizeEmail(vEmail) : '';
+        if (
+          (cleanEmail && (vEmail === cleanEmail || vCanon === canonEmail)) ||
+          (userId && (v.userId === userId || k === userId)) ||
+          (cleanUserId && (v.userId?.toLowerCase() === cleanUserId || k.toLowerCase() === cleanUserId))
+        ) {
+          pending = v;
+          break;
+        }
+      }
+    }
+
+    // 2. Look up from disk-based stored verifications (survives container reboots and serverless recycling)
+    if (!pending) {
+      const stored = getStoredPendingEmailVerifications();
+      pending = (cleanEmail && stored[cleanEmail]) ||
+                (canonEmail && stored[canonEmail]) ||
+                (cleanUserId && stored[cleanUserId]) ||
+                (userId && stored[userId.toLowerCase()]);
+
+      if (!pending) {
+        for (const [k, v] of Object.entries(stored)) {
+          const vEmail = v.email?.toLowerCase();
+          const vCanon = vEmail ? canonicalizeEmail(vEmail) : '';
+          if (
+            (cleanEmail && (vEmail === cleanEmail || vCanon === canonEmail)) ||
+            (userId && (v.userId === userId || k === userId.toLowerCase())) ||
+            (cleanUserId && (v.userId?.toLowerCase() === cleanUserId || k === cleanUserId))
+          ) {
+            pending = v;
+            break;
+          }
+        }
+      }
+    }
+
+    // 3. Look up from cross-serverless cloud storage (Cloudflare KV / D1 / Firestore)
+    if (!pending) {
+      const cloudRecord = (cleanEmail ? await getOtpFromFirestoreCloud(cleanEmail) : null) ||
+                          (canonEmail && canonEmail !== cleanEmail ? await getOtpFromFirestoreCloud(canonEmail) : null) ||
+                          (userId ? await getOtpFromFirestoreCloud(userId) : null) ||
+                          (cleanUserId && cleanUserId !== userId ? await getOtpFromFirestoreCloud(cleanUserId) : null);
+      if (cloudRecord && cloudRecord.otp) {
+        pending = {
+          userId: cloudRecord.userId || userId || cleanUserId || '',
+          email: cloudRecord.email || cleanEmail,
+          otp: cloudRecord.otp,
+          expiresAt: Date.now() + 15 * 60 * 1000,
+        };
+      }
+    }
+
+    // 4. Cross-reference with existing registered users on server
+    if (!pending) {
+      const users = getUsers();
+      const matchedUser = users.find(
+        (u) =>
+          (userId && u.id === userId) ||
+          (cleanUserId && u.id.toLowerCase() === cleanUserId) ||
+          (cleanUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUsername) ||
+          (cleanEmail && u.email?.toLowerCase() === cleanEmail)
+      );
+      if (matchedUser && matchedUser.email) {
+        const uEmail = matchedUser.email.toLowerCase();
+        const uCanon = canonicalizeEmail(uEmail);
+        pending = pendingEmailVerifications.get(uEmail) ||
+                  pendingEmailVerifications.get(uCanon) ||
+                  pendingEmailVerifications.get(matchedUser.id);
+        if (!pending) {
+          const stored = getStoredPendingEmailVerifications();
+          pending = stored[uEmail] || stored[uCanon] || stored[matchedUser.id.toLowerCase()];
+        }
+        if (!pending) {
+          const cloudRecord = (await getOtpFromFirestoreCloud(uEmail)) || (await getOtpFromFirestoreCloud(matchedUser.id));
+          if (cloudRecord && cloudRecord.otp) {
+            pending = {
+              userId: matchedUser.id,
+              email: matchedUser.email,
+              otp: cloudRecord.otp,
+              expiresAt: Date.now() + 15 * 60 * 1000,
+            };
+          }
+        }
+      }
+    }
 
     if (!pending) {
       return res.status(400).json({
@@ -5304,8 +5481,21 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
 
     if (Date.now() > pending.expiresAt) {
       if (userId) pendingEmailVerifications.delete(userId);
+      if (cleanUserId) pendingEmailVerifications.delete(cleanUserId);
       if (cleanEmail) pendingEmailVerifications.delete(cleanEmail);
-      if (pending.email) pendingEmailVerifications.delete(pending.email);
+      if (canonEmail) pendingEmailVerifications.delete(canonEmail);
+      if (pending.email) {
+        pendingEmailVerifications.delete(pending.email.toLowerCase());
+        pendingEmailVerifications.delete(canonicalizeEmail(pending.email));
+      }
+      deleteStoredPendingEmailVerification(cleanEmail);
+      if (canonEmail) deleteStoredPendingEmailVerification(canonEmail);
+      if (userId) deleteStoredPendingEmailVerification(userId);
+      if (cleanUserId) deleteStoredPendingEmailVerification(cleanUserId);
+      if (pending.email) deleteStoredPendingEmailVerification(pending.email);
+      deleteOtpFromFirestoreCloud(cleanEmail).catch(() => {});
+      if (canonEmail) deleteOtpFromFirestoreCloud(canonEmail).catch(() => {});
+      if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
       return res.status(400).json({
         success: false,
         error: 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد',
@@ -5316,8 +5506,21 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       pending.failedAttempts = (pending.failedAttempts || 0) + 1;
       if (pending.failedAttempts >= 5) {
         if (userId) pendingEmailVerifications.delete(userId);
+        if (cleanUserId) pendingEmailVerifications.delete(cleanUserId);
         if (cleanEmail) pendingEmailVerifications.delete(cleanEmail);
-        if (pending.email) pendingEmailVerifications.delete(pending.email);
+        if (canonEmail) pendingEmailVerifications.delete(canonEmail);
+        if (pending.email) {
+          pendingEmailVerifications.delete(pending.email.toLowerCase());
+          pendingEmailVerifications.delete(canonicalizeEmail(pending.email));
+        }
+        deleteStoredPendingEmailVerification(cleanEmail);
+        if (canonEmail) deleteStoredPendingEmailVerification(canonEmail);
+        if (userId) deleteStoredPendingEmailVerification(userId);
+        if (cleanUserId) deleteStoredPendingEmailVerification(cleanUserId);
+        if (pending.email) deleteStoredPendingEmailVerification(pending.email);
+        deleteOtpFromFirestoreCloud(cleanEmail).catch(() => {});
+        if (canonEmail) deleteOtpFromFirestoreCloud(canonEmail).catch(() => {});
+        if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
         return res.status(400).json({
           success: false,
           otpExhausted: true,
@@ -5330,16 +5533,29 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       });
     }
 
-    // Clean up pending
+    // Clean up pending across memory, disk, and cloud
     if (userId) pendingEmailVerifications.delete(userId);
+    if (cleanUserId) pendingEmailVerifications.delete(cleanUserId);
     if (cleanEmail) pendingEmailVerifications.delete(cleanEmail);
-    if (pending.email) pendingEmailVerifications.delete(pending.email);
+    if (canonEmail) pendingEmailVerifications.delete(canonEmail);
+    if (pending.email) {
+      pendingEmailVerifications.delete(pending.email.toLowerCase());
+      pendingEmailVerifications.delete(canonicalizeEmail(pending.email));
+    }
+    deleteStoredPendingEmailVerification(cleanEmail);
+    if (canonEmail) deleteStoredPendingEmailVerification(canonEmail);
+    if (userId) deleteStoredPendingEmailVerification(userId);
+    if (cleanUserId) deleteStoredPendingEmailVerification(cleanUserId);
+    if (pending.email) deleteStoredPendingEmailVerification(pending.email);
+    deleteOtpFromFirestoreCloud(cleanEmail).catch(() => {});
+    if (canonEmail) deleteOtpFromFirestoreCloud(canonEmail).catch(() => {});
+    if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
 
     const verifiedEmail = cleanEmail || pending.email;
     const effectiveUserId = userId || pending.userId || '';
     const users = getUsers();
     const user = users.find((u) => (userId && u.id === userId) || (cleanEmail && u.email?.toLowerCase() === cleanEmail) || (pending && u.email?.toLowerCase() === pending.email.toLowerCase()));
-    const effectiveUsername = user?.username || (pending as any)?.username;
+    const effectiveUsername = user?.username || (pending as any)?.username || cleanUsername;
 
     const emailCheck = isEmailTakenOnServer(verifiedEmail, effectiveUserId, verifiedEmail, effectiveUsername);
     if (emailCheck.taken) {
@@ -6395,6 +6611,11 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
     if (targetEmail) pendingPasswordResets.set(targetEmail, resetData);
     if (cleanEmail) pendingPasswordResets.set(cleanEmail, resetData);
 
+    // Persist to disk for cross-process/serverless persistence
+    if (targetEmail) saveStoredPendingPasswordReset(targetEmail, resetData);
+    if (cleanEmail && cleanEmail !== targetEmail) saveStoredPendingPasswordReset(cleanEmail, resetData);
+    if (user.id) saveStoredPendingPasswordReset(user.id, resetData);
+
     // Save OTP to Firestore Cloud for cross-container serverless routing
     saveOtpToFirestoreCloud(targetEmail, { otp, type: 'password_reset', email: targetEmail, userId: user.id });
     if (user.id) saveOtpToFirestoreCloud(user.id, { otp, type: 'password_reset', email: targetEmail, userId: user.id });
@@ -6511,6 +6732,38 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     if (!pending) {
+      const stored = getStoredPendingPasswordResets();
+      pending = (cleanEmail && stored[cleanEmail]) ||
+                (userId && stored[userId.toLowerCase()]);
+      if (!pending) {
+        for (const [key, val] of Object.entries(stored)) {
+          if (
+            (cleanEmail && val.email?.toLowerCase() === cleanEmail) ||
+            (userId && val.userId === userId) ||
+            (key.toLowerCase() === cleanEmail) ||
+            (key.toLowerCase() === (userId || '').toLowerCase())
+          ) {
+            pending = val;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!pending) {
+      const cloudRecord = (cleanEmail ? await getOtpFromFirestoreCloud(cleanEmail) : null) ||
+                          (userId ? await getOtpFromFirestoreCloud(userId) : null);
+      if (cloudRecord && cloudRecord.otp) {
+        pending = {
+          userId: cloudRecord.userId || userId || '',
+          email: cloudRecord.email || cleanEmail,
+          otp: cloudRecord.otp,
+          expiresAt: Date.now() + 15 * 60 * 1000,
+        };
+      }
+    }
+
+    if (!pending) {
       return res.status(400).json({
         success: false,
         error: 'طلب استعادة كلمة المرور غير موجود أو انتهت صلاحيته',
@@ -6518,8 +6771,16 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     if (Date.now() > pending.expiresAt) {
-      if (pending.userId) pendingPasswordResets.delete(pending.userId);
-      if (cleanEmail) pendingPasswordResets.delete(cleanEmail);
+      if (pending.userId) {
+        pendingPasswordResets.delete(pending.userId);
+        deleteStoredPendingPasswordReset(pending.userId);
+        deleteOtpFromFirestoreCloud(pending.userId).catch(() => {});
+      }
+      if (cleanEmail) {
+        pendingPasswordResets.delete(cleanEmail);
+        deleteStoredPendingPasswordReset(cleanEmail);
+        deleteOtpFromFirestoreCloud(cleanEmail).catch(() => {});
+      }
       return res.status(400).json({
         success: false,
         error: 'انتهت صلاحية رمز الاستعادة (15 دقيقة)، يرجى طلب رمز جديد',
@@ -6678,6 +6939,15 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     if (userId) pendingPasswordResets.delete(userId);
     if (cleanEmail) pendingPasswordResets.delete(cleanEmail);
     if (pending.email) pendingPasswordResets.delete(pending.email.toLowerCase());
+
+    if (cleanEmail) deleteStoredPendingPasswordReset(cleanEmail);
+    if (pending.email) deleteStoredPendingPasswordReset(pending.email);
+    if (pending.userId) deleteStoredPendingPasswordReset(pending.userId);
+    if (userId) deleteStoredPendingPasswordReset(userId);
+
+    deleteOtpFromFirestoreCloud(cleanEmail).catch(() => {});
+    if (pending.email) deleteOtpFromFirestoreCloud(pending.email).catch(() => {});
+    if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
 
     const newSessionToken = `tok_${targetUserId || 'usr'}_${now + 1000}`;
 
