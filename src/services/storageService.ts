@@ -448,6 +448,35 @@ export const storageService = {
     const accounts = this.getAccounts().filter(
       (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
     );
+
+    const cleanUser = (accountData.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanEmail = (accountData.email || '').trim().toLowerCase();
+    const incomingId = (accountData.id || '').trim().toLowerCase();
+
+    // Check if an account already exists with the same ID, username, or email
+    const existingIndex = accounts.findIndex(
+      (a) =>
+        (incomingId && a && a.id && a.id.toLowerCase() === incomingId) ||
+        (cleanUser && a && a.username && a.username.trim().toLowerCase().replace(/^@+/, '') === cleanUser) ||
+        (cleanEmail && a && a.email && a.email.trim().toLowerCase() === cleanEmail)
+    );
+
+    if (existingIndex !== -1) {
+      const existing = accounts[existingIndex];
+      const merged: UserAccount = {
+        ...existing,
+        ...accountData,
+        id: accountData.id || existing.id,
+        isCurrent: true,
+      };
+      const updated = accounts.map((a, idx) => ({ ...a, isCurrent: idx === existingIndex }));
+      updated[existingIndex] = merged;
+      this.saveAccounts(updated);
+      safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, merged.id);
+      this.notifyOfflineChange();
+      return merged;
+    }
+
     const newAccount: UserAccount = {
       id: accountData.id || `acc_${Date.now()}`,
       name: accountData.name,

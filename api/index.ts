@@ -1345,8 +1345,10 @@ let memoryLedgers: Record<string, ServerLedgerEntry> | null = null;
 let lastLedgersFileMtime = 0;
 let lastLedgersFileSize = -1;
 let isPurgingUnverified = false;
+let serverPurgedAt = 0;
 
 function getUsers(): ServerUser[] {
+  const primaryFile = USERS_FILE;
   const candidateFiles = isTest
     ? [USERS_FILE]
     : Array.from(new Set([
@@ -1358,40 +1360,39 @@ function getUsers(): ServerUser[] {
 
   const existingFiles = candidateFiles.filter((fp) => fs.existsSync(fp));
   if (existingFiles.length === 0) {
+    if (memoryUsers && memoryUsers.length > 0) {
+      return [...memoryUsers];
+    }
     memoryUsers = [];
     lastUsersFileMtime = 0;
     lastUsersFileSize = -1;
-    pendingRegistrations.clear();
-    pendingEmailChanges.clear();
-    pendingEmailVerifications.clear();
-    pendingPasswordResets.clear();
-    activeRegistrationLocks.clear();
     return [];
   }
 
-  // 1. Check if ANY candidate file has changed on disk (mtime or size) or if memoryUsers is null
+  // Check if primary authoritative USERS_FILE has changed on disk
   let filesChanged = memoryUsers === null;
-  let anyCandidateExplicitlyEmpty = false;
+  let explicitlyEmpty = false;
 
-  for (const fp of candidateFiles) {
-    if (!fs.existsSync(fp)) continue;
+  if (fs.existsSync(primaryFile)) {
     try {
-      const stat = fs.statSync(fp);
+      const stat = fs.statSync(primaryFile);
       if (stat.mtimeMs !== lastUsersFileMtime || stat.size !== lastUsersFileSize || memoryUsers === null) {
         filesChanged = true;
       }
-      // Inspect if explicitly empty array or empty file
       if (stat.size <= 4) {
-        const raw = fs.readFileSync(fp, 'utf-8').trim();
+        const raw = fs.readFileSync(primaryFile, 'utf-8').trim();
         if (!raw || raw === '[]' || raw === '{}') {
-          anyCandidateExplicitlyEmpty = true;
+          explicitlyEmpty = true;
         }
       }
     } catch {}
+  } else {
+    // USERS_FILE does not exist yet; check other existing files as initial seed
+    filesChanged = true;
   }
 
-  // If any file was explicitly emptied or cleared to [] / 0 bytes, EMPTY WINS!
-  if (anyCandidateExplicitlyEmpty) {
+  // If the primary USERS_FILE was explicitly emptied to [] / 0 bytes, EMPTY WINS!
+  if (explicitlyEmpty) {
     memoryUsers = [];
     lastUsersFileMtime = Date.now();
     lastUsersFileSize = 2;
@@ -1408,18 +1409,14 @@ function getUsers(): ServerUser[] {
     return [];
   }
 
-  // If disk state has changed or memoryUsers is uninitialized, reload from the primary authoritative file
+  // If disk state has changed or memoryUsers is uninitialized, reload from primary or fallback seed
   if (filesChanged) {
     let latestUsers: ServerUser[] | null = null;
     let latestMtime = 0;
     let latestSize = -1;
 
     // Check primary authoritative file first
-    const primaryFile = fs.existsSync(USERS_FILE)
-      ? USERS_FILE
-      : (fs.existsSync(path.join(ROOT_SERVER_DATA, 'users.json')) ? path.join(ROOT_SERVER_DATA, 'users.json') : existingFiles[0]);
-
-    if (primaryFile && fs.existsSync(primaryFile)) {
+    if (fs.existsSync(primaryFile)) {
       try {
         const stat = fs.statSync(primaryFile);
         const raw = fs.readFileSync(primaryFile, 'utf-8').trim();
@@ -1432,26 +1429,19 @@ function getUsers(): ServerUser[] {
       } catch {}
     }
 
-    // Fallback: check other candidate files only if primary was unreadable or didn't exist
-    if (latestUsers === null) {
+    // Fallback: check other candidate files only if primary was not found or empty
+    if (latestUsers === null || latestUsers.length === 0) {
       for (const fp of candidateFiles) {
-        if (!fs.existsSync(fp)) continue;
+        if (!fs.existsSync(fp) || fp === primaryFile) continue;
         try {
           const stat = fs.statSync(fp);
           const raw = fs.readFileSync(fp, 'utf-8').trim();
           const parsed = raw ? JSON.parse(raw) : [];
-          if (Array.isArray(parsed)) {
-            if (parsed.length === 0) {
-              latestUsers = [];
-              latestMtime = stat.mtimeMs;
-              latestSize = stat.size;
-              break;
-            }
-            if (stat.mtimeMs > latestMtime || latestUsers === null) {
-              latestUsers = parsed;
-              latestMtime = stat.mtimeMs;
-              latestSize = stat.size;
-            }
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            latestUsers = parsed;
+            latestMtime = stat.mtimeMs;
+            latestSize = stat.size;
+            break;
           }
         } catch {}
       }
@@ -1520,6 +1510,11 @@ function saveUsers(users: ServerUser[]) {
   }
 
   memoryUsers = [...uniqueUsers];
+  if (uniqueUsers.length > 0) {
+    serverPurgedAt = 0;
+  } else {
+    serverPurgedAt = Date.now();
+  }
   const payload = JSON.stringify(uniqueUsers, null, 2);
 
   const writeTarget = (filePath: string) => {
@@ -2950,6 +2945,8 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   activeEditingTransactions.clear();
   recentlyResolvedTransactions.clear();
   activeRegistrationLocks.clear();
+  checkAvailBotStrikes.clear();
+  registrationHandshakeTokens.clear();
   memoryFriendRequests = [];
   memoryUserFriendQuotas.clear();
   friendQuotasHydratedFromDisk = true;
@@ -3986,14 +3983,7 @@ function isEmailTakenOnServer(
     const isSameId = Boolean(effectiveExId && uId === effectiveExId);
     const isSameOwnEmail = Boolean(cleanExEmail && areEmailsEqual(uEmail, cleanExEmail));
     const isSameUsername = Boolean(cleanExUser && uUser && uUser === cleanExUser && (isSameId || isSameOwnEmail));
-    const isMySubAccount = Boolean(
-      effectiveExId &&
-      (( (u as any).parentUserId && String((u as any).parentUserId).toLowerCase() === effectiveExId) ||
-       (uId && mySubAccountIds.has(uId)) ||
-       (uUser && mySubAccountUsers.has(uUser)))
-    );
-
-    if (!isSameId && !isSameUsername && !isMySubAccount && !isSameOwnEmail) {
+    if (!isSameId && !isSameUsername && !isSameOwnEmail) {
       return { taken: true, reason: 'البريد مسجل لحساب آخر على السيرفر (سواء كان موثقاً أم لا)' };
     }
   }
@@ -4648,10 +4638,15 @@ async function checkCloudUserExists(
     return false;
   };
 
-  const localUsers = getUsers();
-  // CRITICAL ZERO-ZOMBIE INVARIANT: If all accounts are deleted from the server (zero registered users),
+  // CRITICAL ZERO-ZOMBIE INVARIANT: If all accounts were explicitly deleted/purged from the server,
   // neither username nor email can be taken. Stale KV edge cache MUST NEVER block registration!
-  if (!localUsers || localUsers.length === 0) {
+  if (serverPurgedAt > 0 && Date.now() - serverPurgedAt < 120000) {
+    return { usernameTaken: false, emailTaken: false };
+  }
+
+  const localUsers = getUsers();
+  // If localUsers is empty and no cloud storage is configured, no users exist
+  if ((!localUsers || localUsers.length === 0) && !isCloudflareConfigured()) {
     return { usernameTaken: false, emailTaken: false };
   }
 
@@ -4667,22 +4662,27 @@ async function checkCloudUserExists(
   if (isCloudflareConfigured()) {
     try {
       const cfUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
-      if (Array.isArray(cfUsers)) {
+      if (Array.isArray(cfUsers) && cfUsers.length > 0) {
+        // If localUsers is empty on cold start but KV has users, hydrate local container
+        if (localUsers.length === 0 && serverPurgedAt === 0) {
+          saveUsers(cfUsers);
+        }
+
         for (const u of cfUsers) {
           if (isUserIgnored(u)) continue;
           const uId = String(u.id || '').trim().toLowerCase();
           const rawCfUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
           const localMatch = (uId ? localById.get(uId) : undefined) || (rawCfUser ? localByUsername.get(rawCfUser) : undefined);
 
-          // If this user does not exist locally on the server (was deleted), local disk is authoritative!
-          // NEVER let a deleted user from Cloudflare KV edge cache block registration!
-          if (!localMatch) {
+          // If localUsers is non-empty and localMatch is NOT found, it means the user was deleted locally:
+          // local disk is authoritative. But if localUsers was empty (cold start), cloud user is authoritative!
+          if (localUsers.length > 0 && !localMatch) {
             continue;
           }
 
           // If this user exists locally on the server, trust its authoritative updated email/username over cached KV edge state
-          let effectiveEmail = String(localMatch.email || '').trim().toLowerCase();
-          const effectiveUser = String(localMatch.username || '').trim().toLowerCase().replace(/^@+/, '');
+          let effectiveEmail = String((localMatch ? localMatch.email : u.email) || '').trim().toLowerCase();
+          let effectiveUser = String((localMatch ? localMatch.username : u.username) || '').trim().toLowerCase().replace(/^@+/, '');
 
           if (effectiveEmail) {
             const retired = getRetiredEmailInfo(effectiveEmail);
@@ -7801,6 +7801,8 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     pendingEmailVerifications.clear();
     pendingPasswordResets.clear();
     activeRegistrationLocks.clear();
+    checkAvailBotStrikes.clear();
+    registrationHandshakeTokens.clear();
     otpRateLimits.clear();
     globalRateLimitStore.clear();
 
