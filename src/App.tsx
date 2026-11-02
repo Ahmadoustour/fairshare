@@ -385,7 +385,7 @@ export default function App() {
       }
     }
 
-    return result.filter((t) => {
+    const filteredResult = result.filter((t) => {
       if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
         const canonicalKey = t.originalTxId || t.id;
         if (
@@ -399,6 +399,70 @@ export default function App() {
       }
       return true;
     });
+
+    // Auto-reconciliation of confirmed settlements & their underlying debts:
+    // Ensures any confirmed settlement transaction is marked settled: true,
+    // and that the debt being settled is marked settled: true with remainingAmount: 0!
+    const confirmedSettlements = filteredResult.filter((t) => {
+      const isSettle = Boolean(
+        t.debtTransactionId ||
+        t.id?.startsWith('tx-settle-') ||
+        (t.originalTxId && t.originalTxId.startsWith('tx-settle-')) ||
+        t.subType === 'SETTLEMENT' ||
+        (t.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(t.note))
+      );
+      return isSettle && (t.status === 'CONFIRMED' || t.settled);
+    });
+
+    for (const settleTx of confirmedSettlements) {
+      settleTx.settled = true;
+      settleTx.remainingAmount = 0;
+
+      const debtId = settleTx.debtTransactionId || (settleTx.originalTxId && !settleTx.originalTxId.startsWith('tx-settle-') ? settleTx.originalTxId : undefined);
+      const settleAmt = Math.abs(settleTx.originalAmount || settleTx.signedAmount || 0);
+
+      const sClean = cleanUsername(settleTx.senderUsername);
+      const tClean = cleanUsername(settleTx.targetUsername);
+      const cClean = cleanUsername(settleTx.contactName);
+
+      for (const debt of filteredResult) {
+        if (debt.id === settleTx.id || debt.originalTxId === settleTx.id) continue;
+        const isSettleCandidate = Boolean(
+          debt.debtTransactionId ||
+          debt.id?.startsWith('tx-settle-') ||
+          (debt.originalTxId && debt.originalTxId.startsWith('tx-settle-')) ||
+          debt.subType === 'SETTLEMENT' ||
+          (debt.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(debt.note))
+        );
+        if (isSettleCandidate) continue;
+
+        const isDirect = Boolean(debtId && (debt.id === debtId || debt.originalTxId === debtId));
+        const dCleanSender = cleanUsername(debt.senderUsername);
+        const dCleanTarget = cleanUsername(debt.targetUsername);
+        const dCleanContact = cleanUsername(debt.contactName);
+
+        const isPeer = !isDirect && !debt.settled && !debt.isDirectCashflow && (
+          (tClean && (dCleanTarget === tClean || dCleanSender === tClean || dCleanContact === tClean)) ||
+          (sClean && (dCleanTarget === sClean || dCleanSender === sClean || dCleanContact === sClean)) ||
+          (cClean && (dCleanContact === cClean || dCleanTarget === cClean || dCleanSender === cClean))
+        );
+
+        if (isDirect || isPeer) {
+          const origAmt = debt.originalAmount || Math.abs(debt.signedAmount || 0);
+          const curRem = typeof debt.remainingAmount === 'number' ? debt.remainingAmount : origAmt;
+          const newRem = Math.max(0, Math.round((curRem - settleAmt) * 100) / 100);
+          debt.remainingAmount = newRem;
+          if (newRem <= 0) {
+            debt.settled = true;
+            delete debt.pendingExtension;
+          }
+          delete debt.pendingSettlement;
+          if (isDirect) break;
+        }
+      }
+    }
+
+    return filteredResult;
   };
 
   // Sync Friend Requests Count & Persistent Server Notifications for Online User
@@ -570,7 +634,12 @@ export default function App() {
       t.flowType !== 'INCOME' &&
       t.flowType !== 'EXPENSE' &&
       t.status === 'CONFIRMED' &&
-      !t.settled
+      !t.settled &&
+      !t.debtTransactionId &&
+      !t.id?.startsWith('tx-settle-') &&
+      !(t.originalTxId && t.originalTxId.startsWith('tx-settle-')) &&
+      t.subType !== 'SETTLEMENT' &&
+      !(t.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(t.note))
     );
 
     for (const tx of confirmedDebts) {
@@ -2033,8 +2102,19 @@ export default function App() {
         return;
       }
 
+      const candidateDebt = transactions.find(
+        (t) =>
+          !t.settled &&
+          !t.isDirectCashflow &&
+          (t.contactId === contact.id || cleanUsername(t.contactName) === cleanUsername(contact.name) || cleanUsername(t.targetUsername) === cleanUsername(contact.name) || cleanUsername(t.senderUsername) === cleanUsername(contact.name)) &&
+          !t.id.startsWith('tx-settle-') &&
+          !(t.originalTxId && t.originalTxId.startsWith('tx-settle-'))
+      );
+
       const settlementTx: Transaction = {
         id: `tx-settle-${Date.now()}`,
+        originalTxId: candidateDebt?.originalTxId || candidateDebt?.id,
+        debtTransactionId: candidateDebt?.id,
         contactId: contact.id,
         contactName: contact.name,
         signedAmount: balancingSignedAmount,
@@ -2047,6 +2127,7 @@ export default function App() {
         date: new Date().toISOString(),
         settled: false, // NOT settled until creditor approves!
         flowType: 'YOU_PAID_THEM',
+        subType: 'SETTLEMENT',
         mode: 'ONLINE',
         status: 'PENDING_APPROVAL',
         initiatedBy: activeAccount.name,
@@ -2056,10 +2137,30 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       };
 
-      const updatedTxs = deduplicateLedgerTransactions([settlementTx, ...transactions]);
-      setTransactions(updatedTxs);
-      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-      syncCurrentLedger(contacts, updatedTxs);
+      const updatedTxs = transactions.map((t) => {
+        if (candidateDebt && (t.id === candidateDebt.id || (candidateDebt.originalTxId && t.id === candidateDebt.originalTxId))) {
+          return {
+            ...t,
+            pendingSettlement: {
+              requestedBy: authUser?.username || activeAccount.name,
+              requestedAmount: settleAmountInDisplay,
+              paymentCurrency: displayCurr,
+              paidAmount: settleAmountInDisplay,
+              status: 'PENDING' as const,
+              requestedAt: new Date().toISOString(),
+              settlementTxId: settlementTx.id,
+              isPartial,
+            },
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return t;
+      });
+
+      const dedupedUpdatedTxs = deduplicateLedgerTransactions([settlementTx, ...updatedTxs]);
+      setTransactions(dedupedUpdatedTxs);
+      storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
+      syncCurrentLedger(contacts, dedupedUpdatedTxs);
 
       if (authUser) {
         runTrackedMutation(
@@ -2141,19 +2242,46 @@ export default function App() {
       updatedAt: new Date().toISOString(),
     };
 
-    const updated = [settlementTx, ...transactions];
+    let remainingRepay = settleAmountUSD;
+    const settledDebtIds: string[] = [];
+    const updatedExistingTxs = transactions.map((t) => {
+      if (t.settled || t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') return t;
+      if (!isTransactionForContact(t, contact, authUser?.username, authUser?.id)) return t;
+
+      const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
+      const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
+      const curRemUSD = convertToBase(curRem, t.originalCurrency || 'USD');
+
+      if (remainingRepay > 0 && curRemUSD > 0) {
+        const payThis = Math.min(remainingRepay, curRemUSD);
+        remainingRepay -= payThis;
+        const newRemUSD = Math.max(0, curRemUSD - payThis);
+        const newRemOrig = convertFromBase(newRemUSD, t.originalCurrency || 'USD');
+        const isDone = newRemOrig <= 0.01;
+        settledDebtIds.push(t.id);
+        return {
+          ...t,
+          remainingAmount: isDone ? 0 : newRemOrig,
+          settled: isDone,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      return t;
+    });
+
+    const updated = deduplicateLedgerTransactions([settlementTx, ...updatedExistingTxs]);
     setTransactions(updated);
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
 
     if (isOnline && authUser) {
       runTrackedMutation(
-        apiService.createOnlineTransaction({
-          senderUserId: authUser.id,
-          senderUsername: authUser.username,
-          senderName: activeAccount.name,
-          targetUsername: contact.name.replace(/^@/, ''),
-          transaction: settlementTx,
+        apiService.settleMultiDebtOnline({
+          payerUsername: isDebtor ? authUser.username : contact.name.replace(/^@/, ''),
+          recipientUsername: isDebtor ? contact.name.replace(/^@/, '') : authUser.username,
+          paymentAmount: settleAmountInDisplay,
+          currency: displayCurr,
+          debtTransactionIds: settledDebtIds.length > 0 ? settledDebtIds : undefined,
         })
       ).catch(() => {});
     }
@@ -2294,6 +2422,7 @@ export default function App() {
         date: new Date().toISOString(),
         settled: false, // NOT settled until creditor approves!
         flowType: 'YOU_PAID_THEM',
+        subType: 'SETTLEMENT',
         mode: 'ONLINE',
         status: 'PENDING_APPROVAL',
         initiatedBy: activeAccount.name,
@@ -3534,24 +3663,25 @@ export default function App() {
         targetTx.debtTransactionId ||
         targetTx.id.startsWith('tx-settle-') ||
         (targetTx.originalTxId && targetTx.originalTxId.startsWith('tx-settle-')) ||
-        targetTx.category === 'Loan & Repayment' ||
-        (targetTx.note && (targetTx.note.includes('سداد') || targetTx.note.includes('settle')))
+        targetTx.subType === 'SETTLEMENT' ||
+        (targetTx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(targetTx.note))
       )
     );
 
     const settleAmt = Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0);
-    const debtTxId = targetTx?.debtTransactionId || targetTx?.originalTxId;
+    const debtTxId = targetTx?.debtTransactionId || (targetTx?.originalTxId && !targetTx.originalTxId.startsWith('tx-settle-') ? targetTx.originalTxId : undefined);
     const payerUserClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@+/, '').trim().toLowerCase();
 
     let originalDebtFound = false;
     const updated = transactions.map((tx) => {
-      if (tx.id === txId) {
+      if (tx.id === txId || (targetTx?.originalTxId && tx.id === targetTx.originalTxId)) {
         if (actionType === 'CONFIRM') {
           return {
             ...tx,
             status: 'CONFIRMED' as const,
             confirmedBy: activeAccount.name,
-            settled: true,
+            settled: isSettlementTx ? true : Boolean(tx.settled),
+            remainingAmount: isSettlementTx ? 0 : tx.remainingAmount,
             isImmutable: true,
             updatedAt: verifyNowIso,
           };
@@ -3571,10 +3701,13 @@ export default function App() {
       if (isSettlementTx) {
         const matchesDebt =
           (debtTxId && (tx.id === debtTxId || tx.originalTxId === debtTxId)) ||
-          (!originalDebtFound && tx.id !== txId && !tx.settled && !tx.isDirectCashflow && (
-            (tx.targetUsername?.toLowerCase().replace(/^@+/, '') === payerUserClean) ||
-            (tx.senderUsername?.toLowerCase().replace(/^@+/, '') === payerUserClean) ||
-            (tx.contactName?.toLowerCase().replace(/^@+/, '') === payerUserClean)
+          (!originalDebtFound && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true) && !tx.settled && !tx.isDirectCashflow && (
+            (cleanUsername(tx.targetUsername) === payerUserClean) ||
+            (cleanUsername(tx.senderUsername) === payerUserClean) ||
+            (cleanUsername(tx.contactName) === payerUserClean) ||
+            (cleanUsername(tx.targetUsername) === cleanUsername(targetTx?.targetUsername)) ||
+            (cleanUsername(tx.senderUsername) === cleanUsername(targetTx?.targetUsername)) ||
+            (cleanUsername(tx.contactName) === cleanUsername(targetTx?.targetUsername))
           ));
 
         if (matchesDebt && !originalDebtFound) {

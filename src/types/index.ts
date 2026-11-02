@@ -54,6 +54,7 @@ export interface Transaction {
   settled?: boolean;
   flowType?: FlowType;
   type?: 'GIVE' | 'TAKE' | 'CREDIT' | 'DEBIT' | 'EXPENSE' | 'INCOME' | string;
+  subType?: 'SETTLEMENT' | string;
   isDirectCashflow?: boolean; // true for INCOME and EXPENSE (affects wallet cash, NOT debt!)
   mode?: AppSyncMode; // 'OFFLINE' or 'ONLINE'
   status?: TxApprovalStatus; // 'CONFIRMED' | 'PENDING_APPROVAL' | 'REJECTED'

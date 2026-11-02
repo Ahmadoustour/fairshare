@@ -182,6 +182,17 @@ export function calculateContactDebtMetrics(
     if (!t || t.settled || t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') continue;
     if (t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') continue;
 
+    // Strict Settlement Exclusion Shield:
+    // A settlement transaction is a repayment receipt / cashflow event, NEVER an outstanding active debt!
+    const isSettlement = Boolean(
+      t.debtTransactionId ||
+      t.id?.startsWith('tx-settle-') ||
+      (t.originalTxId && t.originalTxId.startsWith('tx-settle-')) ||
+      t.subType === 'SETTLEMENT' ||
+      (t.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(t.note))
+    );
+    if (isSettlement) continue;
+
     if (!isTransactionForContact(t, contact, myUser, myId)) continue;
 
     const canonicalKey = t.originalTxId || t.id;

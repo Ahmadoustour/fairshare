@@ -7639,14 +7639,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           email: `${uReceiver}@test.org`,
         };
 
-        await request(app).post('/api/auth/register-init').send({
+        const regSend = await request(app).post('/api/auth/register-init').send({
           ...sendObj,
           password: 'P@ssword123#Strong',
         });
-        await request(app).post('/api/auth/register-init').send({
+        if (regSend.body?.user?.id) sendObj.id = regSend.body.user.id;
+        const regRecv = await request(app).post('/api/auth/register-init').send({
           ...recvObj,
           password: 'P@ssword123#Strong',
         });
+        if (regRecv.body?.user?.id) recvObj.id = regRecv.body.user.id;
 
         // Establish friendship
         await request(app).post('/api/friends/send-request').send({
@@ -7684,6 +7686,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           targetUsername: uReceiver,
           transaction: txInit,
         });
+        if (createRes.status !== 200) {
+          throw new Error(`DEBUG createRes: ${createRes.status} ${JSON.stringify(createRes.body)}`);
+        }
         expect(createRes.status).toBe(200);
 
         // Sender saves contact into their ledger

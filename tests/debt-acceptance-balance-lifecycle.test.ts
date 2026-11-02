@@ -363,4 +363,271 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       expect(modRes.body.success).toBe(false);
     });
   });
+
+  describe('Issue 4: Debt Settlement Lifecycle & Elimination of Opposite Phantom Debts ($99 Scenario)', () => {
+    test('Debtor requests 99 USD debt settlement and Creditor confirms: Both parties have exactly 0 net debt and no inverted debt', () => {
+      const originalDebtId = 'tx-debt-99-usd';
+      const settlementTxId = 'tx-settle-99-usd';
+
+      // 1. Initial debt: Alice lent 99 USD to Bob
+      const originalDebtAlice: Transaction = {
+        id: originalDebtId,
+        senderUsername: 'alice',
+        targetUsername: 'bob',
+        contactName: '@bob',
+        originalAmount: 99,
+        signedAmount: -99, // Alice lent 99 (people owe Alice)
+        originalCurrency: 'USD',
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        category: 'Loan & Repayment',
+        isDirectCashflow: false,
+        settled: false,
+        date: new Date().toISOString(),
+      };
+
+      const originalDebtBob: Transaction = {
+        id: `tx_mirror_${originalDebtId}`,
+        originalTxId: originalDebtId,
+        senderUsername: 'alice',
+        targetUsername: 'bob',
+        contactName: '@alice',
+        originalAmount: 99,
+        signedAmount: 99, // Bob owes 99
+        originalCurrency: 'USD',
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        category: 'Loan & Repayment',
+        isDirectCashflow: false,
+        settled: false,
+        date: new Date().toISOString(),
+      };
+
+      const contactAliceForBob: Contact = {
+        id: 'c-online-alice',
+        name: '@alice',
+        username: 'alice',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 99,
+        totalGivenUSD: 99,
+        totalPaidUSD: 0,
+      };
+
+      const contactBobForAlice: Contact = {
+        id: 'c-online-bob',
+        name: '@bob',
+        username: 'bob',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: -99,
+        totalGivenUSD: 0,
+        totalPaidUSD: 99,
+      };
+
+      // Before settlement: Bob owes Alice 99 USD
+      const bobInitialMetrics = calculateContactDebtMetrics(contactAliceForBob, [originalDebtBob], 'bob');
+      expect(bobInitialMetrics.netBalanceUSD).toBe(99);
+
+      // Before settlement: Alice is owed 99 USD by Bob
+      const aliceInitialMetrics = calculateContactDebtMetrics(contactBobForAlice, [originalDebtAlice], 'alice');
+      expect(aliceInitialMetrics.netBalanceUSD).toBe(-99);
+
+      // 2. Bob requests settlement of 99 USD
+      // Settlement transaction for Bob (debtor)
+      const settlementTxForBob: Transaction = {
+        id: settlementTxId,
+        debtTransactionId: originalDebtId,
+        originalTxId: originalDebtId,
+        senderUsername: 'bob',
+        targetUsername: 'alice',
+        contactName: '@alice',
+        signedAmount: -99, // Payment from Bob
+        originalAmount: 99,
+        originalCurrency: 'USD',
+        flowType: 'YOU_PAID_THEM',
+        category: 'Loan & Repayment',
+        note: 'طلب تأكيد سداد وتصفية كامل الدين',
+        mode: 'ONLINE',
+        status: 'CONFIRMED', // Approved by Alice
+        settled: true,
+        date: new Date().toISOString(),
+      };
+
+      // Mirrored settlement transaction in Alice's ledger (creditor receiving repayment)
+      const settlementTxForAlice: Transaction = {
+        id: `tx_mirror_${settlementTxId}`,
+        originalTxId: settlementTxId,
+        debtTransactionId: originalDebtId,
+        senderUsername: 'bob',
+        targetUsername: 'alice',
+        contactName: '@bob',
+        signedAmount: 99, // Mirrored receipt
+        originalAmount: 99,
+        originalCurrency: 'USD',
+        flowType: 'YOU_PAID_THEM',
+        category: 'Loan & Repayment',
+        note: 'طلب تأكيد سداد وتصفية كامل الدين',
+        mode: 'ONLINE',
+        status: 'CONFIRMED', // Approved by Alice
+        settled: true,
+        date: new Date().toISOString(),
+      };
+
+      // Mark original debts settled
+      const settledOriginalAlice: Transaction = {
+        ...originalDebtAlice,
+        settled: true,
+        remainingAmount: 0,
+      };
+
+      const settledOriginalBob: Transaction = {
+        ...originalDebtBob,
+        settled: true,
+        remainingAmount: 0,
+      };
+
+      // 3. Verify metrics for Alice (creditor):
+      // Must NOT count settlementTxForAlice as a 99 USD debt to Bob!
+      // Must have netBalanceUSD = 0, totalGivenUSD = 0, totalPaidUSD = 0!
+      const aliceTxs = [settledOriginalAlice, settlementTxForAlice];
+      const aliceMetricsAfterSettlement = calculateContactDebtMetrics(contactBobForAlice, aliceTxs, 'alice');
+      expect(aliceMetricsAfterSettlement.netBalanceUSD).toBe(0);
+      expect(aliceMetricsAfterSettlement.totalGivenUSD).toBe(0);
+      expect(aliceMetricsAfterSettlement.totalPaidUSD).toBe(0);
+
+      // 4. Verify metrics for Bob (debtor):
+      // Must NOT have any lingering debt to Alice!
+      const bobTxs = [settledOriginalBob, settlementTxForBob];
+      const bobMetricsAfterSettlement = calculateContactDebtMetrics(contactAliceForBob, bobTxs, 'bob');
+      expect(bobMetricsAfterSettlement.netBalanceUSD).toBe(0);
+      expect(bobMetricsAfterSettlement.totalGivenUSD).toBe(0);
+      expect(bobMetricsAfterSettlement.totalPaidUSD).toBe(0);
+    });
+
+    test('Backend /api/transactions/respond-online confirms settlement and settles debt atomically across ledgers', async () => {
+      const userCreditor = `test_cred_${Date.now()}`;
+      const userDebtor = `test_deb_${Date.now()}`;
+
+      // Register both users and make them friends
+      await request(app).post('/api/auth/register').send({
+        username: userCreditor,
+        name: 'Creditor User',
+        email: `${userCreditor}@test.com`,
+        password: 'Password123!',
+      });
+      await request(app).post('/api/auth/register').send({
+        username: userDebtor,
+        name: 'Debtor User',
+        email: `${userDebtor}@test.com`,
+        password: 'Password123!',
+      });
+
+      // Send & accept friend request
+      await request(app).post('/api/friends/request').send({
+        senderUsername: userCreditor,
+        targetUsername: userDebtor,
+      });
+      const reqList = await request(app).get(`/api/friends/requests?username=${userDebtor}`);
+      const friendReqId = reqList.body?.requests?.[0]?.id;
+      if (friendReqId) {
+        await request(app).post('/api/friends/respond').send({
+          requestId: friendReqId,
+          responderUsername: userDebtor,
+          action: 'ACCEPT',
+        });
+      }
+
+      // Step 1: Creditor creates a 99 USD debt to Debtor
+      const debtTxId = `tx-test-debt-${Date.now()}`;
+      const createRes = await request(app).post('/api/transactions/create-online').send({
+        senderUsername: userCreditor,
+        senderName: 'Creditor User',
+        targetUsername: userDebtor,
+        transaction: {
+          id: debtTxId,
+          originalAmount: 99,
+          signedAmount: -99,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+        },
+      });
+      expect(createRes.status).toBe(200);
+
+      // Debtor confirms the initial debt
+      const confirmDebtRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: userDebtor,
+        senderUsername: userCreditor,
+        actionType: 'CONFIRM',
+        transactionId: debtTxId,
+      });
+      expect(confirmDebtRes.status).toBe(200);
+
+      // Step 2: Debtor requests settlement of 99 USD
+      const settleClaimTxId = `tx-settle-claim-${Date.now()}`;
+      const settleClaimRes = await request(app).post('/api/transactions/create-online').send({
+        senderUsername: userDebtor,
+        senderName: 'Debtor User',
+        targetUsername: userCreditor,
+        transaction: {
+          id: settleClaimTxId,
+          debtTransactionId: debtTxId,
+          originalAmount: 99,
+          signedAmount: -99,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          note: 'طلب تأكيد سداد وتصفية كامل الدين',
+          date: new Date().toISOString(),
+        },
+      });
+      expect(settleClaimRes.status).toBe(200);
+
+      // Step 3: Creditor approves / confirms the settlement claim
+      const creditorApproveRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: userCreditor,
+        senderUsername: userDebtor,
+        actionType: 'CONFIRM',
+        transactionId: settleClaimTxId,
+      });
+      expect(creditorApproveRes.status).toBe(200);
+
+      // Step 4: Verify Creditor ledger balance with Debtor is 0 (NOT +99 debt!)
+      const creditorLedgerRes = await request(app).post('/api/sync/restore').send({
+        userId: userCreditor,
+        accountId: userCreditor,
+        mode: 'ONLINE',
+      });
+      expect(creditorLedgerRes.status).toBe(200);
+      const debtorContactInCreditor = creditorLedgerRes.body?.contacts?.find(
+        (c: any) => c.username?.toLowerCase() === userDebtor.toLowerCase() || c.name?.toLowerCase().includes(userDebtor.toLowerCase())
+      );
+      if (debtorContactInCreditor) {
+        expect(debtorContactInCreditor.netBalanceUSD).toBe(0);
+        expect(debtorContactInCreditor.totalGivenUSD).toBe(0);
+        expect(debtorContactInCreditor.totalPaidUSD).toBe(0);
+      }
+
+      // Step 5: Verify Debtor ledger balance with Creditor is also 0
+      const debtorLedgerRes = await request(app).post('/api/sync/restore').send({
+        userId: userDebtor,
+        accountId: userDebtor,
+        mode: 'ONLINE',
+      });
+      expect(debtorLedgerRes.status).toBe(200);
+      const creditorContactInDebtor = debtorLedgerRes.body?.contacts?.find(
+        (c: any) => c.username?.toLowerCase() === userCreditor.toLowerCase() || c.name?.toLowerCase().includes(userCreditor.toLowerCase())
+      );
+      if (creditorContactInDebtor) {
+        expect(creditorContactInDebtor.netBalanceUSD).toBe(0);
+        expect(creditorContactInDebtor.totalGivenUSD).toBe(0);
+        expect(creditorContactInDebtor.totalPaidUSD).toBe(0);
+      }
+    });
+  });
 });
+

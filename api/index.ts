@@ -10597,6 +10597,72 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             tx.isImmutable = isConfirmed;
             tx.updatedAt = new Date().toISOString();
             if (reason) tx.rejectionReason = reason;
+
+            // Strict Settlement Shield:
+            // A settlement transaction is a repayment receipt. When confirmed, it must be marked settled: true
+            // and the underlying debt must be settled to prevent any inverse or opposite debt!
+            const isSettlement = Boolean(
+              tx.debtTransactionId ||
+              foundTargetTx?.debtTransactionId ||
+              cleanTxId.startsWith('tx-settle-') ||
+              tx.id?.startsWith('tx-settle-') ||
+              (tx.originalTxId && tx.originalTxId.startsWith('tx-settle-')) ||
+              (foundTargetTx?.id && String(foundTargetTx.id).startsWith('tx-settle-')) ||
+              (foundTargetTx?.originalTxId && String(foundTargetTx.originalTxId).startsWith('tx-settle-')) ||
+              tx.subType === 'SETTLEMENT' ||
+              foundTargetTx?.subType === 'SETTLEMENT' ||
+              (tx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(tx.note)) ||
+              (foundTargetTx?.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(foundTargetTx.note))
+            );
+
+            if (isConfirmed && isSettlement) {
+              tx.settled = true;
+              tx.remainingAmount = 0;
+
+              const targetDebtId = tx.debtTransactionId || foundTargetTx?.debtTransactionId || (tx.originalTxId && !tx.originalTxId.startsWith('tx-settle-') ? tx.originalTxId : undefined) || (foundTargetTx?.originalTxId && !String(foundTargetTx.originalTxId).startsWith('tx-settle-') ? foundTargetTx.originalTxId : undefined);
+              const settleAmt = Math.abs(foundTargetTx?.originalAmount || tx.originalAmount || foundTargetTx?.signedAmount || tx.signedAmount || (typeof amount === 'number' ? amount : 0) || 0);
+
+              let settledDebtFound = false;
+              for (const debtTx of entry.transactions) {
+                if (debtTx.id === tx.id || debtTx.originalTxId === tx.id || String(debtTx.id || '').startsWith('tx-settle-') || (debtTx.originalTxId && String(debtTx.originalTxId).startsWith('tx-settle-'))) continue;
+
+                const isDirectDebtMatch = Boolean(targetDebtId && (debtTx.id === targetDebtId || debtTx.originalTxId === targetDebtId));
+                const debtCleanSender = String(debtTx.senderUsername || '').toLowerCase().replace(/^@+/, '');
+                const debtCleanTarget = String(debtTx.targetUsername || debtTx.contactName || '').toLowerCase().replace(/^@+/, '');
+                const isPeerDebtMatch = !isDirectDebtMatch && !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
+                  (cleanSender && (debtCleanSender === cleanSender || debtCleanTarget === cleanSender)) &&
+                  (cleanResponder && (debtCleanSender === cleanResponder || debtCleanTarget === cleanResponder))
+                );
+
+                if (isDirectDebtMatch || (isPeerDebtMatch && !settledDebtFound)) {
+                  settledDebtFound = true;
+                  const origDebtAmt = debtTx.originalAmount || Math.abs(debtTx.signedAmount || 0);
+                  const curDebtRem = typeof debtTx.remainingAmount === 'number' ? debtTx.remainingAmount : origDebtAmt;
+                  const newDebtRem = Math.max(0, Math.round((curDebtRem - settleAmt) * 100) / 100);
+                  debtTx.remainingAmount = newDebtRem;
+                  if (newDebtRem <= 0) {
+                    debtTx.settled = true;
+                    delete debtTx.pendingExtension;
+                  }
+                  delete debtTx.pendingSettlement;
+                  if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
+                  debtTx.repaymentHistory.push({
+                    repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    payerUsername: cleanSender,
+                    amount: settleAmt,
+                    date: new Date().toISOString(),
+                    note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة @${cleanResponder} ✓`,
+                  });
+                  debtTx.updatedAt = new Date().toISOString();
+
+                  if (debtTx.signedAmount < 0) {
+                    entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + settleAmt) * 100) / 100;
+                  }
+                  if (isDirectDebtMatch) break;
+                }
+              }
+            }
+
             if (!isConfirmed) {
               const txSenderClean = String(foundTargetTx?.senderUsername || tx.senderUsername || cleanSender).toLowerCase().replace(/^@+/, '');
               const isCanceller =
@@ -10666,6 +10732,14 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
                 for (const t of entry.transactions) {
                   if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow) continue;
+                  const isSettlementReceipt = Boolean(
+                    t.debtTransactionId ||
+                    String(t.id || '').startsWith('tx-settle-') ||
+                    (t.originalTxId && String(t.originalTxId).startsWith('tx-settle-')) ||
+                    t.subType === 'SETTLEMENT' ||
+                    (t.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(t.note))
+                  );
+                  if (isSettlementReceipt) continue;
                   const cKey = t.originalTxId || t.id;
                   if (!cKey || seenKeys.has(cKey)) continue;
 
@@ -10758,12 +10832,75 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             (targetCanonical && txCanonical === targetCanonical) ||
             (foundTargetTx?.originalTxId && (tx.id === foundTargetTx.originalTxId || tx.originalTxId === foundTargetTx.originalTxId)) ||
             (foundTargetTx?.id && (tx.id === foundTargetTx.id || tx.originalTxId === foundTargetTx.id));
-          if (isMatch && tx.status !== finalStatus) {
+          if (isMatch && (tx.status !== finalStatus || (isConfirmed && String(tx.id || '').startsWith('tx-settle-') && !tx.settled))) {
             tx.status = finalStatus;
             tx.confirmedBy = cleanResponder;
             tx.isImmutable = isConfirmed;
             tx.updatedAt = new Date().toISOString();
             if (reason) tx.rejectionReason = reason;
+
+            const isSettlement = Boolean(
+              tx.debtTransactionId ||
+              foundTargetTx?.debtTransactionId ||
+              cleanTxId.startsWith('tx-settle-') ||
+              tx.id?.startsWith('tx-settle-') ||
+              (tx.originalTxId && tx.originalTxId.startsWith('tx-settle-')) ||
+              (foundTargetTx?.id && String(foundTargetTx.id).startsWith('tx-settle-')) ||
+              (foundTargetTx?.originalTxId && String(foundTargetTx.originalTxId).startsWith('tx-settle-')) ||
+              (tx.flowType === 'YOU_PAID_THEM' && tx.category === 'Loan & Repayment') ||
+              (foundTargetTx?.flowType === 'YOU_PAID_THEM' && foundTargetTx?.category === 'Loan & Repayment') ||
+              (tx.note && /سداد|تصفية|تسديد|settle|repay/i.test(tx.note)) ||
+              (foundTargetTx?.note && /سداد|تصفية|تسديد|settle|repay/i.test(foundTargetTx.note))
+            );
+
+            if (isConfirmed && isSettlement) {
+              tx.settled = true;
+              tx.remainingAmount = 0;
+
+              const targetDebtId = tx.debtTransactionId || foundTargetTx?.debtTransactionId || (tx.originalTxId && !tx.originalTxId.startsWith('tx-settle-') ? tx.originalTxId : undefined) || (foundTargetTx?.originalTxId && !String(foundTargetTx.originalTxId).startsWith('tx-settle-') ? foundTargetTx.originalTxId : undefined);
+              const settleAmt = Math.abs(foundTargetTx?.originalAmount || tx.originalAmount || foundTargetTx?.signedAmount || tx.signedAmount || (typeof amount === 'number' ? amount : 0) || 0);
+
+              let settledDebtFound = false;
+              for (const debtTx of entry.transactions) {
+                if (debtTx.id === tx.id || debtTx.originalTxId === tx.id || String(debtTx.id || '').startsWith('tx-settle-') || (debtTx.originalTxId && String(debtTx.originalTxId).startsWith('tx-settle-'))) continue;
+
+                const isDirectDebtMatch = Boolean(targetDebtId && (debtTx.id === targetDebtId || debtTx.originalTxId === targetDebtId));
+                const debtCleanSender = String(debtTx.senderUsername || '').toLowerCase().replace(/^@+/, '');
+                const debtCleanTarget = String(debtTx.targetUsername || debtTx.contactName || '').toLowerCase().replace(/^@+/, '');
+                const isPeerDebtMatch = !isDirectDebtMatch && !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
+                  (cleanSender && (debtCleanSender === cleanSender || debtCleanTarget === cleanSender)) &&
+                  (cleanResponder && (debtCleanSender === cleanResponder || debtCleanTarget === cleanResponder))
+                );
+
+                if (isDirectDebtMatch || (isPeerDebtMatch && !settledDebtFound)) {
+                  settledDebtFound = true;
+                  const origDebtAmt = debtTx.originalAmount || Math.abs(debtTx.signedAmount || 0);
+                  const curDebtRem = typeof debtTx.remainingAmount === 'number' ? debtTx.remainingAmount : origDebtAmt;
+                  const newDebtRem = Math.max(0, Math.round((curDebtRem - settleAmt) * 100) / 100);
+                  debtTx.remainingAmount = newDebtRem;
+                  if (newDebtRem <= 0) {
+                    debtTx.settled = true;
+                    delete debtTx.pendingExtension;
+                  }
+                  delete debtTx.pendingSettlement;
+                  if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
+                  debtTx.repaymentHistory.push({
+                    repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    payerUsername: cleanSender,
+                    amount: settleAmt,
+                    date: new Date().toISOString(),
+                    note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة @${cleanResponder} ✓`,
+                  });
+                  debtTx.updatedAt = new Date().toISOString();
+
+                  if (debtTx.signedAmount < 0) {
+                    entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + settleAmt) * 100) / 100;
+                  }
+                  if (isDirectDebtMatch) break;
+                }
+              }
+            }
+
             if (!isConfirmed) {
               if (isCancelledBySender) {
                 tx.canceledBy = cleanResponder;
@@ -10819,6 +10956,14 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
               for (const t of entry.transactions) {
                 if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow) continue;
+                const isSettlementReceipt = Boolean(
+                  t.debtTransactionId ||
+                  String(t.id || '').startsWith('tx-settle-') ||
+                  (t.originalTxId && String(t.originalTxId).startsWith('tx-settle-')) ||
+                  t.subType === 'SETTLEMENT' ||
+                  (t.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(t.note))
+                );
+                if (isSettlementReceipt) continue;
                 const cKey = t.originalTxId || t.id;
                 if (!cKey || seenKeys.has(cKey)) continue;
 
