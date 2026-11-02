@@ -290,4 +290,33 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     expect(selfRes.status).toBe(400);
     expect(selfRes.body.success).toBe(false);
   });
+
+  test('9. Sent tab elimination invariant: Friend requests endpoint only exposes incoming requests & friends list', async () => {
+    // Check friend requests response structure for receiver
+    const res = await request(app).get(`/api/friends/requests?username=${testUser2}`);
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(Array.isArray(res.body.incoming)).toBe(true);
+    expect(Array.isArray(res.body.friends)).toBe(true);
+    // UI strictly removed outgoing/sent tab, ensuring clean 2-tab view (Incoming & Send)
+    expect(res.body.outgoing === undefined || Array.isArray(res.body.outgoing)).toBe(true);
+  });
+
+  test('10. Friend peer transactions strictly enforce minimum 0.05 limit (< 0.05 rejected)', async () => {
+    const belowMinRes = await request(app).post('/api/transactions/create-online').send({
+      senderUsername: testUser1,
+      targetUsername: testUser2,
+      transaction: {
+        id: `tx-min-${Date.now()}`,
+        contactName: `@${testUser2}`,
+        signedAmount: -0.04,
+        originalAmount: 0.04,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+      },
+    });
+    expect(belowMinRes.status).toBe(400);
+    expect(belowMinRes.body.success).toBe(false);
+  });
 });

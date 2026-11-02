@@ -1966,6 +1966,13 @@ export default function App() {
     }
 
     const isPartial = maxInDisplay - enteredInDisplay > epsilon;
+    if (isPartial) {
+      const remainingInDisplay = Math.max(0, Math.round((maxInDisplay - enteredInDisplay) * 100) / 100);
+      if (remainingInDisplay > 0 && remainingInDisplay < 0.05) {
+        showToast(isArabic ? '⛔ خطأ: لا يمكن أن يكون المبلغ المتبقي بعد السداد أقل من 0.05. يرجى سداد كامل المبلغ.' : '⛔ Error: Remaining debt after repayment cannot be less than 0.05. Please settle in full.');
+        return;
+      }
+    }
     const settleAmountInDisplay = isPartial ? enteredInDisplay : maxInDisplay;
     const settleAmountUSD = isPartial
       ? Math.round(convertBetweenCurrencies(settleAmountInDisplay, displayCurr, 'USD') * 100) / 100
@@ -2188,6 +2195,10 @@ export default function App() {
     const isPartial = currentRemaining - rawPayAmt > txEpsilon;
     const payAmt = isPartial ? rawPayAmt : currentRemaining;
     const newRemaining = isPartial ? Math.max(0, Math.round((currentRemaining - payAmt) * 100) / 100) : 0;
+    if (isPartial && newRemaining > 0 && newRemaining < 0.05) {
+      showToast(isArabic ? '⛔ خطأ: لا يمكن أن يكون المبلغ المتبقي بعد السداد أقل من 0.05. يرجى سداد كامل المبلغ.' : '⛔ Error: Remaining debt after repayment cannot be less than 0.05. Please settle in full.');
+      return;
+    }
 
     const isCrossCurrency =
       Boolean(paymentMeta) &&

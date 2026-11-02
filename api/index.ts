@@ -12552,6 +12552,13 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       ? 0
       : Math.max(0, Math.round((currentRemaining - settledInDebt) * 100) / 100);
 
+    if (newRemaining > 0 && newRemaining < 0.05) {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من 0.05 بأي عملة (يرجى سداد كامل المبلغ لتصفية الدين)',
+      });
+    }
+
     const repaymentRecord = {
       repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       payerUsername: cleanPayer,

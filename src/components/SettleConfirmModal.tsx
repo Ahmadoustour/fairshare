@@ -90,6 +90,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const isExact = validPayAmt > 0 && !isOver && !isPartial;
 
   const remainingInDebt = isPartial ? Math.max(0, Math.round((rawAmount - enteredInDebtCurrency) * 100) / 100) : 0;
+  const isRemainingBelowMin = isPartial && remainingInDebt > 0 && remainingInDebt < 0.05;
   const excessInDebt = isOver ? Math.round((enteredInDebtCurrency - rawAmount) * 100) / 100 : 0;
   const excessInPay = isOver
     ? Math.round(convertBetweenCurrencies(excessInDebt, debtCurrency, paymentCurrency) * 100) / 100
@@ -237,9 +238,15 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               </div>
             )}
 
-            {isPartial && (
+            {isPartial && !isRemainingBelowMin && (
               <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-medium text-center">
                 <span>⚡ {isArabic ? `سداد جزئي: سيتبقى (${formattedRemaining}) مع بقاء موعد الاستحقاق الأصلي سارياً` : `Partial: (${formattedRemaining}) remains with original due date active`}</span>
+              </div>
+            )}
+
+            {isRemainingBelowMin && (
+              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-center leading-relaxed">
+                <span>⛔ {isArabic ? `المبلغ المتبقي بعد السداد الجزئي (${formattedRemaining}) أقل من 0.05، يرجى سداد كامل المبلغ (${formattedRawAmount}) لتصفية الدين بالكامل.` : `Remaining amount after payment (${formattedRemaining}) is less than 0.05. Please pay the full amount (${formattedRawAmount}) to settle completely.`}</span>
               </div>
             )}
 
@@ -271,9 +278,9 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={isSubmitting || validPayAmt < 0.05 || isOver}
+            disabled={isSubmitting || validPayAmt < 0.05 || isOver || isRemainingBelowMin}
             onClick={() => {
-              if (isSubmitting || validPayAmt < 0.05 || isOver) return;
+              if (isSubmitting || validPayAmt < 0.05 || isOver || isRemainingBelowMin) return;
               setIsSubmitting(true);
               try {
                 const settledInDebt = isExact ? rawAmount : enteredInDebtCurrency;
@@ -304,6 +311,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   ? 'المبلغ يتجاوز الدين (مرفوض)'
                   : validPayAmt < 0.05
                   ? 'الحد الأدنى للسداد 0.05'
+                  : isRemainingBelowMin
+                  ? 'المتبقي أقل من 0.05 (سدد كاملاً)'
                   : isPartial
                   ? 'تسجيل الدفعة الجزئية'
                   : isYouOwe
@@ -313,6 +322,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 ? 'Exceeds Debt (Blocked)'
                 : validPayAmt < 0.05
                 ? 'Min amount is 0.05'
+                : isRemainingBelowMin
+                ? 'Remainder < 0.05 (Pay in full)'
                 : isPartial
                 ? 'Save Partial Payment'
                 : isYouOwe

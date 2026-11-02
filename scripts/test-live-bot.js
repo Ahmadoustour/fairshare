@@ -13461,6 +13461,153 @@ export async function runLiveBotSuite(options = {}) {
 
     log('✅ Section 19.M: All 23 Structured Multi-Currency, Rate Types, Partial Repayments & Dynamic Floating Shifts verified 100% on live bot across the 4 Ways!');
 
+    // 19.N. Universal 0.05 Minimum Amount Invariant & Friends Tab Invariants
+    currentSection = 'Section 19.N: Universal 0.05 Minimum Amount Invariant & Friends Tab Invariants';
+    log(`\n--- ${currentSection} ---`);
+
+    const sec19N_userA = `min_live_a_${ts.toString().slice(-6)}`;
+    const sec19N_userB = `min_live_b_${ts.toString().slice(-6)}`;
+
+    // Register live users
+    const regLiveA = await api('/api/auth/register-init', 'POST', {
+      username: sec19N_userA,
+      email: `${sec19N_userA}@test.org`,
+      password: 'F@irSh@re#2026!Str0ng',
+      name: 'Min Amount User A',
+    });
+    assert(regLiveA.status === 200 || regLiveA.status === 201, '19.N Check 1: User A registered');
+
+    const regLiveB = await api('/api/auth/register-init', 'POST', {
+      username: sec19N_userB,
+      email: `${sec19N_userB}@test.org`,
+      password: 'F@irSh@re#2026!Str0ng',
+      name: 'Min Amount User B',
+    });
+    assert(regLiveB.status === 200 || regLiveB.status === 201, '19.N Check 2: User B registered');
+
+    // Send friend request
+    const sendFriendRes = await api('/api/friends/send-request', 'POST', {
+      senderUsername: sec19N_userA,
+      targetUsername: sec19N_userB,
+    });
+    assert(sendFriendRes.status === 200, '19.N Check 3: Friend request sent');
+
+    // Verify incoming requests for User B (confirming Incoming-only structure)
+    const reqsLiveB = await api(`/api/friends/requests?username=${sec19N_userB}`);
+    assert(reqsLiveB.status === 200 && Array.isArray(reqsLiveB.body?.incoming), '19.N Check 4: Incoming requests fetched');
+    const incomingReq = (reqsLiveB.body?.incoming || []).find(r => r.senderUsername === sec19N_userA);
+    assert(incomingReq !== undefined, '19.N Check 5: Incoming friend request received');
+
+    // Accept friend request
+    const accRes = await api('/api/friends/respond', 'POST', {
+      requestId: incomingReq.id,
+      username: sec19N_userB,
+      action: 'ACCEPT',
+    });
+    assert(accRes.status === 200, '19.N Check 6: Friend request accepted');
+
+    // 19.N.7: Reject debt creation under 0.05 (0.04)
+    const rejectMinCreate = await api('/api/transactions/create-online', 'POST', {
+      senderUsername: sec19N_userA,
+      targetUsername: sec19N_userB,
+      transaction: {
+        id: `tx_live_min_${Date.now()}`,
+        contactName: `@${sec19N_userB}`,
+        originalAmount: 0.04,
+        signedAmount: -0.04,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+      },
+    });
+    assert(rejectMinCreate.status === 400 && rejectMinCreate.body?.belowMinimumAmount === true, '19.N Check 7: Transaction creation under 0.05 strictly rejected with 400');
+
+    // 19.N.8: Accept debt creation at exactly 0.05
+    const liveTxId005 = `tx_live_005_${Date.now()}`;
+    const acceptMinCreate = await api('/api/transactions/create-online', 'POST', {
+      senderUsername: sec19N_userA,
+      targetUsername: sec19N_userB,
+      transaction: {
+        id: liveTxId005,
+        contactName: `@${sec19N_userB}`,
+        originalAmount: 0.05,
+        signedAmount: -0.05,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+      },
+    });
+    assert(acceptMinCreate.status === 200 || acceptMinCreate.status === 201, '19.N Check 8: Transaction creation at exactly 0.05 accepted');
+
+    // 19.N.9: Create larger debt for testing repayments
+    const liveTestDebtId = `tx_live_debt_${Date.now()}`;
+    await api('/api/transactions/create-online', 'POST', {
+      senderUsername: sec19N_userA,
+      targetUsername: sec19N_userB,
+      transaction: {
+        id: liveTestDebtId,
+        contactName: `@${sec19N_userB}`,
+        originalAmount: 20,
+        signedAmount: -20,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+      },
+    });
+
+    // 19.N.10: Reject partial repayment under 0.05
+    const rejectMinRepay = await api('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: liveTestDebtId,
+      payerUsername: sec19N_userB,
+      recipientUsername: sec19N_userA,
+      paymentAmount: 0.03,
+      currency: 'USD',
+    });
+    assert(rejectMinRepay.status === 400, '19.N Check 9: Partial repayment under 0.05 strictly rejected with 400');
+
+    // 19.N.11: Reject multi-debt settle under 0.05
+    const rejectMultiSettle = await api('/api/transactions/settle-multi-debt', 'POST', {
+      payerUsername: sec19N_userB,
+      recipientUsername: sec19N_userA,
+      paymentAmount: 0.02,
+      currency: 'USD',
+      debtTransactionIds: [liveTestDebtId],
+    });
+    assert(rejectMultiSettle.status === 400, '19.N Check 10: Multi-debt settle under 0.05 strictly rejected with 400');
+
+    // 19.N.12: Reject tri-currency settle under 0.05
+    const rejectTriSettle = await api('/api/transactions/tri-currency-settle', 'POST', {
+      debtTransactionId: liveTestDebtId,
+      payerUsername: sec19N_userB,
+      recipientUsername: sec19N_userA,
+      paymentAmountInB: 0.04,
+      debtCurrency: 'USD',
+      settlementCurrency: 'USD',
+      accountLedgerCurrency: 'USD',
+      exchangeRates: { rateAtoB: 1, rateBtoC: 1, rateAtoC: 1 },
+    });
+    assert(rejectTriSettle.status === 400, '19.N Check 11: Tri-currency settle under 0.05 strictly rejected with 400');
+
+    // 19.N.13: Reject edit/negotiate pending debt under 0.05
+    const rejectEditPending = await api('/api/transactions/edit-pending', 'POST', {
+      transactionId: liveTestDebtId,
+      senderUsername: sec19N_userA,
+      newAmount: 0.01,
+    });
+    assert(rejectEditPending.status === 400, '19.N Check 12: Debt edit under 0.05 strictly rejected with 400');
+
+    // 19.N.14: Reject partial repayment that leaves remaining debt under 0.05 (19.98 on 20 debt leaves 0.02)
+    const rejectLeaveRem = await api('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: liveTestDebtId,
+      payerUsername: sec19N_userB,
+      recipientUsername: sec19N_userA,
+      paymentAmount: 19.98,
+      currency: 'USD',
+    });
+    assert(rejectLeaveRem.status === 400, '19.N Check 13: Partial repayment leaving remaining debt < 0.05 strictly rejected with 400');
+
+    log('✅ Section 19.N: Universal 0.05 Minimum Amount Invariant & Friends Tab verified 100% on live bot!');
+
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
     log(`\n--- ${currentSection} ---`);

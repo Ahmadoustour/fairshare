@@ -223,6 +223,17 @@ service cloud.firestore {
              (!('originalAmount' in request.resource.data) || (request.resource.data.originalAmount is number && request.resource.data.originalAmount > 0));
     }
 
+    // Helper 24: Universal 0.05 Minimum Transaction Amount & Zero-Sub-Minimum Remainder Guard
+    function isMinimumAmountValid() {
+      return request.resource == null ||
+             request.resource.data == null ||
+             (
+               (!('originalAmount' in request.resource.data) || (request.resource.data.originalAmount is number && request.resource.data.originalAmount >= 0.05)) &&
+               (!('settledAmount' in request.resource.data) || (request.resource.data.settledAmount is number && request.resource.data.settledAmount >= 0.05)) &&
+               (!('remainingAmount' in request.resource.data) || (request.resource.data.remainingAmount is number && (request.resource.data.remainingAmount == 0 || request.resource.data.remainingAmount >= 0.05)))
+             );
+    }
+
     // ------------------------------------------------------------------------
     // 1. FairShare Central Users Collection (/fairshare_users)
     // ------------------------------------------------------------------------
@@ -258,6 +269,7 @@ service cloud.firestore {
                       !isExpiredUnverified() &&
                       !isInFinancialCoolDown() &&
                       isRepaymentCeilingValid() &&
+                      isMinimumAmountValid() &&
                       isPayloadSizeValid() &&
                       isAuditTrailPreserved() &&
                       isPhantomUnarchiveBlocked() &&
@@ -270,6 +282,7 @@ service cloud.firestore {
                       !isExpiredUnverified() &&
                       !isInFinancialCoolDown() &&
                       isRepaymentCeilingValid() &&
+                      isMinimumAmountValid() &&
                       isPayloadSizeValid() &&
                       isAuditTrailPreserved() &&
                       isPhantomUnarchiveBlocked() &&
@@ -281,7 +294,8 @@ service cloud.firestore {
       allow create: if !isHoneypotTriggered() &&
                        !isExpiredUnverified() &&
                        !isInFinancialCoolDown() &&
-                       isRepaymentCeilingValid();
+                       isRepaymentCeilingValid() &&
+                       isMinimumAmountValid();
       allow update: if false; // Repayments are immutable audit records
       allow delete: if true;
     }
