@@ -188,5 +188,13 @@
     "phantomAttemptsTimestamps": [
       1793725634410
     ]
+  },
+  "alice": {
+    "dailySentTimestamps": [
+      1793727320092
+    ],
+    "phantomAttemptsTimestamps": [
+      1793727320092
+    ]
   }
 }

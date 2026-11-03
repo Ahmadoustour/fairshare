@@ -509,6 +509,9 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (trimmed.includes('بعد 3 ساعات على الأقل')) {
       return 'Debt due date must be at least 3 hours in the future from now.';
     }
+    if (trimmed.includes('يوجد طلب صداقة معلق بالفعل')) {
+      return 'A pending friend request already exists for this user.';
+    }
     if (trimmed.includes('تم توثيق المعاملة وتحديث السجلات رسمياً')) {
       return 'Transaction verified and ledgers updated officially!';
     }
@@ -552,6 +555,9 @@ export function translateServerMessage(msg: any, lang: Language): string {
   } else {
     if (toArMap[trimmed]) return toArMap[trimmed];
     const lower = trimmed.toLowerCase();
+    if (lower.includes('pending friend request already exists')) {
+      return 'يوجد طلب صداقة معلق بالفعل لهذا المستخدم بانتظار موافقته.';
+    }
     if (lower.includes('friend request not found or expired')) {
       return 'طلب الصداقة غير موجود أو انتهت صلاحيته';
     }

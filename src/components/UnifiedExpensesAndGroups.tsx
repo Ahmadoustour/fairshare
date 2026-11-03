@@ -334,9 +334,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       editingPendingTx.flowType === 'INCOME' ||
       editingPendingTx.flowType === 'EXPENSE'
     );
+    const isOffline = activeSyncMode === 'OFFLINE' || editingPendingTx.mode === 'OFFLINE';
 
     const originalDueInput = toLocalDatetimeInputString(editingPendingTx.dueDate);
-    if (!isDirectEdit && editDueDate && editDueDate !== originalDueInput) {
+    if (!isOffline && !isDirectEdit && editDueDate && editDueDate !== originalDueInput) {
       const chosenDueTime = new Date(editDueDate).getTime();
       const minDueAllowed = Date.now() + 3 * 3600 * 1000 - 60000;
       if (isNaN(chosenDueTime) || chosenDueTime < minDueAllowed) {

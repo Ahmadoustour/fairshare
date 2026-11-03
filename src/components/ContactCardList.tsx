@@ -24,6 +24,7 @@ import { AddContactModal } from './AddContactModal';
 import { formatLocalDate } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
 import { isTransactionForContact, calculateContactDebtMetrics, cleanUsername } from '../utils/debtMatching';
+import { storageService } from '../services/storageService';
 
 interface ContactCardListProps {
   contacts: Contact[];
@@ -90,11 +91,18 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   const activeContacts = useMemo(() => {
     let unarchived = contacts.filter((c) => !c.isArchived);
     if (activeSyncMode === 'OFFLINE') {
+      const allFriends = new Set([
+        ...storageService.getFriends(currentUsername || ''),
+        ...storageService.getFriends(''),
+      ].map((f) => cleanUsername(f)).filter(Boolean));
+
       unarchived = unarchived.filter((c) => {
         if (!c) return false;
         if (c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.username || c.userId) return false;
         const n = String(c.name || '').trim();
         if (n.startsWith('@')) return false;
+        const cClean = cleanUsername(c.username || c.name);
+        if (cClean && allFriends.has(cClean)) return false;
         return true;
       });
     }
@@ -397,21 +405,30 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 >
                   {/* Left: Avatar & Names (Strict min-w-0 flex-1 so right side never overflows) */}
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <div
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border border-slate-200/50 dark:border-zinc-750 overflow-hidden ${
-                        contact.avatarColor
-                          ? (contact.avatarColor.includes('gradient') || contact.avatarColor.includes('from-')
-                              ? `bg-gradient-to-tr ${contact.avatarColor} text-white`
-                              : `${contact.avatarColor} ${contact.avatarColor.includes('text-') ? '' : 'text-white'}`)
-                          : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-zinc-850 dark:border-zinc-750 dark:text-zinc-200'
-                      }`}
-                    >
-                      {contact.avatarImage ? (
-                        <img src={contact.avatarImage} alt={contact.name} className="w-full h-full object-cover" />
-                      ) : (
-                        contact.name.charAt(0).toUpperCase()
-                      )}
-                    </div>
+                    {(() => {
+                      const prof = contact.username || contact.name ? storageService.getUserProfile(contact.username || contact.name) : null;
+                      const effImg = contact.avatarImage || prof?.avatarImage;
+                      const effColor = contact.avatarColor || prof?.avatarColor;
+                      const isGrad = effColor && (effColor.includes('gradient') || effColor.includes('from-'));
+
+                      return (
+                        <div
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border border-slate-200/50 dark:border-zinc-750 overflow-hidden ${
+                            effColor
+                              ? (isGrad
+                                  ? `bg-gradient-to-tr ${effColor} text-white`
+                                  : `${effColor} ${effColor.includes('text-') ? '' : 'text-white'}`)
+                              : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-zinc-850 dark:border-zinc-750 dark:text-zinc-200'
+                          }`}
+                        >
+                          {effImg ? (
+                            <img src={effImg} alt={contact.name} className="w-full h-full object-cover" />
+                          ) : (
+                            contact.name.charAt(0).toUpperCase()
+                          )}
+                        </div>
+                      );
+                    })()}
                     <div className="min-w-0 flex-1">
                       <h4 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5 truncate">
                         <span className="truncate">{contact.name}</span>

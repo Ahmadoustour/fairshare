@@ -320,5 +320,16 @@
     "expiresAt": "2026-11-05T17:07:14.410Z",
     "status": "PENDING",
     "isPhantom": true
+  },
+  {
+    "id": "fr_phantom_1793727320093_3lf3o",
+    "senderId": "",
+    "senderUsername": "alice",
+    "senderName": "alice",
+    "targetUsername": "ghost_nobody_123",
+    "createdAt": "2026-11-03T17:35:20.093Z",
+    "expiresAt": "2026-11-05T17:35:20.092Z",
+    "status": "PENDING",
+    "isPhantom": true
   }
 ]

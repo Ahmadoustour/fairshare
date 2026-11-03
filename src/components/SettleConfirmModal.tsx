@@ -126,10 +126,14 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
             {isArabic
               ? isSingleTx
-                ? `تسوية المعاملة مع ${targetName}`
+                ? (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE'
+                    ? `تسديد وتصفية المعاملة مع ${targetName}`
+                    : `تسوية المعاملة مع ${targetName}`)
                 : `تصفية الحساب مع ${targetName}`
               : isSingleTx
-              ? `Debt Settlement with ${targetName}`
+              ? (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE'
+                  ? `Settle Transaction with ${targetName}`
+                  : `Debt Settlement with ${targetName}`)
               : `Account Settlement with ${targetName}`}
           </h3>
           <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
@@ -317,8 +321,10 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   ? 'المتبقي أقل من 0.05 (سدد كاملاً)'
                   : isPartial
                   ? 'تسجيل الدفعة الجزئية'
+                  : (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE')
+                  ? 'تأكيد السداد وتصفية المعاملة'
                   : isYouOwe
-                  ? (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE' ? 'تأكيد السداد وتصفية المعاملة' : 'إرسال طلب السداد للدائن')
+                  ? 'إرسال طلب السداد للدائن'
                   : 'تأكيد الاستلام وإغلاق الدين'
                 : isOver
                 ? 'Exceeds Debt (Blocked)'
@@ -328,8 +334,10 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 ? 'Remainder < 0.05 (Pay in full)'
                 : isPartial
                 ? 'Save Partial Payment'
+                : (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE')
+                ? 'Confirm & Settle Debt'
                 : isYouOwe
-                ? (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE' ? 'Confirm & Settle Debt' : 'Send Settle Request')
+                ? 'Send Settle Request'
                 : 'Confirm & Settle'}
             </span>
           </button>

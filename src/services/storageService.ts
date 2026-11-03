@@ -174,6 +174,9 @@ export const storageService = {
       }
     }
     if (isOffline) {
+      const activeId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+      const friends = this.getFriends(activeId).map((f) => f.toLowerCase().replace(/^@+/, '').trim());
+      const friendsSet = new Set(friends);
       return contacts.filter(
         (c) =>
           !c.isOnline &&
@@ -181,7 +184,8 @@ export const storageService = {
           !c.id?.startsWith('c-online-') &&
           !c.name?.startsWith('@') &&
           !c.username &&
-          !c.userId
+          !c.userId &&
+          !friendsSet.has(String(c.name || '').toLowerCase().replace(/^@+/, '').trim())
       );
     }
     return contacts;
@@ -190,6 +194,9 @@ export const storageService = {
   saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_contacts', accountId, mode);
     const isOffline = mode === 'OFFLINE' || key.endsWith('_OFFLINE');
+    const activeId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+    const friends = this.getFriends(activeId).map((f) => f.toLowerCase().replace(/^@+/, '').trim());
+    const friendsSet = new Set(friends);
     const toSave = isOffline
       ? contacts.filter(
           (c) =>
@@ -198,7 +205,8 @@ export const storageService = {
             !c.id?.startsWith('c-online-') &&
             !c.name?.startsWith('@') &&
             !c.username &&
-            !c.userId
+            !c.userId &&
+            !friendsSet.has(String(c.name || '').toLowerCase().replace(/^@+/, '').trim())
         )
       : contacts;
     safeLocalStorageSet(key, JSON.stringify(toSave));
@@ -219,6 +227,76 @@ export const storageService = {
 
   saveFriends(accountId: string, friends: string[]): void {
     safeLocalStorageSet(`fairshare_friends_${accountId}`, JSON.stringify(friends));
+    // Purge any accepted friend from offline contacts storage of this account
+    try {
+      const offlineKey = this.getStorageKey('fairshare_contacts', accountId, 'OFFLINE');
+      const rawOffline = safeLocalStorageGet(offlineKey);
+      if (rawOffline) {
+        const parsed: Contact[] = JSON.parse(rawOffline);
+        if (Array.isArray(parsed)) {
+          const friendsSet = new Set(friends.map((f) => f.toLowerCase().replace(/^@+/, '').trim()));
+          const cleaned = parsed.filter(
+            (c) => !friendsSet.has(String(c.name || '').toLowerCase().replace(/^@+/, '').trim())
+          );
+          if (cleaned.length !== parsed.length) {
+            safeLocalStorageSet(offlineKey, JSON.stringify(cleaned));
+            this.notifyOfflineChange();
+          }
+        }
+      }
+    } catch {}
+  },
+
+  /**
+   * User Profiles Cache: Stores peer usernames, avatar images, avatar colors and display names
+   * so avatars are consistently rendered across all friend interactions and accounts
+   */
+  getUserProfile(username: string): { username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string } | null {
+    if (!username) return null;
+    const clean = username.toLowerCase().replace(/^@+/, '').trim();
+    const raw = safeLocalStorageGet('fairshare_user_profiles_cache');
+    if (!raw) return null;
+    try {
+      const map = JSON.parse(raw);
+      return map[clean] || null;
+    } catch {
+      return null;
+    }
+  },
+
+  saveUserProfile(profile: { username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string }): void {
+    if (!profile?.username) return;
+    const clean = profile.username.toLowerCase().replace(/^@+/, '').trim();
+    const raw = safeLocalStorageGet('fairshare_user_profiles_cache');
+    let map: Record<string, any> = {};
+    try {
+      if (raw) map = JSON.parse(raw);
+    } catch {}
+    map[clean] = {
+      ...map[clean],
+      ...profile,
+      username: clean,
+    };
+    safeLocalStorageSet('fairshare_user_profiles_cache', JSON.stringify(map));
+  },
+
+  saveUserProfiles(profiles: Array<{ username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string }>): void {
+    if (!Array.isArray(profiles) || profiles.length === 0) return;
+    const raw = safeLocalStorageGet('fairshare_user_profiles_cache');
+    let map: Record<string, any> = {};
+    try {
+      if (raw) map = JSON.parse(raw);
+    } catch {}
+    for (const p of profiles) {
+      if (!p?.username) continue;
+      const clean = p.username.toLowerCase().replace(/^@+/, '').trim();
+      map[clean] = {
+        ...map[clean],
+        ...p,
+        username: clean,
+      };
+    }
+    safeLocalStorageSet('fairshare_user_profiles_cache', JSON.stringify(map));
   },
 
   getTransactions(accountId?: string, mode?: AppSyncMode): Transaction[] {

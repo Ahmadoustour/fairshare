@@ -173,6 +173,7 @@ export interface FriendRequest {
   senderUsername: string;
   senderName?: string;
   senderAvatar?: string;
+  senderAvatarColor?: string;
   senderAvatarImage?: string;
   targetUsername: string;
   targetUserId?: string;

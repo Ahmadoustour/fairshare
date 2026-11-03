@@ -7803,7 +7803,9 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
         for (const [k, lEntry] of Object.entries(ledgers)) {
           if (Array.isArray(lEntry?.contacts)) {
             for (const c of lEntry.contacts) {
-              if (sanitizeUsername(c?.username || c?.name) === userUName) {
+              const cClean = sanitizeUsername(c?.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '') || c?.name);
+              const isMatch = cClean === userUName || (c.userId && String(c.userId).toLowerCase() === String(users[userIdx].id).toLowerCase());
+              if (isMatch) {
                 if (avatarImage !== undefined) c.avatarImage = avatarImage ? String(avatarImage) : undefined;
                 if (avatarColor) c.avatarColor = String(avatarColor);
                 if (name) c.displayName = String(name).trim();
@@ -7823,7 +7825,17 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
         for (const r of requests) {
           if (sanitizeUsername(r.senderUsername) === userUName) {
             if (avatarImage !== undefined) (r as any).senderAvatarImage = avatarImage ? String(avatarImage) : undefined;
-            if (avatarColor) r.senderAvatar = String(avatarColor);
+            if (avatarColor) {
+              r.senderAvatar = String(avatarColor);
+              (r as any).senderAvatarColor = String(avatarColor);
+            }
+            reqsUpdated = true;
+          }
+          if (sanitizeUsername(r.targetUsername) === userUName) {
+            if (avatarImage !== undefined) (r as any).targetAvatarImage = avatarImage ? String(avatarImage) : undefined;
+            if (avatarColor) {
+              (r as any).targetAvatarColor = String(avatarColor);
+            }
             reqsUpdated = true;
           }
         }
@@ -9041,10 +9053,15 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
     let finalContacts = entry.contacts || [];
     if (currentMode === 'OFFLINE') {
+      const userFriends = getFriendRequests()
+        .filter((r) => r.status === 'ACCEPTED' && (sanitizeUsername(r.senderUsername) === currentClean || sanitizeUsername(r.targetUsername) === currentClean))
+        .map((r) => sanitizeUsername(r.senderUsername) === currentClean ? sanitizeUsername(r.targetUsername) : sanitizeUsername(r.senderUsername));
+      const friendsSet = new Set(userFriends);
       finalContacts = finalContacts.filter((c: any) => {
         if (!c) return false;
-        if (c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-')) return false;
-        const n = String(c.name || '').trim();
+        if (c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.username || c.userId) return false;
+        const n = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
+        if (friendsSet.has(n)) return false;
         if (n.startsWith('@')) return false;
         return true;
       });
@@ -9052,11 +9069,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       // In ONLINE mode, enrich contacts with latest avatarImage and avatarColor from usersList
       for (const c of finalContacts) {
         if (!c) continue;
-        const uClean = String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
-        const friendU = usersList.find((u) => String(u.username || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === uClean);
+        const uClean = String(c.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '') || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+        const friendU = usersList.find((u) => {
+          const targetU = String(u.username || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+          return targetU === uClean || (c.userId && String(u.id).toLowerCase() === String(c.userId).toLowerCase());
+        });
         if (friendU) {
           if (friendU.avatarImage !== undefined) c.avatarImage = friendU.avatarImage;
-          if (friendU.avatarColor) c.avatarColor = friendU.avatarColor;
+          if (friendU.avatarColor && !c.customColorSet) c.avatarColor = friendU.avatarColor;
           if (friendU.phone && !c.phone) c.phone = friendU.phone;
         }
       }
@@ -9546,7 +9566,7 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
 // 5.5 FRIEND REQUEST SYSTEM (Anti-Enumeration Honeypot, 48-Hour TTL, Daily Quotas & Immutability)
 app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res) => {
   try {
-    const isAr = (req.headers['accept-language'] || '').includes('ar');
+    const isAr = !((req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en'));
     const { senderUserId, senderUsername, senderName, senderAvatar, targetUsername } = req.body;
 
     const cleanSender = String(senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
@@ -9599,8 +9619,8 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
     const existingPending = requests.find(
       (r) =>
         r.status === 'PENDING' &&
-        r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanSender &&
-        r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanTarget
+        sanitizeUsername(r.senderUsername) === cleanSender &&
+        sanitizeUsername(r.targetUsername) === cleanTarget
     );
     if (existingPending) {
       return res.status(409).json({
@@ -9638,7 +9658,7 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
         isPhantom: true,
       };
       requests.push(phantomRequest);
-      saveFriendRequests(requests).catch(() => {});
+      await saveFriendRequests(requests);
 
       // If 5 or more phantom attempts in 24 hours -> 24h ban!
       if (quota.phantomAttemptsTimestamps.length >= 5) {
@@ -9650,6 +9670,7 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
         success: true,
         fakeSuccess: true,
         message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
+        request: phantomRequest,
       });
     }
 

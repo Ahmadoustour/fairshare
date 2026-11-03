@@ -539,6 +539,7 @@ export default function App() {
           if (activeAccount.mode === 'ONLINE') {
             const profilesMap = new Map<string, any>();
             if (Array.isArray(res.friendsProfiles)) {
+              storageService.saveUserProfiles(res.friendsProfiles);
               for (const p of res.friendsProfiles) {
                 if (p?.username) {
                   profilesMap.set(String(p.username).trim().toLowerCase().replace(/^@+/, ''), p);
@@ -550,7 +551,7 @@ export default function App() {
               let updated = false;
               const nextContacts = [...prevContacts];
 
-              // Update existing contacts with newest avatarImage and avatarColor
+              // Update existing contacts with newest avatarImage and avatarColor (respecting custom chosen colors)
               for (let i = 0; i < nextContacts.length; i++) {
                 const c = nextContacts[i];
                 const u = String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
@@ -560,7 +561,7 @@ export default function App() {
                     nextContacts[i] = { ...nextContacts[i], avatarImage: prof.avatarImage };
                     updated = true;
                   }
-                  if (prof.avatarColor && c.avatarColor !== prof.avatarColor) {
+                  if (prof.avatarColor && !c.customColorSet && c.avatarColor !== prof.avatarColor) {
                     nextContacts[i] = { ...nextContacts[i], avatarColor: prof.avatarColor };
                     updated = true;
                   }
@@ -2818,14 +2819,23 @@ export default function App() {
   };
 
   const handleUpdateContact = (updatedContact: Contact) => {
-    const updatedContacts = contacts.map((c) =>
-      c.id === updatedContact.id ? updatedContact : c
-    );
+    const upClean = cleanUsername(updatedContact.username || updatedContact.name);
+    const updatedContacts = contacts.map((c) => {
+      const cClean = cleanUsername(c.username || c.name);
+      if (c.id === updatedContact.id || (upClean && cClean === upClean)) {
+        return {
+          ...c,
+          ...updatedContact,
+          customColorSet: true,
+        };
+      }
+      return c;
+    });
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     const updatedTxs = transactions.map((tx) =>
-      tx.contactId === updatedContact.id
+      tx.contactId === updatedContact.id || (upClean && cleanUsername(tx.contactName) === upClean)
         ? { ...tx, contactName: updatedContact.name }
         : tx
     );
@@ -3134,7 +3144,8 @@ export default function App() {
 
     // CASE 2: CONFIRMED DEBT MODIFICATION (Smart Asymmetric Bilateral Rules)
     if (tx.status !== 'PENDING_APPROVAL') {
-      if (tx.settled || tx.status === 'REJECTED') {
+      const isOfflineTx = activeAccount.mode === 'OFFLINE' || tx.mode === 'OFFLINE';
+      if (!isOfflineTx && (tx.settled || tx.status === 'REJECTED')) {
         showToast(
           isArabic
             ? 'لا يمكن تعديل معاملة دين مسددة بالكامل أو مرفوضة'
@@ -3143,7 +3154,7 @@ export default function App() {
         return;
       }
 
-      if (tx.pendingAmountModification?.status === 'PENDING') {
+      if (!isOfflineTx && tx.pendingAmountModification?.status === 'PENDING') {
         showToast(
           isArabic
             ? '⏳ يوجد طلب تعديل مبلغ قيد الانتظار بالفعل لهذه المعاملة، يرجى البت فيه أولاً'
@@ -3180,7 +3191,7 @@ export default function App() {
       const isCreditor = (tx.signedAmount || 0) < 0;
       const metadataOnly = Math.abs(deltaAmt) < 0.001;
       const isDecrease = deltaAmt < -0.001;
-      const isOfflineMode = activeAccount.mode !== 'ONLINE';
+      const isOfflineMode = activeAccount.mode !== 'ONLINE' || tx.mode === 'OFFLINE';
       const nowIso = new Date().toISOString();
 
       // Immediate Application when:
@@ -3219,6 +3230,7 @@ export default function App() {
             ...t,
             originalAmount: isDecrease && alreadyRepaid === 0 ? normalizedNew : nextTotalOrig,
             remainingAmount: normalizedNew,
+            settled: normalizedNew <= 0,
             signedAmount: isCreditor ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
             note: updates.newNote !== undefined ? updates.newNote : t.note,
             dueDate: updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate,
@@ -5732,11 +5744,13 @@ export default function App() {
               .replace(/^@+/, '')
               .trim();
             if (cleanFriendUser) {
-              setAcceptedFriends((prev) =>
-                prev.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser)
+              setAcceptedFriends((prev) => {
+                const nextFriends = prev.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser)
                   ? prev
-                  : [...prev, cleanFriendUser]
-              );
+                  : [...prev, cleanFriendUser];
+                storageService.saveFriends(activeAccount.id || authUser?.id || '', nextFriends);
+                return nextFriends;
+              });
             }
             setContacts((prev) => {
               const exists = prev.some((c) => {
@@ -5803,6 +5817,7 @@ export default function App() {
         transaction={singleTxToSettle}
         currencyCode={currencyCode}
         lang={lang}
+        activeSyncMode={activeAccount.mode}
         currentUsername={activeAccount.username || authUser?.username}
         onClose={() => setSingleTxToSettle(null)}
         onConfirm={(customAmt, paymentMeta) => {
