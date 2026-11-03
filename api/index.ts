@@ -8334,13 +8334,26 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash'], (req, res) => {
 // 4. RESTORE / PULL FROM SERVER
 app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '/api/pull-ledgers', '/pull-ledgers', '/api/ledgers/get', '/ledgers/get', '/api/sync-ledgers', '/sync-ledgers'], (req, res) => {
   try {
-    const userId = req.body?.userId || req.query?.userId;
-    const accountId = req.body?.accountId || req.query?.accountId;
+    const rawUserId = String(req.body?.userId || req.query?.userId || '').trim();
+    const rawAccountId = String(req.body?.accountId || req.query?.accountId || '').trim();
     const mode = req.body?.mode || req.query?.mode;
 
-    if (!userId) {
+    if (!rawUserId) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
     }
+
+    const cleanRawLower = rawUserId.toLowerCase().replace(/^@+/, '');
+    const usersList = getUsers();
+    const matchedUser = usersList.find(
+      (u) =>
+        (u.id && u.id.toLowerCase() === rawUserId.toLowerCase()) ||
+        (u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanRawLower) ||
+        (u.email && areEmailsEqual(u.email, rawUserId))
+    );
+
+    const userId = matchedUser ? matchedUser.id : rawUserId;
+    const userUsername = matchedUser ? matchedUser.username.toLowerCase().replace(/^@+/, '') : cleanRawLower;
+    const accountId = rawAccountId || userId;
 
     const currentMode = mode || 'OFFLINE';
     const altMode = currentMode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
@@ -8348,29 +8361,47 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     const ledgerKey = `${userId}_${safeAccountId}_${currentMode}`;
     const altKey = `${userId}_${safeAccountId}_${altMode}`;
 
+    const userCandidatePrefixes = Array.from(new Set([
+      userId,
+      rawUserId,
+      userUsername,
+      cleanRawLower,
+      matchedUser?.id,
+      matchedUser?.username,
+    ].filter(Boolean) as string[]));
+
     const ledgers = getLedgers();
     const isSpecificSubAccount = Boolean(
       accountId &&
       accountId !== userId &&
+      accountId !== rawUserId &&
+      accountId !== userUsername &&
       accountId !== 'acc_current' &&
       accountId !== 'acc_main'
     );
 
-    let entry = ledgers[ledgerKey];
+    let entry = ledgers[ledgerKey] ||
+      ledgers[`${rawUserId}_${safeAccountId}_${currentMode}`] ||
+      ledgers[`${userUsername}_${safeAccountId}_${currentMode}`];
 
     if (!isSpecificSubAccount) {
       // Deterministically merge across all primary same-mode keys so polling NEVER flickers between acc_current and userId keys
       const primarySameModeKeys = Array.from(new Set([
         ledgerKey,
-        `${userId}_${userId}_${currentMode}`,
-        `${userId}_acc_current_${currentMode}`,
-        `${userId}_acc_main_${currentMode}`,
+        ...userCandidatePrefixes.flatMap((p) => [
+          `${p}_${p}_${currentMode}`,
+          `${p}_${safeAccountId}_${currentMode}`,
+          `${p}_acc_current_${currentMode}`,
+          `${p}_acc_main_${currentMode}`,
+        ]),
+        ...Object.keys(ledgers).filter((k) =>
+          userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && k.endsWith(`_${currentMode}`) && !k.endsWith('_accounts_list')
+        ),
       ])).filter((k) => Boolean(ledgers[k]));
 
       if (primarySameModeKeys.length > 0) {
-        const usersList = getUsers();
-        const curUser = usersList.find((u) => u.id === userId);
-        const myUserClean = (curUser?.username || '').trim().toLowerCase().replace(/^@+/, '');
+        const curUser = matchedUser || usersList.find((u) => u.id === userId);
+        const myUserClean = (curUser?.username || userUsername || '').trim().toLowerCase().replace(/^@+/, '');
 
         const mergedTxMap = new Map<string, any>();
         const mergedContactsList: any[] = [];
@@ -8461,10 +8492,10 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     }
 
     if (currentMode === 'ONLINE') {
-      const users = getUsers();
-      const currentUser = users.find((u) => u.id === userId);
-      const myUsername = (currentUser?.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const currentUser = matchedUser || usersList.find((u) => u.id === userId);
+      const myUsername = (currentUser?.username || userUsername || '').trim().toLowerCase().replace(/^@+/, '');
       const myId = String(userId || '').trim().toLowerCase();
+      const myRawId = String(rawUserId || '').trim().toLowerCase();
       const pendingIncoming: any[] = [];
 
       // Collect all finalized transaction keys already present in entry
@@ -8488,7 +8519,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             // Only pull incoming debts directed TO me, never pull mirrored copies of my own outgoing debts
             const isTargetedToMe = Boolean(
               (myUsername && tUser === myUsername && sUser !== myUsername) ||
-              (myId && ptx.targetUserId === myId && ptx.userId !== myId)
+              (myId && ptx.targetUserId === myId && ptx.userId !== myId) ||
+              (myRawId && ptx.targetUserId === myRawId && ptx.userId !== myRawId)
             );
             if (isTargetedToMe) {
               const cKey = ptx.originalTxId || ptx.id;
@@ -8545,25 +8577,33 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     }
 
     // Fallback 0: Direct check on ledgers[userId] if keyed simply
-    if (!entry && ledgers[userId]) {
-      entry = ledgers[userId];
+    if (!entry) {
+      for (const p of userCandidatePrefixes) {
+        if (ledgers[p]) {
+          entry = ledgers[p];
+          break;
+        }
+      }
     }
 
     // Fallback 1: Check the alternate mode ONLY if this specific mode has no entry at all
-    if (!entry && ledgers[altKey]) {
-      entry = ledgers[altKey];
+    if (!entry && (ledgers[altKey] || ledgers[`${rawUserId}_${safeAccountId}_${altMode}`])) {
+      entry = ledgers[altKey] || ledgers[`${rawUserId}_${safeAccountId}_${altMode}`];
     }
 
     // Fallbacks 2, 3, 4: ONLY for primary / default account requests when no specific sub-account is targeted
     if (!isSpecificSubAccount && !entry) {
-      entry =
-        ledgers[`${userId}_${userId}_${altMode}`] ||
-        ledgers[`${userId}_acc_current_${altMode}`] ||
-        ledgers[`${userId}_acc_main_${altMode}`];
+      for (const p of userCandidatePrefixes) {
+        entry =
+          ledgers[`${p}_${p}_${altMode}`] ||
+          ledgers[`${p}_acc_current_${altMode}`] ||
+          ledgers[`${p}_acc_main_${altMode}`];
+        if (entry) break;
+      }
 
       if (!entry || (!entry.contacts?.length && !entry.transactions?.length)) {
         const candidateKeys = Object.keys(ledgers).filter(
-          (k) => k.startsWith(`${userId}_`) && !k.endsWith('_accounts_list')
+          (k) => userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && !k.endsWith('_accounts_list')
         );
         const withData = candidateKeys.filter(
           (k) => (ledgers[k]?.transactions?.length > 0 || ledgers[k]?.contacts?.length > 0)
@@ -8583,8 +8623,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       }
     }
 
-    const users = getUsers();
-    const user = users.find((u) => u.id === userId);
+    const user = matchedUser || usersList.find((u) => u.id === userId);
 
     // Determine final wallet cash: either from entry, user profile, or any user ledger
     let finalWalletCash = typeof entry?.walletCash === 'number'
@@ -8596,7 +8635,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     }
     if (finalWalletCash === 0) {
       for (const k of Object.keys(ledgers)) {
-        if (k.startsWith(`${userId}_`) && typeof ledgers[k]?.walletCash === 'number' && ledgers[k].walletCash !== 0) {
+        if (userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && typeof ledgers[k]?.walletCash === 'number' && ledgers[k].walletCash !== 0) {
           finalWalletCash = ledgers[k].walletCash;
           break;
         }
