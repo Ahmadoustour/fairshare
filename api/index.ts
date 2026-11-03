@@ -10654,9 +10654,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         senderUsername: cleanSenderUser,
         targetUsername: cleanTargetUser,
         signedAmount: -transaction.signedAmount,
-        settled: false,
-        status: 'PENDING_APPROVAL',
-        isImmutable: false,
+        settled: Boolean(transaction.settled),
+        status: transaction.status || 'PENDING_APPROVAL',
+        isImmutable: transaction.isImmutable !== undefined ? Boolean(transaction.isImmutable) : false,
         note: transaction.note ? `[من @${cleanSenderUser}] ${transaction.note}` : `[معاملة من @${cleanSenderUser}]`,
         updatedAt: nowIso,
       };
@@ -12254,15 +12254,15 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
         locatedTx.flowType === 'INCOME' ||
         locatedTx.flowType === 'EXPENSE'
       );
-      const isOfflineTx = locatedTx.mode === 'OFFLINE' || req.body?.mode === 'OFFLINE' || locatedOwnerKey.endsWith('_OFFLINE');
-      if (!isDirectCashflow && !isOfflineTx) {
-        const isNonActive =
+      if (!isDirectCashflow) {
+        const isSettledOrClosed = Boolean(
+          locatedTx.settled ||
+          locatedTx.isSettled ||
           locatedTx.status === 'REJECTED' ||
           locatedTx.status === 'CANCELLED' ||
-          locatedTx.status === 'PENDING_APPROVAL' ||
-          Boolean(locatedTx.settled) ||
-          Boolean(locatedTx.canceledBy);
-        if (!isNonActive) {
+          locatedTx.canceledBy
+        );
+        if (!isSettledOrClosed) {
           return res.status(403).json({
             success: false,
             debtDeletionForbidden: true,
@@ -12303,7 +12303,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       );
       const isMirroredCleanup = Boolean(
         locatedTx &&
-        (locatedTx.status === 'PENDING_APPROVAL' || locatedTx.status === 'CANCELLED' || locatedTx.status === 'REJECTED' || locatedTx.mode === 'OFFLINE')
+        (locatedTx.status === 'CANCELLED' || locatedTx.status === 'REJECTED' || (locatedTx.mode === 'OFFLINE' && !locatedTx.targetUsername))
       );
       if (!belongsToCaller && !isMirroredCleanup) continue;
 
