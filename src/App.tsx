@@ -42,7 +42,7 @@ import { AddContactModal } from './components/AddContactModal';
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
 import { areEmailsEqual } from './utils/canonicalEmail';
-import { isTransactionForContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername } from './utils/debtMatching';
+import { isTransactionForContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
 
@@ -223,9 +223,10 @@ export default function App() {
           );
 
           if (isExactBilateralPair) {
-            const hasPendingMod = Boolean(
-              existing.pendingAmountModification?.status === 'PENDING' ||
-              tx.pendingAmountModification?.status === 'PENDING'
+            const hasSamePendingMod = Boolean(
+              existing.pendingAmountModification?.status === 'PENDING' &&
+              tx.pendingAmountModification?.status === 'PENDING' &&
+              existing.pendingAmountModification.requestedAt === tx.pendingAmountModification.requestedAt
             );
             const bothPending =
               (existing.status === 'PENDING_APPROVAL' || existing.status === 'PENDING') &&
@@ -235,7 +236,7 @@ export default function App() {
             const exTime = new Date(existing.createdAt || existing.date || 0).getTime();
             const isNearTime = Math.abs(txTime - exTime) < 5000;
 
-            if (hasPendingMod || (bothPending && isNearTime)) {
+            if (hasSamePendingMod || (bothPending && isNearTime)) {
               return true;
             }
           }
@@ -294,21 +295,64 @@ export default function App() {
 
         let chosen: Transaction;
         if (txFinal && !existingFinal) {
-          chosen = tx;
+          chosen = { ...tx };
         } else if (!txFinal && existingFinal) {
-          chosen = existing;
+          chosen = { ...existing };
         } else {
-          // If one has active pendingAmountModification and the other doesn't, pick the one with pendingAmountModification!
+          // Reconcile pendingAmountModification
           const txHasMod = tx.pendingAmountModification?.status === 'PENDING';
           const exHasMod = existing.pendingAmountModification?.status === 'PENDING';
-          if (txHasMod && !exHasMod) {
-            chosen = tx;
-          } else if (exHasMod && !txHasMod) {
-            chosen = existing;
+
+          const isExModStale = Boolean(
+            exHasMod && existing.pendingAmountModification?.requestedAt && (
+              tx.amountModificationHistory?.some((h: any) =>
+                (h.modifiedAt && h.modifiedAt >= existing.pendingAmountModification!.requestedAt) ||
+                (h.requestedAt === existing.pendingAmountModification!.requestedAt && (h.status === 'REJECTED' || h.status === 'CANCELLED' || h.status === 'ACCEPTED'))
+              ) ||
+              (tx.updatedAt && new Date(tx.updatedAt).getTime() > new Date(existing.pendingAmountModification!.requestedAt).getTime())
+            )
+          );
+
+          const isTxModStale = Boolean(
+            txHasMod && tx.pendingAmountModification?.requestedAt && (
+              existing.amountModificationHistory?.some((h: any) =>
+                (h.modifiedAt && h.modifiedAt >= tx.pendingAmountModification!.requestedAt) ||
+                (h.requestedAt === tx.pendingAmountModification!.requestedAt && (h.status === 'REJECTED' || h.status === 'CANCELLED' || h.status === 'ACCEPTED'))
+              ) ||
+              (existing.updatedAt && new Date(existing.updatedAt).getTime() > new Date(tx.pendingAmountModification!.requestedAt).getTime())
+            )
+          );
+
+          const txTime = tx.updatedAt ? new Date(tx.updatedAt).getTime() : (tx.date ? new Date(tx.date).getTime() : 0);
+          const exTime = existing.updatedAt ? new Date(existing.updatedAt).getTime() : (existing.date ? new Date(existing.date).getTime() : 0);
+
+          if (txHasMod && !isTxModStale && (!exHasMod || isExModStale)) {
+            chosen = { ...tx };
+          } else if (exHasMod && !isExModStale && (!txHasMod || isTxModStale)) {
+            chosen = { ...existing };
           } else {
-            const txTime = tx.updatedAt ? new Date(tx.updatedAt).getTime() : (tx.date ? new Date(tx.date).getTime() : 0);
-            const exTime = existing.updatedAt ? new Date(existing.updatedAt).getTime() : (existing.date ? new Date(existing.date).getTime() : 0);
-            chosen = txTime >= exTime ? tx : existing;
+            chosen = txTime >= exTime ? { ...tx } : { ...existing };
+          }
+
+          if (isExModStale && chosen.pendingAmountModification?.requestedAt === existing.pendingAmountModification?.requestedAt) {
+            delete chosen.pendingAmountModification;
+          }
+          if (isTxModStale && chosen.pendingAmountModification?.requestedAt === tx.pendingAmountModification?.requestedAt) {
+            delete chosen.pendingAmountModification;
+          }
+
+          // Retain latest modification history and negotiation timestamps
+          if (tx.amountModificationHistory || existing.amountModificationHistory) {
+            const histMap = new Map<string, any>();
+            [...(existing.amountModificationHistory || []), ...(tx.amountModificationHistory || [])].forEach((h: any) => {
+              const k = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${h.status || ''}_${h.proposedAmount || h.newAmount || ''}`;
+              histMap.set(k, h);
+            });
+            chosen.amountModificationHistory = Array.from(histMap.values());
+          }
+          if (tx.negotiationTimestamps || existing.negotiationTimestamps) {
+            const allTs = Array.from(new Set([...(existing.negotiationTimestamps || []), ...(tx.negotiationTimestamps || [])])).sort();
+            chosen.negotiationTimestamps = allTs;
           }
         }
 
@@ -3348,7 +3392,11 @@ export default function App() {
       const deltaBaseUsdSigned = convertToBase(Math.abs(modDelta), txCurr) * (modDelta >= 0 ? 1 : -1);
 
       const updatedTxs = transactions.map((t) => {
-        if (t.id !== tx.id) return t;
+        const isMatch =
+          t.id === tx.id ||
+          (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
+          (t.originalTxId && t.originalTxId === tx.id);
+        if (!isMatch) return t;
         const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
         modHist.push({
           modifiedBy: pendingMod.requestedBy,
@@ -3425,7 +3473,11 @@ export default function App() {
 
     // REJECT or CANCEL
     const updatedTxs = transactions.map((t) => {
-      if (t.id !== tx.id) return t;
+      const isMatch =
+        t.id === tx.id ||
+        (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
+        (t.originalTxId && t.originalTxId === tx.id);
+      if (!isMatch) return t;
       const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
       modHist.push({
         modifiedBy: pendingMod.requestedBy,
@@ -3450,16 +3502,25 @@ export default function App() {
       return nextT;
     });
 
-    setTransactions(updatedTxs);
-    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contacts, updatedTxs);
+    const dedupedUpdatedTxs = deduplicateLedgerTransactions(updatedTxs);
+    setTransactions(dedupedUpdatedTxs);
+    storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, dedupedUpdatedTxs);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
+      const myClean = cleanUsername(authUser.username);
+      const senderClean = cleanUsername(tx.senderUsername);
+      const targetClean = cleanUsername(tx.targetUsername);
+      const counterparty = (senderClean && senderClean !== myClean
+        ? tx.senderUsername!
+        : (targetClean && targetClean !== myClean ? tx.targetUsername! : (pendingMod.requestedBy || tx.contactName || ''))
+      ).replace(/^@+/, '');
+
       runTrackedMutation(
         apiService.modifyConfirmedDebt({
           transactionId: tx.id,
           actorUsername: authUser.username,
-          counterpartyUsername: pendingMod.requestedBy,
+          counterpartyUsername: counterparty,
           actionType: action,
         })
       ).catch(() => {});
@@ -3541,12 +3602,13 @@ export default function App() {
     currency: CurrencyCode,
     reason?: string
   ) => {
-    const currentRounds = tx.negotiationCount ?? (tx.amountModificationHistory ? tx.amountModificationHistory.length : 0);
-    if (currentRounds >= 3) {
+    const currentRounds24h = getNegotiationCountInLast24Hours(tx);
+    if (currentRounds24h >= 3) {
+      const waitTime = getTimeUntilNextNegotiationSlot(tx, isArabic);
       showToast(
         isArabic
-          ? 'تم استنفاد الحد الأقصى لجولات التفاوض والتعديل على هذا الدين (3 جولات كحد أقصى لكلا الطرفين)'
-          : 'Max 3 negotiation rounds reached for this debt'
+          ? `تم استنفاد الحد الأقصى للمفاوضات (3 مرات خلال 24 ساعة). يمكنك إرسال جولة جديدة بعد: ${waitTime}`
+          : `Negotiation limit reached (3 per 24 hours). Next round available in: ${waitTime}`
       );
       return;
     }
@@ -3560,10 +3622,12 @@ export default function App() {
       return;
     }
 
-    const newRounds = currentRounds + 1;
+    const newRounds = currentRounds24h + 1;
     const isCreditor = (tx.signedAmount || 0) < 0;
     const baseUsd = convertToBase(proposedAmount, currency);
     const nowIso = new Date().toISOString();
+    const prevTimestamps = Array.isArray(tx.negotiationTimestamps) ? tx.negotiationTimestamps : [];
+    const updatedTimestamps = [...prevTimestamps, nowIso];
 
     const pendingMod = {
       requestedBy: authUser?.username || activeAccount.name,
@@ -3572,11 +3636,56 @@ export default function App() {
       newAmount: proposedAmount,
       deltaAmount: proposedAmount - (tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount))),
       currency,
-      reason: reason || (isArabic ? `اقتراح مفاوضة (الجولة ${newRounds} من 3)` : `Negotiation proposal (Round ${newRounds} of 3)`),
+      reason: reason || (isArabic ? `اقتراح مفاوضة (الجولة ${newRounds} من 3 خلال 24 ساعة)` : `Negotiation proposal (Round ${newRounds} of 3 in 24h)`),
       status: 'PENDING' as const,
       requestedAt: nowIso,
     };
 
+    if (activeAccount.mode === 'ONLINE' && authUser) {
+      const myClean = authUser.username.toLowerCase().replace(/^@+/, '');
+      const senderClean = (tx.senderUsername || '').toLowerCase().replace(/^@+/, '');
+      const counterparty = (
+        senderClean && senderClean !== myClean
+          ? tx.senderUsername!
+          : (tx.targetUsername || tx.contactName || '')
+      ).replace(/^@+/, '');
+
+      try {
+        const res = await runTrackedMutation(
+          apiService.modifyConfirmedDebt({
+            transactionId: tx.id,
+            actorUsername: authUser.username,
+            counterpartyUsername: counterparty,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: proposedAmount,
+            currency,
+            reason: reason || (isArabic ? `اقتراح مفاوضة (الجولة ${newRounds} من 3 خلال 24 ساعة)` : `Negotiation proposal (Round ${newRounds} of 3 in 24h)`),
+          })
+        );
+        if (res && (res as any).transaction) {
+          const authTx = (res as any).transaction;
+          const mergedTxs = transactions.map((t) => {
+            const isMatch = t.id === authTx.id || (authTx.originalTxId && t.id === authTx.originalTxId) || (t.originalTxId && t.originalTxId === authTx.id);
+            return isMatch ? { ...t, ...authTx, signedAmount: t.signedAmount } : t;
+          });
+          const deduped = deduplicateLedgerTransactions(mergedTxs);
+          setTransactions(deduped);
+          storageService.saveTransactions(deduped, activeAccount.id, activeAccount.mode);
+          syncCurrentLedger(contacts, deduped);
+          showToast(
+            isArabic
+              ? `✓ تم إرسال اقتراح المبلغ الجديد (${proposedAmount} ${currency}) للطرف الآخر (الجولة ${newRounds} من 3)`
+              : `✓ Negotiation proposal (${proposedAmount} ${currency}) sent (Round ${newRounds} of 3)`
+          );
+          return;
+        }
+      } catch (err: any) {
+        showToast(err?.message || (isArabic ? 'تعذر إرسال طلب المفاوضة' : 'Failed to send negotiation proposal'));
+        return;
+      }
+    }
+
+    // Offline or fallback flow
     const updatedTxs = transactions.map((t) => {
       const isTarget =
         t.id === tx.id ||
@@ -3586,6 +3695,7 @@ export default function App() {
         return {
           ...t,
           negotiationCount: newRounds,
+          negotiationTimestamps: updatedTimestamps,
           pendingAmountModification: pendingMod,
           updatedAt: nowIso,
         };
@@ -3597,29 +3707,6 @@ export default function App() {
     setTransactions(dedupedUpdatedTxs);
     storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(contacts, dedupedUpdatedTxs);
-
-    if (activeAccount.mode === 'ONLINE' && authUser) {
-      const myClean = authUser.username.toLowerCase().replace(/^@+/, '');
-      const senderClean = (tx.senderUsername || '').toLowerCase().replace(/^@+/, '');
-      const counterparty = (
-        senderClean && senderClean !== myClean
-          ? tx.senderUsername!
-          : (tx.targetUsername || tx.contactName || '')
-      ).replace(/^@+/, '');
-      try {
-        await runTrackedMutation(
-          apiService.modifyConfirmedDebt({
-            transactionId: tx.id,
-            actorUsername: authUser.username,
-            counterpartyUsername: counterparty,
-            actionType: 'PROPOSE_OR_APPLY',
-            newAmount: proposedAmount,
-            currency,
-            reason: reason || (isArabic ? `اقتراح مفاوضة (الجولة ${newRounds} من 3)` : `Negotiation proposal (Round ${newRounds} of 3)`),
-          })
-        );
-      } catch {}
-    }
 
     showToast(
       isArabic

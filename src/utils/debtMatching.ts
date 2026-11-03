@@ -234,3 +234,94 @@ export function isSameDebt(a: any, b: any): boolean {
   if (a.originalTxId && b.originalTxId && a.originalTxId === b.originalTxId) return true;
   return false;
 }
+
+/**
+ * Calculates the number of negotiation/modification rounds submitted for this debt
+ * within the last 24 hours (rolling window).
+ * Max limit is 3 negotiations every 24 hours (not 3 times forever).
+ */
+export function getNegotiationCountInLast24Hours(tx?: {
+  negotiationTimestamps?: string[];
+  amountModificationHistory?: Array<{ modifiedAt?: string; status?: string }>;
+  pendingAmountModification?: { requestedAt?: string; status?: string };
+  negotiationCount?: number;
+} | null): number {
+  if (!tx) return 0;
+
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+
+  let tsCount = 0;
+  if (Array.isArray(tx.negotiationTimestamps)) {
+    const validTs = tx.negotiationTimestamps.filter((ts) => {
+      if (!ts) return false;
+      const t = new Date(ts).getTime();
+      return !isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0;
+    });
+    tsCount = validTs.length;
+  }
+
+  let histCount = 0;
+  if (Array.isArray(tx.amountModificationHistory)) {
+    for (const h of tx.amountModificationHistory) {
+      if (h && h.modifiedAt) {
+        const t = new Date(h.modifiedAt).getTime();
+        if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
+          histCount++;
+        }
+      }
+    }
+  }
+
+  let pendingCount = 0;
+  if (tx.pendingAmountModification?.requestedAt && tx.pendingAmountModification.status === 'PENDING') {
+    const t = new Date(tx.pendingAmountModification.requestedAt).getTime();
+    if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
+      pendingCount = 1;
+    }
+  }
+
+  return Math.max(tsCount, histCount + pendingCount);
+}
+
+/**
+ * Returns formatted remaining time until the next negotiation slot opens (if 3 reached).
+ */
+export function getTimeUntilNextNegotiationSlot(tx?: {
+  negotiationTimestamps?: string[];
+  amountModificationHistory?: Array<{ modifiedAt?: string }>;
+  pendingAmountModification?: { requestedAt?: string; status?: string };
+} | null, isArabic: boolean = true): string | null {
+  if (!tx) return null;
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const times: number[] = [];
+
+  if (Array.isArray(tx.negotiationTimestamps)) {
+    for (const ts of tx.negotiationTimestamps) {
+      const t = new Date(ts).getTime();
+      if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) times.push(t);
+    }
+  }
+  if (times.length === 0 && Array.isArray(tx.amountModificationHistory)) {
+    for (const h of tx.amountModificationHistory) {
+      if (h?.modifiedAt) {
+        const t = new Date(h.modifiedAt).getTime();
+        if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) times.push(t);
+      }
+    }
+  }
+
+  if (times.length < 3) return null;
+  times.sort((a, b) => a - b);
+  const oldestTime = times[0];
+  const msRemaining = Math.max(0, ONE_DAY_MS - (now - oldestTime));
+  const hours = Math.ceil(msRemaining / (60 * 60 * 1000));
+
+  if (hours <= 1) {
+    const mins = Math.max(1, Math.ceil(msRemaining / (60 * 1000)));
+    return isArabic ? `${mins} دقيقة` : `${mins} min`;
+  }
+  return isArabic ? `${hours} ساعة` : `${hours} hours`;
+}
+

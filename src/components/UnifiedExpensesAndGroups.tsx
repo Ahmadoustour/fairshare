@@ -37,6 +37,7 @@ import {
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, toLocalDatetimeInputString } from '../utils/dateUtils';
+import { getNegotiationCountInLast24Hours } from '../utils/debtMatching';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { getNormalizedSignedAmount } from '../utils/debtMatching';
 
@@ -1219,9 +1220,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     </button>
                                   )}
 
-                                  {/* Debt Amount Edit / Negotiation Button for Confirmed Debts (Strict Bilateral Max 3 Rounds Cap) */}
+                                  {/* Debt Amount Edit / Negotiation Button for Confirmed Debts (Strict Bilateral Max 3 Rounds Cap per 24 hours) */}
                                   {tx.status !== 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
-                                    const negRounds = tx.negotiationCount ?? (tx.amountModificationHistory ? tx.amountModificationHistory.length : 0);
+                                    const negRounds = getNegotiationCountInLast24Hours(tx);
                                     const isMaxNegotiations = negRounds >= 3;
 
                                     return (
@@ -1238,7 +1239,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                               handleStartEditPending(tx);
                                             }
                                           }}
-                                          title={isMaxNegotiations ? (isArabic ? 'تم الوصول للحد الأقصى لجولات التعديل والمفاوضة (3/3)' : 'Max modification rounds reached (3/3)') : undefined}
+                                          title={isMaxNegotiations ? (isArabic ? 'تم استنفاد جولات التفاوض والتعديل (3/3 خلال 24 ساعة)' : 'Max negotiation rounds reached (3/3 in 24h)') : undefined}
                                           className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
                                             isMaxNegotiations
                                               ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
@@ -1248,7 +1249,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           <Scale className="w-3.5 h-3.5" />
                                           <span>
                                             {isMaxNegotiations
-                                              ? (isArabic ? 'تم استنفاد جولات التفاوض والتعديل (3/3)' : 'Max negotiations reached (3/3)')
+                                              ? (isArabic ? 'تم استنفاد جولات التفاوض (3/3 خلال 24 ساعة)' : 'Max negotiations reached (3/3 in 24h)')
                                               : (isArabic ? `تعديل / مفاوضة على المبلغ (${negRounds}/3)` : `Modify / Negotiate Amount (${negRounds}/3)`)}
                                           </span>
                                         </button>

@@ -16,6 +16,7 @@ import { Transaction, CurrencyCode } from '../types';
 import { formatTransactionInCurrency } from '../utils/currencyRates';
 import { Language, translateCategory } from '../utils/translations';
 import { AuthUser } from '../services/apiService';
+import { getNegotiationCountInLast24Hours } from '../utils/debtMatching';
 
 interface PendingOnlineBannerProps {
   transactions: Transaction[];
@@ -250,10 +251,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
             const pm = tx.pendingAmountModification!;
             const requester = (pm.requestedBy || tx.contactName || '').replace(/^@+/, '');
             const isIncrease = pm.deltaAmount > 0;
-            const rounds = Number(
-              tx.negotiationCount ??
-              (Array.isArray(tx.amountModificationHistory) ? tx.amountModificationHistory.length : 0)
-            );
+            const rounds = getNegotiationCountInLast24Hours(tx);
             const maxRounds = 3;
             const canNegotiate = rounds < maxRounds;
 
@@ -467,10 +465,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
               tx.category === 'Loan & Repayment' ||
               (tx.note && (tx.note.includes('سداد') || tx.note.includes('settle')))
             );
-            const rounds = Number(
-              tx.negotiationCount ??
-              (Array.isArray(tx.amountModificationHistory) ? tx.amountModificationHistory.length : 0)
-            );
+            const rounds = getNegotiationCountInLast24Hours(tx);
             const maxRounds = 3;
             const canNegotiate = !isSettlementClaim && rounds < maxRounds;
 

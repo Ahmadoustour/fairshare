@@ -2915,6 +2915,900 @@
           "contactName": "@stl_deb_500955"
         }
       }
+    ],
+    "deb_1793669856100": [
+      {
+        "id": "txpend_tx_test_1793669856100",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793669856100 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:37:37.710Z",
+        "read": false,
+        "transactionId": "tx_test_1793669856100",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793669856100",
+          "counterUsername": "cred_1793669856100"
+        }
+      },
+      {
+        "id": "freq_freq_1793669857277_mfvjf9",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793669856100)",
+        "createdAt": "2026-11-03T01:37:37.277Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793669856100",
+          "contactName": "@cred_1793669856100"
+        }
+      }
+    ],
+    "usr_1793669857261_iwij": [
+      {
+        "id": "txpend_tx_test_1793669856100",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793669856100 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:37:37.710Z",
+        "read": false,
+        "transactionId": "tx_test_1793669856100",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793669856100",
+          "counterUsername": "cred_1793669856100"
+        }
+      },
+      {
+        "id": "freq_freq_1793669857277_mfvjf9",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793669856100)",
+        "createdAt": "2026-11-03T01:37:37.277Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793669856100",
+          "contactName": "@cred_1793669856100"
+        }
+      }
+    ],
+    "deb_1793669882109": [
+      {
+        "id": "mod_req_tx_test_1793669882109",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @cred_1793669882109 تعديل مبلغ الدين من 100 إلى 130 USD.",
+        "createdAt": "2026-11-03T01:38:02.408Z",
+        "read": false,
+        "transactionId": "tx_test_1793669882109",
+        "meta": {
+          "amount": 130,
+          "currency": "USD",
+          "contactName": "@cred_1793669882109"
+        }
+      },
+      {
+        "id": "txpend_tx_test_1793669882109",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793669882109 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:38:02.274Z",
+        "read": false,
+        "transactionId": "tx_test_1793669882109",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793669882109",
+          "counterUsername": "cred_1793669882109"
+        }
+      },
+      {
+        "id": "freq_freq_1793669882236_dafvhe",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793669882109)",
+        "createdAt": "2026-11-03T01:38:02.236Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793669882109",
+          "contactName": "@cred_1793669882109"
+        }
+      }
+    ],
+    "usr_1793669882222_5v58": [
+      {
+        "id": "mod_req_tx_test_1793669882109",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @cred_1793669882109 تعديل مبلغ الدين من 100 إلى 130 USD.",
+        "createdAt": "2026-11-03T01:38:02.408Z",
+        "read": false,
+        "transactionId": "tx_test_1793669882109",
+        "meta": {
+          "amount": 130,
+          "currency": "USD",
+          "contactName": "@cred_1793669882109"
+        }
+      },
+      {
+        "id": "txpend_tx_test_1793669882109",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793669882109 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:38:02.274Z",
+        "read": false,
+        "transactionId": "tx_test_1793669882109",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793669882109",
+          "counterUsername": "cred_1793669882109"
+        }
+      },
+      {
+        "id": "freq_freq_1793669882236_dafvhe",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793669882109)",
+        "createdAt": "2026-11-03T01:38:02.236Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793669882109",
+          "contactName": "@cred_1793669882109"
+        }
+      }
+    ],
+    "cred_1793669882109": [
+      {
+        "id": "mod_rej_tx_mirror_1793669882271_4oz2_1793669882392",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793669882109 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:38:02.393Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793669882271_4oz2",
+        "meta": {
+          "contactName": "@deb_1793669882109"
+        }
+      },
+      {
+        "id": "txresp_tx_test_1793669882109_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793669882109 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:38:02.358Z",
+        "read": false,
+        "transactionId": "tx_test_1793669882109",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793669882109",
+          "counterUsername": "deb_1793669882109"
+        }
+      }
+    ],
+    "usr_1793669882194_vc0o": [
+      {
+        "id": "mod_rej_tx_mirror_1793669882271_4oz2_1793669882392",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793669882109 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:38:02.393Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793669882271_4oz2",
+        "meta": {
+          "contactName": "@deb_1793669882109"
+        }
+      },
+      {
+        "id": "txresp_tx_test_1793669882109_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793669882109 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:38:02.358Z",
+        "read": false,
+        "transactionId": "tx_test_1793669882109",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793669882109",
+          "counterUsername": "deb_1793669882109"
+        }
+      }
+    ],
+    "deb_1793669917370": [
+      {
+        "id": "txpend_tx_test_1793669917370",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793669917370 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:38:37.507Z",
+        "read": false,
+        "transactionId": "tx_test_1793669917370",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793669917370",
+          "counterUsername": "cred_1793669917370"
+        }
+      },
+      {
+        "id": "freq_freq_1793669917479_nl7ts0",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793669917370)",
+        "createdAt": "2026-11-03T01:38:37.479Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793669917370",
+          "contactName": "@cred_1793669917370"
+        }
+      }
+    ],
+    "usr_1793669917470_yuqe": [
+      {
+        "id": "txpend_tx_test_1793669917370",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793669917370 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:38:37.507Z",
+        "read": false,
+        "transactionId": "tx_test_1793669917370",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793669917370",
+          "counterUsername": "cred_1793669917370"
+        }
+      },
+      {
+        "id": "freq_freq_1793669917479_nl7ts0",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793669917370)",
+        "createdAt": "2026-11-03T01:38:37.479Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793669917370",
+          "contactName": "@cred_1793669917370"
+        }
+      }
+    ],
+    "cred_1793669917370": [
+      {
+        "id": "txresp_tx_test_1793669917370_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793669917370 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:38:37.590Z",
+        "read": false,
+        "transactionId": "tx_test_1793669917370",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793669917370",
+          "counterUsername": "deb_1793669917370"
+        }
+      }
+    ],
+    "usr_1793669917446_2tyn": [
+      {
+        "id": "txresp_tx_test_1793669917370_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793669917370 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:38:37.590Z",
+        "read": false,
+        "transactionId": "tx_test_1793669917370",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793669917370",
+          "counterUsername": "deb_1793669917370"
+        }
+      }
+    ],
+    "deb_1793670572538": [
+      {
+        "id": "mod_req_tx_test_1793670572538",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @cred_1793670572538 تعديل مبلغ الدين من 100 إلى 130 USD.",
+        "createdAt": "2026-11-03T01:49:32.881Z",
+        "read": false,
+        "transactionId": "tx_test_1793670572538",
+        "meta": {
+          "amount": 130,
+          "currency": "USD",
+          "contactName": "@cred_1793670572538"
+        }
+      },
+      {
+        "id": "txpend_tx_test_1793670572538",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793670572538 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:49:32.691Z",
+        "read": false,
+        "transactionId": "tx_test_1793670572538",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793670572538",
+          "counterUsername": "cred_1793670572538"
+        }
+      },
+      {
+        "id": "freq_freq_1793670572655_rq1l31",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793670572538)",
+        "createdAt": "2026-11-03T01:49:32.655Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793670572538",
+          "contactName": "@cred_1793670572538"
+        }
+      }
+    ],
+    "usr_1793670572644_8qqj": [
+      {
+        "id": "mod_req_tx_test_1793670572538",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @cred_1793670572538 تعديل مبلغ الدين من 100 إلى 130 USD.",
+        "createdAt": "2026-11-03T01:49:32.882Z",
+        "read": false,
+        "transactionId": "tx_test_1793670572538",
+        "meta": {
+          "amount": 130,
+          "currency": "USD",
+          "contactName": "@cred_1793670572538"
+        }
+      },
+      {
+        "id": "txpend_tx_test_1793670572538",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793670572538 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:49:32.691Z",
+        "read": false,
+        "transactionId": "tx_test_1793670572538",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793670572538",
+          "counterUsername": "cred_1793670572538"
+        }
+      },
+      {
+        "id": "freq_freq_1793670572655_rq1l31",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793670572538)",
+        "createdAt": "2026-11-03T01:49:32.655Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793670572538",
+          "contactName": "@cred_1793670572538"
+        }
+      }
+    ],
+    "cred_1793670572538": [
+      {
+        "id": "txresp_tx_test_1793670572538_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793670572538 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:49:32.782Z",
+        "read": false,
+        "transactionId": "tx_test_1793670572538",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793670572538",
+          "counterUsername": "deb_1793670572538"
+        }
+      }
+    ],
+    "usr_1793670572618_wpcf": [
+      {
+        "id": "txresp_tx_test_1793670572538_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793670572538 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:49:32.782Z",
+        "read": false,
+        "transactionId": "tx_test_1793670572538",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793670572538",
+          "counterUsername": "deb_1793670572538"
+        }
+      }
+    ],
+    "deb_1793670656773": [
+      {
+        "id": "mod_req_tx_test_1793670656773",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @cred_1793670656773 تعديل مبلغ الدين من 100 إلى 130 USD.",
+        "createdAt": "2026-11-03T01:50:57.104Z",
+        "read": false,
+        "transactionId": "tx_test_1793670656773",
+        "meta": {
+          "amount": 130,
+          "currency": "USD",
+          "contactName": "@cred_1793670656773"
+        }
+      },
+      {
+        "id": "txpend_tx_test_1793670656773",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793670656773 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:50:56.928Z",
+        "read": false,
+        "transactionId": "tx_test_1793670656773",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793670656773",
+          "counterUsername": "cred_1793670656773"
+        }
+      },
+      {
+        "id": "freq_freq_1793670656890_w0mjbk",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793670656773)",
+        "createdAt": "2026-11-03T01:50:56.890Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793670656773",
+          "contactName": "@cred_1793670656773"
+        }
+      }
+    ],
+    "usr_1793670656879_8khf": [
+      {
+        "id": "mod_req_tx_test_1793670656773",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @cred_1793670656773 تعديل مبلغ الدين من 100 إلى 130 USD.",
+        "createdAt": "2026-11-03T01:50:57.104Z",
+        "read": false,
+        "transactionId": "tx_test_1793670656773",
+        "meta": {
+          "amount": 130,
+          "currency": "USD",
+          "contactName": "@cred_1793670656773"
+        }
+      },
+      {
+        "id": "txpend_tx_test_1793670656773",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793670656773 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:50:56.928Z",
+        "read": false,
+        "transactionId": "tx_test_1793670656773",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793670656773",
+          "counterUsername": "cred_1793670656773"
+        }
+      },
+      {
+        "id": "freq_freq_1793670656890_w0mjbk",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793670656773)",
+        "createdAt": "2026-11-03T01:50:56.890Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793670656773",
+          "contactName": "@cred_1793670656773"
+        }
+      }
+    ],
+    "cred_1793670656773": [
+      {
+        "id": "mod_rej_tx_mirror_1793670656923_68sm_1793670657080",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793670656773 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:50:57.081Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793670656923_68sm",
+        "meta": {
+          "contactName": "@deb_1793670656773"
+        }
+      },
+      {
+        "id": "txresp_tx_test_1793670656773_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793670656773 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:50:57.011Z",
+        "read": false,
+        "transactionId": "tx_test_1793670656773",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793670656773",
+          "counterUsername": "deb_1793670656773"
+        }
+      }
+    ],
+    "usr_1793670656855_ngpc": [
+      {
+        "id": "mod_rej_tx_mirror_1793670656923_68sm_1793670657080",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793670656773 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:50:57.081Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793670656923_68sm",
+        "meta": {
+          "contactName": "@deb_1793670656773"
+        }
+      },
+      {
+        "id": "txresp_tx_test_1793670656773_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793670656773 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:50:57.011Z",
+        "read": false,
+        "transactionId": "tx_test_1793670656773",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793670656773",
+          "counterUsername": "deb_1793670656773"
+        }
+      }
+    ],
+    "deb_1793670685359": [
+      {
+        "id": "mod_req_tx_test_1793670685359",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @cred_1793670685359 تعديل مبلغ الدين من 100 إلى 150 USD.",
+        "createdAt": "2026-11-03T01:51:25.751Z",
+        "read": false,
+        "transactionId": "tx_test_1793670685359",
+        "meta": {
+          "amount": 150,
+          "currency": "USD",
+          "contactName": "@cred_1793670685359"
+        }
+      },
+      {
+        "id": "txpend_tx_test_1793670685359",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793670685359 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:51:25.498Z",
+        "read": false,
+        "transactionId": "tx_test_1793670685359",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793670685359",
+          "counterUsername": "cred_1793670685359"
+        }
+      },
+      {
+        "id": "freq_freq_1793670685460_0ivn22",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793670685359)",
+        "createdAt": "2026-11-03T01:51:25.460Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793670685359",
+          "contactName": "@cred_1793670685359"
+        }
+      }
+    ],
+    "usr_1793670685450_ooxd": [
+      {
+        "id": "mod_req_tx_test_1793670685359",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @cred_1793670685359 تعديل مبلغ الدين من 100 إلى 150 USD.",
+        "createdAt": "2026-11-03T01:51:25.751Z",
+        "read": false,
+        "transactionId": "tx_test_1793670685359",
+        "meta": {
+          "amount": 150,
+          "currency": "USD",
+          "contactName": "@cred_1793670685359"
+        }
+      },
+      {
+        "id": "txpend_tx_test_1793670685359",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793670685359 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:51:25.498Z",
+        "read": false,
+        "transactionId": "tx_test_1793670685359",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793670685359",
+          "counterUsername": "cred_1793670685359"
+        }
+      },
+      {
+        "id": "freq_freq_1793670685460_0ivn22",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793670685359)",
+        "createdAt": "2026-11-03T01:51:25.460Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793670685359",
+          "contactName": "@cred_1793670685359"
+        }
+      }
+    ],
+    "cred_1793670685359": [
+      {
+        "id": "mod_rej_tx_test_1793670685359_1793670685739",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793670685359 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:51:25.740Z",
+        "read": false,
+        "transactionId": "tx_test_1793670685359",
+        "meta": {
+          "contactName": "@deb_1793670685359"
+        }
+      },
+      {
+        "id": "mod_rej_tx_mirror_1793670685492_ayjx_1793670685644",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793670685359 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:51:25.644Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793670685492_ayjx",
+        "meta": {
+          "contactName": "@deb_1793670685359"
+        }
+      },
+      {
+        "id": "txresp_tx_test_1793670685359_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793670685359 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:51:25.584Z",
+        "read": false,
+        "transactionId": "tx_test_1793670685359",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793670685359",
+          "counterUsername": "deb_1793670685359"
+        }
+      }
+    ],
+    "usr_1793670685429_vtfs": [
+      {
+        "id": "mod_rej_tx_test_1793670685359_1793670685739",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793670685359 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:51:25.740Z",
+        "read": false,
+        "transactionId": "tx_test_1793670685359",
+        "meta": {
+          "contactName": "@deb_1793670685359"
+        }
+      },
+      {
+        "id": "mod_rej_tx_mirror_1793670685492_ayjx_1793670685644",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793670685359 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:51:25.644Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793670685492_ayjx",
+        "meta": {
+          "contactName": "@deb_1793670685359"
+        }
+      },
+      {
+        "id": "txresp_tx_test_1793670685359_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793670685359 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:51:25.584Z",
+        "read": false,
+        "transactionId": "tx_test_1793670685359",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793670685359",
+          "counterUsername": "deb_1793670685359"
+        }
+      }
+    ],
+    "deb_1793670774765": [
+      {
+        "id": "mod_req_tx_test_1793670774765",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @cred_1793670774765 تعديل مبلغ الدين من 100 إلى 140 USD.",
+        "createdAt": "2026-11-03T01:52:55.180Z",
+        "read": false,
+        "transactionId": "tx_test_1793670774765",
+        "meta": {
+          "amount": 140,
+          "currency": "USD",
+          "contactName": "@cred_1793670774765"
+        }
+      },
+      {
+        "id": "txpend_tx_test_1793670774765",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793670774765 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:52:54.937Z",
+        "read": false,
+        "transactionId": "tx_test_1793670774765",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793670774765",
+          "counterUsername": "cred_1793670774765"
+        }
+      },
+      {
+        "id": "freq_freq_1793670774902_n73q15",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793670774765)",
+        "createdAt": "2026-11-03T01:52:54.902Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793670774765",
+          "contactName": "@cred_1793670774765"
+        }
+      }
+    ],
+    "usr_1793670774890_ygx5": [
+      {
+        "id": "mod_req_tx_test_1793670774765",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📈 طلب زيادة مبلغ الدين",
+        "message": "طلب @cred_1793670774765 تعديل مبلغ الدين من 100 إلى 140 USD.",
+        "createdAt": "2026-11-03T01:52:55.180Z",
+        "read": false,
+        "transactionId": "tx_test_1793670774765",
+        "meta": {
+          "amount": 140,
+          "currency": "USD",
+          "contactName": "@cred_1793670774765"
+        }
+      },
+      {
+        "id": "txpend_tx_test_1793670774765",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @cred_1793670774765 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-03T01:52:54.937Z",
+        "read": false,
+        "transactionId": "tx_test_1793670774765",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@cred_1793670774765",
+          "counterUsername": "cred_1793670774765"
+        }
+      },
+      {
+        "id": "freq_freq_1793670774902_n73q15",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@cred_1793670774765)",
+        "createdAt": "2026-11-03T01:52:54.902Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "cred_1793670774765",
+          "contactName": "@cred_1793670774765"
+        }
+      }
+    ],
+    "cred_1793670774765": [
+      {
+        "id": "mod_rej_tx_test_1793670774765_1793670775194",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793670774765 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:52:55.194Z",
+        "read": false,
+        "transactionId": "tx_test_1793670774765",
+        "meta": {
+          "contactName": "@deb_1793670774765"
+        }
+      },
+      {
+        "id": "mod_rej_tx_mirror_1793670774931_3jsw_1793670775100",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793670774765 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:52:55.101Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793670774931_3jsw",
+        "meta": {
+          "contactName": "@deb_1793670774765"
+        }
+      },
+      {
+        "id": "txresp_tx_test_1793670774765_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793670774765 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:52:55.021Z",
+        "read": false,
+        "transactionId": "tx_test_1793670774765",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793670774765",
+          "counterUsername": "deb_1793670774765"
+        }
+      }
+    ],
+    "usr_1793670774858_zqwt": [
+      {
+        "id": "mod_rej_tx_test_1793670774765_1793670775194",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793670774765 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:52:55.194Z",
+        "read": false,
+        "transactionId": "tx_test_1793670774765",
+        "meta": {
+          "contactName": "@deb_1793670774765"
+        }
+      },
+      {
+        "id": "mod_rej_tx_mirror_1793670774931_3jsw_1793670775100",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @deb_1793670774765 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-03T01:52:55.101Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793670774931_3jsw",
+        "meta": {
+          "contactName": "@deb_1793670774765"
+        }
+      },
+      {
+        "id": "txresp_tx_test_1793670774765_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @deb_1793670774765 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-03T01:52:55.021Z",
+        "read": false,
+        "transactionId": "tx_test_1793670774765",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@deb_1793670774765",
+          "counterUsername": "deb_1793670774765"
+        }
+      }
     ]
   },
   "deletedIdsByUser": {}

@@ -134,7 +134,8 @@ export interface Transaction {
   canceledBy?: string;
   reminderCount?: number; // Max 3 reminders per debt
   lastReminderSentAt?: string; // Timestamp of last reminder sent for rate limiting
-  negotiationCount?: number; // Max 3 negotiation rounds between both parties
+  negotiationCount?: number; // Negotiation rounds count (max 3 per 24 hours)
+  negotiationTimestamps?: string[]; // ISO timestamps of negotiation rounds for 24h rolling limit
   createdAt?: string;
   updatedAt?: string;
 }

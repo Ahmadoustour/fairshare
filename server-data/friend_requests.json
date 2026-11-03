@@ -214,5 +214,89 @@
     "createdAt": "2026-11-03T00:58:44.270Z",
     "expiresAt": "2026-11-05T00:58:44.270Z",
     "status": "ACCEPTED"
+  },
+  {
+    "id": "freq_1793669857277_mfvjf9",
+    "senderId": "cred_1793669856100",
+    "senderUsername": "cred_1793669856100",
+    "senderName": "cred_1793669856100",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "deb_1793669856100",
+    "targetUserId": "usr_1793669857261_iwij",
+    "createdAt": "2026-11-03T01:37:37.277Z",
+    "expiresAt": "2026-11-05T01:37:37.277Z",
+    "status": "PENDING"
+  },
+  {
+    "id": "freq_1793669882236_dafvhe",
+    "senderId": "cred_1793669882109",
+    "senderUsername": "cred_1793669882109",
+    "senderName": "cred_1793669882109",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "deb_1793669882109",
+    "targetUserId": "usr_1793669882222_5v58",
+    "createdAt": "2026-11-03T01:38:02.236Z",
+    "expiresAt": "2026-11-05T01:38:02.236Z",
+    "status": "PENDING"
+  },
+  {
+    "id": "freq_1793669917479_nl7ts0",
+    "senderId": "cred_1793669917370",
+    "senderUsername": "cred_1793669917370",
+    "senderName": "cred_1793669917370",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "deb_1793669917370",
+    "targetUserId": "usr_1793669917470_yuqe",
+    "createdAt": "2026-11-03T01:38:37.479Z",
+    "expiresAt": "2026-11-05T01:38:37.479Z",
+    "status": "PENDING"
+  },
+  {
+    "id": "freq_1793670572655_rq1l31",
+    "senderId": "cred_1793670572538",
+    "senderUsername": "cred_1793670572538",
+    "senderName": "cred_1793670572538",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "deb_1793670572538",
+    "targetUserId": "usr_1793670572644_8qqj",
+    "createdAt": "2026-11-03T01:49:32.655Z",
+    "expiresAt": "2026-11-05T01:49:32.655Z",
+    "status": "PENDING"
+  },
+  {
+    "id": "freq_1793670656890_w0mjbk",
+    "senderId": "cred_1793670656773",
+    "senderUsername": "cred_1793670656773",
+    "senderName": "cred_1793670656773",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "deb_1793670656773",
+    "targetUserId": "usr_1793670656879_8khf",
+    "createdAt": "2026-11-03T01:50:56.890Z",
+    "expiresAt": "2026-11-05T01:50:56.890Z",
+    "status": "PENDING"
+  },
+  {
+    "id": "freq_1793670685460_0ivn22",
+    "senderId": "cred_1793670685359",
+    "senderUsername": "cred_1793670685359",
+    "senderName": "cred_1793670685359",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "deb_1793670685359",
+    "targetUserId": "usr_1793670685450_ooxd",
+    "createdAt": "2026-11-03T01:51:25.460Z",
+    "expiresAt": "2026-11-05T01:51:25.460Z",
+    "status": "PENDING"
+  },
+  {
+    "id": "freq_1793670774902_n73q15",
+    "senderId": "cred_1793670774765",
+    "senderUsername": "cred_1793670774765",
+    "senderName": "cred_1793670774765",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "deb_1793670774765",
+    "targetUserId": "usr_1793670774890_ygx5",
+    "createdAt": "2026-11-03T01:52:54.902Z",
+    "expiresAt": "2026-11-05T01:52:54.902Z",
+    "status": "PENDING"
   }
 ]

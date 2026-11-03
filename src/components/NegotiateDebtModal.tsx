@@ -3,6 +3,7 @@ import { X, Scale, ArrowRightLeft, AlertCircle, CheckCircle2 } from 'lucide-reac
 import { Transaction, CurrencyCode } from '../types';
 import { formatRawInCurrency } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
+import { getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot } from '../utils/debtMatching';
 
 interface NegotiateDebtModalProps {
   isOpen: boolean;
@@ -32,7 +33,9 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
   const t = TRANSLATIONS[lang];
 
   const currentAmt = transaction
-    ? Number(transaction.originalAmount ?? Math.abs(transaction.signedAmount || 0))
+    ? (transaction.remainingAmount !== undefined
+        ? Number(transaction.remainingAmount)
+        : Number(transaction.originalAmount ?? Math.abs(transaction.signedAmount || 0)))
     : 0;
   const currentCurr = (transaction?.originalCurrency || currencyCode) as CurrencyCode;
 
@@ -43,14 +46,12 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
 
   if (!isOpen || !transaction) return null;
 
-  // Calculate current negotiation round
-  const existingRounds = Number(
-    transaction.negotiationCount ??
-    (Array.isArray(transaction.amountModificationHistory) ? transaction.amountModificationHistory.length : 0)
-  );
-  const MAX_ROUNDS = 3;
-  const isLimitReached = existingRounds >= MAX_ROUNDS;
-  const currentRound = Math.min(existingRounds + 1, MAX_ROUNDS);
+  // Calculate negotiation rounds within the last 24 hours (rolling window)
+  const existingRounds = getNegotiationCountInLast24Hours(transaction);
+  const MAX_ROUNDS_24H = 3;
+  const isLimitReached = existingRounds >= MAX_ROUNDS_24H;
+  const currentRound = Math.min(existingRounds + 1, MAX_ROUNDS_24H);
+  const nextSlotTime = isLimitReached ? getTimeUntilNextNegotiationSlot(transaction, isArabic) : null;
 
   const cleanMyUser = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
   const otherParty = (
@@ -66,8 +67,8 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
     if (isLimitReached) {
       setErrorMessage(
         isArabic
-          ? 'تم الوصول إلى الحد الأقصى للمفاوضات (3 مرات كحد أقصى لكلا الطرفين). يرجى إما قبول المعاملة أو رفضها.'
-          : 'Maximum negotiation limit reached (3 times max for both parties). Please accept or reject.'
+          ? `تم استنفاد الحد الأقصى للمفاوضات (3 مرات كل 24 ساعة).${nextSlotTime ? ` يتاح التفاوض مجدداً بعد ${nextSlotTime}.` : ''} يمكنك إما قبول المعاملة بالمبلغ الحالي أو رفضها.`
+          : `Maximum negotiation limit reached (3 times per 24 hours).${nextSlotTime ? ` Available again in ${nextSlotTime}.` : ''} Please accept or reject.`
       );
       return;
     }
@@ -133,8 +134,8 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
               <ArrowRightLeft className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               <span className="font-semibold text-blue-900 dark:text-blue-200">
                 {isArabic
-                  ? `جولة التفاوض: (${existingRounds} من أصل ${MAX_ROUNDS} كحد أقصى)`
-                  : `Negotiation Round: (${existingRounds} of ${MAX_ROUNDS} max)`}
+                  ? `جولات التفاوض: (${existingRounds} من أصل ${MAX_ROUNDS_24H} خلال 24 ساعة)`
+                  : `Negotiations: (${existingRounds} of ${MAX_ROUNDS_24H} per 24h)`}
               </span>
             </div>
             <span
@@ -146,11 +147,11 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
             >
               {isLimitReached
                 ? isArabic
-                  ? 'استُنفدت الجولات'
-                  : 'Limit Reached'
+                  ? (nextSlotTime ? `يتاح بعد ${nextSlotTime}` : 'استُنفدت الـ 24 ساعة')
+                  : (nextSlotTime ? `In ${nextSlotTime}` : 'Limit Reached')
                 : isArabic
-                ? `متبقي ${MAX_ROUNDS - existingRounds}`
-                : `${MAX_ROUNDS - existingRounds} left`}
+                ? `متبقي ${MAX_ROUNDS_24H - existingRounds}`
+                : `${MAX_ROUNDS_24H - existingRounds} left`}
             </span>
           </div>
 
@@ -169,13 +170,13 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
               <div className="flex items-center gap-2 font-bold text-sm">
                 <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                 <span>
-                  {isArabic ? 'تم الوصول للحد الأقصى (3 تعديلات)' : 'Negotiation Limit Reached (3)'}
+                  {isArabic ? 'الحد الأقصى (3 مرات كل 24 ساعة)' : 'Limit Reached (3 per 24 hours)'}
                 </span>
               </div>
               <p className="leading-relaxed">
                 {isArabic
-                  ? 'لقد تم استخدام 3 جولات تفاوض وتعديل سابقة لهذه المعاملة من قبل الطرفين. للحفاظ على الاستقرار المالي ومنع النزاع المفتوح، يجب الآن إما قبول المعاملة بالمبلغ الحالي أو رفضها نهائياً.'
-                  : '3 modification/negotiation rounds have already occurred between both parties. To prevent endless dispute, you must now either accept the current amount or reject the transaction.'}
+                  ? `تم استنفاد الحد الأقصى لجولات التفاوض والتعديل (3 جولات خلال 24 ساعة).${nextSlotTime ? ` يمكنك إرسال اقتراح جديد بعد مرور 24 ساعة (يتاح بعد ${nextSlotTime}).` : ''} يمكنك الآن إما قبول المعاملة بالمبلغ الحالي أو رفضها.`
+                  : `Maximum negotiation limit reached (3 times in 24 hours).${nextSlotTime ? ` You can negotiate again after 24h (available in ${nextSlotTime}).` : ''} Please accept or reject current amount.`}
               </p>
             </div>
           ) : (
