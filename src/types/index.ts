@@ -196,6 +196,7 @@ export interface AppNotification {
     dueDate?: string;
     requestedDueDate?: string;
     extensionReason?: string;
+    reason?: string;
     loginTime?: string;
     email?: string;
     oldEmail?: string;

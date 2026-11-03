@@ -10,6 +10,7 @@ import { offlineVaultService } from './services/offlineVaultService';
 import { generateWhatsAppSummary } from './utils/smartParser';
 import {
   formatCurrencyValue,
+  formatRawInCurrency,
   syncRealExchangeRates,
   convertFromBase,
   convertToBase,
@@ -4235,67 +4236,122 @@ export default function App() {
     showToast(isArabic ? 'تم رفض طلب التمديد' : 'Extension request rejected');
   };
 
-  const handleSendOnlineReminder = (tx: Transaction, customMessage: string) => {
-    const effectiveAmt =
-      tx.remainingAmount !== undefined
-        ? tx.remainingAmount
-        : Math.abs(tx.originalAmount || tx.signedAmount);
-    if (authUser) {
-      const counterparty = tx.targetUsername || tx.contactName.replace(/^@/, '');
-      apiService.sendDebtReminderOnline({
-        transactionId: tx.id,
-        senderUsername: authUser.username,
-        targetUsername: counterparty,
-        amount: effectiveAmt,
-        currency: tx.originalCurrency || settings.currency,
-        customMessage,
-      }).then((res) => {
-        if (res.success && res.message) {
-          showToast(res.message);
-        }
-      }).catch(() => {});
+  const [inFlightReminderTxId, setInFlightReminderTxId] = useState<string | null>(null);
+
+  const handleDirectSendReminder = async (tx: Transaction) => {
+    if (!tx || !tx.id) return;
+    if (inFlightReminderTxId === tx.id) return;
+
+    // Strict 24-Hour Cooldown Guard (Once every 24 hours)
+    const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
+    const cooldownMs = 24 * 60 * 60 * 1000;
+    if (lastSent > 0 && Date.now() - lastSent < cooldownMs) {
+      const hoursLeft = Math.max(1, Math.ceil((cooldownMs - (Date.now() - lastSent)) / (60 * 60 * 1000)));
+      showToast(isArabic
+        ? `تذكير السداد متاح بعد ${hoursLeft} ساعة (يُسمح بتذكير واحد كل 24 ساعة)`
+        : `Reminder available in ${hoursLeft}h (once per 24h)`);
+      return;
     }
 
-    handleRecordReminderSent(tx.id);
+    setInFlightReminderTxId(tx.id);
+
+    try {
+      const myUsername = cleanUsername(authUser?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : ''));
+
+      // Determine authentic DEBTOR (recipient):
+      // The current user (creditor) is NEVER the recipient!
+      const senderClean = cleanUsername(tx.senderUsername);
+      const targetClean = cleanUsername(tx.targetUsername);
+      const contactClean = cleanUsername(tx.contactName);
+      const isInvalid = (val: string) => !val || val === myUsername || val === 'حسابي' || val === 'my account';
+
+      let debtorUsername = '';
+      if (!isInvalid(targetClean)) debtorUsername = targetClean;
+      else if (!isInvalid(contactClean)) debtorUsername = contactClean;
+      else if (!isInvalid(senderClean)) debtorUsername = senderClean;
+      else debtorUsername = contactClean || targetClean || senderClean || '';
+
+      const effectiveAmt =
+        tx.remainingAmount !== undefined
+          ? tx.remainingAmount
+          : Math.abs(tx.originalAmount || tx.signedAmount || 0);
+      const activeCurrency = tx.originalCurrency || settings.currency || 'USD';
+      const formattedAmt = formatRawInCurrency(effectiveAmt, activeCurrency, isArabic);
+
+      // Single unified polite reminder message (one-click direct send, no tone selection)
+      const unifiedReminderMessage = isArabic
+        ? `تحية طيبة، نود تذكيركم بلطف بموعد سداد مبلغ (${formattedAmt}) المستحق لصالح @${myUsername || 'الدائن'}. نرجو الاطلاع والسداد عند تيسر الأمر.`
+        : `Hello, this is a gentle payment reminder regarding the amount of (${formattedAmt}) due to @${myUsername || 'Creditor'}. Thank you!`;
+
+      // Dispatch online to server
+      if (activeAccount.mode === 'ONLINE' && authUser) {
+        try {
+          const res = await apiService.sendDebtReminderOnline({
+            transactionId: tx.id,
+            senderUsername: myUsername || authUser.username,
+            targetUsername: debtorUsername,
+            amount: effectiveAmt,
+            currency: activeCurrency,
+            customMessage: unifiedReminderMessage,
+          });
+          if (res?.message) {
+            showToast(res.message);
+          }
+        } catch {
+          // Fall through to update local state
+        }
+      }
+
+      // Update transaction reminder timestamp and count locally
+      const nowIso = new Date().toISOString();
+      const updatedTxs = transactions.map((t) =>
+        t.id === tx.id || (t.originalTxId && t.originalTxId === tx.id)
+          ? {
+              ...t,
+              dueDateReminderSent: true,
+              reminderCount: (t.reminderCount || 0) + 1,
+              lastReminderSentAt: nowIso,
+            }
+          : t
+      );
+      setTransactions(updatedTxs);
+      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+
+      // DELIVER NOTIFICATION TO DEBTOR ONLY:
+      // If the debtor has a local profile/account in this app, deliver the reminder into their inbox
+      const debtorAccount = accounts.find(
+        (a) => cleanUsername(a.name) === debtorUsername || cleanUsername(a.username) === debtorUsername
+      );
+      if (debtorAccount && debtorAccount.id !== activeAccount.id) {
+        notificationService.addNotification({
+          type: 'DEBT_REMINDER_RECEIVED',
+          title: isArabic ? '🔔 تذكير ودي بموعد سداد دين' : '🔔 Payment Reminder',
+          message: unifiedReminderMessage,
+          transactionId: tx.id,
+          meta: {
+            contactName: `@${myUsername || 'الدائن'}`,
+            amount: effectiveAmt,
+            currency: activeCurrency,
+            reason: unifiedReminderMessage,
+          },
+        }, debtorAccount.id);
+      }
+
+      showToast(isArabic
+        ? `✓ تم إرسال تذكير بالسداد إلى @${debtorUsername} بنجاح 🔔`
+        : `✓ Payment reminder sent to @${debtorUsername} successfully 🔔`);
+    } finally {
+      setTimeout(() => setInFlightReminderTxId(null), 1000);
+    }
+  };
+
+  const handleSendOnlineReminder = (tx: Transaction, _customMessage?: string) => {
+    handleDirectSendReminder(tx);
   };
 
   const handleRecordReminderSent = (txId: string) => {
-    const targetTx = transactions.find((t) => t.id === txId);
-    const nowIso = new Date().toISOString();
-    const updatedTxs = transactions.map((t) =>
-      t.id === txId
-        ? {
-            ...t,
-            dueDateReminderSent: true,
-            reminderCount: (t.reminderCount || 0) + 1,
-            lastReminderSentAt: nowIso,
-          }
-        : t
-    );
-    setTransactions(updatedTxs);
-    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-
-    const effectiveAmt = targetTx
-      ? targetTx.remainingAmount !== undefined
-        ? targetTx.remainingAmount
-        : Math.abs(targetTx.originalAmount || targetTx.signedAmount || 0)
-      : 0;
-
-    notificationService.addNotification({
-      type: 'DEBT_REMINDER_RECEIVED',
-      title: isArabic ? '🔔 تم إرسال تذكير بالسداد' : '🔔 Payment Reminder Sent',
-      message: isArabic
-        ? `تم إرسال تذكير بلطف إلى ${targetTx?.contactName || ''} بخصوص سداد الدين المستحق.`
-        : `A polite payment reminder was sent to ${targetTx?.contactName || ''}.`,
-      transactionId: txId,
-      meta: {
-        contactName: targetTx?.contactName,
-        amount: effectiveAmt,
-        currency: targetTx?.originalCurrency || settings.currency,
-      },
-    }, activeAccount.id);
-
-    showToast(isArabic ? '✓ تم إرسال التذكير بنجاح' : 'Reminder sent successfully');
+    const tx = transactions.find((t) => t.id === txId);
+    if (tx) handleDirectSendReminder(tx);
   };
 
   // Point 10: Creditor Debt Reduction & Full Waiver (Unilateral Creditor Action)
@@ -5330,7 +5386,8 @@ export default function App() {
               onSettleSingleTransaction={handlePromptSettleSingleTransaction}
               currentUsername={authUser?.username}
               onOpenExtendModal={(tx) => setDebtExtensionModalTx(tx)}
-              onOpenReminderModal={(tx) => setReminderModalTx(tx)}
+              onOpenReminderModal={(tx) => handleDirectSendReminder(tx)}
+              onDirectSendReminder={handleDirectSendReminder}
               onOpenDebtReductionModal={(tx) => setDebtReductionModalTx(tx)}
               onAcceptExtension={handleAcceptDebtExtension}
               onRejectExtension={handleRejectDebtExtension}
@@ -5620,7 +5677,7 @@ export default function App() {
         onOpenReminderModal={(txId) => {
           const tx = transactions.find((t) => t.id === txId);
           if (tx) {
-            setReminderModalTx(tx);
+            handleDirectSendReminder(tx);
             setIsNotificationCenterOpen(false);
           }
         }}

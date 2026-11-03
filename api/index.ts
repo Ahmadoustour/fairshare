@@ -11502,11 +11502,10 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       });
     }
 
-    // Maximum 3 reminders cap per debt
-    if (matchedTargetTx && (matchedTargetTx.reminderCount || 0) >= 3 && !isAuthorizedTest) {
+    if (cleanSender === cleanTarget) {
       return res.status(400).json({
         success: false,
-        error: 'تم استنفاد الحد الأقصى للتذكيرات لهذه المعاملة (3 تذكيرات كحد أقصى)',
+        error: 'لا يمكن إرسال تذكير سداد لنفس الحساب',
       });
     }
 

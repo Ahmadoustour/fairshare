@@ -175,9 +175,11 @@ export function interpretTransaction(
     };
   }
 
-  // 3. Person Debt: They gave you (+)
+  // 3. Person Debt: They gave you (+) vs You paid/gave them (-)
   const personName = name || (isArabic ? 'الشخص' : 'Person');
-  if (signedAmountUSD >= 0 || flowType === 'THEY_GAVE_YOU') {
+  const isTheyGaveYou = signedAmountUSD > 0 || (signedAmountUSD === 0 && flowType === 'THEY_GAVE_YOU');
+
+  if (isTheyGaveYou) {
     const absVal = Math.abs(signedAmountUSD);
     const phrase = isArabic ? `${personName} أعطاك ${formatted}` : `${personName} gave you ${formatted}`;
     const impact = isArabic ? `أنت مدين لـ ${personName} بـ ${formatted}` : `You owe ${personName} ${formatted}`;
@@ -193,10 +195,10 @@ export function interpretTransaction(
       badgeLabel: `+ ${formatted}`,
     };
   } else {
-    // 4. Person Debt: You paid them (-)
+    // 4. Person Debt: You paid/gave them (-) -> they owe you!
     const absVal = Math.abs(signedAmountUSD);
     const phrase = isArabic ? `أنت دفعت لـ ${personName} ${formatted}` : `You paid ${personName} ${formatted}`;
-    const impact = isArabic ? `تم تسديد ${formatted} لـ ${personName}` : `Debt to ${personName} reduced by ${formatted}`;
+    const impact = isArabic ? `${personName} مدين لك بـ ${formatted}` : `${personName} owes you ${formatted}`;
 
     return {
       rawInput: `-${absVal}`,

@@ -51,6 +51,7 @@ interface UnifiedExpensesAndGroupsProps {
   currentUsername?: string;
   onOpenExtendModal?: (tx: Transaction) => void;
   onOpenReminderModal?: (tx: Transaction) => void;
+  onDirectSendReminder?: (tx: Transaction) => void;
   onOpenDebtReductionModal?: (tx: Transaction) => void;
   onAcceptExtension?: (txId: string) => void;
   onRejectExtension?: (txId: string) => void;
@@ -88,6 +89,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   currentUsername,
   onOpenExtendModal,
   onOpenReminderModal,
+  onDirectSendReminder,
   onOpenDebtReductionModal,
   onAcceptExtension,
   onRejectExtension,
@@ -1158,41 +1160,41 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   )}
 
                                   {tx.signedAmount < 0 ? (() => {
-                                    const remCount = tx.reminderCount || 0;
-                                    const isMaxReminders = remCount >= 3;
                                     const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
                                     const cooldownMs = 24 * 60 * 60 * 1000;
-                                    const isUnderCooldown = !isMaxReminders && lastSent > 0 && Date.now() - lastSent < cooldownMs;
+                                    const isUnderCooldown = lastSent > 0 && Date.now() - lastSent < cooldownMs;
                                     const hoursLeft = Math.max(1, Math.ceil((cooldownMs - (Date.now() - lastSent)) / (60 * 60 * 1000)));
 
                                     return (
                                       <button
                                         type="button"
-                                        disabled={isMaxReminders || isUnderCooldown}
+                                        disabled={isUnderCooldown}
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          if (!isMaxReminders && !isUnderCooldown) onOpenReminderModal?.(tx);
+                                          if (!isUnderCooldown) {
+                                            if (onDirectSendReminder) {
+                                              onDirectSendReminder(tx);
+                                            } else if (onOpenReminderModal) {
+                                              onOpenReminderModal(tx);
+                                            }
+                                          }
                                         }}
                                         title={
-                                          isMaxReminders
-                                            ? (isArabic ? 'تم استنفاد الحد الأقصى للتذكيرات (3/3)' : 'Max reminders reached (3/3)')
-                                            : isUnderCooldown
+                                          isUnderCooldown
                                             ? (isArabic ? `تذكير بالسداد متاح بعد ${hoursLeft} ساعة (مرة واحدة كل 24 ساعة)` : `Available in ${hoursLeft}h (once per 24h)`)
-                                            : undefined
+                                            : (isArabic ? 'إرسال تذكير بالسداد للمدين مباشرة بضغطة واحدة' : 'Send payment reminder with one click')
                                         }
-                                        className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs ${
-                                          isMaxReminders || isUnderCooldown
+                                        className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-xs transform-gpu select-none ${
+                                          isUnderCooldown
                                             ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
                                             : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
                                         }`}
                                       >
                                         <Bell className="w-3.5 h-3.5" />
                                         <span>
-                                          {isMaxReminders
-                                            ? (isArabic ? 'التذكيرات (3/3)' : 'Reminders (3/3)')
-                                            : isUnderCooldown
+                                          {isUnderCooldown
                                             ? (isArabic ? `تذكير (بعد ${hoursLeft} س) ⏳` : `Reminder in ${hoursLeft}h ⏳`)
-                                            : (isArabic ? `تذكير بالسداد (${remCount}/3) 🔔` : `Reminder (${remCount}/3) 🔔`)}
+                                            : (isArabic ? 'تذكير بالسداد 🔔' : 'Reminder 🔔')}
                                         </span>
                                       </button>
                                     );
