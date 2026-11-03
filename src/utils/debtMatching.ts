@@ -32,8 +32,25 @@ export function isTransactionForContact(
   const isGenericContactName = cName === 'حسابي' || cName === 'my account' || cName === 'حساب جديد';
 
   // 1. Direct contact ID match
-  if (cId && tx.contactId && String(tx.contactId).trim().toLowerCase() === cId) {
-    return true;
+  if (cId && tx.contactId) {
+    if (String(tx.contactId).trim().toLowerCase() === cId) {
+      return true;
+    }
+    return false;
+  }
+
+  // An offline transaction must never match a verified online friend
+  if (tx.mode === 'OFFLINE' && (contact.isOnlineVerified || contact.isOnline || contact.id?.startsWith('c-online-') || contact.name?.startsWith('@'))) {
+    return false;
+  }
+
+  // An offline contact must never match an online transaction
+  const isStrictOfflineContact = Boolean(
+    contact.isOnline === false ||
+    (!contact.isOnline && !contact.isOnlineVerified && !contact.username && !contact.name?.startsWith('@') && /^c-\d+$/.test(cId))
+  );
+  if (isStrictOfflineContact && (tx.mode === 'ONLINE' || Boolean(tx.senderUsername && tx.targetUsername) || tx.contactName?.startsWith('@'))) {
+    return false;
   }
 
   // Extract contact peer handle from ID (e.g. 'c-online-alice' or 'cnt_peer_alice')

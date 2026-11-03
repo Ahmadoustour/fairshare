@@ -91,18 +91,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   const activeContacts = useMemo(() => {
     let unarchived = contacts.filter((c) => !c.isArchived);
     if (activeSyncMode === 'OFFLINE') {
-      const allFriends = new Set([
-        ...storageService.getFriends(currentUsername || ''),
-        ...storageService.getFriends(''),
-      ].map((f) => cleanUsername(f)).filter(Boolean));
-
       unarchived = unarchived.filter((c) => {
         if (!c) return false;
         if (c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.username || c.userId) return false;
         const n = String(c.name || '').trim();
         if (n.startsWith('@')) return false;
-        const cClean = cleanUsername(c.username || c.name);
-        if (cClean && allFriends.has(cClean)) return false;
         return true;
       });
     }
@@ -115,7 +108,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         .toLowerCase()
         .replace(/^@+/, '')
         .replace(/@+$/, '');
-      const key = cleanName || c.id;
+      const isOnlineContact = Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@'));
+      const key = isOnlineContact ? `online:${cleanName}` : `offline:${c.id || cleanName}`;
       if (seen.has(key)) continue;
       seen.add(key);
       deduplicated.push(c);
@@ -136,9 +130,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         else peer = sClean !== myClean ? sClean : tgClean;
 
         if (!peer || peer === 'حسابي' || peer === 'my account' || peer === myClean) continue;
-        if (!seen.has(peer)) {
-          seen.add(peer);
-          const existingMatch = contacts.find((c) => cleanUsername(c.username || c.name) === peer);
+        const onlineKey = `online:${peer}`;
+        if (!seen.has(onlineKey)) {
+          seen.add(onlineKey);
+          const existingMatch = contacts.find((c) => Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@')) && cleanUsername(c.username || c.name) === peer);
           deduplicated.push({
             id: `c-online-${peer}`,
             name: `@${peer}`,
@@ -752,7 +747,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             setContactSearchQuery('');
           }}
           lang={lang}
-          existingContactNames={contacts.map((c) => c.name)}
+          existingContactNames={contacts.filter((c) => !c.isOnline && !c.isOnlineVerified && !c.id?.startsWith('c-online-')).map((c) => c.name)}
           initialName={contactSearchQuery.trim()}
         />
       )}

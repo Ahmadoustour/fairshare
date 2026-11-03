@@ -82,7 +82,9 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
     onClose();
   };
 
-  const isOnlineContact = Boolean(isOnline && contact?.name.trim().startsWith('@'));
+  const isOnlineContact = Boolean(
+    isOnline && (contact?.name.trim().startsWith('@') || contact?.isOnline || contact?.isOnlineVerified || contact?.id?.startsWith('c-online-'))
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in-50 duration-150">

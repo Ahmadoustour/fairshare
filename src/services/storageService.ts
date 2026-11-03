@@ -174,9 +174,6 @@ export const storageService = {
       }
     }
     if (isOffline) {
-      const activeId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
-      const friends = this.getFriends(activeId).map((f) => f.toLowerCase().replace(/^@+/, '').trim());
-      const friendsSet = new Set(friends);
       return contacts.filter(
         (c) =>
           !c.isOnline &&
@@ -184,8 +181,7 @@ export const storageService = {
           !c.id?.startsWith('c-online-') &&
           !c.name?.startsWith('@') &&
           !c.username &&
-          !c.userId &&
-          !friendsSet.has(String(c.name || '').toLowerCase().replace(/^@+/, '').trim())
+          !c.userId
       );
     }
     return contacts;
@@ -194,9 +190,6 @@ export const storageService = {
   saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_contacts', accountId, mode);
     const isOffline = mode === 'OFFLINE' || key.endsWith('_OFFLINE');
-    const activeId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
-    const friends = this.getFriends(activeId).map((f) => f.toLowerCase().replace(/^@+/, '').trim());
-    const friendsSet = new Set(friends);
     const toSave = isOffline
       ? contacts.filter(
           (c) =>
@@ -205,8 +198,7 @@ export const storageService = {
             !c.id?.startsWith('c-online-') &&
             !c.name?.startsWith('@') &&
             !c.username &&
-            !c.userId &&
-            !friendsSet.has(String(c.name || '').toLowerCase().replace(/^@+/, '').trim())
+            !c.userId
         )
       : contacts;
     safeLocalStorageSet(key, JSON.stringify(toSave));
@@ -227,24 +219,6 @@ export const storageService = {
 
   saveFriends(accountId: string, friends: string[]): void {
     safeLocalStorageSet(`fairshare_friends_${accountId}`, JSON.stringify(friends));
-    // Purge any accepted friend from offline contacts storage of this account
-    try {
-      const offlineKey = this.getStorageKey('fairshare_contacts', accountId, 'OFFLINE');
-      const rawOffline = safeLocalStorageGet(offlineKey);
-      if (rawOffline) {
-        const parsed: Contact[] = JSON.parse(rawOffline);
-        if (Array.isArray(parsed)) {
-          const friendsSet = new Set(friends.map((f) => f.toLowerCase().replace(/^@+/, '').trim()));
-          const cleaned = parsed.filter(
-            (c) => !friendsSet.has(String(c.name || '').toLowerCase().replace(/^@+/, '').trim())
-          );
-          if (cleaned.length !== parsed.length) {
-            safeLocalStorageSet(offlineKey, JSON.stringify(cleaned));
-            this.notifyOfflineChange();
-          }
-        }
-      }
-    } catch {}
   },
 
   /**

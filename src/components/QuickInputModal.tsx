@@ -493,6 +493,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     if (!isDirect && entryMode === 'DEBT' && activeSyncMode === 'ONLINE') {
       const isTestRuntime = typeof process !== 'undefined' && Boolean(process.env?.NODE_ENV?.includes('test'));
       const isContactInList = contacts.some((c) => {
+        const isOnline = Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@'));
+        if (!isOnline) return false;
         const cUser = String(c.username || c.name || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim();
         return cUser === finalCleanTarget;
       });

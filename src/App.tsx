@@ -521,8 +521,9 @@ export default function App() {
             .filter((f: string) => Boolean(f) && f !== myClean);
 
           const contactFriends = (contactsRef.current || [])
+            .filter((c) => Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@')))
             .map((c) => String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, ''))
-            .filter((n) => Boolean(n) && n !== myClean && (n.startsWith('@') || contactsRef.current.some((c) => c.isOnline)));
+            .filter((n) => Boolean(n) && n !== myClean);
 
           const combinedFriends = Array.from(new Set([...sanitizedFriends, ...contactFriends]));
           const friendsSet = new Set(combinedFriends.map((x) => x.toLowerCase()));
@@ -570,7 +571,8 @@ export default function App() {
 
               for (const friendName of sanitizedFriends) {
                 const alreadyInContacts = nextContacts.some(
-                  (c) => String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === friendName
+                  (c) => Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@')) &&
+                    String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === friendName
                 );
                 const prof = profilesMap.get(friendName);
                 if (!alreadyInContacts) {
@@ -726,8 +728,8 @@ export default function App() {
 
         const hasContact = mergedContacts.some((c) =>
           isTransactionForContact(tx, c, myUsername, myId) ||
-          cleanUsername(c.name) === peerClean ||
-          cleanUsername(c.username) === peerClean
+          (Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@')) &&
+           (cleanUsername(c.name) === peerClean || cleanUsername(c.username) === peerClean))
         );
 
         if (!hasContact) {
@@ -1911,10 +1913,9 @@ export default function App() {
         // Offline debts are confirmed immediately
         const targetCleanLower = (txData.contactName || '').trim().toLowerCase();
         currentContacts = currentContacts.map((c) => {
-          const isMatch =
-            (txData.contactId && c.id === txData.contactId) ||
-            c.name.toLowerCase() === targetCleanLower ||
-            (targetUserClean && c.name.toLowerCase() === `@${targetUserClean}`);
+          const isMatch = txData.contactId
+            ? c.id === txData.contactId
+            : c.name.toLowerCase() === targetCleanLower;
           if (isMatch) {
             const updatedNet = (c.netBalanceUSD || 0) + txData.signedAmount;
             const updatedGiven = txData.signedAmount > 0 ? (c.totalGivenUSD || 0) + txData.signedAmount : (c.totalGivenUSD || 0);
@@ -2184,7 +2185,7 @@ export default function App() {
     if (isOnline && isDebtor) {
       const hasPendingSettlement = transactions.some(
         (t) =>
-          (t.contactId === contact.id || t.contactName.toLowerCase() === contact.name.toLowerCase()) &&
+          isTransactionForContact(t, contact, authUser?.username, authUser?.id) &&
           (t.pendingSettlement?.status === 'PENDING' || (t.status === 'PENDING_APPROVAL' && (t.debtTransactionId || (t.id && t.id.startsWith('tx-settle-')) || (t.category === 'Loan & Repayment' && t.note && (t.note.includes('سداد') || t.note.includes('settle'))))))
       );
       if (hasPendingSettlement) {
@@ -2200,7 +2201,7 @@ export default function App() {
         (t) =>
           !t.settled &&
           !t.isDirectCashflow &&
-          (t.contactId === contact.id || cleanUsername(t.contactName) === cleanUsername(contact.name) || cleanUsername(t.targetUsername) === cleanUsername(contact.name) || cleanUsername(t.senderUsername) === cleanUsername(contact.name)) &&
+          isTransactionForContact(t, contact, authUser?.username, authUser?.id) &&
           !t.id.startsWith('tx-settle-') &&
           !(t.originalTxId && t.originalTxId.startsWith('tx-settle-'))
       );
@@ -2277,7 +2278,8 @@ export default function App() {
     }
 
     const updatedContacts = contacts.map((c) => {
-      if (c.id === contact.id || c.name.toLowerCase() === contact.name.toLowerCase()) {
+      const isTargetContact = contact.id ? c.id === contact.id : c.name.toLowerCase() === contact.name.toLowerCase();
+      if (isTargetContact) {
         const nextNetUSD = isPartial
           ? Math.round(((c.netBalanceUSD || 0) + balancingSignedAmount) * 100) / 100
           : 0;
@@ -2856,7 +2858,11 @@ export default function App() {
     if (!cleanName) return;
 
     const exists = contacts.some(
-      (c) => c.name.toLowerCase() === cleanName.toLowerCase()
+      (c) =>
+        !c.isOnline &&
+        !c.isOnlineVerified &&
+        !c.id?.startsWith('c-online-') &&
+        c.name.toLowerCase() === cleanName.toLowerCase()
     );
     if (exists) {
       showToast(
@@ -5724,7 +5730,7 @@ export default function App() {
             }
           }}
           lang={lang}
-          existingContactNames={contacts.map((c) => c.name)}
+          existingContactNames={contacts.filter((c) => !c.isOnline && !c.isOnlineVerified && !c.id?.startsWith('c-online-')).map((c) => c.name)}
           initialName={quickInputPrefill.contactName}
         />
       )}
@@ -5754,6 +5760,8 @@ export default function App() {
             }
             setContacts((prev) => {
               const exists = prev.some((c) => {
+                const isOnlineFriend = Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@'));
+                if (!isOnlineFriend) return false;
                 const cUser = String(c.username || c.name || '')
                   .toLowerCase()
                   .replace(/^@+/, '')
