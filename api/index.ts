@@ -7794,6 +7794,45 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
 
     saveUsers(users);
 
+    // Propagate avatarImage, avatarColor and name to all ledgers and friend requests
+    const userUName = sanitizeUsername(users[userIdx].username);
+    if (userUName) {
+      try {
+        const ledgers = getLedgers();
+        let ledgerUpdated = false;
+        for (const [k, lEntry] of Object.entries(ledgers)) {
+          if (Array.isArray(lEntry?.contacts)) {
+            for (const c of lEntry.contacts) {
+              if (sanitizeUsername(c?.username || c?.name) === userUName) {
+                if (avatarImage !== undefined) c.avatarImage = avatarImage ? String(avatarImage) : undefined;
+                if (avatarColor) c.avatarColor = String(avatarColor);
+                if (name) c.displayName = String(name).trim();
+                ledgerUpdated = true;
+              }
+            }
+          }
+        }
+        if (ledgerUpdated) {
+          saveLedgers(ledgers).catch(() => {});
+        }
+      } catch {}
+
+      try {
+        const requests = getFriendRequests();
+        let reqsUpdated = false;
+        for (const r of requests) {
+          if (sanitizeUsername(r.senderUsername) === userUName) {
+            if (avatarImage !== undefined) (r as any).senderAvatarImage = avatarImage ? String(avatarImage) : undefined;
+            if (avatarColor) r.senderAvatar = String(avatarColor);
+            reqsUpdated = true;
+          }
+        }
+        if (reqsUpdated) {
+          saveFriendRequests(requests).catch(() => {});
+        }
+      } catch {}
+    }
+
     const safeUser = { ...users[userIdx] };
     delete (safeUser as any).passwordHash;
 
@@ -8902,37 +8941,39 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       }
     }
 
-    // Ensure all confirmed active debt counterparties exist in contacts
-    const currentClean = (user?.username || '').toLowerCase().replace(/^@+/, '');
-    for (const t of returnTxs) {
-      if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
-        const sClean = (t.senderUsername || '').toLowerCase().replace(/^@+/, '');
-        const tgClean = (t.targetUsername || '').toLowerCase().replace(/^@+/, '');
-        const peerClean = currentClean && sClean === currentClean ? tgClean : sClean;
-        if (peerClean && peerClean !== currentClean) {
-          let contact = entry.contacts.find((c: any) => {
-            const cUser = String(c.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '')).toLowerCase().replace(/^@+/, '');
-            const cName = String(c.name || '').toLowerCase().replace(/^@+/, '');
-            return cUser === peerClean || (cName === peerClean && cName !== 'حسابي');
-          });
-          if (!contact) {
-            contact = {
-              id: `c-online-${peerClean}`,
-              name: `@${peerClean}`,
-              username: peerClean,
-              netBalanceUSD: 0,
-              totalGivenUSD: 0,
-              totalPaidUSD: 0,
-              currency: t.originalCurrency || 'USD',
-              avatarColor: 'from-emerald-500 to-teal-600',
-              createdAt: new Date().toISOString(),
-              isOnlineVerified: true,
-            };
-            entry.contacts.push(contact);
-          } else {
-            contact.username = peerClean;
-            if (!contact.name || contact.name === 'حسابي' || contact.name === 'my account') {
-              contact.name = `@${peerClean}`;
+    // Ensure all confirmed active debt counterparties exist in contacts (ONLINE mode only)
+    if (currentMode === 'ONLINE') {
+      const currentClean = (user?.username || '').toLowerCase().replace(/^@+/, '');
+      for (const t of returnTxs) {
+        if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
+          const sClean = (t.senderUsername || '').toLowerCase().replace(/^@+/, '');
+          const tgClean = (t.targetUsername || '').toLowerCase().replace(/^@+/, '');
+          const peerClean = currentClean && sClean === currentClean ? tgClean : sClean;
+          if (peerClean && peerClean !== currentClean) {
+            let contact = entry.contacts.find((c: any) => {
+              const cUser = String(c.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '')).toLowerCase().replace(/^@+/, '');
+              const cName = String(c.name || '').toLowerCase().replace(/^@+/, '');
+              return cUser === peerClean || (cName === peerClean && cName !== 'حسابي');
+            });
+            if (!contact) {
+              contact = {
+                id: `c-online-${peerClean}`,
+                name: `@${peerClean}`,
+                username: peerClean,
+                netBalanceUSD: 0,
+                totalGivenUSD: 0,
+                totalPaidUSD: 0,
+                currency: t.originalCurrency || 'USD',
+                avatarColor: 'from-emerald-500 to-teal-600',
+                createdAt: new Date().toISOString(),
+                isOnlineVerified: true,
+              };
+              entry.contacts.push(contact);
+            } else {
+              contact.username = peerClean;
+              if (!contact.name || contact.name === 'حسابي' || contact.name === 'my account') {
+                contact.name = `@${peerClean}`;
+              }
             }
           }
         }
@@ -8997,10 +9038,33 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       }
     }
 
+    let finalContacts = entry.contacts || [];
+    if (currentMode === 'OFFLINE') {
+      finalContacts = finalContacts.filter((c: any) => {
+        if (!c) return false;
+        if (c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-')) return false;
+        const n = String(c.name || '').trim();
+        if (n.startsWith('@')) return false;
+        return true;
+      });
+    } else {
+      // In ONLINE mode, enrich contacts with latest avatarImage and avatarColor from usersList
+      for (const c of finalContacts) {
+        if (!c) continue;
+        const uClean = String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+        const friendU = usersList.find((u) => String(u.username || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === uClean);
+        if (friendU) {
+          if (friendU.avatarImage !== undefined) c.avatarImage = friendU.avatarImage;
+          if (friendU.avatarColor) c.avatarColor = friendU.avatarColor;
+          if (friendU.phone && !c.phone) c.phone = friendU.phone;
+        }
+      }
+    }
+
     return res.json({
       success: true,
       hasData: true,
-      contacts: entry.contacts || [],
+      contacts: finalContacts,
       transactions: returnTxs,
       walletCash: finalWalletCash,
       currency: finalCurrency,
@@ -9529,7 +9593,25 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
       });
     }
 
-    // 3. Check if target user exists in server
+    // 3. Check existing pending requests (real user or phantom)
+    const requests = getFriendRequests();
+    const existingPending = requests.find(
+      (r) =>
+        r.status === 'PENDING' &&
+        r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanSender &&
+        r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanTarget
+    );
+    if (existingPending) {
+      return res.status(409).json({
+        success: false,
+        duplicatePending: true,
+        error: isAr
+          ? 'يوجد طلب صداقة معلق بالفعل لهذا المستخدم بانتظار موافقته.'
+          : 'A pending friend request already exists for this user.',
+      });
+    }
+
+    // 4. Check if target user exists in server
     const users = getUsers();
     const targetUser = users.find(
       (u) => String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanTarget
@@ -9540,6 +9622,23 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
     if (!targetUser) {
       quota.phantomAttemptsTimestamps.push(now);
       quota.dailySentTimestamps.push(now);
+
+      // Record phantom pending request with 48h TTL so re-sending gives identical pending message
+      const phantomRequest: FriendRequestRecord = {
+        id: `fr_phantom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        senderId: senderUserId || '',
+        senderUsername: cleanSender,
+        senderName: senderName || cleanSender,
+        senderAvatar: senderAvatar,
+        targetUsername: cleanTarget,
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(now + 48 * 60 * 60 * 1000).toISOString(),
+        status: 'PENDING',
+        isPhantom: true,
+      };
+      requests.push(phantomRequest);
+      saveFriendRequests(requests).catch(() => {});
+
       // If 5 or more phantom attempts in 24 hours -> 24h ban!
       if (quota.phantomAttemptsTimestamps.length >= 5) {
         quota.bannedUntil = now + 24 * 60 * 60 * 1000; // 24 hour ban
@@ -9552,9 +9651,6 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
         message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
       });
     }
-
-    // Target user exists!
-    const requests = getFriendRequests();
 
     // Check if already friends
     const alreadyAccepted = requests.some(
@@ -9572,23 +9668,6 @@ app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res
         error: isAr
           ? `@${cleanTarget} موجود بالفعل في قائمة أصدقائك.`
           : `@${cleanTarget} is already in your friends list.`,
-      });
-    }
-
-    // Check if there is already a pending request
-    const existingPending = requests.find(
-      (r) =>
-        r.status === 'PENDING' &&
-        r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanSender &&
-        r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanTarget
-    );
-    if (existingPending) {
-      return res.status(409).json({
-        success: false,
-        duplicatePending: true,
-        error: isAr
-          ? 'يوجد طلب صداقة معلق بالفعل لهذا المستخدم بانتظار موافقته.'
-          : 'A pending friend request already exists for this user.',
       });
     }
 
@@ -9818,11 +9897,39 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
       saveFriendRequests(requests).catch(() => {});
     }
 
+    const allUsers = getUsers();
+    const userMap = new Map<string, any>();
+    for (const u of allUsers) {
+      if (u.username) userMap.set(sanitizeUsername(u.username), u);
+      if (u.id) userMap.set(String(u.id).toLowerCase(), u);
+    }
+
+    const enrichedIncoming = incoming.map((r) => {
+      const u = userMap.get(sanitizeUsername(r.senderUsername)) || (r.senderId ? userMap.get(String(r.senderId).toLowerCase()) : null);
+      return {
+        ...r,
+        senderAvatarImage: u?.avatarImage || undefined,
+        senderAvatarColor: u?.avatarColor || r.senderAvatar || 'bg-emerald-500',
+      };
+    });
+
+    const friendsProfiles = uniqueFriends.map((fName) => {
+      const u = userMap.get(fName);
+      return {
+        username: fName,
+        name: u?.name || `@${fName}`,
+        phone: u?.phone || '',
+        avatarColor: u?.avatarColor || 'from-emerald-500 to-teal-600',
+        avatarImage: u?.avatarImage || undefined,
+      };
+    });
+
     return res.json({
       success: true,
-      incoming,
+      incoming: enrichedIncoming,
       outgoing,
       friends: uniqueFriends,
+      friendsProfiles,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Error fetching friend requests' });
@@ -9905,7 +10012,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
         const ledgers = getLedgers();
         const nowIso = new Date().toISOString();
 
-        const ensureOnlineFriendContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string) => {
+        const ensureOnlineFriendContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string, friendAvatarImage?: string) => {
           if (!owner) return;
           const ownerKeys = new Set<string>([
             `${owner.id}_${owner.id}_ONLINE`,
@@ -9931,15 +10038,17 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             }
             const entry = ledgers[key];
             if (!Array.isArray(entry.contacts)) entry.contacts = [];
-            const hasFriend = entry.contacts.some(
+            const existingFriend = entry.contacts.find(
               (c: any) => sanitizeUsername(c.name || c.username) === sanitizeUsername(friendUsername)
             );
-            if (!hasFriend) {
+            if (!existingFriend) {
               entry.contacts.push({
                 id: `c-online-${friendUsername}`,
                 name: `@${friendUsername}`,
+                username: friendUsername,
                 phone: friendPhone,
                 avatarColor: friendColor,
+                avatarImage: friendAvatarImage,
                 notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
                 createdAt: nowIso,
                 netBalanceUSD: 0,
@@ -9947,12 +10056,16 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
                 totalPaidUSD: 0,
               });
               entry.updatedAt = nowIso;
+            } else {
+              if (friendAvatarImage !== undefined) existingFriend.avatarImage = friendAvatarImage;
+              if (friendColor) existingFriend.avatarColor = friendColor;
+              entry.updatedAt = nowIso;
             }
           }
         };
 
-        ensureOnlineFriendContact(targetUser, reqItem.senderUsername, senderUser?.phone || '', reqItem.senderAvatar || 'bg-emerald-500');
-        ensureOnlineFriendContact(senderUser, reqItem.targetUsername, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500');
+        ensureOnlineFriendContact(targetUser, reqItem.senderUsername, senderUser?.phone || '', reqItem.senderAvatar || senderUser?.avatarColor || 'bg-emerald-500', senderUser?.avatarImage);
+        ensureOnlineFriendContact(senderUser, reqItem.targetUsername, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500', targetUser?.avatarImage);
         await saveLedgers(ledgers);
       } catch {}
 
@@ -9964,7 +10077,8 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
           id: `c-online-${reqItem.senderUsername}`,
           name: `@${reqItem.senderUsername}`,
           phone: senderUser?.phone || '',
-          avatarColor: reqItem.senderAvatar || 'bg-emerald-500',
+          avatarColor: reqItem.senderAvatar || senderUser?.avatarColor || 'bg-emerald-500',
+          avatarImage: senderUser?.avatarImage,
           notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
           isOnline: true,
           userId: reqItem.senderId,

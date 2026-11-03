@@ -535,24 +535,54 @@ export default function App() {
           const nextIncomingCount = filteredIncoming.length;
           setFriendRequestsCount((prev) => (prev === nextIncomingCount ? prev : nextIncomingCount));
 
-          // Ensure all verified friends exist in the local contacts list
-          if (sanitizedFriends.length > 0) {
+          // In ONLINE mode: Ensure all verified friends exist in the local contacts list with fresh avatar profiles
+          if (activeAccount.mode === 'ONLINE') {
+            const profilesMap = new Map<string, any>();
+            if (Array.isArray(res.friendsProfiles)) {
+              for (const p of res.friendsProfiles) {
+                if (p?.username) {
+                  profilesMap.set(String(p.username).trim().toLowerCase().replace(/^@+/, ''), p);
+                }
+              }
+            }
+
             setContacts((prevContacts) => {
               let updated = false;
               const nextContacts = [...prevContacts];
+
+              // Update existing contacts with newest avatarImage and avatarColor
+              for (let i = 0; i < nextContacts.length; i++) {
+                const c = nextContacts[i];
+                const u = String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+                const prof = profilesMap.get(u);
+                if (prof) {
+                  if (prof.avatarImage && c.avatarImage !== prof.avatarImage) {
+                    nextContacts[i] = { ...nextContacts[i], avatarImage: prof.avatarImage };
+                    updated = true;
+                  }
+                  if (prof.avatarColor && c.avatarColor !== prof.avatarColor) {
+                    nextContacts[i] = { ...nextContacts[i], avatarColor: prof.avatarColor };
+                    updated = true;
+                  }
+                }
+              }
+
               for (const friendName of sanitizedFriends) {
                 const alreadyInContacts = nextContacts.some(
                   (c) => String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === friendName
                 );
+                const prof = profilesMap.get(friendName);
                 if (!alreadyInContacts) {
                   nextContacts.push({
                     id: `c-online-${friendName}`,
                     name: `@${friendName}`,
                     username: friendName,
-                    avatarColor: 'bg-emerald-500',
+                    avatarColor: prof?.avatarColor || 'bg-emerald-500',
+                    avatarImage: prof?.avatarImage,
                     notes: isArabic ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
                     createdAt: new Date().toISOString(),
                     isOnline: true,
+                    isOnlineVerified: true,
                     netBalanceUSD: 0,
                     totalGivenUSD: 0,
                     totalPaidUSD: 0,
@@ -563,6 +593,18 @@ export default function App() {
               if (updated) {
                 storageService.saveContacts(nextContacts, activeAccount.id, activeAccount.mode);
                 return nextContacts;
+              }
+              return prevContacts;
+            });
+          } else {
+            // Strictly exclude any online friends from offline contacts list
+            setContacts((prevContacts) => {
+              const offlineOnly = prevContacts.filter(
+                (c) => !c.isOnline && !c.isOnlineVerified && !c.id?.startsWith('c-online-') && !c.name?.startsWith('@')
+              );
+              if (offlineOnly.length !== prevContacts.length) {
+                storageService.saveContacts(offlineOnly, activeAccount.id, activeAccount.mode);
+                return offlineOnly;
               }
               return prevContacts;
             });
@@ -653,52 +695,70 @@ export default function App() {
       }
     }
 
-    // Auto-synthesize contacts for counterparties of confirmed debts if missing
-    const confirmedDebts = (currentTxs || []).filter((t) =>
-      !t.isDirectCashflow &&
-      t.flowType !== 'INCOME' &&
-      t.flowType !== 'EXPENSE' &&
-      t.status === 'CONFIRMED' &&
-      !t.settled &&
-      !t.debtTransactionId &&
-      !t.id?.startsWith('tx-settle-') &&
-      !(t.originalTxId && t.originalTxId.startsWith('tx-settle-')) &&
-      t.subType !== 'SETTLEMENT' &&
-      !(t.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(t.note))
-    );
-
-    for (const tx of confirmedDebts) {
-      const senderClean = cleanUsername(tx.senderUsername);
-      const targetClean = cleanUsername(tx.targetUsername);
-      const isSenderMe = Boolean(myUsername && senderClean === myUsername);
-      const isTargetMe = Boolean(myUsername && targetClean === myUsername);
-      let peerName = '';
-      if (isSenderMe) peerName = tx.targetUsername || tx.contactName || 'Counterparty';
-      else if (isTargetMe) peerName = tx.senderUsername || tx.contactName || 'Counterparty';
-      else peerName = senderClean !== myUsername ? (tx.senderUsername || tx.contactName || 'Counterparty') : (tx.targetUsername || tx.contactName || 'Counterparty');
-
-      const peerClean = cleanUsername(peerName);
-      if (!peerClean || peerClean === 'حسابي' || peerClean === 'my account' || peerClean === myUsername) continue;
-
-      const hasContact = mergedContacts.some((c) =>
-        isTransactionForContact(tx, c, myUsername, myId) ||
-        cleanUsername(c.name) === peerClean ||
-        cleanUsername(c.username) === peerClean
+    // Auto-synthesize contacts for counterparties of confirmed debts if missing (Online mode only)
+    if (activeAccount?.mode === 'ONLINE') {
+      const confirmedDebts = (currentTxs || []).filter((t) =>
+        !t.isDirectCashflow &&
+        t.flowType !== 'INCOME' &&
+        t.flowType !== 'EXPENSE' &&
+        t.status === 'CONFIRMED' &&
+        !t.settled &&
+        !t.debtTransactionId &&
+        !t.id?.startsWith('tx-settle-') &&
+        !(t.originalTxId && t.originalTxId.startsWith('tx-settle-')) &&
+        t.subType !== 'SETTLEMENT' &&
+        !(t.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(t.note))
       );
 
-      if (!hasContact) {
-        mergedContacts.push({
-          id: `c-online-${peerClean}`,
-          name: peerName.startsWith('@') ? peerName : `@${peerName}`,
-          username: peerClean,
-          avatarColor: 'from-emerald-500 to-teal-600',
-          createdAt: tx.date || new Date().toISOString(),
-          netBalanceUSD: 0,
-          totalGivenUSD: 0,
-          totalPaidUSD: 0,
-          isOnlineVerified: true,
-        });
+      for (const tx of confirmedDebts) {
+        const senderClean = cleanUsername(tx.senderUsername);
+        const targetClean = cleanUsername(tx.targetUsername);
+        const isSenderMe = Boolean(myUsername && senderClean === myUsername);
+        const isTargetMe = Boolean(myUsername && targetClean === myUsername);
+        let peerName = '';
+        if (isSenderMe) peerName = tx.targetUsername || tx.contactName || 'Counterparty';
+        else if (isTargetMe) peerName = tx.senderUsername || tx.contactName || 'Counterparty';
+        else peerName = senderClean !== myUsername ? (tx.senderUsername || tx.contactName || 'Counterparty') : (tx.targetUsername || tx.contactName || 'Counterparty');
+
+        const peerClean = cleanUsername(peerName);
+        if (!peerClean || peerClean === 'حسابي' || peerClean === 'my account' || peerClean === myUsername) continue;
+
+        const hasContact = mergedContacts.some((c) =>
+          isTransactionForContact(tx, c, myUsername, myId) ||
+          cleanUsername(c.name) === peerClean ||
+          cleanUsername(c.username) === peerClean
+        );
+
+        if (!hasContact) {
+          mergedContacts.push({
+            id: `c-online-${peerClean}`,
+            name: peerName.startsWith('@') ? peerName : `@${peerName}`,
+            username: peerClean,
+            avatarColor: 'from-emerald-500 to-teal-600',
+            createdAt: tx.date || new Date().toISOString(),
+            netBalanceUSD: 0,
+            totalGivenUSD: 0,
+            totalPaidUSD: 0,
+            isOnlineVerified: true,
+          });
+        }
       }
+    } else {
+      // In OFFLINE mode: Strictly exclude any online friends
+      const offlineOnly = mergedContacts.filter(
+        (c) =>
+          !c.isOnline &&
+          !c.isOnlineVerified &&
+          !c.id?.startsWith('c-online-') &&
+          !c.name?.startsWith('@')
+      );
+      return offlineOnly.map((c) => {
+        const metrics = calculateContactDebtMetrics(c, currentTxs, myUsername, myId);
+        return {
+          ...c,
+          ...metrics,
+        };
+      });
     }
 
     return mergedContacts.map((c) => {
@@ -1986,9 +2046,12 @@ export default function App() {
       tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
     );
 
-    // STRICT BILATERAL DEBT DELETION IMMUNITY:
-    // Debts can NEVER be deleted by either Creditor or Debtor (only pending unapproved requests can be canceled/rejected by sender)
-    if (!isDirect) {
+    const isOffline = activeAccount.mode === 'OFFLINE' || tx.mode === 'OFFLINE';
+
+    // STRICT BILATERAL DEBT DELETION IMMUNITY (Online mode only):
+    // Confirmed online debts between two real users can NEVER be unilaterally deleted.
+    // In OFFLINE mode: Full freedom to delete any transaction without exception.
+    if (!isDirect && !isOffline) {
       if (tx.status === 'PENDING_APPROVAL') {
         handleExecuteVerification(id, 'REJECT', isArabic ? 'ملغاة بواسطة المرسل' : 'Canceled by sender');
         return;
@@ -1997,6 +2060,23 @@ export default function App() {
         isArabic
           ? '⛔ عذراً! معاملات الديون محصنة ومستحيلة الحذف لكلا الطرفين لحماية الحقوق والنزاهة المالية'
           : '⛔ Debt transactions are strictly non-deletable for both parties to protect financial integrity'
+      );
+      return;
+    }
+
+    // Offline Debt Deletion: Immediately remove and recalculate contact balances
+    if (!isDirect && isOffline) {
+      const remainingTxs = transactions.filter((t) => t.id !== id);
+      const updatedContacts = recalculateContactBalances(contacts, remainingTxs);
+      setTransactions(remainingTxs);
+      setContacts(updatedContacts);
+      storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
+      storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+      syncCurrentLedger(updatedContacts, remainingTxs, settings.currentWalletCashUSD ?? 0, settings);
+      showToast(
+        isArabic
+          ? '✓ تم حذف المعاملة وتحديث السجل بنجاح'
+          : '✓ Transaction deleted and contact balances updated'
       );
       return;
     }
@@ -5675,8 +5755,10 @@ export default function App() {
                 phone: friendContact.phone || undefined,
                 notes: friendContact.notes || undefined,
                 avatarColor: friendContact.avatarColor || 'bg-emerald-500',
+                avatarImage: friendContact.avatarImage,
                 createdAt: new Date().toISOString(),
                 isOnline: true,
+                isOnlineVerified: true,
                 netBalanceUSD: 0,
                 totalGivenUSD: 0,
                 totalPaidUSD: 0,

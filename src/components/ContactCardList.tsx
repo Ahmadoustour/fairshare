@@ -88,7 +88,16 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   const [isAddContactOpen, setIsAddContactOpen] = useState(false);
 
   const activeContacts = useMemo(() => {
-    const unarchived = contacts.filter((c) => !c.isArchived);
+    let unarchived = contacts.filter((c) => !c.isArchived);
+    if (activeSyncMode === 'OFFLINE') {
+      unarchived = unarchived.filter((c) => {
+        if (!c) return false;
+        if (c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-')) return false;
+        const n = String(c.name || '').trim();
+        if (n.startsWith('@')) return false;
+        return true;
+      });
+    }
     const seen = new Set<string>();
     const deduplicated: Contact[] = [];
     for (const c of unarchived) {
@@ -104,38 +113,42 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
       deduplicated.push(c);
     }
 
-    // Ensure counterparties of confirmed active debts are never missing from contact list
-    const myClean = cleanUsername(currentUsername);
-    for (const tx of transactions || []) {
-      if (!tx || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
-      const sClean = cleanUsername(tx.senderUsername);
-      const tgClean = cleanUsername(tx.targetUsername);
-      const isSenderMe = Boolean(myClean && sClean === myClean);
-      const isTargetMe = Boolean(myClean && tgClean === myClean);
-      let peer = '';
-      if (isSenderMe) peer = tgClean || cleanUsername(tx.contactName);
-      else if (isTargetMe) peer = sClean || cleanUsername(tx.contactName);
-      else peer = sClean !== myClean ? sClean : tgClean;
+    // Ensure counterparties of confirmed active debts are never missing from contact list (ONLINE mode only)
+    if (activeSyncMode === 'ONLINE') {
+      const myClean = cleanUsername(currentUsername);
+      for (const tx of transactions || []) {
+        if (!tx || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
+        const sClean = cleanUsername(tx.senderUsername);
+        const tgClean = cleanUsername(tx.targetUsername);
+        const isSenderMe = Boolean(myClean && sClean === myClean);
+        const isTargetMe = Boolean(myClean && tgClean === myClean);
+        let peer = '';
+        if (isSenderMe) peer = tgClean || cleanUsername(tx.contactName);
+        else if (isTargetMe) peer = sClean || cleanUsername(tx.contactName);
+        else peer = sClean !== myClean ? sClean : tgClean;
 
-      if (!peer || peer === 'حسابي' || peer === 'my account' || peer === myClean) continue;
-      if (!seen.has(peer)) {
-        seen.add(peer);
-        deduplicated.push({
-          id: `c-online-${peer}`,
-          name: `@${peer}`,
-          username: peer,
-          avatarColor: 'from-emerald-500 to-teal-600',
-          createdAt: tx.date || new Date().toISOString(),
-          netBalanceUSD: 0,
-          totalGivenUSD: 0,
-          totalPaidUSD: 0,
-          isOnlineVerified: true,
-        });
+        if (!peer || peer === 'حسابي' || peer === 'my account' || peer === myClean) continue;
+        if (!seen.has(peer)) {
+          seen.add(peer);
+          const existingMatch = contacts.find((c) => cleanUsername(c.username || c.name) === peer);
+          deduplicated.push({
+            id: `c-online-${peer}`,
+            name: `@${peer}`,
+            username: peer,
+            avatarColor: existingMatch?.avatarColor || 'from-emerald-500 to-teal-600',
+            avatarImage: existingMatch?.avatarImage,
+            createdAt: tx.date || new Date().toISOString(),
+            netBalanceUSD: 0,
+            totalGivenUSD: 0,
+            totalPaidUSD: 0,
+            isOnlineVerified: true,
+          });
+        }
       }
     }
 
     return deduplicated;
-  }, [contacts, transactions, currentUsername]);
+  }, [contacts, transactions, currentUsername, activeSyncMode]);
 
   const toggleExpand = (contactId: string) => {
     setExpandedContactId((prev) => (prev === contactId ? null : contactId));
@@ -385,9 +398,19 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                   {/* Left: Avatar & Names (Strict min-w-0 flex-1 so right side never overflows) */}
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div
-                      className="w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 bg-slate-100 border border-slate-200 text-slate-700 dark:bg-zinc-850 dark:border-zinc-750 dark:text-zinc-200"
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border border-slate-200/50 dark:border-zinc-750 overflow-hidden ${
+                        contact.avatarColor
+                          ? (contact.avatarColor.includes('gradient') || contact.avatarColor.includes('from-')
+                              ? `bg-gradient-to-tr ${contact.avatarColor} text-white`
+                              : `${contact.avatarColor} ${contact.avatarColor.includes('text-') ? '' : 'text-white'}`)
+                          : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-zinc-850 dark:border-zinc-750 dark:text-zinc-200'
+                      }`}
                     >
-                      {contact.name.charAt(0).toUpperCase()}
+                      {contact.avatarImage ? (
+                        <img src={contact.avatarImage} alt={contact.name} className="w-full h-full object-cover" />
+                      ) : (
+                        contact.name.charAt(0).toUpperCase()
+                      )}
                     </div>
                     <div className="min-w-0 flex-1">
                       <h4 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5 truncate">
@@ -670,6 +693,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         currencyCode={currencyCode}
         lang={lang}
         currentUsername={currentUsername}
+        activeSyncMode={activeSyncMode}
         onClose={() => setSettleTarget(null)}
         onConfirm={(customAmount) => {
           if (settleTarget) {

@@ -21,6 +21,7 @@ interface SettleConfirmModalProps {
   currencyCode: CurrencyCode;
   lang: Language;
   currentUsername?: string;
+  activeSyncMode?: 'ONLINE' | 'OFFLINE';
   onClose: () => void;
   onConfirm: (customAmount?: number, paymentMeta?: RepaymentPaymentMeta) => void;
 }
@@ -33,6 +34,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   currencyCode,
   lang,
   currentUsername,
+  activeSyncMode,
   onClose,
   onConfirm,
 }) => {
@@ -316,7 +318,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   : isPartial
                   ? 'تسجيل الدفعة الجزئية'
                   : isYouOwe
-                  ? 'إرسال طلب السداد للدائن'
+                  ? (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE' ? 'تأكيد السداد وتصفية المعاملة' : 'إرسال طلب السداد للدائن')
                   : 'تأكيد الاستلام وإغلاق الدين'
                 : isOver
                 ? 'Exceeds Debt (Blocked)'
@@ -327,7 +329,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 : isPartial
                 ? 'Save Partial Payment'
                 : isYouOwe
-                ? 'Send Settle Request'
+                ? (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE' ? 'Confirm & Settle Debt' : 'Send Settle Request')
                 : 'Confirm & Settle'}
             </span>
           </button>

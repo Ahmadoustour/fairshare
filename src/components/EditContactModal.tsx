@@ -80,8 +80,14 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
-            <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs ${selectedColor}`}>
-              {name.trim() ? name.trim().charAt(0).toUpperCase() : '?'}
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs overflow-hidden ${
+              selectedColor.includes('from-') ? `bg-gradient-to-br ${selectedColor}` : selectedColor
+            }`}>
+              {contact.avatarImage ? (
+                <img src={contact.avatarImage} alt={name} className="w-full h-full object-cover rounded-xl" />
+              ) : (
+                name.trim() ? name.trim().charAt(0).toUpperCase() : '?'
+              )}
             </div>
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
               {t.editContact}

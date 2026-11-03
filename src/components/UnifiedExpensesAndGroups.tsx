@@ -1220,8 +1220,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     </button>
                                   )}
 
-                                  {/* Debt Amount Edit / Negotiation Button for Confirmed Debts (Strict Bilateral Max 3 Rounds Cap per 24 hours) */}
-                                  {tx.status !== 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
+                                  {/* Debt Amount Edit / Negotiation Button for Confirmed Debts (Strict Bilateral Max 3 Rounds Cap per 24 hours) - Online mode only */}
+                                  {activeSyncMode === 'ONLINE' && tx.mode !== 'OFFLINE' && tx.status !== 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
                                     const negRounds = getNegotiationCountInLast24Hours(tx);
                                     const isMaxNegotiations = negRounds >= 3;
 
@@ -1433,6 +1433,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
                                   <span>
                                     {(() => {
+                                      const isOffline = activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE';
+                                      if (isOffline) {
+                                        return isArabic ? 'تسديد وتصفية هذه المعاملة' : 'Settle & Clear Transaction';
+                                      }
                                       const myUserClean = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
                                       const normVal = getNormalizedSignedAmount(tx, myUserClean);
                                       const isCreditorRole = normVal < 0 || (normVal === 0 && tx.flowType === 'YOU_PAID_THEM');
@@ -1457,8 +1461,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </div>
                           )}
 
-                          {/* Direct Cashflow (Income / Expense) Quick Edit & Delete Bar in Expanded View */}
-                          {(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && (
+                          {/* Direct Cashflow or ANY Offline Transaction Quick Edit & Delete Bar in Expanded View */}
+                          {(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE') && (
                             <div className="grid grid-cols-2 gap-2 pt-1">
                               <button
                                 type="button"
@@ -1518,7 +1522,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 </button>
                               </div>
 
-                              {(!tx.isImmutable && tx.status !== 'CONFIRMED') && (
+                              {(!tx.isImmutable && tx.status !== 'CONFIRMED' || activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE') && (
                                 <button
                                   type="button"
                                   onClick={(e) => handleDeleteClick(tx, e)}
@@ -1526,7 +1530,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   title={isArabic ? 'إلغاء أو حذف المعاملة' : 'Cancel or Delete'}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? 'إلغاء / حذف' : 'Delete'}</span>
+                                  <span>{isArabic ? 'حذف المعاملة' : 'Delete'}</span>
                                 </button>
                               )}
                             </div>

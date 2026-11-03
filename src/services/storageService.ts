@@ -152,30 +152,52 @@ export const storageService = {
 
   getContacts(accountId?: string, mode?: AppSyncMode): Contact[] {
     const key = this.getStorageKey('fairshare_contacts', accountId, mode);
+    const isOffline = mode === 'OFFLINE' || key.endsWith('_OFFLINE');
     const raw = safeLocalStorageGet(key);
+    let contacts: Contact[] = [];
     if (!raw) {
       // Check legacy once for initial migration
       const legacy = safeLocalStorageGet(STORAGE_KEYS.CONTACTS);
       if (legacy && key.includes('acc_main_OFFLINE')) {
         safeLocalStorageSet(key, legacy);
         try {
-          return JSON.parse(legacy);
+          contacts = JSON.parse(legacy);
         } catch {
-          return [];
+          contacts = [];
         }
       }
-      return [];
+    } else {
+      try {
+        contacts = JSON.parse(raw);
+      } catch {
+        contacts = [];
+      }
     }
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return [];
+    if (isOffline) {
+      return contacts.filter(
+        (c) =>
+          !c.isOnline &&
+          !c.isOnlineVerified &&
+          !c.id?.startsWith('c-online-') &&
+          !c.name?.startsWith('@')
+      );
     }
+    return contacts;
   },
 
   saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_contacts', accountId, mode);
-    safeLocalStorageSet(key, JSON.stringify(contacts));
+    const isOffline = mode === 'OFFLINE' || key.endsWith('_OFFLINE');
+    const toSave = isOffline
+      ? contacts.filter(
+          (c) =>
+            !c.isOnline &&
+            !c.isOnlineVerified &&
+            !c.id?.startsWith('c-online-') &&
+            !c.name?.startsWith('@')
+        )
+      : contacts;
+    safeLocalStorageSet(key, JSON.stringify(toSave));
     if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
       this.notifyOfflineChange();
     }
