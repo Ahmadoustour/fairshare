@@ -8857,19 +8857,33 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
     const user = matchedUser || usersList.find((u) => u.id === userId);
 
-    // Determine final wallet cash: either from entry, user profile, or any user ledger
-    let finalWalletCash = typeof entry?.walletCash === 'number'
-      ? entry.walletCash
-      : (typeof user?.walletCash === 'number' ? user.walletCash : 0);
+    // Determine final wallet cash: isolated strictly per mode (OFFLINE has its own wallet, ONLINE has its own wallet)
+    let finalWalletCash = 0;
+    if (currentMode === 'ONLINE') {
+      finalWalletCash = typeof entry?.walletCash === 'number'
+        ? entry.walletCash
+        : (typeof user?.walletCash === 'number' ? user.walletCash : 0);
 
-    if (finalWalletCash === 0 && typeof user?.walletCash === 'number') {
-      finalWalletCash = user.walletCash;
-    }
-    if (finalWalletCash === 0) {
-      for (const k of Object.keys(ledgers)) {
-        if (userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && typeof ledgers[k]?.walletCash === 'number' && ledgers[k].walletCash !== 0) {
-          finalWalletCash = ledgers[k].walletCash;
-          break;
+      if (finalWalletCash === 0 && typeof user?.walletCash === 'number') {
+        finalWalletCash = user.walletCash;
+      }
+      if (finalWalletCash === 0) {
+        for (const k of Object.keys(ledgers)) {
+          if (k.endsWith('_ONLINE') && userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && typeof ledgers[k]?.walletCash === 'number' && ledgers[k].walletCash !== 0) {
+            finalWalletCash = ledgers[k].walletCash;
+            break;
+          }
+        }
+      }
+    } else {
+      // OFFLINE mode: strictly isolated to OFFLINE storage; never reads online profile cash!
+      finalWalletCash = typeof entry?.walletCash === 'number' ? entry.walletCash : 0;
+      if (finalWalletCash === 0) {
+        for (const k of Object.keys(ledgers)) {
+          if (k.endsWith('_OFFLINE') && userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && typeof ledgers[k]?.walletCash === 'number' && ledgers[k].walletCash !== 0) {
+            finalWalletCash = ledgers[k].walletCash;
+            break;
+          }
         }
       }
     }
@@ -10267,6 +10281,17 @@ export const SERVER_CURRENCY_RATES_FROM_USD: Record<string, number> = {
   LBP: 89500.0,
 };
 
+export function serverConvertBetweenCurrencies(amount: number, fromCurrency: string = 'USD', toCurrency: string = 'USD'): number {
+  if (!amount || isNaN(amount) || fromCurrency === toCurrency) return amount || 0;
+  const fromRate = SERVER_CURRENCY_RATES_FROM_USD[fromCurrency] || 1.0;
+  const toRate = SERVER_CURRENCY_RATES_FROM_USD[toCurrency] || 1.0;
+  const usdAmount = amount / fromRate;
+  const converted = usdAmount * toRate;
+  return ['LBP', 'JPY', 'IRR', 'IQD'].includes(toCurrency)
+    ? Math.round(converted)
+    : Math.round(converted * 100) / 100;
+}
+
 // 6. ONLINE TRANSACTION CREATION & REAL RECIPIENT NOTIFICATION
 app.post(['/api/transactions/create-online', '/transactions/create-online'], async (req, res) => {
   try {
@@ -11074,7 +11099,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             // When a NEW debt is confirmed (borrower receiving borrowed funds / استدانة من شخص):
             // Add the borrowed cash directly to the borrower's wallet cash!
             if (isConfirmed && !isSettlement && tx.signedAmount > 0 && foundTargetTx?.status === 'PENDING_APPROVAL') {
-              const borrowedAmt = Math.abs(tx.originalAmount || tx.signedAmount || 0);
+              const borrowedAmt = serverConvertBetweenCurrencies(
+                tx.originalAmount || Math.abs(tx.signedAmount || 0),
+                tx.originalCurrency || 'USD',
+                entry.walletCurrency || entry.currency || 'USD'
+              );
               entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + borrowedAmt) * 100) / 100;
             }
 
@@ -12218,20 +12247,26 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       }
     }
 
-    // STRICT BILATERAL DEBT IMMUTABILITY SHIELD: Debts can NEVER be deleted by either Creditor or Debtor!
+    // STRICT BILATERAL DEBT IMMUTABILITY SHIELD: Active Bilateral Debts can NEVER be deleted by either Creditor or Debtor!
     if (locatedTx) {
       const isDirectCashflow = Boolean(
         locatedTx.isDirectCashflow ||
         locatedTx.flowType === 'INCOME' ||
         locatedTx.flowType === 'EXPENSE'
       );
-      if (!isDirectCashflow) {
-        const isNonActive = locatedTx.status === 'REJECTED' || locatedTx.status === 'CANCELLED' || Boolean(locatedTx.settled) || Boolean(locatedTx.canceledBy);
+      const isOfflineTx = locatedTx.mode === 'OFFLINE' || req.body?.mode === 'OFFLINE' || locatedOwnerKey.endsWith('_OFFLINE');
+      if (!isDirectCashflow && !isOfflineTx) {
+        const isNonActive =
+          locatedTx.status === 'REJECTED' ||
+          locatedTx.status === 'CANCELLED' ||
+          locatedTx.status === 'PENDING_APPROVAL' ||
+          Boolean(locatedTx.settled) ||
+          Boolean(locatedTx.canceledBy);
         if (!isNonActive) {
           return res.status(403).json({
             success: false,
             debtDeletionForbidden: true,
-            error: 'يُمنع منعاً باتاً حذف معاملات الديون لكلا الطرفين (الدائن والمدين) لحماية الحقوق والنزاهة المالية',
+            error: 'يُمنع منعاً باتاً حذف معاملات الديون النشطة لكلا الطرفين (الدائن والمدين) لحماية الحقوق والنزاهة المالية',
           });
         }
       }
@@ -12251,19 +12286,35 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
     let deletedCount = 0;
     const nowIso = new Date().toISOString();
 
+    const callerCandidatePrefixes = Array.from(new Set([
+      effectiveUserId,
+      cleanUid,
+      cleanUsername,
+      cleanAccId,
+      callerUser?.id,
+      callerUser?.username,
+    ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
+
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
-      const belongsToCaller =
-        (effectiveUserId && (key.startsWith(`${effectiveUserId}_`) || key === effectiveUserId)) ||
-        (cleanAccId && (key === cleanAccId || key.includes(`_${cleanAccId}_`)));
-      if (!belongsToCaller) continue;
+      const keyLower = key.toLowerCase();
+      const belongsToCaller = callerCandidatePrefixes.some(
+        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
+      );
+      const isMirroredCleanup = Boolean(
+        locatedTx &&
+        (locatedTx.status === 'PENDING_APPROVAL' || locatedTx.status === 'CANCELLED' || locatedTx.status === 'REJECTED' || locatedTx.mode === 'OFFLINE')
+      );
+      if (!belongsToCaller && !isMirroredCleanup) continue;
 
       const beforeLen = entry.transactions.length;
       entry.transactions = entry.transactions.filter((tx: any) => {
         if (!tx) return false;
-        const matchesId = tx.id === cleanTxId || tx.originalTxId === cleanTxId;
-        if (!matchesId) return true;
-        return false;
+        const matchesId =
+          tx.id === cleanTxId ||
+          tx.originalTxId === cleanTxId ||
+          (locatedTx && (tx.id === locatedTx.id || tx.id === locatedTx.originalTxId || tx.originalTxId === locatedTx.id || (locatedTx.originalTxId && tx.originalTxId === locatedTx.originalTxId)));
+        return !matchesId;
       });
 
       if (entry.transactions.length < beforeLen) {
@@ -12271,7 +12322,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
         entry.updatedAt = nowIso;
       }
 
-      if (typeof walletCash === 'number' && !isNaN(walletCash) && !key.endsWith('_accounts_list')) {
+      if (belongsToCaller && typeof walletCash === 'number' && !isNaN(walletCash) && !key.endsWith('_accounts_list')) {
         const callerMode = req.body?.mode || (key.endsWith('_OFFLINE') ? 'OFFLINE' : 'ONLINE');
         if (key.endsWith(`_${callerMode}`)) {
           entry.walletCash = walletCash;

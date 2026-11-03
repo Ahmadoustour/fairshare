@@ -2004,6 +2004,7 @@ export const apiService = {
     accountId?: string;
     username?: string;
     transactionId: string;
+    mode?: string;
     walletCash?: number;
   }): Promise<{ success: boolean; deletedCount?: number; debtDeletionForbidden?: boolean; message?: string; error?: string }> {
     try {

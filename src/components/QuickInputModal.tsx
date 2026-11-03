@@ -528,12 +528,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       }
     }
 
-    // Point 11: 24-Hour Debt Rule per person
-    if (!isDirect && entryMode === 'DEBT') {
+    // 24-Hour Debt Rule per person
+    // OFFLINE MODE: Unlimited transactions! Stored exclusively on local device.
+    // ONLINE MODE ONLY: Maximum 4 transactions every 24 hours per counterparty.
+    if (!isDirect && entryMode === 'DEBT' && activeSyncMode === 'ONLINE') {
       const nowMs = Date.now();
       const contactIdentifier = name.trim().toLowerCase();
-      const recentDebt = transactions.find((t) => {
-        if (t.isDirectCashflow || t.settled || t.status === 'REJECTED') return false;
+      const recentDebtsWithPerson = transactions.filter((t) => {
+        if (t.isDirectCashflow || t.status === 'REJECTED') return false;
         const matchesContact =
           (contactId && t.contactId && t.contactId === contactId) ||
           (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
@@ -543,11 +545,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         return !isNaN(txTime) && (nowMs - txTime < 24 * 60 * 60 * 1000);
       });
 
-      if (recentDebt) {
+      if (recentDebtsWithPerson.length >= 4) {
         setDuplicateWarning(
           isArabic
-            ? `⚠️ قاعدة الـ 24 ساعة: يوجد دين مالي نشط تم إنشاؤه مع هذا الشخص خلال آخر 24 ساعة (#${recentDebt.id.slice(-6)}). يرجى تعديل الدين القائم أو تسجيل دفعة سداد بدلاً من تكرار القيود.`
-            : `⚠️ 24-Hour Rule: An active debt was already created with this person in the last 24h (#${recentDebt.id.slice(-6)}). Please modify the existing debt or record a payment.`
+            ? '⚠️ الحد الأقصى للمعاملات: يُسمح بحد أقصى 4 معاملات كل 24 ساعة لكل شخص في وضع الأونلاين (تم استهلاك 4 معاملات). يرجى الانتظار أو تعديل المعاملات القائمة.'
+            : '⚠️ Limit reached: Maximum 4 transactions per 24 hours per person allowed in Online mode.'
         );
         setIsSubmitting(false);
         return;

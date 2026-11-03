@@ -330,14 +330,6 @@ export const storageService = {
       return parseFloat(rawModeVal) || 0;
     }
 
-    // 2. Initial fallback from unified/legacy keys if mode key not yet written
-    const legacyUnified = safeLocalStorageGet(`fairshare_wallet_cash_${activeId}`);
-    if (legacyUnified !== null) {
-      const val = parseFloat(legacyUnified) || 0;
-      safeLocalStorageSet(modeKey, val.toString());
-      return val;
-    }
-
     return 0;
   },
 
@@ -350,14 +342,18 @@ export const storageService = {
     // 1. Save strictly to this mode's wallet key (separate wallet for OFFLINE and ONLINE)
     safeLocalStorageSet(modeKey, cashStr);
 
-    // 2. Mirror into app settings immediately
+    // 2. Mirror into app settings only if this mode matches current active account mode
     try {
-      const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
-      if (rawSettings) {
-        const s = JSON.parse(rawSettings);
-        if (s.currentWalletCashUSD !== cash) {
-          s.currentWalletCashUSD = cash;
-          safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
+      const activeAccount = this.getActiveAccount();
+      const currentActiveMode = activeAccount?.mode || 'OFFLINE';
+      if (effectiveMode === currentActiveMode) {
+        const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
+        if (rawSettings) {
+          const s = JSON.parse(rawSettings);
+          if (s.currentWalletCashUSD !== cash) {
+            s.currentWalletCashUSD = cash;
+            safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
+          }
         }
       }
     } catch {}

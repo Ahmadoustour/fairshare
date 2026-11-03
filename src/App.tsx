@@ -178,12 +178,17 @@ export default function App() {
   contactsRef.current = contacts;
   const activeAccountIdRef = useRef<string>(activeAccount?.id || '');
   activeAccountIdRef.current = activeAccount?.id || '';
+  const deletedTxIdsRef = useRef<Set<string>>(new Set());
   const inFlightMutationsRef = useRef<number>(0);
   const mutationCooldownUntilRef = useRef<number>(0);
 
-  const runTrackedMutation = <T,>(promise: Promise<T>, cooldownMs: number = 2500): Promise<T> => {
+  const runTrackedMutation = <T,>(
+    actionOrPromise: Promise<T> | (() => Promise<T>),
+    cooldownMs: number = 2500
+  ): Promise<T> => {
     inFlightMutationsRef.current += 1;
     mutationCooldownUntilRef.current = Date.now() + cooldownMs + 1000;
+    const promise = typeof actionOrPromise === 'function' ? actionOrPromise() : actionOrPromise;
     return promise.finally(() => {
       inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
       mutationCooldownUntilRef.current = Date.now() + cooldownMs;
@@ -1347,7 +1352,10 @@ export default function App() {
           }
 
           if (res.hasData && Array.isArray(res.transactions)) {
-            const newTxs = deduplicateLedgerTransactions(res.transactions);
+            const rawNewTxs = deduplicateLedgerTransactions(res.transactions);
+            const newTxs = rawNewTxs.filter(
+              (t) => !deletedTxIdsRef.current.has(t.id) && (!t.originalTxId || !deletedTxIdsRef.current.has(t.originalTxId))
+            );
             const findMatch = (target: Transaction) =>
               currentTxs.find((otx) =>
                 otx.id === target.id ||
@@ -1396,6 +1404,20 @@ export default function App() {
 
                 // 1. Transaction Confirmed
                 if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'CONFIRMED') {
+                  if (ntx.signedAmount > 0 || ntx.flowType === 'THEY_GAVE_YOU') {
+                    // Borrower's loan confirmed by lender -> credit wallet cash!
+                    const walletCurr = settings.walletCurrency || 'USD';
+                    const borrowedAmt = convertBetweenCurrencies(
+                      ntx.originalAmount || Math.abs(ntx.signedAmount),
+                      ntx.originalCurrency || 'USD',
+                      walletCurr
+                    );
+                    setSettings((prev) => {
+                      const newCash = Math.round(((prev.currentWalletCashUSD ?? 0) + borrowedAmt) * 100) / 100;
+                      storageService.saveWalletCash(newCash, activeAccount.id, activeAccount.mode);
+                      return { ...prev, currentWalletCashUSD: newCash };
+                    });
+                  }
                   notificationService.addNotification({
                     id: `txresp_${canonicalTxKey}_CONFIRMED`,
                     type: 'TRANSACTION_CONFIRMED',
@@ -1969,10 +1991,15 @@ export default function App() {
     // Direct income/expense changes wallet cash.
     // In addition, receiving borrowed money (أن أتدين من أحد - signedAmount > 0) in offline mode physically adds cash to wallet!
     const walletCurr = settings.walletCurrency || 'USD';
-    const isBorrowingDebt = !isDirect && !isOnline && txData.signedAmount > 0;
+    const isBorrowingDebt = !isDirect && !isOnline && (txData.signedAmount > 0 || txData.flowType === 'THEY_GAVE_YOU');
+    const borrowedCash = convertBetweenCurrencies(
+      txData.originalAmount !== undefined ? txData.originalAmount : Math.abs(txData.signedAmount),
+      txData.originalCurrency || 'USD',
+      walletCurr
+    );
     const cashDelta = isDirect
       ? convertFromBase(txData.signedAmount, walletCurr)
-      : (isBorrowingDebt ? convertFromBase(Math.abs(txData.signedAmount), walletCurr) : 0);
+      : (isBorrowingDebt ? borrowedCash : 0);
     const updatedWalletCash = (settings.currentWalletCashUSD ?? 0) + cashDelta;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     setSettings(updatedSettings);
@@ -2052,6 +2079,12 @@ export default function App() {
     const tx = transactions.find((t) => t.id === id);
     if (!tx) return;
 
+    // Track ID in deletedTxIdsRef so polling will never resurrect it
+    deletedTxIdsRef.current.add(id);
+    if (tx.originalTxId) {
+      deletedTxIdsRef.current.add(tx.originalTxId);
+    }
+
     const isDirect = Boolean(
       tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
     );
@@ -2062,15 +2095,19 @@ export default function App() {
     if (!isDirect && !isOffline) {
       if (tx.status === 'PENDING_APPROVAL') {
         handleExecuteVerification(id, 'REJECT', isArabic ? 'ملغاة بواسطة المرسل' : 'Canceled by sender');
-        const remainingTxs = transactions.filter((t) => t.id !== id);
+        const remainingTxs = transactions.filter((t) => t.id !== id && t.originalTxId !== id);
+        transactionsRef.current = remainingTxs;
         setTransactions(remainingTxs);
         storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
         if (authUser) {
-          apiService.deleteDirectTransaction({
-            userId: authUser.id,
-            accountId: activeAccount.id,
-            username: authUser.username,
-            transactionId: id,
+          runTrackedMutation(async () => {
+            await apiService.deleteDirectTransaction({
+              userId: authUser.id,
+              accountId: activeAccount.id,
+              username: authUser.username,
+              transactionId: id,
+              mode: activeAccount.mode,
+            });
           }).catch(() => {});
         }
         syncCurrentLedger(contacts, remainingTxs, settings.currentWalletCashUSD ?? 0, settings, [id]);
@@ -2078,15 +2115,19 @@ export default function App() {
         return;
       }
       if (tx.status === 'REJECTED' || Boolean(tx.settled) || Boolean(tx.canceledBy)) {
-        const remainingTxs = transactions.filter((t) => t.id !== id);
+        const remainingTxs = transactions.filter((t) => t.id !== id && t.originalTxId !== id);
+        transactionsRef.current = remainingTxs;
         setTransactions(remainingTxs);
         storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
         if (authUser) {
-          apiService.deleteDirectTransaction({
-            userId: authUser.id,
-            accountId: activeAccount.id,
-            username: authUser.username,
-            transactionId: id,
+          runTrackedMutation(async () => {
+            await apiService.deleteDirectTransaction({
+              userId: authUser.id,
+              accountId: activeAccount.id,
+              username: authUser.username,
+              transactionId: id,
+              mode: activeAccount.mode,
+            });
           }).catch(() => {});
         }
         syncCurrentLedger(contacts, remainingTxs, settings.currentWalletCashUSD ?? 0, settings, [id]);
@@ -2107,24 +2148,30 @@ export default function App() {
       let nextCash = settings.currentWalletCashUSD ?? 0;
       if (tx.signedAmount > 0) {
         // Reverse borrowed cash that was added to offline wallet
-        const borrowedAmt = convertFromBase(Math.abs(tx.signedAmount), walletCurr);
+        const borrowedAmt = tx.originalCurrency && tx.originalAmount
+          ? convertBetweenCurrencies(tx.originalAmount, tx.originalCurrency, walletCurr)
+          : convertFromBase(Math.abs(tx.signedAmount), walletCurr);
         nextCash = Math.max(0, Math.round((nextCash - borrowedAmt) * 100) / 100);
         storageService.saveWalletCash(nextCash, activeAccount.id, activeAccount.mode);
         setSettings((prev) => ({ ...prev, currentWalletCashUSD: nextCash }));
       }
-      const remainingTxs = transactions.filter((t) => t.id !== id);
+      const remainingTxs = transactions.filter((t) => t.id !== id && t.originalTxId !== id);
+      transactionsRef.current = remainingTxs;
       const updatedContacts = recalculateContactBalances(contacts, remainingTxs);
       setTransactions(remainingTxs);
       setContacts(updatedContacts);
       storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
       if (authUser) {
-        apiService.deleteDirectTransaction({
-          userId: authUser.id,
-          accountId: activeAccount.id,
-          username: authUser.username,
-          transactionId: id,
-          walletCash: nextCash,
+        runTrackedMutation(async () => {
+          await apiService.deleteDirectTransaction({
+            userId: authUser.id,
+            accountId: activeAccount.id,
+            username: authUser.username,
+            transactionId: id,
+            mode: activeAccount.mode,
+            walletCash: nextCash,
+          });
         }).catch(() => {});
       }
       syncCurrentLedger(updatedContacts, remainingTxs, nextCash, settings, [id]);
@@ -2158,7 +2205,8 @@ export default function App() {
       : Math.round(rawNextCash * 100) / 100;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
 
-    const updated = transactions.filter((t) => t.id !== id);
+    const updated = transactions.filter((t) => t.id !== id && t.originalTxId !== id);
+    transactionsRef.current = updated;
     setTransactions(updated);
     setSettings(updatedSettings);
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
@@ -2167,24 +2215,23 @@ export default function App() {
     syncCurrentLedger(contacts, updated, updatedWalletCash, updatedSettings, [id]);
 
     if (authUser) {
-      apiService
-        .deleteDirectTransaction({
+      runTrackedMutation(async () => {
+        await apiService.deleteDirectTransaction({
           userId: authUser.id,
           accountId: activeAccount.id,
           username: authUser.username,
           transactionId: id,
+          mode: activeAccount.mode,
           walletCash: updatedWalletCash,
-        })
-        .catch(() => {});
-      apiService
-        .syncWalletCash({
+        });
+        await apiService.syncWalletCash({
           userId: authUser.id,
           walletCash: updatedWalletCash,
           currency: updatedSettings.currency,
           walletCurrency: updatedSettings.walletCurrency,
           secondaryCurrency: updatedSettings.secondaryCurrency,
-        })
-        .catch(() => {});
+        });
+      }).catch(() => {});
     }
 
     showToast(
@@ -3969,7 +4016,9 @@ export default function App() {
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
       } else if (targetTx && targetTx.signedAmount > 0) {
         // User confirmed receiving borrowed funds (استدانة من شخص)!
-        const borrowedAmt = convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
+        const borrowedAmt = targetTx.originalCurrency && targetTx.originalAmount
+          ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
+          : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
         nextWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + borrowedAmt) * 100) / 100;
         const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
         setSettings(updatedSettings);
