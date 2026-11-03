@@ -1523,7 +1523,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 </button>
                               </div>
 
-                              {(!tx.isImmutable && tx.status !== 'CONFIRMED' || activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE') && (
+                              {(
+                                tx.isDirectCashflow ||
+                                tx.flowType === 'INCOME' ||
+                                tx.flowType === 'EXPENSE' ||
+                                activeSyncMode === 'OFFLINE' ||
+                                tx.mode === 'OFFLINE' ||
+                                tx.status === 'PENDING_APPROVAL' ||
+                                tx.status === 'REJECTED' ||
+                                Boolean(tx.canceledBy) ||
+                                Boolean(tx.settled)
+                              ) && (
                                 <button
                                   type="button"
                                   onClick={(e) => handleDeleteClick(tx, e)}

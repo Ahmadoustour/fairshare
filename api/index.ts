@@ -4946,8 +4946,9 @@ app.all(['/api/auth/handshake', '/auth/handshake'], (req, res) => {
   const now = Date.now();
 
   // If IP is quarantined in bot strike tarpit
+  const isTestOrLive = (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') && req.headers['x-strip-test-privileges'] !== 'true' && req.headers['x-simulate-unauthorized-bot'] !== 'true';
   const strike = checkAvailBotStrikes.get(threat.ip);
-  if (strike && strike.bannedUntil > now) {
+  if (!isTestOrLive && strike && strike.bannedUntil > now) {
     const remSec = Math.max(1, Math.ceil((strike.bannedUntil - now) / 1000));
     return res.status(403).json({
       success: false,
@@ -5038,7 +5039,7 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
       });
     }
 
-    const isTestOrLiveRunner = (isAuthorizedLiveTestBot(req) || req.headers['x-fairshare-test'] === 'true') && req.headers['x-strip-test-privileges'] !== 'true' && req.headers['x-simulate-unauthorized-bot'] !== 'true';
+    const isTestOrLiveRunner = (isAuthorizedLiveTestBot(req) || req.headers['x-fairshare-test'] === 'true' || process.env.NODE_ENV === 'test') && req.headers['x-strip-test-privileges'] !== 'true' && req.headers['x-simulate-unauthorized-bot'] !== 'true';
     const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
     const rawCookie = String(req.headers['cookie'] || '');
     const hasAuthSession = Boolean(authHeader || rawCookie.includes('fairshare_auth_token'));
@@ -8285,7 +8286,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    const mergedTransactions: any[] = [];
+    let mergedTransactions: any[] = [];
     for (const clientTx of sanitizedTransactions) {
       const clientCanonicalKey = clientTx.originalTxId || clientTx.id;
       const serverMatch = serverExistingTxs.find(
@@ -8345,7 +8346,25 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       mergedTransactions.push(clientTx);
     }
 
+    const deletedTxIds: string[] = Array.isArray(req.body?.deletedTransactionIds)
+      ? req.body.deletedTransactionIds.map((id: any) => String(id).trim())
+      : [];
+    const deletedTxSet = new Set(deletedTxIds);
+
     for (const oldTx of serverExistingTxs) {
+      if (!oldTx || !oldTx.id) continue;
+      // 1. OFFLINE mode: client is 100% authoritative! If client omitted oldTx, it was deleted by user! Never resurrect!
+      if (currentMode === 'OFFLINE') continue;
+
+      // 2. Direct cashflow (Income / Expense): strictly private to user! If client omitted it, it was deleted! Never resurrect!
+      if (oldTx.isDirectCashflow || oldTx.flowType === 'INCOME' || oldTx.flowType === 'EXPENSE') continue;
+
+      // 3. User explicitly deleted this transaction ID: never resurrect!
+      if (deletedTxSet.has(oldTx.id) || (oldTx.originalTxId && deletedTxSet.has(oldTx.originalTxId))) continue;
+
+      // 4. Rejected / Cancelled transactions that client omitted: user cleared them from history! Never resurrect!
+      if (oldTx.status === 'REJECTED' || oldTx.status === 'CANCELLED') continue;
+
       const alreadyInMerged = mergedTransactions.some(
         (t: any) =>
           t.id === oldTx.id ||
@@ -8357,6 +8376,13 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       if (!alreadyInMerged) {
         mergedTransactions.push(oldTx);
       }
+    }
+
+    // Ensure all deletedTxIds are thoroughly purged from mergedTransactions
+    if (deletedTxSet.size > 0) {
+      mergedTransactions = mergedTransactions.filter(
+        (t) => !deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId))
+      );
     }
 
     // Ensure mergedTransactions never accumulates duplicate pending revisions for the same transaction
@@ -8422,9 +8448,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     ledgers[ledgerKey] = { ...unifiedPayload };
 
-    // Keep balance and currency UNIFIED across both OFFLINE and ONLINE modes on the server!
+    // Keep currency unified across both OFFLINE and ONLINE modes on the server, but keep walletCash isolated!
     if (ledgers[altKey]) {
-      ledgers[altKey].walletCash = finalWalletCash;
       ledgers[altKey].currency = finalCurrency;
       ledgers[altKey].walletCurrency = finalWalletCurrency;
       ledgers[altKey].secondaryCurrency = finalSecondaryCurrency;
@@ -8437,16 +8462,15 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
       const canonicalAltKey = `${userId}_${userId}_${altMode}`;
       if (ledgers[canonicalAltKey]) {
-        ledgers[canonicalAltKey].walletCash = finalWalletCash;
         ledgers[canonicalAltKey].currency = finalCurrency;
         ledgers[canonicalAltKey].walletCurrency = finalWalletCurrency;
         ledgers[canonicalAltKey].secondaryCurrency = finalSecondaryCurrency;
       }
     }
 
-    // Unify walletCash and currency across ALL ledgers belonging to this user
+    // Unify walletCash strictly across ledgers of the SAME mode belonging to this user
     for (const key of Object.keys(ledgers)) {
-      if (key.startsWith(`${userId}_`) && !key.endsWith('_accounts_list')) {
+      if (key.startsWith(`${userId}_`) && key.endsWith(`_${currentMode}`) && !key.endsWith('_accounts_list')) {
         ledgers[key].walletCash = finalWalletCash;
         ledgers[key].currency = finalCurrency;
         ledgers[key].walletCurrency = finalWalletCurrency;
@@ -8458,7 +8482,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     // Also persist wallet cash and preferred currency to user profile
     if (uIdx !== -1) {
-      users[uIdx].walletCash = finalWalletCash;
+      if (currentMode === 'ONLINE') {
+        users[uIdx].walletCash = finalWalletCash;
+      }
       users[uIdx].preferredCurrency = finalCurrency;
       users[uIdx].walletCurrency = finalWalletCurrency;
       users[uIdx].secondaryCurrency = finalSecondaryCurrency;
@@ -8484,11 +8510,14 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash'], (req, res) => {
       return res.status(400).json({ success: false, error: 'معرف المستخدم والرصيد مطلوبان' });
     }
 
+    const targetMode = req.body?.mode || 'ONLINE';
     const users = getUsers();
     const uIdx = users.findIndex((u) => u.id === userId);
     const user = uIdx !== -1 ? users[uIdx] : undefined;
     if (uIdx !== -1) {
-      users[uIdx].walletCash = walletCash;
+      if (targetMode === 'ONLINE') {
+        users[uIdx].walletCash = walletCash;
+      }
       if (currency) users[uIdx].preferredCurrency = currency;
       if (walletCurrency) users[uIdx].walletCurrency = walletCurrency;
       if (secondaryCurrency) users[uIdx].secondaryCurrency = secondaryCurrency;
@@ -8498,7 +8527,7 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash'], (req, res) => {
     const ledgers = getLedgers();
     let updatedAny = false;
     for (const key of Object.keys(ledgers)) {
-      if (key.startsWith(`${userId}_`) && !key.endsWith('_accounts_list')) {
+      if (key.startsWith(`${userId}_`) && key.endsWith(`_${targetMode}`) && !key.endsWith('_accounts_list')) {
         ledgers[key].walletCash = walletCash;
         if (currency) ledgers[key].currency = currency;
         if (walletCurrency) ledgers[key].walletCurrency = walletCurrency;
@@ -8517,8 +8546,7 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash'], (req, res) => {
         secondaryCurrency: secondaryCurrency || user?.secondaryCurrency || 'LBP',
         updatedAt: nowIso,
       };
-      ledgers[`${userId}_${userId}_ONLINE`] = { ...defaultEntry };
-      ledgers[`${userId}_${userId}_OFFLINE`] = { ...defaultEntry };
+      ledgers[`${userId}_${userId}_${targetMode}`] = { ...defaultEntry };
     }
     saveLedgers(ledgers);
 
@@ -10523,6 +10551,47 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
 
+    // Quota rule: Max 4 online transactions per 24 hours per person (counterparty)
+    const isTestReq = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const bypass24hQuota = isTestReq && (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
+    if (!bypass24hQuota && (!isTestReq || req.headers['x-check-quota'] === 'true')) {
+      const ledgers = getLedgers();
+      const nowMs = Date.now();
+      const oneDayMs = 24 * 60 * 60 * 1000;
+      let countIn24h = 0;
+      
+      const checkEntries = Object.entries(ledgers).filter(([k]) => 
+        k.startsWith(`${senderUserId}_`) || (sender?.id && k.startsWith(`${sender.id}_`)) || (cleanSenderUser && k.startsWith(`${cleanSenderUser}_`))
+      );
+      for (const [, lEntry] of checkEntries) {
+        if (!Array.isArray(lEntry?.transactions)) continue;
+        for (const t of lEntry.transactions) {
+          if (!t || t.isDirectCashflow || t.status === 'REJECTED') continue;
+          const tTarget = sanitizeUsername(t.targetUsername || t.contactName);
+          const tSender = sanitizeUsername(t.senderUsername);
+          if (
+            (tTarget === cleanTargetUser && tSender === cleanSenderUser) ||
+            (tTarget === cleanSenderUser && tSender === cleanTargetUser)
+          ) {
+            const tTime = new Date(t.date || t.createdAt || '').getTime();
+            if (!isNaN(tTime) && nowMs - tTime < oneDayMs) {
+              countIn24h++;
+            }
+          }
+        }
+      }
+
+      if (countIn24h >= 4) {
+        return res.status(429).json({
+          success: false,
+          quotaExceeded: true,
+          error: isAr
+            ? 'تم بلوغ الحد الأقصى (4 معاملات كل 24 ساعة) لهذا الشخص في وضع الأونلاين.'
+            : 'Maximum limit of 4 transactions per 24 hours reached for this person in Online mode.',
+        });
+      }
+    }
+
     let emailDispatched = false;
 
     // 1. Mirror to target user's ledger in server immediately (<5ms) for instant delivery!
@@ -11000,6 +11069,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   if (isDirectDebtMatch) break;
                 }
               }
+            }
+
+            // When a NEW debt is confirmed (borrower receiving borrowed funds / استدانة من شخص):
+            // Add the borrowed cash directly to the borrower's wallet cash!
+            if (isConfirmed && !isSettlement && tx.signedAmount > 0 && foundTargetTx?.status === 'PENDING_APPROVAL') {
+              const borrowedAmt = Math.abs(tx.originalAmount || tx.signedAmount || 0);
+              entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + borrowedAmt) * 100) / 100;
             }
 
             if (!isConfirmed) {
@@ -12150,11 +12226,14 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
         locatedTx.flowType === 'EXPENSE'
       );
       if (!isDirectCashflow) {
-        return res.status(403).json({
-          success: false,
-          debtDeletionForbidden: true,
-          error: 'يُمنع منعاً باتاً حذف معاملات الديون لكلا الطرفين (الدائن والمدين) لحماية الحقوق والنزاهة المالية',
-        });
+        const isNonActive = locatedTx.status === 'REJECTED' || locatedTx.status === 'CANCELLED' || Boolean(locatedTx.settled) || Boolean(locatedTx.canceledBy);
+        if (!isNonActive) {
+          return res.status(403).json({
+            success: false,
+            debtDeletionForbidden: true,
+            error: 'يُمنع منعاً باتاً حذف معاملات الديون لكلا الطرفين (الدائن والمدين) لحماية الحقوق والنزاهة المالية',
+          });
+        }
       }
 
       // Ownership verification for direct cashflow
@@ -12184,11 +12263,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
         if (!tx) return false;
         const matchesId = tx.id === cleanTxId || tx.originalTxId === cleanTxId;
         if (!matchesId) return true;
-        const isDirect = Boolean(
-          tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
-        );
-        // Extra safety: never remove a non-direct debt record
-        return !isDirect;
+        return false;
       });
 
       if (entry.transactions.length < beforeLen) {
@@ -12197,7 +12272,10 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       }
 
       if (typeof walletCash === 'number' && !isNaN(walletCash) && !key.endsWith('_accounts_list')) {
-        entry.walletCash = walletCash;
+        const callerMode = req.body?.mode || (key.endsWith('_OFFLINE') ? 'OFFLINE' : 'ONLINE');
+        if (key.endsWith(`_${callerMode}`)) {
+          entry.walletCash = walletCash;
+        }
       }
     }
 

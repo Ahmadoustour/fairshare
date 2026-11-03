@@ -1763,6 +1763,7 @@ export const apiService = {
     contacts: Contact[];
     transactions: Transaction[];
     walletCash: number;
+    deletedTransactionIds?: string[];
     currency?: CurrencyCode;
     walletCurrency?: CurrencyCode;
     secondaryCurrency?: CurrencyCode;

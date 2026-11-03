@@ -1745,7 +1745,8 @@ export default function App() {
     updatedContacts?: Contact[],
     updatedTransactions?: Transaction[],
     updatedCash?: number,
-    currentSettings?: AppSettings
+    currentSettings?: AppSettings,
+    deletedTransactionIds?: string[]
   ) => {
     const effectiveContacts = updatedContacts || contactsRef.current || contacts;
     const effectiveTransactions = updatedTransactions || transactionsRef.current || transactions;
@@ -1762,6 +1763,7 @@ export default function App() {
         contacts: effectiveContacts,
         transactions: effectiveTransactions,
         walletCash: effectiveCash,
+        deletedTransactionIds: deletedTransactionIds || [],
         currency: effectiveSettings.currency || 'USD',
         walletCurrency: effectiveSettings.walletCurrency || 'USD',
         secondaryCurrency: effectiveSettings.secondaryCurrency || 'LBP',
@@ -1849,12 +1851,14 @@ export default function App() {
       return;
     }
 
-    // Protection 3: 24-Hour Rule per Person for Debts (Point 11)
-    if (!isDirect) {
+    // Protection 3: 24-Hour Rule per Person for Debts
+    // Offline mode: UNLIMITED transactions!
+    // Online mode: Max 4 transactions every 24 hours per person!
+    if (!isDirect && isOnline) {
       const nowMs = Date.now();
       const contactIdentifier = (txData.contactName || '').trim().toLowerCase();
-      const recentDebt = transactions.find((t) => {
-        if (t.isDirectCashflow || t.settled || t.status === 'REJECTED') return false;
+      const recentDebtsWithPerson = transactions.filter((t) => {
+        if (t.isDirectCashflow || t.status === 'REJECTED') return false;
         const matchesContact =
           (txData.contactId && t.contactId && t.contactId === txData.contactId) ||
           (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
@@ -1864,11 +1868,11 @@ export default function App() {
         return !isNaN(txTime) && (nowMs - txTime < 24 * 60 * 60 * 1000);
       });
 
-      if (recentDebt) {
+      if (recentDebtsWithPerson.length >= 4) {
         showToast(
           isArabic
-            ? `⚠️ قاعدة الـ 24 ساعة: يوجد دين مالي نشط تم إنشاؤه مع هذا الشخص خلال آخر 24 ساعة (#${recentDebt.id.slice(-6)}). يرجى تعديل الدين القائم أو تسجيل دفعة سداد بدلاً من تكرار القيود.`
-            : `⚠️ 24-Hour Rule: An active debt was already created with this person in the last 24h (#${recentDebt.id.slice(-6)}). Please modify the existing debt or record a payment.`
+            ? '⚠️ الحد الأقصى للمعاملات: يُسمح بحد أقصى 4 معاملات كل 24 ساعة لكل شخص في وضع الأونلاين (تم استهلاك 4 معاملات). يرجى الانتظار أو تعديل المعاملات القائمة.'
+            : '⚠️ Limit reached: Maximum 4 transactions per 24 hours per person allowed in Online mode.'
         );
         return;
       }
@@ -1961,10 +1965,14 @@ export default function App() {
       storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
     }
 
-    // CRITICAL USER FIX: Wallet Cash ("الأموال التي عندك") ONLY changes when direct income/expense happens!
-    // Debts do NOT change wallet cash until an actual physical settlement/payment takes place!
+    // Wallet Cash ("الأموال التي عندك"):
+    // Direct income/expense changes wallet cash.
+    // In addition, receiving borrowed money (أن أتدين من أحد - signedAmount > 0) in offline mode physically adds cash to wallet!
     const walletCurr = settings.walletCurrency || 'USD';
-    const cashDelta = isDirect ? convertFromBase(txData.signedAmount, walletCurr) : 0;
+    const isBorrowingDebt = !isDirect && !isOnline && txData.signedAmount > 0;
+    const cashDelta = isDirect
+      ? convertFromBase(txData.signedAmount, walletCurr)
+      : (isBorrowingDebt ? convertFromBase(Math.abs(txData.signedAmount), walletCurr) : 0);
     const updatedWalletCash = (settings.currentWalletCashUSD ?? 0) + cashDelta;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     setSettings(updatedSettings);
@@ -2050,31 +2058,76 @@ export default function App() {
 
     const isOffline = activeAccount.mode === 'OFFLINE' || tx.mode === 'OFFLINE';
 
-    // STRICT BILATERAL DEBT DELETION IMMUNITY (Online mode only):
-    // Confirmed online debts between two real users can NEVER be unilaterally deleted.
-    // In OFFLINE mode: Full freedom to delete any transaction without exception.
+    // Online non-direct debt deletion check:
     if (!isDirect && !isOffline) {
       if (tx.status === 'PENDING_APPROVAL') {
         handleExecuteVerification(id, 'REJECT', isArabic ? 'ملغاة بواسطة المرسل' : 'Canceled by sender');
+        const remainingTxs = transactions.filter((t) => t.id !== id);
+        setTransactions(remainingTxs);
+        storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
+        if (authUser) {
+          apiService.deleteDirectTransaction({
+            userId: authUser.id,
+            accountId: activeAccount.id,
+            username: authUser.username,
+            transactionId: id,
+          }).catch(() => {});
+        }
+        syncCurrentLedger(contacts, remainingTxs, settings.currentWalletCashUSD ?? 0, settings, [id]);
+        showToast(isArabic ? '✓ تم إلغاء وسحب طلب المعاملة بنجاح' : '✓ Pending request cancelled and removed');
+        return;
+      }
+      if (tx.status === 'REJECTED' || Boolean(tx.settled) || Boolean(tx.canceledBy)) {
+        const remainingTxs = transactions.filter((t) => t.id !== id);
+        setTransactions(remainingTxs);
+        storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
+        if (authUser) {
+          apiService.deleteDirectTransaction({
+            userId: authUser.id,
+            accountId: activeAccount.id,
+            username: authUser.username,
+            transactionId: id,
+          }).catch(() => {});
+        }
+        syncCurrentLedger(contacts, remainingTxs, settings.currentWalletCashUSD ?? 0, settings, [id]);
+        showToast(isArabic ? '✓ تم حذف المعاملة من السجل بنجاح' : '✓ Transaction deleted successfully');
         return;
       }
       showToast(
         isArabic
-          ? '⛔ عذراً! معاملات الديون محصنة ومستحيلة الحذف لكلا الطرفين لحماية الحقوق والنزاهة المالية'
+          ? '⛔ عذراً! معاملات الديون النشطة محصنة لحماية الحقوق والنزاهة المالية لكلا الطرفين.'
           : '⛔ Debt transactions are strictly non-deletable for both parties to protect financial integrity'
       );
       return;
     }
 
-    // Offline Debt Deletion: Immediately remove and recalculate contact balances
+    // Offline Debt Deletion: Immediately remove, reverse borrowed funds if applicable, and recalculate contact balances
     if (!isDirect && isOffline) {
+      const walletCurr = settings.walletCurrency || 'USD';
+      let nextCash = settings.currentWalletCashUSD ?? 0;
+      if (tx.signedAmount > 0) {
+        // Reverse borrowed cash that was added to offline wallet
+        const borrowedAmt = convertFromBase(Math.abs(tx.signedAmount), walletCurr);
+        nextCash = Math.max(0, Math.round((nextCash - borrowedAmt) * 100) / 100);
+        storageService.saveWalletCash(nextCash, activeAccount.id, activeAccount.mode);
+        setSettings((prev) => ({ ...prev, currentWalletCashUSD: nextCash }));
+      }
       const remainingTxs = transactions.filter((t) => t.id !== id);
       const updatedContacts = recalculateContactBalances(contacts, remainingTxs);
       setTransactions(remainingTxs);
       setContacts(updatedContacts);
       storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
-      syncCurrentLedger(updatedContacts, remainingTxs, settings.currentWalletCashUSD ?? 0, settings);
+      if (authUser) {
+        apiService.deleteDirectTransaction({
+          userId: authUser.id,
+          accountId: activeAccount.id,
+          username: authUser.username,
+          transactionId: id,
+          walletCash: nextCash,
+        }).catch(() => {});
+      }
+      syncCurrentLedger(updatedContacts, remainingTxs, nextCash, settings, [id]);
       showToast(
         isArabic
           ? '✓ تم حذف المعاملة وتحديث السجل بنجاح'
@@ -2111,7 +2164,7 @@ export default function App() {
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
     storageService.saveSettings(updatedSettings);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contacts, updated, updatedWalletCash, updatedSettings);
+    syncCurrentLedger(contacts, updated, updatedWalletCash, updatedSettings, [id]);
 
     if (authUser) {
       apiService
@@ -3903,16 +3956,26 @@ export default function App() {
       return tx;
     });
 
-    // Credit cash to creditor upon confirming receipt of payment
+    // Credit cash to creditor upon confirming receipt of payment, OR to borrower upon confirming received loan/debt
     let nextWalletCash = settings.currentWalletCashUSD ?? 0;
-    if (isSettlementTx && actionType === 'CONFIRM') {
+    if (actionType === 'CONFIRM') {
       const walletCurr = settings.walletCurrency || 'USD';
-      const cashReceived = convertBetweenCurrencies(settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
-      nextWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + cashReceived) * 100) / 100;
-      const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
-      setSettings(updatedSettings);
-      storageService.saveSettings(updatedSettings);
-      storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+      if (isSettlementTx) {
+        const cashReceived = convertBetweenCurrencies(settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
+        nextWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + cashReceived) * 100) / 100;
+        const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+        setSettings(updatedSettings);
+        storageService.saveSettings(updatedSettings);
+        storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+      } else if (targetTx && targetTx.signedAmount > 0) {
+        // User confirmed receiving borrowed funds (استدانة من شخص)!
+        const borrowedAmt = convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
+        nextWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + borrowedAmt) * 100) / 100;
+        const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+        setSettings(updatedSettings);
+        storageService.saveSettings(updatedSettings);
+        storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+      }
     }
 
     const dedupedUpdated = deduplicateLedgerTransactions(updated);

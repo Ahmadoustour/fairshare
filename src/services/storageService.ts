@@ -316,50 +316,41 @@ export const storageService = {
 
   /**
    * Cash Balance in Wallet:
-   * Unified across both OFFLINE and ONLINE modes so that cash in pocket is
-   * always the exact same balance and never splits or resets!
+   * Separate wallet for OFFLINE and ONLINE modes so that offline operations
+   * affect only the offline wallet, and online operations affect only the online wallet!
    */
   getWalletCash(accountId?: string, mode?: AppSyncMode): number {
     const activeId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+    const effectiveMode: AppSyncMode = mode || 'OFFLINE';
     
-    // 1. Try unified key for this account first
-    const unifiedKey = `fairshare_wallet_cash_${activeId}`;
-    const rawUnified = safeLocalStorageGet(unifiedKey);
-    if (rawUnified !== null) {
-      return parseFloat(rawUnified) || 0;
+    // 1. Read mode-specific key strictly for this account and mode
+    const modeKey = `fairshare_wallet_cash_${activeId}_${effectiveMode}`;
+    const rawModeVal = safeLocalStorageGet(modeKey);
+    if (rawModeVal !== null) {
+      return parseFloat(rawModeVal) || 0;
     }
 
-    // 2. Check legacy mode-specific keys for this specific account
-    const legacyOffline = safeLocalStorageGet(`fairshare_wallet_cash_${activeId}_OFFLINE`);
-    const legacyOnline = safeLocalStorageGet(`fairshare_wallet_cash_${activeId}_ONLINE`);
-    if (legacyOffline !== null) {
-      const val = parseFloat(legacyOffline) || 0;
-      safeLocalStorageSet(unifiedKey, val.toString());
-      return val;
-    }
-    if (legacyOnline !== null) {
-      const val = parseFloat(legacyOnline) || 0;
-      safeLocalStorageSet(unifiedKey, val.toString());
+    // 2. Initial fallback from unified/legacy keys if mode key not yet written
+    const legacyUnified = safeLocalStorageGet(`fairshare_wallet_cash_${activeId}`);
+    if (legacyUnified !== null) {
+      const val = parseFloat(legacyUnified) || 0;
+      safeLocalStorageSet(modeKey, val.toString());
       return val;
     }
 
-    // Do NOT inherit cash from other accounts! Default is clean 0 for any new or distinct account.
     return 0;
   },
 
   saveWalletCash(cash: number, accountId?: string, mode?: AppSyncMode): void {
     const activeId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
-    const unifiedKey = `fairshare_wallet_cash_${activeId}`;
+    const effectiveMode: AppSyncMode = mode || 'OFFLINE';
+    const modeKey = `fairshare_wallet_cash_${activeId}_${effectiveMode}`;
     const cashStr = cash.toString();
 
-    // 1. Save unified key strictly for this account
-    safeLocalStorageSet(unifiedKey, cashStr);
+    // 1. Save strictly to this mode's wallet key (separate wallet for OFFLINE and ONLINE)
+    safeLocalStorageSet(modeKey, cashStr);
 
-    // 2. Mirror to legacy keys for this account
-    safeLocalStorageSet(`fairshare_wallet_cash_${activeId}_OFFLINE`, cashStr);
-    safeLocalStorageSet(`fairshare_wallet_cash_${activeId}_ONLINE`, cashStr);
-
-    // 4. Mirror into app settings immediately
+    // 2. Mirror into app settings immediately
     try {
       const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
       if (rawSettings) {
