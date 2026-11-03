@@ -2586,6 +2586,7 @@ export const apiService = {
     incoming: any[];
     outgoing: any[];
     friends: string[];
+    friendsProfiles?: any[];
     error?: string;
   }> {
     try {
@@ -2600,9 +2601,10 @@ export const apiService = {
         incoming: data?.incoming || [],
         outgoing: data?.outgoing || [],
         friends: data?.friends || [],
+        friendsProfiles: data?.friendsProfiles || [],
       };
     } catch (err: any) {
-      return { success: false, incoming: [], outgoing: [], friends: [], error: err?.message };
+      return { success: false, incoming: [], outgoing: [], friends: [], friendsProfiles: [], error: err?.message };
     }
   },
 

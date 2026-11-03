@@ -92,7 +92,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     if (activeSyncMode === 'OFFLINE') {
       unarchived = unarchived.filter((c) => {
         if (!c) return false;
-        if (c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-')) return false;
+        if (c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.username || c.userId) return false;
         const n = String(c.name || '').trim();
         if (n.startsWith('@')) return false;
         return true;

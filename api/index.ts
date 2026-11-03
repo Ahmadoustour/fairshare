@@ -8941,9 +8941,10 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       }
     }
 
+    const currentClean = (user?.username || '').toLowerCase().replace(/^@+/, '');
+
     // Ensure all confirmed active debt counterparties exist in contacts (ONLINE mode only)
     if (currentMode === 'ONLINE') {
-      const currentClean = (user?.username || '').toLowerCase().replace(/^@+/, '');
       for (const t of returnTxs) {
         if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
           const sClean = (t.senderUsername || '').toLowerCase().replace(/^@+/, '');

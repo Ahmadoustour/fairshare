@@ -237,6 +237,7 @@ export interface Contact {
   isOnlineVerified?: boolean;
   username?: string;
   userId?: string;
+  customColorSet?: boolean;
 }
 
 export interface NetBalance {

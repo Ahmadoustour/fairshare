@@ -179,7 +179,9 @@ export const storageService = {
           !c.isOnline &&
           !c.isOnlineVerified &&
           !c.id?.startsWith('c-online-') &&
-          !c.name?.startsWith('@')
+          !c.name?.startsWith('@') &&
+          !c.username &&
+          !c.userId
       );
     }
     return contacts;
@@ -194,7 +196,9 @@ export const storageService = {
             !c.isOnline &&
             !c.isOnlineVerified &&
             !c.id?.startsWith('c-online-') &&
-            !c.name?.startsWith('@')
+            !c.name?.startsWith('@') &&
+            !c.username &&
+            !c.userId
         )
       : contacts;
     safeLocalStorageSet(key, JSON.stringify(toSave));

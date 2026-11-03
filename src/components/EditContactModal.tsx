@@ -15,14 +15,20 @@ interface EditContactModalProps {
 }
 
 const AVATAR_COLORS = [
-  { name: 'Emerald', bg: 'bg-emerald-600', ring: 'ring-emerald-500' },
-  { name: 'Violet', bg: 'bg-violet-600', ring: 'ring-violet-500' },
-  { name: 'Amber', bg: 'bg-amber-600', ring: 'ring-amber-500' },
-  { name: 'Rose', bg: 'bg-rose-600', ring: 'ring-rose-500' },
-  { name: 'Blue', bg: 'bg-blue-600', ring: 'ring-blue-500' },
-  { name: 'Teal', bg: 'bg-teal-600', ring: 'ring-teal-500' },
-  { name: 'Orange', bg: 'bg-orange-600', ring: 'ring-orange-500' },
-  { name: 'Indigo', bg: 'bg-indigo-600', ring: 'ring-indigo-500' },
+  { name: 'Emerald Gradient', bg: 'from-emerald-500 to-teal-600' },
+  { name: 'Blue Gradient', bg: 'from-blue-500 to-indigo-600' },
+  { name: 'Violet Gradient', bg: 'from-violet-500 to-purple-600' },
+  { name: 'Amber Gradient', bg: 'from-amber-500 to-orange-600' },
+  { name: 'Rose Gradient', bg: 'from-rose-500 to-pink-600' },
+  { name: 'Cyan Gradient', bg: 'from-cyan-500 to-sky-600' },
+  { name: 'Emerald', bg: 'bg-emerald-600' },
+  { name: 'Violet', bg: 'bg-violet-600' },
+  { name: 'Amber', bg: 'bg-amber-600' },
+  { name: 'Rose', bg: 'bg-rose-600' },
+  { name: 'Blue', bg: 'bg-blue-600' },
+  { name: 'Teal', bg: 'bg-teal-600' },
+  { name: 'Orange', bg: 'bg-orange-600' },
+  { name: 'Indigo', bg: 'bg-indigo-600' },
 ];
 
 export const EditContactModal: React.FC<EditContactModalProps> = ({
@@ -41,7 +47,8 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   const [name, setName] = useState(contact?.name || '');
   const [phone, setPhone] = useState(contact?.phone || '');
   const [notes, setNotes] = useState(contact?.notes || '');
-  const [selectedColor, setSelectedColor] = useState(contact?.avatarColor || 'bg-emerald-600');
+  const [selectedColor, setSelectedColor] = useState(contact?.avatarColor || 'from-emerald-500 to-teal-600');
+  const [avatarImage, setAvatarImage] = useState<string | undefined>(contact?.avatarImage);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const isOnline = activeSyncMode === 'ONLINE';
 
@@ -50,7 +57,8 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
       setName(contact.name);
       setPhone(contact.phone || '');
       setNotes(contact.notes || '');
-      setSelectedColor(contact.avatarColor || 'bg-emerald-600');
+      setSelectedColor(contact.avatarColor || 'from-emerald-500 to-teal-600');
+      setAvatarImage(contact.avatarImage);
     }
   }, [contact]);
 
@@ -66,6 +74,8 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
       phone: phone.trim() || undefined,
       notes: notes.trim() || undefined,
       avatarColor: selectedColor,
+      avatarImage: avatarImage,
+      customColorSet: true,
     };
 
     onSaveContact(updated);
@@ -83,15 +93,26 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
             <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs overflow-hidden ${
               selectedColor.includes('from-') ? `bg-gradient-to-br ${selectedColor}` : selectedColor
             }`}>
-              {contact.avatarImage ? (
-                <img src={contact.avatarImage} alt={name} className="w-full h-full object-cover rounded-xl" />
+              {avatarImage ? (
+                <img src={avatarImage} alt={name} className="w-full h-full object-cover rounded-xl" />
               ) : (
                 name.trim() ? name.trim().charAt(0).toUpperCase() : '?'
               )}
             </div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              {t.editContact}
-            </h3>
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {t.editContact}
+              </h3>
+              {avatarImage && (
+                <button
+                  type="button"
+                  onClick={() => setAvatarImage(undefined)}
+                  className="text-[10px] text-rose-500 hover:text-rose-600 font-semibold cursor-pointer"
+                >
+                  {isArabic ? 'إزالة الصورة واستخدام اللون' : 'Remove Photo & Use Color'}
+                </button>
+              )}
+            </div>
           </div>
           <button
             onClick={onClose}
@@ -162,20 +183,26 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
               <span>{t.chooseColor}</span>
             </label>
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              {AVATAR_COLORS.map((col) => (
-                <button
-                  key={col.name}
-                  type="button"
-                  onClick={() => setSelectedColor(col.bg)}
-                  className={`w-7 h-7 rounded-xl ${col.bg} transition-all flex items-center justify-center flex-shrink-0 ${
-                    selectedColor === col.bg
-                      ? 'ring-2 ring-slate-900 dark:ring-white scale-110 shadow-sm'
-                      : 'opacity-70 hover:opacity-100'
-                  }`}
-                >
-                  {selectedColor === col.bg && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
-                </button>
-              ))}
+              {AVATAR_COLORS.map((col) => {
+                const isGrad = col.bg.includes('from-');
+                const isSelected = selectedColor === col.bg || (isGrad && selectedColor.includes(col.bg));
+                return (
+                  <button
+                    key={col.name}
+                    type="button"
+                    onClick={() => setSelectedColor(col.bg)}
+                    className={`w-7 h-7 rounded-xl ${
+                      isGrad ? `bg-gradient-to-br ${col.bg}` : col.bg
+                    } transition-all flex items-center justify-center flex-shrink-0 cursor-pointer ${
+                      isSelected
+                        ? 'ring-2 ring-slate-900 dark:ring-white scale-110 shadow-sm'
+                        : 'opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {isSelected && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
