@@ -403,11 +403,15 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2.5">
                         <div
-                          className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-xs shadow-xs ${
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-xs shadow-xs overflow-hidden ${
                             req.senderAvatar || 'bg-emerald-500'
                           }`}
                         >
-                          {req.senderUsername.charAt(0).toUpperCase()}
+                          {req.senderAvatarImage ? (
+                            <img src={req.senderAvatarImage} alt={req.senderUsername} className="w-full h-full object-cover" />
+                          ) : (
+                            req.senderUsername.replace(/^@+/, '').charAt(0).toUpperCase()
+                          )}
                         </div>
                         <div>
                           <span className="text-xs font-bold text-slate-900 dark:text-white block font-mono">

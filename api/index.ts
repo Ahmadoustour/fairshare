@@ -8778,8 +8778,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       }
     }
 
-    // Fallback 1: Check the alternate mode ONLY if this specific mode has no entry at all
-    if (!entry && (ledgers[altKey] || ledgers[`${rawUserId}_${safeAccountId}_${altMode}`])) {
+    // Fallback 1: Check the alternate mode ONLY if this specific mode has no entry at all and we are requesting ONLINE
+    if (!entry && currentMode === 'ONLINE' && (ledgers[altKey] || ledgers[`${rawUserId}_${safeAccountId}_${altMode}`])) {
       entry = ledgers[altKey] || ledgers[`${rawUserId}_${safeAccountId}_${altMode}`];
     }
 

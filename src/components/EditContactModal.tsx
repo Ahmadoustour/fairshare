@@ -176,21 +176,67 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
             </div>
           </div>
 
-          {/* Color Picker */}
+          {/* Color & Photo Picker */}
           <div>
-            <label className="block text-xs font-semibold text-slate-500 dark:text-zinc-400 mb-1.5 flex items-center gap-1.5">
-              <Palette className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-400" />
-              <span>{t.chooseColor}</span>
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-semibold text-slate-500 dark:text-zinc-400 flex items-center gap-1.5">
+                <Palette className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-400" />
+                <span>{t.chooseColor}</span>
+              </label>
+              <label className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer flex items-center gap-1">
+                <span>{avatarImage ? (isArabic ? 'تغيير الصورة' : 'Change Photo') : (isArabic ? 'إضافة صورة' : 'Add Photo')}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = (loadEvent) => {
+                      const img = new Image();
+                      img.onload = () => {
+                        const canvas = document.createElement('canvas');
+                        const maxDim = 200;
+                        let w = img.width;
+                        let h = img.height;
+                        if (w > maxDim || h > maxDim) {
+                          if (w > h) {
+                            h = Math.round((h * maxDim) / w);
+                            w = maxDim;
+                          } else {
+                            w = Math.round((w * maxDim) / h);
+                            h = maxDim;
+                          }
+                        }
+                        canvas.width = w;
+                        canvas.height = h;
+                        const ctx = canvas.getContext('2d');
+                        if (ctx) {
+                          ctx.drawImage(img, 0, 0, w, h);
+                          const compressed = canvas.toDataURL('image/jpeg', 0.8);
+                          setAvatarImage(compressed);
+                        }
+                      };
+                      img.src = String(loadEvent.target?.result || '');
+                    };
+                    reader.readAsDataURL(file);
+                  }}
+                />
+              </label>
+            </div>
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
               {AVATAR_COLORS.map((col) => {
                 const isGrad = col.bg.includes('from-');
-                const isSelected = selectedColor === col.bg || (isGrad && selectedColor.includes(col.bg));
+                const isSelected = !avatarImage && (selectedColor === col.bg || (isGrad && selectedColor.includes(col.bg)));
                 return (
                   <button
                     key={col.name}
                     type="button"
-                    onClick={() => setSelectedColor(col.bg)}
+                    onClick={() => {
+                      setSelectedColor(col.bg);
+                      setAvatarImage(undefined);
+                    }}
                     className={`w-7 h-7 rounded-xl ${
                       isGrad ? `bg-gradient-to-br ${col.bg}` : col.bg
                     } transition-all flex items-center justify-center flex-shrink-0 cursor-pointer ${

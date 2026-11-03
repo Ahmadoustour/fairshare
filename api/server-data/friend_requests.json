@@ -298,5 +298,27 @@
     "createdAt": "2026-11-03T01:52:54.902Z",
     "expiresAt": "2026-11-05T01:52:54.902Z",
     "status": "PENDING"
+  },
+  {
+    "id": "fr_phantom_1793725629078_xxd7p",
+    "senderId": "",
+    "senderUsername": "alice_test_1",
+    "senderName": "alice_test_1",
+    "targetUsername": "fake_ghost_user_99",
+    "createdAt": "2026-11-03T17:07:09.078Z",
+    "expiresAt": "2026-11-05T17:07:09.077Z",
+    "status": "PENDING",
+    "isPhantom": true
+  },
+  {
+    "id": "fr_phantom_1793725634410_bpjlp",
+    "senderId": "",
+    "senderUsername": "alice_test_2",
+    "senderName": "alice_test_2",
+    "targetUsername": "fake_ghost_user_88",
+    "createdAt": "2026-11-03T17:07:14.410Z",
+    "expiresAt": "2026-11-05T17:07:14.410Z",
+    "status": "PENDING",
+    "isPhantom": true
   }
 ]

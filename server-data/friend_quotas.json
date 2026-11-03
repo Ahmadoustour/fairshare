@@ -172,5 +172,21 @@
       1793670774902
     ],
     "phantomAttemptsTimestamps": []
+  },
+  "alice_test_1": {
+    "dailySentTimestamps": [
+      1793725629077
+    ],
+    "phantomAttemptsTimestamps": [
+      1793725629077
+    ]
+  },
+  "alice_test_2": {
+    "dailySentTimestamps": [
+      1793725634410
+    ],
+    "phantomAttemptsTimestamps": [
+      1793725634410
+    ]
   }
 }
