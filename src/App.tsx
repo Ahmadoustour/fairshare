@@ -42,7 +42,7 @@ import { AddContactModal } from './components/AddContactModal';
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
 import { areEmailsEqual } from './utils/canonicalEmail';
-import { isTransactionForContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot } from './utils/debtMatching';
+import { isTransactionForContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
 
@@ -281,6 +281,21 @@ export default function App() {
           if (clientExisting.contactName) {
             stabilizedTx.contactName = clientExisting.contactName;
           }
+
+          // Anti-flicker reconciliation with local client state (prevents resurrecting stale/rejected negotiations)
+          const modRec = reconcilePendingAmountModification(clientExisting, stabilizedTx);
+          stabilizedTx.amountModificationHistory = modRec.amountModificationHistory;
+          if (modRec.pendingAmountModification) {
+            stabilizedTx.pendingAmountModification = modRec.pendingAmountModification;
+          } else {
+            delete stabilizedTx.pendingAmountModification;
+          }
+          if (modRec.negotiationTimestamps) {
+            stabilizedTx.negotiationTimestamps = modRec.negotiationTimestamps;
+          }
+          if (modRec.negotiationCount !== undefined) {
+            stabilizedTx.negotiationCount = modRec.negotiationCount;
+          }
         }
 
         result.push(stabilizedTx);
@@ -299,61 +314,24 @@ export default function App() {
         } else if (!txFinal && existingFinal) {
           chosen = { ...existing };
         } else {
-          // Reconcile pendingAmountModification
-          const txHasMod = tx.pendingAmountModification?.status === 'PENDING';
-          const exHasMod = existing.pendingAmountModification?.status === 'PENDING';
-
-          const isExModStale = Boolean(
-            exHasMod && existing.pendingAmountModification?.requestedAt && (
-              tx.amountModificationHistory?.some((h: any) =>
-                (h.modifiedAt && h.modifiedAt >= existing.pendingAmountModification!.requestedAt) ||
-                (h.requestedAt === existing.pendingAmountModification!.requestedAt && (h.status === 'REJECTED' || h.status === 'CANCELLED' || h.status === 'ACCEPTED'))
-              ) ||
-              (tx.updatedAt && new Date(tx.updatedAt).getTime() > new Date(existing.pendingAmountModification!.requestedAt).getTime())
-            )
-          );
-
-          const isTxModStale = Boolean(
-            txHasMod && tx.pendingAmountModification?.requestedAt && (
-              existing.amountModificationHistory?.some((h: any) =>
-                (h.modifiedAt && h.modifiedAt >= tx.pendingAmountModification!.requestedAt) ||
-                (h.requestedAt === tx.pendingAmountModification!.requestedAt && (h.status === 'REJECTED' || h.status === 'CANCELLED' || h.status === 'ACCEPTED'))
-              ) ||
-              (existing.updatedAt && new Date(existing.updatedAt).getTime() > new Date(tx.pendingAmountModification!.requestedAt).getTime())
-            )
-          );
-
           const txTime = tx.updatedAt ? new Date(tx.updatedAt).getTime() : (tx.date ? new Date(tx.date).getTime() : 0);
           const exTime = existing.updatedAt ? new Date(existing.updatedAt).getTime() : (existing.date ? new Date(existing.date).getTime() : 0);
+          chosen = txTime >= exTime ? { ...tx } : { ...existing };
+        }
 
-          if (txHasMod && !isTxModStale && (!exHasMod || isExModStale)) {
-            chosen = { ...tx };
-          } else if (exHasMod && !isExModStale && (!txHasMod || isTxModStale)) {
-            chosen = { ...existing };
-          } else {
-            chosen = txTime >= exTime ? { ...tx } : { ...existing };
-          }
-
-          if (isExModStale && chosen.pendingAmountModification?.requestedAt === existing.pendingAmountModification?.requestedAt) {
-            delete chosen.pendingAmountModification;
-          }
-          if (isTxModStale && chosen.pendingAmountModification?.requestedAt === tx.pendingAmountModification?.requestedAt) {
-            delete chosen.pendingAmountModification;
-          }
-
-          // Retain latest modification history and negotiation timestamps
-          if (tx.amountModificationHistory || existing.amountModificationHistory) {
-            const histMap = new Map<string, any>();
-            [...(existing.amountModificationHistory || []), ...(tx.amountModificationHistory || [])].forEach((h: any) => {
-              const k = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${h.status || ''}_${h.proposedAmount || h.newAmount || ''}`;
-              histMap.set(k, h);
-            });
-            chosen.amountModificationHistory = Array.from(histMap.values());
-          }
-          if (tx.negotiationTimestamps || existing.negotiationTimestamps) {
-            const allTs = Array.from(new Set([...(existing.negotiationTimestamps || []), ...(tx.negotiationTimestamps || [])])).sort();
-            chosen.negotiationTimestamps = allTs;
-          }
+        // Anti-flicker reconciliation between duplicate/mirrored transaction entries
+        const modRec = reconcilePendingAmountModification(existing, tx);
+        chosen.amountModificationHistory = modRec.amountModificationHistory;
+        if (modRec.pendingAmountModification) {
+          chosen.pendingAmountModification = modRec.pendingAmountModification;
+        } else {
+          delete chosen.pendingAmountModification;
+        }
+        if (modRec.negotiationTimestamps) {
+          chosen.negotiationTimestamps = modRec.negotiationTimestamps;
+        }
+        if (modRec.negotiationCount !== undefined) {
+          chosen.negotiationCount = modRec.negotiationCount;
         }
 
         const cleanSender = cleanUsername(chosen.senderUsername || existing.senderUsername || tx.senderUsername);
@@ -3405,6 +3383,7 @@ export default function App() {
           newAmount: approvedNewAmt,
           deltaAmount: modDelta,
           currency: txCurr,
+          requestedAt: pendingMod.requestedAt,
           modifiedAt: nowIso,
           reason: pendingMod.reason,
           status: 'ACCEPTED',
@@ -3486,6 +3465,7 @@ export default function App() {
         newAmount: pendingMod.newAmount,
         deltaAmount: pendingMod.deltaAmount,
         currency: txCurr,
+        requestedAt: pendingMod.requestedAt,
         modifiedAt: nowIso,
         reason:
           action === 'CANCEL'

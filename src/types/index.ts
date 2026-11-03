@@ -126,6 +126,7 @@ export interface Transaction {
     newAmount: number;
     deltaAmount: number;
     currency: CurrencyCode;
+    requestedAt?: string;
     modifiedAt: string;
     reason?: string;
     status: 'APPLIED_DIRECTLY' | 'ACCEPTED' | 'REJECTED';

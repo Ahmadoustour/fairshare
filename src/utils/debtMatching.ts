@@ -325,3 +325,126 @@ export function getTimeUntilNextNegotiationSlot(tx?: {
   return isArabic ? `${hours} ساعة` : `${hours} hours`;
 }
 
+export interface ReconciledModificationResult {
+  amountModificationHistory?: any[];
+  pendingAmountModification?: any;
+  negotiationTimestamps?: string[];
+  negotiationCount?: number;
+}
+
+/**
+ * Reconciles two transaction copies to strictly eliminate negotiation oscillation/flicker ("تموج"):
+ * Prevents resurrecting a rejected/stale pending modification when merging local cache with remote sync.
+ * A pending modification is ONLY valid if its requestedAt is strictly newer than all resolved history events.
+ */
+export function reconcilePendingAmountModification(
+  txA?: any,
+  txB?: any
+): ReconciledModificationResult {
+  const histA = Array.isArray(txA?.amountModificationHistory) ? txA.amountModificationHistory : [];
+  const histB = Array.isArray(txB?.amountModificationHistory) ? txB.amountModificationHistory : [];
+  const allHist = [...histA, ...histB];
+
+  const dedupedHistory: any[] = [];
+  const seenHistKeys = new Set<string>();
+  for (const h of allHist) {
+    if (!h) continue;
+    const hKey = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${h.modifiedBy || ''}_${h.newAmount || ''}_${h.status || ''}`;
+    if (!seenHistKeys.has(hKey)) {
+      seenHistKeys.add(hKey);
+      dedupedHistory.push(h);
+    }
+  }
+
+  dedupedHistory.sort((a, b) => {
+    const timeA = new Date(a.modifiedAt || a.requestedAt || 0).getTime();
+    const timeB = new Date(b.modifiedAt || b.requestedAt || 0).getTime();
+    return timeA - timeB;
+  });
+
+  // Calculate highest timestamp among resolved modification events (REJECTED, CANCELLED, ACCEPTED, APPLIED_DIRECTLY)
+  let latestResolvedTime = 0;
+  for (const h of dedupedHistory) {
+    const isResolved =
+      h.status === 'REJECTED' ||
+      h.status === 'CANCELLED' ||
+      h.status === 'ACCEPTED' ||
+      h.status === 'APPLIED_DIRECTLY';
+    if (isResolved) {
+      const t = Math.max(
+        new Date(h.modifiedAt || 0).getTime(),
+        new Date(h.requestedAt || 0).getTime()
+      );
+      if (!isNaN(t) && t > latestResolvedTime) {
+        latestResolvedTime = t;
+      }
+    }
+  }
+
+  const isCandidateActive = (cand: any): boolean => {
+    if (!cand || cand.status !== 'PENDING') return false;
+    if (!cand.requestedAt) return false;
+    const reqTime = new Date(cand.requestedAt).getTime();
+    if (isNaN(reqTime)) return false;
+    // Must be requested strictly after the latest resolution event
+    if (reqTime <= latestResolvedTime) return false;
+
+    // Must not match any recorded resolved modification in history
+    const matchesResolved = dedupedHistory.some((h) => {
+      const isResolved =
+        h.status === 'REJECTED' ||
+        h.status === 'CANCELLED' ||
+        h.status === 'ACCEPTED' ||
+        h.status === 'APPLIED_DIRECTLY';
+      if (!isResolved) return false;
+      if (h.requestedAt && h.requestedAt === cand.requestedAt) return true;
+      if (
+        Number(h.newAmount) === Number(cand.newAmount) &&
+        String(h.modifiedBy || '').replace(/^@+/, '').toLowerCase() === String(cand.requestedBy || '').replace(/^@+/, '').toLowerCase() &&
+        Math.abs(new Date(h.modifiedAt || 0).getTime() - reqTime) < 15000
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    return !matchesResolved;
+  };
+
+  const candA = txA?.pendingAmountModification;
+  const candB = txB?.pendingAmountModification;
+  const aActive = isCandidateActive(candA);
+  const bActive = isCandidateActive(candB);
+
+  let finalPendingMod: any = undefined;
+  if (aActive && bActive) {
+    const timeA = new Date(candA.requestedAt).getTime();
+    const timeB = new Date(candB.requestedAt).getTime();
+    finalPendingMod = timeA >= timeB ? { ...candA } : { ...candB };
+  } else if (aActive) {
+    finalPendingMod = { ...candA };
+  } else if (bActive) {
+    finalPendingMod = { ...candB };
+  } else {
+    finalPendingMod = undefined;
+  }
+
+  const tsA = Array.isArray(txA?.negotiationTimestamps) ? txA.negotiationTimestamps : [];
+  const tsB = Array.isArray(txB?.negotiationTimestamps) ? txB.negotiationTimestamps : [];
+  const mergedTimestamps = Array.from(new Set([...tsA, ...tsB])).filter(Boolean).sort();
+
+  const count = getNegotiationCountInLast24Hours({
+    negotiationTimestamps: mergedTimestamps,
+    amountModificationHistory: dedupedHistory,
+    pendingAmountModification: finalPendingMod,
+  });
+
+  return {
+    amountModificationHistory: dedupedHistory.length > 0 ? dedupedHistory : undefined,
+    pendingAmountModification: finalPendingMod,
+    negotiationTimestamps: mergedTimestamps.length > 0 ? mergedTimestamps : undefined,
+    negotiationCount: count,
+  };
+}
+
+

@@ -5,6 +5,7 @@ import {
   isTransactionForContact,
   getNormalizedSignedAmount,
   calculateContactDebtMetrics,
+  reconcilePendingAmountModification,
 } from '../src/utils/debtMatching';
 import { Contact, Transaction } from '../src/types';
 
@@ -792,6 +793,241 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       expect(debTx2?.settled).toBeFalsy();
     });
   });
+
+  describe('Issue 5: Negotiation Anti-Oscillation & Bilateral Sync Invariants', () => {
+    test('5.1 reconcilePendingAmountModification eliminates rejected/stale proposals without resurrection', () => {
+      const t1 = new Date(Date.now() - 60000).toISOString();
+      const t2 = new Date(Date.now() - 30000).toISOString();
+
+      // Tx A has stale/rejected negotiation #1
+      const txA: any = {
+        id: 'tx_test_osc_1',
+        amountModificationHistory: [],
+        pendingAmountModification: {
+          requestedBy: 'bob',
+          requestedByRole: 'DEBTOR',
+          previousAmount: 100,
+          newAmount: 80,
+          deltaAmount: -20,
+          currency: 'USD',
+          requestedAt: t1,
+          status: 'PENDING',
+        },
+      };
+
+      // Tx B has recorded rejection of negotiation #1
+      const txB: any = {
+        id: 'tx_test_osc_1',
+        amountModificationHistory: [
+          {
+            modifiedBy: 'bob',
+            modifiedByRole: 'DEBTOR',
+            previousAmount: 100,
+            newAmount: 80,
+            deltaAmount: -20,
+            currency: 'USD',
+            requestedAt: t1,
+            modifiedAt: t2,
+            reason: 'Rejected',
+            status: 'REJECTED',
+          },
+        ],
+        pendingAmountModification: undefined,
+      };
+
+      // Merging A and B must strictly drop the stale pending proposal
+      const res = reconcilePendingAmountModification(txA, txB);
+      expect(res.pendingAmountModification).toBeUndefined();
+      expect(res.amountModificationHistory?.length).toBe(1);
+      expect(res.amountModificationHistory?.[0].status).toBe('REJECTED');
+    });
+
+    test('5.2 reconcilePendingAmountModification preserves fresh re-proposal (Round 2) after prior rejection', () => {
+      const t1 = new Date(Date.now() - 60000).toISOString();
+      const t2 = new Date(Date.now() - 40000).toISOString();
+      const t3 = new Date(Date.now() - 10000).toISOString();
+
+      // Tx A has the rejection of negotiation #1
+      const txA: any = {
+        id: 'tx_test_osc_2',
+        amountModificationHistory: [
+          {
+            modifiedBy: 'bob',
+            previousAmount: 100,
+            newAmount: 80,
+            deltaAmount: -20,
+            currency: 'USD',
+            requestedAt: t1,
+            modifiedAt: t2,
+            status: 'REJECTED',
+          },
+        ],
+        pendingAmountModification: undefined,
+      };
+
+      // Tx B has the newly sent negotiation #2 (requestedAt t3 > t2)
+      const txB: any = {
+        id: 'tx_test_osc_2',
+        amountModificationHistory: [
+          {
+            modifiedBy: 'bob',
+            previousAmount: 100,
+            newAmount: 80,
+            deltaAmount: -20,
+            currency: 'USD',
+            requestedAt: t1,
+            modifiedAt: t2,
+            status: 'REJECTED',
+          },
+        ],
+        pendingAmountModification: {
+          requestedBy: 'bob',
+          requestedByRole: 'DEBTOR',
+          previousAmount: 100,
+          newAmount: 90,
+          deltaAmount: -10,
+          currency: 'USD',
+          requestedAt: t3,
+          status: 'PENDING',
+        },
+      };
+
+      const res = reconcilePendingAmountModification(txA, txB);
+      expect(res.pendingAmountModification).toBeDefined();
+      expect(res.pendingAmountModification?.newAmount).toBe(90);
+      expect(res.pendingAmountModification?.status).toBe('PENDING');
+      expect(res.amountModificationHistory?.length).toBe(1);
+    });
+
+    test('5.3 Full API Lifecycle: Send proposal -> Reject -> Re-propose -> Zero Oscillation', async () => {
+      const ts = Date.now();
+      const credUser = `u_osc_c_${ts}`;
+      const debUser = `u_osc_d_${ts}`;
+      const txId = `tx_osc_${ts}`;
+
+      // Create users
+      await request(app).post('/api/auth/register-dev').send({
+        id: credUser,
+        username: credUser,
+        email: `${credUser}@example.com`,
+      });
+      await request(app).post('/api/auth/register-dev').send({
+        id: debUser,
+        username: debUser,
+        email: `${debUser}@example.com`,
+      });
+
+      // Establish friendship
+      await request(app).post('/api/friends/send').send({
+        senderUsername: credUser,
+        targetUsername: debUser,
+      });
+      const reqs = await request(app).get(`/api/friends/requests?username=${debUser}`);
+      const rId = reqs.body?.incoming?.[0]?.id;
+      if (rId) {
+        await request(app).post('/api/friends/respond').send({
+          requestId: rId,
+          username: debUser,
+          action: 'ACCEPT',
+        });
+      }
+
+      // Creditor creates 100 USD confirmed debt
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: credUser,
+        senderUsername: credUser,
+        senderName: credUser,
+        targetUsername: debUser,
+        transaction: {
+          id: txId,
+          contactName: debUser,
+          targetUsername: debUser,
+          senderUsername: credUser,
+          signedAmount: -100,
+          flowType: 'YOU_PAID_THEM',
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+      const debPoll = await request(app).get(`/api/sync/pull?userId=${debUser}&mode=ONLINE`);
+      const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+      await request(app).post('/api/transactions/respond-online').send({
+        transactionId: debTx.id,
+        senderUsername: credUser,
+        responderUsername: debUser,
+        actionType: 'CONFIRM',
+      });
+
+      // Round 1: Debtor proposes 75 USD
+      const prop1 = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: debTx.id,
+        actorUsername: debUser,
+        counterpartyUsername: credUser,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 75,
+        currency: 'USD',
+      });
+      expect(prop1.status).toBe(200);
+
+      // Round 1 Rejection: Creditor rejects 75 USD
+      const rej1 = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: credUser,
+        counterpartyUsername: debUser,
+        actionType: 'REJECT',
+      });
+      expect(rej1.status).toBe(200);
+      expect(rej1.body.status).toBe('REJECTED');
+
+      // Verify Debtor restore has NO pending modification
+      const debSync1 = await request(app).post('/api/sync/restore').send({
+        userId: debUser,
+        accountId: debUser,
+        mode: 'ONLINE',
+      });
+      const debTxAfterRej = debSync1.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+      expect(debTxAfterRej?.pendingAmountModification).toBeUndefined();
+      expect(debTxAfterRej?.amountModificationHistory?.length).toBe(1);
+      expect(debTxAfterRej?.amountModificationHistory?.[0].status).toBe('REJECTED');
+
+      // Round 2: Debtor proposes 85 USD
+      const prop2 = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: debTx.id,
+        actorUsername: debUser,
+        counterpartyUsername: credUser,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 85,
+        currency: 'USD',
+      });
+      expect(prop2.status).toBe(200);
+
+      // Verify both Creditor and Debtor see ONLY 85 USD pending, never 75 USD
+      const credSync2 = await request(app).post('/api/sync/restore').send({
+        userId: credUser,
+        accountId: credUser,
+        mode: 'ONLINE',
+      });
+      const credTxProp2 = credSync2.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+      expect(credTxProp2?.pendingAmountModification).toBeDefined();
+      expect(credTxProp2?.pendingAmountModification?.newAmount).toBe(85);
+      expect(credTxProp2?.pendingAmountModification?.status).toBe('PENDING');
+
+      const debSync2 = await request(app).post('/api/sync/restore').send({
+        userId: debUser,
+        accountId: debUser,
+        mode: 'ONLINE',
+      });
+      const debTxProp2 = debSync2.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+      expect(debTxProp2?.pendingAmountModification).toBeDefined();
+      expect(debTxProp2?.pendingAmountModification?.newAmount).toBe(85);
+      expect(debTxProp2?.pendingAmountModification?.status).toBe('PENDING');
+    });
+  });
 });
+
 
 

@@ -1656,6 +1656,113 @@ function getNegotiationCountIn24h(tx: any): number {
   return Math.max(tsCount, histCount + pendingCount);
 }
 
+function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
+  const histA = Array.isArray(txA?.amountModificationHistory) ? txA.amountModificationHistory : [];
+  const histB = Array.isArray(txB?.amountModificationHistory) ? txB.amountModificationHistory : [];
+  const allHist = [...histA, ...histB];
+
+  const dedupedHistory: any[] = [];
+  const seenHistKeys = new Set<string>();
+  for (const h of allHist) {
+    if (!h) continue;
+    const hKey = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${h.modifiedBy || ''}_${h.newAmount || ''}_${h.status || ''}`;
+    if (!seenHistKeys.has(hKey)) {
+      seenHistKeys.add(hKey);
+      dedupedHistory.push(h);
+    }
+  }
+
+  dedupedHistory.sort((a, b) => {
+    const timeA = new Date(a.modifiedAt || a.requestedAt || 0).getTime();
+    const timeB = new Date(b.modifiedAt || b.requestedAt || 0).getTime();
+    return timeA - timeB;
+  });
+
+  // Calculate highest timestamp among resolved modification events (REJECTED, CANCELLED, ACCEPTED, APPLIED_DIRECTLY)
+  let latestResolvedTime = 0;
+  for (const h of dedupedHistory) {
+    const isResolved =
+      h.status === 'REJECTED' ||
+      h.status === 'CANCELLED' ||
+      h.status === 'ACCEPTED' ||
+      h.status === 'APPLIED_DIRECTLY';
+    if (isResolved) {
+      const t = Math.max(
+        new Date(h.modifiedAt || 0).getTime(),
+        new Date(h.requestedAt || 0).getTime()
+      );
+      if (!isNaN(t) && t > latestResolvedTime) {
+        latestResolvedTime = t;
+      }
+    }
+  }
+
+  const isCandidateActive = (cand: any): boolean => {
+    if (!cand || cand.status !== 'PENDING') return false;
+    if (!cand.requestedAt) return false;
+    const reqTime = new Date(cand.requestedAt).getTime();
+    if (isNaN(reqTime)) return false;
+    // Must be requested strictly after the latest resolution event
+    if (reqTime <= latestResolvedTime) return false;
+
+    // Must not match any recorded resolved modification in history
+    const matchesResolved = dedupedHistory.some((h) => {
+      const isResolved =
+        h.status === 'REJECTED' ||
+        h.status === 'CANCELLED' ||
+        h.status === 'ACCEPTED' ||
+        h.status === 'APPLIED_DIRECTLY';
+      if (!isResolved) return false;
+      if (h.requestedAt && h.requestedAt === cand.requestedAt) return true;
+      if (
+        Number(h.newAmount) === Number(cand.newAmount) &&
+        String(h.modifiedBy || '').replace(/^@+/, '').toLowerCase() === String(cand.requestedBy || '').replace(/^@+/, '').toLowerCase() &&
+        Math.abs(new Date(h.modifiedAt || 0).getTime() - reqTime) < 15000
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    return !matchesResolved;
+  };
+
+  const candA = txA?.pendingAmountModification;
+  const candB = txB?.pendingAmountModification;
+  const aActive = isCandidateActive(candA);
+  const bActive = isCandidateActive(candB);
+
+  let finalPendingMod: any = undefined;
+  if (aActive && bActive) {
+    const timeA = new Date(candA.requestedAt).getTime();
+    const timeB = new Date(candB.requestedAt).getTime();
+    finalPendingMod = timeA >= timeB ? { ...candA } : { ...candB };
+  } else if (aActive) {
+    finalPendingMod = { ...candA };
+  } else if (bActive) {
+    finalPendingMod = { ...candB };
+  } else {
+    finalPendingMod = undefined;
+  }
+
+  const tsA = Array.isArray(txA?.negotiationTimestamps) ? txA.negotiationTimestamps : [];
+  const tsB = Array.isArray(txB?.negotiationTimestamps) ? txB.negotiationTimestamps : [];
+  const mergedTimestamps = Array.from(new Set([...tsA, ...tsB])).filter(Boolean).sort();
+
+  const count = getNegotiationCountIn24h({
+    negotiationTimestamps: mergedTimestamps,
+    amountModificationHistory: dedupedHistory,
+    pendingAmountModification: finalPendingMod,
+  });
+
+  return {
+    amountModificationHistory: dedupedHistory.length > 0 ? dedupedHistory : undefined,
+    pendingAmountModification: finalPendingMod,
+    negotiationTimestamps: mergedTimestamps.length > 0 ? mergedTimestamps : undefined,
+    negotiationCount: count,
+  };
+}
+
 // Cloudflare Storage Automatic Hydration (Critical for serverless cold-starts & warm multi-instance consistency)
 let isCloudflareHydrated = false;
 let cloudflareHydrationPromise: Promise<void> | null = null;
@@ -8499,36 +8606,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
                   const targetBase = Math.abs(tx.signedAmount !== undefined ? tx.signedAmount : (tx.originalAmount || Math.abs(prev.signedAmount || 0)));
 
-                  // Reconcile pendingAmountModification vs amountModificationHistory:
-                  const allHistory = [
-                    ...(Array.isArray(prev.amountModificationHistory) ? prev.amountModificationHistory : []),
-                    ...(Array.isArray(tx.amountModificationHistory) ? tx.amountModificationHistory : []),
-                  ];
-                  const dedupedHistory: any[] = [];
-                  const seenHistKeys = new Set<string>();
-                  for (const h of allHistory) {
-                    const hKey = `${h.modifiedAt}_${h.modifiedBy}_${h.newAmount}_${h.status}`;
-                    if (!seenHistKeys.has(hKey)) {
-                      seenHistKeys.add(hKey);
-                      dedupedHistory.push(h);
-                    }
-                  }
-                  dedupedHistory.sort((a, b) => new Date(a.modifiedAt || 0).getTime() - new Date(b.modifiedAt || 0).getTime());
-                  const latestHistTime = dedupedHistory.length > 0
-                    ? new Date(dedupedHistory[dedupedHistory.length - 1].modifiedAt || 0).getTime()
-                    : 0;
-
-                  // Pick the freshest pendingAmountModification if its requestedAt is newer than the latest resolved history
-                  const candPending = tx.pendingAmountModification || prev.pendingAmountModification;
-                  const candPendingTime = candPending?.requestedAt ? new Date(candPending.requestedAt).getTime() : 0;
-                  const finalPendingMod = (candPending && candPending.status === 'PENDING' && candPendingTime > latestHistTime)
-                    ? candPending
-                    : undefined;
-
-                  const allTimestamps = Array.from(new Set([
-                    ...(Array.isArray(prev.negotiationTimestamps) ? prev.negotiationTimestamps : []),
-                    ...(Array.isArray(tx.negotiationTimestamps) ? tx.negotiationTimestamps : []),
-                  ]));
+                  // Reconcile pendingAmountModification vs amountModificationHistory without resurrection of rejected requests:
+                  const modRec = reconcilePendingAmountModificationServer(prev, tx);
 
                   mergedTxMap.set(canonicalTxKey, {
                     ...tx,
@@ -8537,14 +8616,10 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                     isImmutable: (txFinal || prevFinal) ? true : Boolean(tx.isImmutable || prev.isImmutable),
                     signedAmount: stableSign * targetBase,
                     contactName: stableContact || tx.contactName,
-                    amountModificationHistory: dedupedHistory.length > 0 ? dedupedHistory : undefined,
-                    pendingAmountModification: finalPendingMod,
-                    negotiationTimestamps: allTimestamps.length > 0 ? allTimestamps : undefined,
-                    negotiationCount: getNegotiationCountIn24h({
-                      negotiationTimestamps: allTimestamps,
-                      amountModificationHistory: dedupedHistory,
-                      pendingAmountModification: finalPendingMod,
-                    }),
+                    amountModificationHistory: modRec.amountModificationHistory,
+                    pendingAmountModification: modRec.pendingAmountModification,
+                    negotiationTimestamps: modRec.negotiationTimestamps,
+                    negotiationCount: modRec.negotiationCount,
                   });
                 }
               }
@@ -8777,46 +8852,15 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               chosen = tTime >= pTime ? t : prev;
             }
 
-            // Combine histories
-            const allHist = [
-              ...(Array.isArray(prev.amountModificationHistory) ? prev.amountModificationHistory : []),
-              ...(Array.isArray(t.amountModificationHistory) ? t.amountModificationHistory : []),
-            ];
-            const dedupedH: any[] = [];
-            const seenH = new Set<string>();
-            for (const h of allHist) {
-              const hk = `${h.modifiedAt}_${h.modifiedBy}_${h.newAmount}_${h.status}`;
-              if (!seenH.has(hk)) {
-                seenH.add(hk);
-                dedupedH.push(h);
-              }
-            }
-            dedupedH.sort((a, b) => new Date(a.modifiedAt || 0).getTime() - new Date(b.modifiedAt || 0).getTime());
-            const latestHTime = dedupedH.length > 0
-              ? new Date(dedupedH[dedupedH.length - 1].modifiedAt || 0).getTime()
-              : 0;
-
-            const candMod = t.pendingAmountModification || prev.pendingAmountModification;
-            const candModTime = candMod?.requestedAt ? new Date(candMod.requestedAt).getTime() : 0;
-            const finalMod = (candMod && candMod.status === 'PENDING' && candModTime > latestHTime)
-              ? candMod
-              : undefined;
-
-            const mergedTimestamps = Array.from(new Set([
-              ...(Array.isArray(prev.negotiationTimestamps) ? prev.negotiationTimestamps : []),
-              ...(Array.isArray(t.negotiationTimestamps) ? t.negotiationTimestamps : []),
-            ]));
+            // Reconcile histories and pending modification without resurrecting rejected requests
+            const modRec = reconcilePendingAmountModificationServer(prev, t);
 
             seenConfirmedRestoreMap.set(canonicalKey, {
               ...chosen,
-              amountModificationHistory: dedupedH.length > 0 ? dedupedH : undefined,
-              pendingAmountModification: finalMod,
-              negotiationTimestamps: mergedTimestamps.length > 0 ? mergedTimestamps : undefined,
-              negotiationCount: getNegotiationCountIn24h({
-                negotiationTimestamps: mergedTimestamps,
-                amountModificationHistory: dedupedH,
-                pendingAmountModification: finalMod,
-              }),
+              amountModificationHistory: modRec.amountModificationHistory,
+              pendingAmountModification: modRec.pendingAmountModification,
+              negotiationTimestamps: modRec.negotiationTimestamps,
+              negotiationCount: modRec.negotiationCount,
             });
           }
         } else if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
@@ -12334,6 +12378,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               newAmount: prevMod.newAmount,
               deltaAmount: prevMod.deltaAmount,
               currency: prevMod.currency,
+              requestedAt: prevMod.requestedAt,
               modifiedAt: nowIso,
               reason: prevMod.reason || 'تم تقديم اقتراح مفاوضة مضاد',
               status: 'REJECTED',
@@ -12773,6 +12818,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
                 newAmount: Number(pendingMod.newAmount),
                 deltaAmount: Number(pendingMod.deltaAmount),
                 currency: String(pendingMod.currency || baseCurr),
+                requestedAt: pendingMod.requestedAt,
                 modifiedAt: nowIso,
                 reason: actionType === 'CANCEL'
                   ? 'تم سحب وإلغاء طلب التعديل من المرسل'
