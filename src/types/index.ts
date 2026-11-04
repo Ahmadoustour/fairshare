@@ -52,6 +52,7 @@ export interface Transaction {
   date: string; // ISO string
   groupId?: string;
   settled?: boolean;
+  settledAt?: string; // Exact ISO timestamp when this debt was settled
   flowType?: FlowType;
   type?: 'GIVE' | 'TAKE' | 'CREDIT' | 'DEBIT' | 'EXPENSE' | 'INCOME' | string;
   subType?: 'SETTLEMENT' | string;
