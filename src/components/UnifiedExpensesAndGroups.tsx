@@ -37,9 +37,8 @@ import {
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime, toLocalDatetimeInputString } from '../utils/dateUtils';
-import { getNegotiationCountInLast24Hours } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername } from '../utils/debtMatching';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
-import { getNormalizedSignedAmount } from '../utils/debtMatching';
 
 interface UnifiedExpensesAndGroupsProps {
   transactions: Transaction[];
@@ -266,14 +265,58 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       }
 
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const matchName = (tx.contactName || '').toLowerCase().includes(q);
-        const matchNote = tx.note?.toLowerCase().includes(q);
-        const matchCategory = (tx.category || '').toLowerCase().includes(q);
-        const translatedCat = translateCategory(tx.category, lang).toLowerCase();
-        const matchTranslatedCat = translatedCat.includes(q);
-        const matchAmount = (tx.signedAmount ?? '').toString().includes(q) || (tx.originalAmount ?? '').toString().includes(q);
-        const matchCurrency = (tx.originalCurrency || '').toLowerCase().includes(q);
+        const rawQ = searchQuery;
+        const q = rawQ.toLowerCase().trim();
+        const hasTrailingSpace = rawQ.endsWith(' ');
+        const normQ = q.replace(/\s+/g, ' ');
+        const cleanQ = cleanUsername(q);
+
+        let matchName = false;
+        if (hasTrailingSpace) {
+          const normContact = (tx.contactName || '').trim().replace(/\s+/g, ' ').toLowerCase();
+          const cleanContact = cleanUsername(tx.contactName);
+          const cleanTarget = cleanUsername(tx.targetUsername);
+          const cleanSender = cleanUsername(tx.senderUsername);
+          const hasExactInActive = activeTransactions.some((t) => {
+            const nc = (t.contactName || '').trim().replace(/\s+/g, ' ').toLowerCase();
+            const cu = cleanUsername(t.contactName);
+            const tg = cleanUsername(t.targetUsername);
+            const sn = cleanUsername(t.senderUsername);
+            return (
+              nc === normQ ||
+              (cleanQ !== '' && (cu === cleanQ || `@${cu}` === normQ || tg === cleanQ || sn === cleanQ))
+            );
+          });
+
+          if (hasExactInActive) {
+            matchName =
+              normContact === normQ ||
+              (cleanQ !== '' &&
+                (cleanContact === cleanQ ||
+                  `@${cleanContact}` === normQ ||
+                  cleanTarget === cleanQ ||
+                  cleanSender === cleanQ));
+            if (!matchName) return false;
+          } else {
+            matchName =
+              normContact.includes(normQ) ||
+              Boolean(cleanQ && cleanTarget && cleanTarget.includes(cleanQ)) ||
+              Boolean(cleanQ && cleanSender && cleanSender.includes(cleanQ));
+          }
+        } else {
+          matchName =
+            (tx.contactName || '').toLowerCase().includes(q) ||
+            Boolean(cleanQ && cleanUsername(tx.targetUsername).includes(cleanQ)) ||
+            Boolean(cleanQ && cleanUsername(tx.senderUsername).includes(cleanQ));
+        }
+
+        const matchNote = !hasTrailingSpace && Boolean(tx.note?.toLowerCase().includes(q));
+        const matchCategory = !hasTrailingSpace && (tx.category || '').toLowerCase().includes(q);
+        const translatedCat = !hasTrailingSpace ? translateCategory(tx.category, lang).toLowerCase() : '';
+        const matchTranslatedCat = !hasTrailingSpace && translatedCat.includes(q);
+        const matchAmount = !hasTrailingSpace && ((tx.signedAmount ?? '').toString().includes(q) || (tx.originalAmount ?? '').toString().includes(q));
+        const matchCurrency = !hasTrailingSpace && (tx.originalCurrency || '').toLowerCase().includes(q);
+
         if (!matchName && !matchNote && !matchCategory && !matchTranslatedCat && !matchAmount && !matchCurrency) {
           return false;
         }
@@ -289,6 +332,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   }, [filteredTransactions]);
 
   const handleStartEditPending = (tx: Transaction) => {
+    if (tx.settled) return;
     setEditingPendingTx(tx);
     setEditContactName(tx.contactName || '');
     setEditFlowType(
@@ -1162,7 +1206,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                               {/* Debt Action Buttons: Extend Time & Professional Reminder & Creditor Actions */}
                               {!tx.settled && tx.status !== 'REJECTED' && !isTxPending(tx) && (
-                                <div className="grid grid-cols-2 gap-2">
+                                <div className={activeSyncMode === 'ONLINE' && tx.mode !== 'OFFLINE' ? "grid grid-cols-2 gap-2" : "flex flex-col gap-2"}>
                                   {tx.pendingExtension?.status === 'PENDING' && tx.signedAmount > 0 ? (
                                     <div className="py-2 px-3 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-bold text-[11px] flex items-center justify-center gap-1.5 opacity-80 cursor-not-allowed select-none">
                                       <Clock className="w-3.5 h-3.5" />
@@ -1175,7 +1219,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         e.stopPropagation();
                                         onOpenExtendModal?.(tx);
                                       }}
-                                      className="py-2 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                      className={`py-2 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs ${activeSyncMode !== 'ONLINE' || tx.mode === 'OFFLINE' ? 'w-full' : ''}`}
                                     >
                                       <Calendar className="w-3.5 h-3.5" />
                                       <span>
@@ -1188,53 +1232,56 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     </button>
                                   )}
 
-                                  {tx.signedAmount < 0 ? (() => {
-                                    const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
-                                    const cooldownMs = 24 * 60 * 60 * 1000;
-                                    const isUnderCooldown = lastSent > 0 && Date.now() - lastSent < cooldownMs;
-                                    const hoursLeft = Math.max(1, Math.ceil((cooldownMs - (Date.now() - lastSent)) / (60 * 60 * 1000)));
+                                  {/* Professional Repayment Reminder - Online mode only (Permanently removed for Offline) */}
+                                  {activeSyncMode === 'ONLINE' && tx.mode !== 'OFFLINE' && (
+                                    tx.signedAmount < 0 ? (() => {
+                                      const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
+                                      const cooldownMs = 24 * 60 * 60 * 1000;
+                                      const isUnderCooldown = lastSent > 0 && Date.now() - lastSent < cooldownMs;
+                                      const hoursLeft = Math.max(1, Math.ceil((cooldownMs - (Date.now() - lastSent)) / (60 * 60 * 1000)));
 
-                                    return (
-                                      <button
-                                        type="button"
-                                        disabled={isUnderCooldown}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          if (!isUnderCooldown) {
-                                            if (onDirectSendReminder) {
-                                              onDirectSendReminder(tx);
-                                            } else if (onOpenReminderModal) {
-                                              onOpenReminderModal(tx);
+                                      return (
+                                        <button
+                                          type="button"
+                                          disabled={isUnderCooldown}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (!isUnderCooldown) {
+                                              if (onDirectSendReminder) {
+                                                onDirectSendReminder(tx);
+                                              } else if (onOpenReminderModal) {
+                                                onOpenReminderModal(tx);
+                                              }
                                             }
+                                          }}
+                                          title={
+                                            isUnderCooldown
+                                              ? (isArabic ? `تذكير بالسداد متاح بعد ${hoursLeft} ساعة (مرة واحدة كل 24 ساعة)` : `Available in ${hoursLeft}h (once per 24h)`)
+                                              : (isArabic ? 'إرسال تذكير بالسداد للمدين مباشرة بضغطة واحدة' : 'Send payment reminder with one click')
                                           }
-                                        }}
-                                        title={
-                                          isUnderCooldown
-                                            ? (isArabic ? `تذكير بالسداد متاح بعد ${hoursLeft} ساعة (مرة واحدة كل 24 ساعة)` : `Available in ${hoursLeft}h (once per 24h)`)
-                                            : (isArabic ? 'إرسال تذكير بالسداد للمدين مباشرة بضغطة واحدة' : 'Send payment reminder with one click')
-                                        }
-                                        className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-xs transform-gpu select-none ${
-                                          isUnderCooldown
-                                            ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
-                                            : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
-                                        }`}
-                                      >
-                                        <Bell className="w-3.5 h-3.5" />
-                                        <span>
-                                          {isUnderCooldown
-                                            ? (isArabic ? `تذكير (بعد ${hoursLeft} س) ⏳` : `Reminder in ${hoursLeft}h ⏳`)
-                                            : (isArabic ? 'تذكير بالسداد 🔔' : 'Reminder 🔔')}
-                                        </span>
-                                      </button>
-                                    );
-                                  })() : (
-                                    <div className="text-[11px] text-slate-400 flex items-center justify-center font-medium">
-                                      {isArabic ? 'مدين للمعاملة' : 'Debtor on entry'}
-                                    </div>
+                                          className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-xs transform-gpu select-none ${
+                                            isUnderCooldown
+                                              ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
+                                              : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
+                                          }`}
+                                        >
+                                          <Bell className="w-3.5 h-3.5" />
+                                          <span>
+                                            {isUnderCooldown
+                                              ? (isArabic ? `تذكير (بعد ${hoursLeft} س) ⏳` : `Reminder in ${hoursLeft}h ⏳`)
+                                              : (isArabic ? 'تذكير بالسداد 🔔' : 'Reminder 🔔')}
+                                          </span>
+                                        </button>
+                                      );
+                                    })() : (
+                                      <div className="text-[11px] text-slate-400 flex items-center justify-center font-medium">
+                                        {isArabic ? 'مدين للمعاملة' : 'Debtor on entry'}
+                                      </div>
+                                    )
                                   )}
 
-                                  {/* Creditor Unilateral Action: Forgive / Reduce Debt (Point 11) */}
-                                  {tx.signedAmount < 0 && (
+                                  {/* Creditor Unilateral Action: Forgive / Reduce Debt - Online mode only (Permanently removed for Offline) */}
+                                  {activeSyncMode === 'ONLINE' && tx.mode !== 'OFFLINE' && tx.signedAmount < 0 && (
                                     <button
                                       type="button"
                                       onClick={(e) => {
@@ -1563,8 +1610,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </div>
                           )}
 
-                          {/* Edit Button for Direct Cashflow or Offline Transactions */}
-                          {(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE') && (
+                          {/* Edit Button for Direct Cashflow or Offline Transactions (Hidden permanently after settlement) */}
+                          {!tx.settled && (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE') && (
                             <div className="pt-1">
                               <button
                                 type="button"

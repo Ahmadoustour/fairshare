@@ -42,7 +42,7 @@ import { AddContactModal } from './components/AddContactModal';
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
 import { areEmailsEqual } from './utils/canonicalEmail';
-import { isTransactionForContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification } from './utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
 
@@ -2356,14 +2356,20 @@ export default function App() {
         return;
       }
 
-      const candidateDebt = transactions.find(
-        (t) =>
-          !t.settled &&
-          !t.isDirectCashflow &&
-          isTransactionForContact(t, contact, authUser?.username, authUser?.id) &&
-          !t.id.startsWith('tx-settle-') &&
-          !(t.originalTxId && t.originalTxId.startsWith('tx-settle-'))
-      );
+      const matchingDebts = transactions
+        .filter(
+          (t) =>
+            !t.settled &&
+            !t.isDirectCashflow &&
+            (isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
+              isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id)) &&
+            !t.id.startsWith('tx-settle-') &&
+            !(t.originalTxId && t.originalTxId.startsWith('tx-settle-'))
+        )
+        .sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
+
+      const debtsUserOwes = matchingDebts.filter((t) => getNormalizedSignedAmount(t, authUser?.username) > 0);
+      const candidateDebt = debtsUserOwes[0] || matchingDebts[0];
 
       const settlementTx: Transaction = {
         id: `tx-settle-${Date.now()}`,
@@ -2470,15 +2476,80 @@ export default function App() {
     let remainingRepayUSD = settleAmountUSD;
     const settledDebtIds: string[] = [];
 
-    const updatedExistingTxs = transactions.map((t) => {
-      if (t.settled || t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') return t;
-      if (!isTransactionForContact(t, contact, authUser?.username, authUser?.id)) return t;
+    // Map to hold updates for transactions affected by this settlement
+    const txUpdatesMap = new Map<string, Transaction>();
 
-      const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
-      const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
-      const curRemUSD = convertToBase(curRem, t.originalCurrency || 'USD');
+    if (!isPartial) {
+      // Requirement 3: When settling debt from contact card in full (!isPartial):
+      // All debt transactions for this person (whether debts owed by you or owed to you) must be settled in full!
+      transactions.forEach((t) => {
+        if (t.settled || t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') return;
+        const isMatch =
+          isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
+          isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id);
+        if (!isMatch) return;
 
-      if (remainingRepayUSD > 0 && curRemUSD > 0) {
+        settledDebtIds.push(t.id);
+        const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
+        const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
+        const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
+        history.push({
+          repaymentId: `rep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          payerUsername: t.signedAmount > 0 ? activeAccount.name : contact.name,
+          amount: curRem,
+          paidAmount: curRem,
+          paymentCurrency: t.originalCurrency || displayCurr,
+          debtCurrency: t.originalCurrency || displayCurr,
+          exchangeRate: 1,
+          date: nowIso,
+          note: isArabic ? 'سداد وتصفية كامل الدين ✓' : 'Settled up in full ✓',
+        });
+
+        const updatedT: Transaction = {
+          ...t,
+          originalAmount: origAmt,
+          remainingAmount: 0,
+          settled: true,
+          settledAt: t.settledAt || nowIso,
+          repaymentHistory: history,
+          updatedAt: nowIso,
+        };
+        delete updatedT.pendingExtension;
+        delete updatedT.pendingSettlement;
+        txUpdatesMap.set(t.id, updatedT);
+      });
+    } else {
+      // Partial Settlement:
+      // 1. Filter matching active debts
+      const matchingDebts = transactions.filter((t) => {
+        if (t.settled || t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') return false;
+        return (
+          isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
+          isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id)
+        );
+      });
+
+      // 2. Strict direction matching:
+      // If debtor is paying: only reduce debts the user owes (normSigned > 0)
+      // If creditor is receiving: only reduce debts the contact owes (normSigned < 0)
+      const directionalDebts = matchingDebts.filter((t) => {
+        const norm = getNormalizedSignedAmount(t, authUser?.username);
+        if (isDebtor) return norm > 0;
+        if (isCreditor) return norm < 0;
+        return true;
+      });
+
+      // 3. FIFO Sort: Oldest debt settled first!
+      const candidatesToProcess = (directionalDebts.length > 0 ? directionalDebts : matchingDebts)
+        .sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
+
+      for (const t of candidatesToProcess) {
+        if (remainingRepayUSD <= 0) break;
+        const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
+        const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
+        const curRemUSD = convertToBase(curRem, t.originalCurrency || 'USD');
+        if (curRemUSD <= 0) continue;
+
         const payThisUSD = Math.min(remainingRepayUSD, curRemUSD);
         remainingRepayUSD = Math.max(0, remainingRepayUSD - payThisUSD);
         const newRemUSD = Math.max(0, curRemUSD - payThisUSD);
@@ -2512,7 +2583,7 @@ export default function App() {
           originalAmount: origAmt,
           remainingAmount: isDone ? 0 : newRemOrig,
           settled: isDone,
-          settledAt: isDone ? nowIso : t.settledAt,
+          settledAt: isDone ? (t.settledAt || nowIso) : t.settledAt,
           repaymentHistory: history,
           updatedAt: nowIso,
         };
@@ -2520,10 +2591,11 @@ export default function App() {
           delete updatedT.pendingExtension;
         }
         delete updatedT.pendingSettlement;
-        return updatedT;
+        txUpdatesMap.set(t.id, updatedT);
       }
-      return t;
-    });
+    }
+
+    const updatedExistingTxs = transactions.map((t) => txUpdatesMap.get(t.id) || t);
 
     const updated = deduplicateLedgerTransactions(updatedExistingTxs);
     setTransactions(updated);
@@ -2740,9 +2812,9 @@ export default function App() {
           const updatedGiven = repayDeltaInUSD > 0 ? (c.totalGivenUSD || 0) + repayDeltaInUSD : (c.totalGivenUSD || 0);
           return {
             ...c,
-            netBalanceUSD: updatedNet,
-            totalPaidUSD: updatedPaid,
-            totalGivenUSD: updatedGiven,
+            netBalanceUSD: Math.abs(updatedNet) <= 0.01 ? 0 : Math.round(updatedNet * 100) / 100,
+            totalPaidUSD: Math.round(updatedPaid * 100) / 100,
+            totalGivenUSD: Math.round(updatedGiven * 100) / 100,
           };
         }
         return c;
@@ -4066,18 +4138,57 @@ export default function App() {
         }
       }
 
-      // If confirming/rejecting a settlement transaction, update the underlying debt
+      // If confirming/rejecting a settlement transaction, update the underlying debt(s)
       if (isSettlementTx) {
+        const isFullSettlementClaim = Boolean(
+          (targetTx?.pendingSettlement && !targetTx.pendingSettlement.isPartial) ||
+          (targetTx?.note && /تصفية كامل|سداد وتصفية كامل|full debt settlement/i.test(targetTx.note)) ||
+          (!debtTxId && !targetTx?.note?.includes('جزئي'))
+        );
+
+        const isBelongingToFriend = Boolean(
+          (cleanUsername(tx.targetUsername) === payerUserClean) ||
+          (cleanUsername(tx.senderUsername) === payerUserClean) ||
+          (cleanUsername(tx.contactName) === payerUserClean) ||
+          (cleanUsername(tx.targetUsername) === cleanUsername(targetTx?.targetUsername)) ||
+          (cleanUsername(tx.senderUsername) === cleanUsername(targetTx?.targetUsername)) ||
+          (cleanUsername(tx.contactName) === cleanUsername(targetTx?.targetUsername))
+        );
+
+        if (isFullSettlementClaim && isBelongingToFriend && !tx.settled && !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE' && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true)) {
+          if (actionType === 'CONFIRM') {
+            const origAmt = tx.originalAmount || Math.abs(tx.signedAmount || 0);
+            const curRem = typeof tx.remainingAmount === 'number' ? tx.remainingAmount : origAmt;
+            const history = Array.isArray(tx.repaymentHistory) ? [...tx.repaymentHistory] : [];
+            history.push({
+              repaymentId: `rep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+              payerUsername: payerUserClean,
+              amount: curRem,
+              date: verifyNowIso,
+              note: `تم تأكيد استلام سداد وتصفية كامل الدين بواسطة ${activeAccount.name} ✓`,
+            });
+            const updatedDebt: Transaction = {
+              ...tx,
+              remainingAmount: 0,
+              repaymentHistory: history,
+              settled: true,
+              settledAt: tx.settledAt || verifyNowIso,
+              updatedAt: verifyNowIso,
+            };
+            delete updatedDebt.pendingExtension;
+            delete updatedDebt.pendingSettlement;
+            return updatedDebt;
+          } else {
+            const clearedDebt = { ...tx };
+            delete clearedDebt.pendingSettlement;
+            clearedDebt.updatedAt = verifyNowIso;
+            return clearedDebt;
+          }
+        }
+
         const matchesDebt =
           (debtTxId && (tx.id === debtTxId || tx.originalTxId === debtTxId)) ||
-          (!debtTxId && !originalDebtFound && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true) && !tx.settled && !tx.isDirectCashflow && (
-            (cleanUsername(tx.targetUsername) === payerUserClean) ||
-            (cleanUsername(tx.senderUsername) === payerUserClean) ||
-            (cleanUsername(tx.contactName) === payerUserClean) ||
-            (cleanUsername(tx.targetUsername) === cleanUsername(targetTx?.targetUsername)) ||
-            (cleanUsername(tx.senderUsername) === cleanUsername(targetTx?.targetUsername)) ||
-            (cleanUsername(tx.contactName) === cleanUsername(targetTx?.targetUsername))
-          ));
+          (!debtTxId && !originalDebtFound && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true) && !tx.settled && !tx.isDirectCashflow && isBelongingToFriend);
 
         if (matchesDebt && !originalDebtFound) {
           originalDebtFound = true;
@@ -4330,7 +4441,7 @@ export default function App() {
   const handleExtendDebtDirect = (txId: string, newDueDate: string, reason?: string) => {
     const targetTx = transactions.find((t) => t.id === txId);
     const updatedTxs = transactions.map((t) => {
-      if (t.id === txId) {
+      if (t.id === txId || (targetTx?.originalTxId && t.id === targetTx.originalTxId)) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
         history.push({
           extendedBy: activeAccount.name,
@@ -4408,7 +4519,7 @@ export default function App() {
   const handleRequestDebtExtension = (txId: string, newDueDate: string, reason?: string) => {
     const targetTx = transactions.find((t) => t.id === txId);
     const updatedTxs = transactions.map((t) => {
-      if (t.id === txId) {
+      if (t.id === txId || (targetTx?.originalTxId && t.id === targetTx.originalTxId)) {
         return {
           ...t,
           pendingExtension: {
@@ -4631,6 +4742,10 @@ export default function App() {
 
   const handleDirectSendReminder = async (tx: Transaction) => {
     if (!tx || !tx.id) return;
+    if (activeAccount.mode !== 'ONLINE' || tx.mode === 'OFFLINE') {
+      showToast(isArabic ? 'تذكير السداد متاح فقط في وضع الأونلاين' : 'Payment reminder is only available in online mode');
+      return;
+    }
     if (inFlightReminderTxId === tx.id) return;
 
     // Strict 24-Hour Cooldown Guard (Once every 24 hours)
@@ -4752,6 +4867,10 @@ export default function App() {
     reductionAmount?: number,
     reason?: string
   ) => {
+    if (activeAccount.mode !== 'ONLINE' || tx.mode === 'OFFLINE') {
+      showToast(isArabic ? 'إجراءات الدائن متاحة فقط في وضع الأونلاين' : 'Creditor actions are only available in online mode');
+      return;
+    }
     const isOnline = activeAccount.mode === 'ONLINE';
     const activeCurrency = tx.originalCurrency || settings.currency || 'USD';
     const rawOrig = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));

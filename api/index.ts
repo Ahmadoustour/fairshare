@@ -11175,43 +11175,80 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               const targetDebtId = tx.debtTransactionId || foundTargetTx?.debtTransactionId || (tx.originalTxId && !tx.originalTxId.startsWith('tx-settle-') ? tx.originalTxId : undefined) || (foundTargetTx?.originalTxId && !String(foundTargetTx.originalTxId).startsWith('tx-settle-') ? foundTargetTx.originalTxId : undefined);
               const settleAmt = Math.abs(foundTargetTx?.originalAmount || tx.originalAmount || foundTargetTx?.signedAmount || tx.signedAmount || (typeof amount === 'number' ? amount : 0) || 0);
 
-              let settledDebtFound = false;
-              for (const debtTx of entry.transactions) {
-                if (debtTx.id === tx.id || debtTx.originalTxId === tx.id || String(debtTx.id || '').startsWith('tx-settle-') || (debtTx.originalTxId && String(debtTx.originalTxId).startsWith('tx-settle-'))) continue;
+              const isFullSettlementClaim = Boolean(
+                (foundTargetTx?.note && /تصفية كامل|سداد وتصفية كامل|full debt settlement/i.test(foundTargetTx.note)) ||
+                (tx.note && /تصفية كامل|سداد وتصفية كامل|full debt settlement/i.test(tx.note)) ||
+                (!targetDebtId && !foundTargetTx?.note?.includes('جزئي'))
+              );
 
-                const isDirectDebtMatch = Boolean(targetDebtId && (debtTx.id === targetDebtId || debtTx.originalTxId === targetDebtId));
-                const debtCleanSender = String(debtTx.senderUsername || '').toLowerCase().replace(/^@+/, '');
-                const debtCleanTarget = String(debtTx.targetUsername || debtTx.contactName || '').toLowerCase().replace(/^@+/, '');
-                const isPeerDebtMatch = !targetDebtId && !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
-                  (cleanSender && (debtCleanSender === cleanSender || debtCleanTarget === cleanSender)) &&
-                  (cleanResponder && (debtCleanSender === cleanResponder || debtCleanTarget === cleanResponder))
-                );
-
-                if (isDirectDebtMatch || (isPeerDebtMatch && !settledDebtFound)) {
-                  settledDebtFound = true;
-                  const origDebtAmt = debtTx.originalAmount || Math.abs(debtTx.signedAmount || 0);
-                  const curDebtRem = typeof debtTx.remainingAmount === 'number' ? debtTx.remainingAmount : origDebtAmt;
-                  const newDebtRem = Math.max(0, Math.round((curDebtRem - settleAmt) * 100) / 100);
-                  debtTx.remainingAmount = newDebtRem;
-                  if (newDebtRem <= 0) {
+              if (isFullSettlementClaim) {
+                for (const debtTx of entry.transactions) {
+                  if (debtTx.id === tx.id || debtTx.originalTxId === tx.id || String(debtTx.id || '').startsWith('tx-settle-') || (debtTx.originalTxId && String(debtTx.originalTxId).startsWith('tx-settle-'))) continue;
+                  const debtCleanSender = String(debtTx.senderUsername || '').toLowerCase().replace(/^@+/, '');
+                  const debtCleanTarget = String(debtTx.targetUsername || debtTx.contactName || '').toLowerCase().replace(/^@+/, '');
+                  const isPeerDebtMatch = !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
+                    (cleanSender && (debtCleanSender === cleanSender || debtCleanTarget === cleanSender)) &&
+                    (cleanResponder && (debtCleanSender === cleanResponder || debtCleanTarget === cleanResponder))
+                  );
+                  if (isPeerDebtMatch) {
+                    const origDebtAmt = debtTx.originalAmount || Math.abs(debtTx.signedAmount || 0);
+                    debtTx.remainingAmount = 0;
                     debtTx.settled = true;
                     delete debtTx.pendingExtension;
+                    delete debtTx.pendingSettlement;
+                    if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
+                    debtTx.repaymentHistory.push({
+                      repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                      payerUsername: cleanSender,
+                      amount: origDebtAmt,
+                      date: new Date().toISOString(),
+                      note: `تم تأكيد استلام سداد وتصفية كامل الدين بواسطة @${cleanResponder} ✓`,
+                    });
+                    debtTx.updatedAt = new Date().toISOString();
+                    if (debtTx.signedAmount < 0) {
+                      entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + origDebtAmt) * 100) / 100;
+                    }
                   }
-                  delete debtTx.pendingSettlement;
-                  if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
-                  debtTx.repaymentHistory.push({
-                    repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                    payerUsername: cleanSender,
-                    amount: settleAmt,
-                    date: new Date().toISOString(),
-                    note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة @${cleanResponder} ✓`,
-                  });
-                  debtTx.updatedAt = new Date().toISOString();
+                }
+              } else {
+                let settledDebtFound = false;
+                for (const debtTx of entry.transactions) {
+                  if (debtTx.id === tx.id || debtTx.originalTxId === tx.id || String(debtTx.id || '').startsWith('tx-settle-') || (debtTx.originalTxId && String(debtTx.originalTxId).startsWith('tx-settle-'))) continue;
 
-                  if (debtTx.signedAmount < 0) {
-                    entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + settleAmt) * 100) / 100;
+                  const isDirectDebtMatch = Boolean(targetDebtId && (debtTx.id === targetDebtId || debtTx.originalTxId === targetDebtId));
+                  const debtCleanSender = String(debtTx.senderUsername || '').toLowerCase().replace(/^@+/, '');
+                  const debtCleanTarget = String(debtTx.targetUsername || debtTx.contactName || '').toLowerCase().replace(/^@+/, '');
+                  const isPeerDebtMatch = !targetDebtId && !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
+                    (cleanSender && (debtCleanSender === cleanSender || debtCleanTarget === cleanSender)) &&
+                    (cleanResponder && (debtCleanSender === cleanResponder || debtCleanTarget === cleanResponder))
+                  );
+
+                  if (isDirectDebtMatch || (isPeerDebtMatch && !settledDebtFound)) {
+                    settledDebtFound = true;
+                    const origDebtAmt = debtTx.originalAmount || Math.abs(debtTx.signedAmount || 0);
+                    const curDebtRem = typeof debtTx.remainingAmount === 'number' ? debtTx.remainingAmount : origDebtAmt;
+                    const newDebtRem = Math.max(0, Math.round((curDebtRem - settleAmt) * 100) / 100);
+                    debtTx.remainingAmount = newDebtRem;
+                    if (newDebtRem <= 0) {
+                      debtTx.settled = true;
+                      delete debtTx.pendingExtension;
+                    }
+                    delete debtTx.pendingSettlement;
+                    if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
+                    debtTx.repaymentHistory.push({
+                      repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                      payerUsername: cleanSender,
+                      amount: settleAmt,
+                      date: new Date().toISOString(),
+                      note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة @${cleanResponder} ✓`,
+                    });
+                    debtTx.updatedAt = new Date().toISOString();
+
+                    if (debtTx.signedAmount < 0) {
+                      entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + settleAmt) * 100) / 100;
+                    }
+                    if (isDirectDebtMatch) break;
                   }
-                  if (isDirectDebtMatch) break;
                 }
               }
             }

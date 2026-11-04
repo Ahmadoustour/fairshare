@@ -38,7 +38,18 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
   const filteredContacts = useMemo(() => {
     if (!searchQuery.trim()) return archivedContacts;
-    const q = searchQuery.toLowerCase().trim();
+    const rawQ = searchQuery;
+    const q = rawQ.toLowerCase().trim();
+    const hasTrailingSpace = rawQ.endsWith(' ');
+
+    if (hasTrailingSpace) {
+      const normQ = q.replace(/\s+/g, ' ');
+      const exactMatches = archivedContacts.filter(
+        (c) => (c.name || '').trim().replace(/\s+/g, ' ').toLowerCase() === normQ
+      );
+      if (exactMatches.length > 0) return exactMatches;
+    }
+
     return archivedContacts.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||

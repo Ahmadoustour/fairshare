@@ -167,7 +167,23 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   // Filter contacts based on search query
   const filteredContacts = useMemo(() => {
     if (!contactSearchQuery.trim()) return activeContacts;
-    const q = contactSearchQuery.toLowerCase().trim();
+    const rawQ = contactSearchQuery;
+    const q = rawQ.toLowerCase().trim();
+    const hasTrailingSpace = rawQ.endsWith(' ');
+
+    if (hasTrailingSpace) {
+      const normQ = q.replace(/\s+/g, ' ');
+      const cleanQ = cleanUsername(q);
+      const exactMatches = activeContacts.filter((c) => {
+        const normName = (c.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+        const normUser = cleanUsername(c.username || c.name);
+        return normName === normQ || (cleanQ !== '' && (normUser === cleanQ || `@${normUser}` === normQ));
+      });
+      if (exactMatches.length > 0) {
+        return exactMatches;
+      }
+    }
+
     return activeContacts.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
