@@ -177,8 +177,9 @@ export default function App() {
   const contactsRef = useRef<Contact[]>(contacts);
   contactsRef.current = contacts;
   const activeAccountIdRef = useRef<string>(activeAccount?.id || '');
-  activeAccountIdRef.current = activeAccount?.id || '';
-  const deletedTxIdsRef = useRef<Set<string>>(new Set());
+  const deletedTxIdsRef = useRef<Set<string>>(
+    new Set(storageService.getDeletedTransactionKeys(activeAccount?.id))
+  );
   const inFlightMutationsRef = useRef<number>(0);
   const mutationCooldownUntilRef = useRef<number>(0);
 
@@ -201,6 +202,14 @@ export default function App() {
 
     for (const rawTx of txList) {
       if (!rawTx || !rawTx.id) continue;
+      if (
+        deletedTxIdsRef.current.has(rawTx.id) ||
+        (rawTx.originalTxId && deletedTxIdsRef.current.has(rawTx.originalTxId)) ||
+        storageService.isTransactionDeleted(rawTx.id, activeAccountIdRef.current) ||
+        (rawTx.originalTxId && storageService.isTransactionDeleted(rawTx.originalTxId, activeAccountIdRef.current))
+      ) {
+        continue;
+      }
       const tx = { ...rawTx };
       const txTargetClean = String(tx.targetUsername || tx.contactName || '').toLowerCase().trim().replace(/^@+/, '');
       const txSenderClean = String(tx.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
@@ -1286,14 +1295,30 @@ export default function App() {
         }
         if (res.success && res.hasData) {
           if (res.transactions && res.transactions.length > 0) {
-            const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions);
+            const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions).filter(
+              (t) =>
+                !deletedTxIdsRef.current.has(t.id) &&
+                (!t.originalTxId || !deletedTxIdsRef.current.has(t.originalTxId)) &&
+                !storageService.isTransactionDeleted(t.id, acc.id, acc.mode) &&
+                (!t.originalTxId || !storageService.isTransactionDeleted(t.originalTxId, acc.id, acc.mode))
+            );
             setTransactions(cleanRestoredTxs);
             storageService.saveTransactions(cleanRestoredTxs, acc.id, acc.mode);
           }
           if (res.contacts && res.contacts.length > 0) {
             const deletedKeys = storageService.getDeletedContactKeys(acc.id, acc.mode);
             const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
-            const filteredContacts = res.contacts.filter((c) => !deletedSet.has((c.id || '').toLowerCase()) && !deletedSet.has((c.name || '').toLowerCase().replace(/^@+/, '')));
+            const archivedSet = new Set(storageService.getArchivedContactKeys(acc.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
+            const filteredContacts = res.contacts
+              .filter((c) => !deletedSet.has((c.id || '').toLowerCase()) && !deletedSet.has((c.name || '').toLowerCase().replace(/^@+/, '')))
+              .map((c) => {
+                const cId = (c.id || '').toLowerCase();
+                const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
+                if (archivedSet.has(cId) || (cName && archivedSet.has(cName))) {
+                  return { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
+                }
+                return c;
+              });
             setContacts(filteredContacts);
             storageService.saveContacts(filteredContacts, acc.id, acc.mode);
           }
@@ -2088,10 +2113,12 @@ export default function App() {
     const tx = transactions.find((t) => t.id === id);
     if (!tx) return;
 
-    // Track ID in deletedTxIdsRef so polling will never resurrect it
+    // Track ID in deletedTxIdsRef and persistent storageService so switching modes or reloading will NEVER resurrect it
     deletedTxIdsRef.current.add(id);
+    storageService.trackDeletedTransactionKey(id, activeAccount.id);
     if (tx.originalTxId) {
       deletedTxIdsRef.current.add(tx.originalTxId);
+      storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id);
     }
 
     const isDirect = Boolean(
@@ -2100,58 +2127,31 @@ export default function App() {
 
     const isOffline = activeAccount.mode === 'OFFLINE' || tx.mode === 'OFFLINE';
 
-    // Online non-direct debt deletion check:
-    if (!isDirect && !isOffline) {
-      if (tx.status === 'PENDING_APPROVAL') {
-        handleExecuteVerification(id, 'REJECT', isArabic ? 'ملغاة بواسطة المرسل' : 'Canceled by sender');
-        const remainingTxs = transactions.filter((t) => t.id !== id && t.originalTxId !== id);
-        transactionsRef.current = remainingTxs;
-        setTransactions(remainingTxs);
-        storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
-        if (authUser) {
-          runTrackedMutation(async () => {
-            await apiService.deleteDirectTransaction({
-              userId: authUser.id,
-              accountId: activeAccount.id,
-              username: authUser.username,
-              transactionId: id,
-              mode: activeAccount.mode,
-            });
-          }).catch(() => {});
-        }
-        syncCurrentLedger(contacts, remainingTxs, settings.currentWalletCashUSD ?? 0, settings, [id]);
-        showToast(isArabic ? '✓ تم إلغاء وسحب طلب المعاملة بنجاح' : '✓ Pending request cancelled and removed');
-        return;
-      }
-      if (tx.status === 'REJECTED' || Boolean(tx.settled) || Boolean(tx.canceledBy)) {
-        const remainingTxs = transactions.filter((t) => t.id !== id && t.originalTxId !== id);
-        transactionsRef.current = remainingTxs;
-        setTransactions(remainingTxs);
-        storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
-        if (authUser) {
-          runTrackedMutation(async () => {
-            await apiService.deleteDirectTransaction({
-              userId: authUser.id,
-              accountId: activeAccount.id,
-              username: authUser.username,
-              transactionId: id,
-              mode: activeAccount.mode,
-            });
-          }).catch(() => {});
-        }
-        syncCurrentLedger(contacts, remainingTxs, settings.currentWalletCashUSD ?? 0, settings, [id]);
-        showToast(isArabic ? '✓ تم حذف المعاملة من السجل بنجاح' : '✓ Transaction deleted successfully');
-        return;
-      }
+    // Guard: Unsettled debts cannot be deleted in ANY mode
+    if (!isDirect && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy) {
       showToast(
         isArabic
-          ? '⛔ عذراً! معاملات الديون النشطة محصنة لحماية الحقوق والنزاهة المالية لكلا الطرفين.'
-          : '⛔ Debt transactions are strictly non-deletable for both parties to protect financial integrity'
+          ? '⛔ لا يمكن حذف المعاملة لأنها لم تسدد بعد. يجب سداد وتصفية الدين أولاً.'
+          : '⛔ Cannot delete transaction because it is not settled yet. Settle it first.'
       );
       return;
     }
 
-    // Offline Debt Deletion: Immediately remove, reverse borrowed funds if applicable, and recalculate contact balances
+    // Guard: Online bilateral debts cannot be deleted unilaterally
+    if (!isDirect && !isOffline) {
+      showToast(
+        isArabic
+          ? '⛔ لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق.'
+          : '⛔ Bilateral online debts cannot be deleted to preserve financial integrity.'
+      );
+      return;
+    }
+
+    const altMode: AppSyncMode = activeAccount.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+    const altTxs = storageService.getTransactions(activeAccount.id, altMode).filter((t) => t.id !== id && t.originalTxId !== id);
+    storageService.saveTransactions(altTxs, activeAccount.id, altMode);
+
+    // Offline Debt Deletion (Settled/Closed debts): Immediately remove and recalculate contact balances
     if (!isDirect && isOffline) {
       const walletCurr = settings.walletCurrency || 'USD';
       let nextCash = settings.currentWalletCashUSD ?? 0;
@@ -2491,20 +2491,6 @@ export default function App() {
       ).catch(() => {});
     }
 
-    notificationService.addNotification({
-      type: 'TRANSACTION_SETTLED',
-      title: isArabic ? (isPartial ? '⚡ تم تسجيل دفعة سداد جزئية' : '🤝 تم تسوية وتصفية الحساب') : (isPartial ? '⚡ Partial Payment Recorded' : '🤝 Debt Settled'),
-      message: isArabic
-        ? (isPartial
-            ? `تم تسجيل دفعة جزئية بقيمة ${settleAmountInDisplay} ${displayCurr} مع ${contact.name} بنجاح ✓`
-            : `تمت تسوية وتصفية الحساب مع ${contact.name} بنجاح. الرصيد 0.00 ✓`)
-        : (isPartial
-            ? `Partial payment of ${settleAmountInDisplay} ${displayCurr} recorded with ${contact.name} ✓`
-            : `Settlement completed with ${contact.name}! Balance is now 0.00 ✓`),
-      meta: {
-        contactName: contact.name,
-      },
-    }, activeAccount.id);
 
     showToast(
       isArabic
@@ -3036,6 +3022,7 @@ export default function App() {
       c.id === contactId ? { ...c, isArchived: true, archivedAt: nowIso } : c
     );
     setContacts(updatedContacts);
+    storageService.trackArchivedContactKey(contactId, activeAccount.id);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     // Also mark its transactions as archived
@@ -3046,6 +3033,20 @@ export default function App() {
     );
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+
+    // Save across alternate mode so switching modes never unarchives it
+    const altMode: AppSyncMode = activeAccount.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+    const altContacts = storageService.getContacts(activeAccount.id, altMode).map((c) =>
+      c.id === contactId ? { ...c, isArchived: true, archivedAt: nowIso } : c
+    );
+    storageService.saveContacts(altContacts, activeAccount.id, altMode);
+    const altTxs = storageService.getTransactions(activeAccount.id, altMode).map((tx) =>
+      tx.contactId === contactId || tx.contactName.toLowerCase() === targetContact.name.toLowerCase()
+        ? { ...tx, isArchived: true, archivedAt: nowIso }
+        : tx
+    );
+    storageService.saveTransactions(altTxs, activeAccount.id, altMode);
+
     syncCurrentLedger(updatedContacts, updatedTxs);
     offlineVaultService.syncToVault().catch(() => {});
 
@@ -3064,6 +3065,7 @@ export default function App() {
       c.id === contactId ? { ...c, isArchived: false, archivedAt: undefined } : c
     );
     setContacts(updatedContacts);
+    storageService.untrackArchivedContactKey(contactId, activeAccount.id);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     // Also restore its transactions
@@ -3074,6 +3076,20 @@ export default function App() {
     );
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+
+    // Restore across alternate mode as well
+    const altMode: AppSyncMode = activeAccount.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+    const altContacts = storageService.getContacts(activeAccount.id, altMode).map((c) =>
+      c.id === contactId ? { ...c, isArchived: false, archivedAt: undefined } : c
+    );
+    storageService.saveContacts(altContacts, activeAccount.id, altMode);
+    const altTxs = storageService.getTransactions(activeAccount.id, altMode).map((tx) =>
+      tx.contactId === contactId || tx.contactName.toLowerCase() === targetContact.name.toLowerCase()
+        ? { ...tx, isArchived: false, archivedAt: undefined }
+        : tx
+    );
+    storageService.saveTransactions(altTxs, activeAccount.id, altMode);
+
     syncCurrentLedger(updatedContacts, updatedTxs);
     offlineVaultService.syncToVault().catch(() => {});
 

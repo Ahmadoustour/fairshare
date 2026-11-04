@@ -237,5 +237,47 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(retrieved).toHaveLength(1);
       expect(retrieved[0].name).toBe(contactName);
     });
+
+    it('Cross-mode Archiving Persistence: Archived contact remains archived when retrieved across modes', () => {
+      const contactId = 'c-archive-cross-1';
+      const c = makeTestContact(contactId, 'فادي', 0);
+      c.isArchived = true;
+      c.archivedAt = new Date().toISOString();
+
+      storageService.trackArchivedContactKey(contactId, accountId);
+      storageService.saveContacts([c], accountId, 'OFFLINE');
+      storageService.saveContacts([{ ...c, isArchived: false }], accountId, 'ONLINE');
+
+      const onlineContacts = storageService.getContacts(accountId, 'ONLINE');
+      const retrieved = onlineContacts.find((item) => item.id === contactId);
+      expect(retrieved?.isArchived).toBe(true);
+    });
+
+    it('Transaction Deletion Persistence across modes: Deleted tx never returns in OFFLINE or ONLINE', () => {
+      const txId = 'tx-test-del-cross-99';
+      storageService.trackDeletedTransactionKey(txId, accountId);
+      expect(storageService.isTransactionDeleted(txId, accountId, 'OFFLINE')).toBe(true);
+      expect(storageService.isTransactionDeleted(txId, accountId, 'ONLINE')).toBe(true);
+
+      const tx: Transaction = {
+        id: txId,
+        contactName: 'مروان',
+        signedAmount: 10,
+        originalAmount: 10,
+        originalCurrency: 'USD',
+        date: new Date().toISOString(),
+        category: 'General',
+        type: 'INCOME',
+        isDirectCashflow: true,
+      };
+
+      storageService.saveTransactions([tx], accountId, 'OFFLINE');
+      const offlineTxs = storageService.getTransactions(accountId, 'OFFLINE');
+      expect(offlineTxs.some((t) => t.id === txId)).toBe(false);
+
+      storageService.saveTransactions([tx], accountId, 'ONLINE');
+      const onlineTxs = storageService.getTransactions(accountId, 'ONLINE');
+      expect(onlineTxs.some((t) => t.id === txId)).toBe(false);
+    });
   });
 });

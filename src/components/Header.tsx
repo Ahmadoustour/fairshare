@@ -121,6 +121,8 @@ export const Header: React.FC<HeaderProps> = ({
 
   // Reconcile with active confirmed debt transactions to guarantee exact net debt even while contacts sync
   let directConfirmedNetUSD = 0;
+  let totalDebtYouOweUSD = 0;
+  let totalDebtOwedToYouUSD = 0;
   const seenDirectConfirmed = new Set<string>();
   (transactions || []).forEach((tx) => {
     if (tx.status !== 'CONFIRMED' || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return;
@@ -134,6 +136,11 @@ export const Header: React.FC<HeaderProps> = ({
     const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, curr) : convertToBase(baseAmt, curr);
     const effSign = normSigned > 0 ? 1 : -1;
     directConfirmedNetUSD += effSign * effAmt;
+    if (normSigned > 0) {
+      totalDebtYouOweUSD += effAmt;
+    } else {
+      totalDebtOwedToYouUSD += effAmt;
+    }
   });
 
   if (seenDirectConfirmed.size > 0) {
@@ -590,18 +597,18 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
 
-          {/* Cash flow indicators */}
+          {/* Cash flow indicators (Expenses & Returns) */}
           <div className="grid grid-cols-2 gap-2 pt-2.5 mt-2 border-t border-slate-100 dark:border-zinc-850 text-[11px]">
             <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
               <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'دخل المحفظة:' : 'In:'}</span>
+              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'العوائد (دخل المحفظة):' : 'Returns:'}</span>
               <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
                 {hideBalances ? '••••' : `+${formatCurrencyValue(totalCashInflowUSD, currentCurrency, isArabic)}`}
               </span>
             </div>
             <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
               <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'خرج منها:' : 'Out:'}</span>
+              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المصاريف (خرج منها):' : 'Expenses:'}</span>
               <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
                 {hideBalances ? '••••' : `-${formatCurrencyValue(totalCashOutflowUSD, currentCurrency, isArabic)}`}
               </span>
@@ -635,6 +642,25 @@ export const Header: React.FC<HeaderProps> = ({
                   : t.allSettled}
               </span>
             </div>
+
+            {/* 2 Debt Indicators (Zeroed upon settlement) */}
+            <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-slate-100 dark:border-zinc-850 text-[11px]">
+              <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
+                <ArrowUpRight className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 flex-shrink-0" />
+                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'عليك (أخذت منهم):' : 'You owe:'}</span>
+                <span className="font-semibold text-amber-600 dark:text-amber-400 font-mono tabular-nums">
+                  {hideBalances ? '••••' : `+${formatCurrencyValue(totalDebtYouOweUSD, currentCurrency, isArabic)}`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
+                <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'لك (أعطيتهم):' : 'Owed to you:'}</span>
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                  {hideBalances ? '••••' : `-${formatCurrencyValue(totalDebtOwedToYouUSD, currentCurrency, isArabic)}`}
+                </span>
+              </div>
+            </div>
+
             {/* Pending Net Debts (Waiting for counterparty approval) */}
             {Math.abs(pendingNetDebtUSD) > 0.01 && (
               <div className="flex items-center gap-1.5 mt-2 py-1 px-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-300">

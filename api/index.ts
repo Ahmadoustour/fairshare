@@ -8382,11 +8382,21 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    // Ensure all deletedTxIds are thoroughly purged from mergedTransactions
+    // Ensure all deletedTxIds are thoroughly purged from mergedTransactions and across all ledger entries for this user
     if (deletedTxSet.size > 0) {
       mergedTransactions = mergedTransactions.filter(
         (t) => !deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId))
       );
+      for (const [k, lEntry] of Object.entries(ledgers)) {
+        if (
+          (k.startsWith(`${userId}_`) || (accountId && k.includes(`_${accountId}_`))) &&
+          Array.isArray(lEntry?.transactions)
+        ) {
+          lEntry.transactions = lEntry.transactions.filter(
+            (t: any) => t && !deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId))
+          );
+        }
+      }
     }
 
     // Ensure mergedTransactions never accumulates duplicate pending revisions for the same transaction
@@ -8462,6 +8472,26 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     };
 
     ledgers[ledgerKey] = { ...unifiedPayload };
+
+    // Purge deleted transactions and contacts across ALL ledgers belonging to this user (including opposite mode altKey) so switching modes never resurrects deleted items!
+    if (deletedTxSet.size > 0 || deletedContactSet.size > 0) {
+      for (const [k, lEntry] of Object.entries(ledgers)) {
+        if (!k.startsWith(`${userId}_`) || k.endsWith('_accounts_list') || !lEntry) continue;
+        if (deletedTxSet.size > 0 && Array.isArray(lEntry.transactions)) {
+          lEntry.transactions = lEntry.transactions.filter(
+            (t: any) => !t || (!deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId)))
+          );
+        }
+        if (deletedContactSet.size > 0 && Array.isArray(lEntry.contacts)) {
+          lEntry.contacts = lEntry.contacts.filter((c: any) => {
+            if (!c) return false;
+            const cId = String(c.id || '').trim().toLowerCase();
+            const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
+            return !deletedContactSet.has(cId) && !deletedContactSet.has(cName);
+          });
+        }
+      }
+    }
 
     // Keep currency unified across both OFFLINE and ONLINE modes on the server, but keep walletCash isolated!
     if (ledgers[altKey]) {
@@ -8723,8 +8753,17 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             for (const c of cand.contacts) {
               if (!c || !c.name) continue;
               const cKey = String(c.name).toLowerCase().replace(/^@+/, '');
-              if (!mergedContactsList.some((x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey)) {
+              const existingIdx = mergedContactsList.findIndex(
+                (x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey
+              );
+              if (existingIdx === -1) {
                 mergedContactsList.push(c);
+              } else if (c.isArchived) {
+                mergedContactsList[existingIdx] = {
+                  ...mergedContactsList[existingIdx],
+                  isArchived: true,
+                  archivedAt: c.archivedAt || mergedContactsList[existingIdx].archivedAt,
+                };
               }
             }
           }

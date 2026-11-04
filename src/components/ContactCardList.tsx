@@ -14,9 +14,11 @@ import {
   Archive,
   Trash2,
   Users,
+  Scale,
+  TrendingUp,
 } from 'lucide-react';
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
-import { formatCurrencyValue, formatRawInCurrency, getPaymentMethodPhrase } from '../utils/currencyRates';
+import { formatCurrencyValue, formatRawInCurrency, getPaymentMethodPhrase, convertToBase } from '../utils/currencyRates';
 import { getRemainingTimeText } from '../services/notificationService';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { SettleConfirmModal } from './SettleConfirmModal';
@@ -483,26 +485,124 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 {/* INLINE EXPANDED BREAKDOWN (No Popups!) */}
                 {isExpanded && (
                   <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-200/90 dark:border-zinc-800/80 bg-slate-50/70 dark:bg-[#0E1117] space-y-3 animate-in fade-in-50 duration-150">
-                    {/* Numbers: Given vs Paid */}
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
-                        <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
-                          {t.inlineWhatHeGave}
-                        </span>
-                        <span className="text-sm sm:text-base font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
-                          {hideBalances ? '••••' : `+${formatCurrencyValue(net.totalGivenToYou, currencyCode, isArabic)}`}
-                        </span>
-                      </div>
+                    {/* Numbers: 2 for Debt (zeroed upon settlement) and 2 for Expenses & Returns */}
+                    {(() => {
+                      const isDebtSettled = Math.abs(net.netAmount) <= 0.001;
+                      const activeDebtGiven = isDebtSettled ? 0 : net.totalGivenToYou;
+                      const activeDebtPaid = isDebtSettled ? 0 : net.totalPaidByYou;
 
-                      <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
-                        <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
-                          {t.inlineWhatYouPaid}
-                        </span>
-                        <span className="text-sm sm:text-base font-bold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
-                          {hideBalances ? '••••' : `-${formatCurrencyValue(net.totalPaidByYou, currencyCode, isArabic)}`}
-                        </span>
-                      </div>
-                    </div>
+                      let cashflowIn = 0;
+                      let cashflowOut = 0;
+                      for (const tx of contactTxs) {
+                        if (!tx) continue;
+                        const isDirect = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
+                        const isSettlement = Boolean(
+                          tx.debtTransactionId ||
+                          tx.id?.startsWith('tx-settle-') ||
+                          (tx.originalTxId && tx.originalTxId.startsWith('tx-settle-')) ||
+                          tx.subType === 'SETTLEMENT' ||
+                          (tx.note && /سداد|تصفية/i.test(tx.note))
+                        );
+                        const curr = tx.originalCurrency || 'USD';
+                        const rawAmt = Math.abs(tx.originalAmount !== undefined ? tx.originalAmount : (tx.signedAmount || 0));
+                        const amtBase = convertToBase(rawAmt, curr);
+                        const normSigned = tx.signedAmount || 0;
+
+                        if (isDirect || isSettlement) {
+                          if (normSigned > 0 || tx.flowType === 'INCOME') {
+                            cashflowIn += amtBase;
+                          } else {
+                            cashflowOut += amtBase;
+                          }
+                        } else if (tx.settled) {
+                          if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
+                            for (const rep of tx.repaymentHistory) {
+                              const repBase = convertToBase(rep.amount, curr);
+                              const payerClean = cleanUsername(rep.payerUsername);
+                              const myClean = cleanUsername(currentUsername);
+                              if (payerClean && myClean && payerClean === myClean) {
+                                cashflowOut += repBase;
+                              } else {
+                                cashflowIn += repBase;
+                              }
+                            }
+                          } else {
+                            if (normSigned > 0) {
+                              cashflowOut += amtBase;
+                            } else {
+                              cashflowIn += amtBase;
+                            }
+                          }
+                        }
+                      }
+
+                      return (
+                        <div className="space-y-2.5 pt-1">
+                          {/* 1. Debt Section (Zeroed upon settlement) */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-zinc-300">
+                              <span className="flex items-center gap-1.5">
+                                <Scale className="w-3.5 h-3.5 text-amber-500" />
+                                <span>{isArabic ? 'الديون القائمة (يتم التصفير عند السداد)' : 'Active Debts (Zeroed upon settlement)'}</span>
+                              </span>
+                              {isDebtSettled && (
+                                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded-md">
+                                  {isArabic ? 'مسوّى 0.00 ✓' : 'Settled 0.00 ✓'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
+                                <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
+                                  {isArabic ? 'كم أعطاك (أخذت منه):' : 'What he gave you (took from him):'}
+                                </span>
+                                <span className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                                  {hideBalances ? '••••' : `+${formatCurrencyValue(activeDebtGiven, currencyCode, isArabic)}`}
+                                </span>
+                              </div>
+
+                              <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
+                                <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
+                                  {isArabic ? 'كم دفعت له (أخذ منك):' : 'What you paid him (took from you):'}
+                                </span>
+                                <span className="text-xs sm:text-sm font-bold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
+                                  {hideBalances ? '••••' : `-${formatCurrencyValue(activeDebtPaid, currencyCode, isArabic)}`}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* 2. Expenses and Returns Section */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-zinc-300">
+                              <span className="flex items-center gap-1.5">
+                                <TrendingUp className="w-3.5 h-3.5 text-blue-500" />
+                                <span>{isArabic ? 'المصاريف والعوائد' : 'Expenses & Returns'}</span>
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
+                                <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
+                                  {isArabic ? 'العوائد (دخل المحفظة):' : 'Returns (Cash Inflow):'}
+                                </span>
+                                <span className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                                  {hideBalances ? '••••' : `+${formatCurrencyValue(cashflowIn, currencyCode, isArabic)}`}
+                                </span>
+                              </div>
+
+                              <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
+                                <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
+                                  {isArabic ? 'المصاريف (خرج من المحفظة):' : 'Expenses (Cash Outflow):'}
+                                </span>
+                                <span className="text-xs sm:text-sm font-bold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
+                                  {hideBalances ? '••••' : `-${formatCurrencyValue(cashflowOut, currencyCode, isArabic)}`}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* Actions Bar (Includes Edit Button!) */}
                     <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-200/80 dark:border-zinc-800/60 flex-wrap">

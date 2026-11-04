@@ -117,6 +117,13 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         n.type === 'FRIEND_REQUEST_ACCEPTED'
       );
     }
+    if (
+      n.message?.includes('تم تسوية وتصفير الرصيد المالي') ||
+      n.title?.includes('تم تسوية الدين بالكامل') ||
+      n.title?.includes('Debt Fully Settled')
+    ) {
+      return false;
+    }
     return true;
   });
 
@@ -277,16 +284,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         };
       }
       case 'TRANSACTION_SETTLED': {
-        const contact = item.meta?.contactName;
-        let msg = item.message;
-        if (contact) {
-          msg = arabicMode
-            ? `تم تسوية وتصفير الرصيد المالي مع ${contact} بنجاح.`
-            : `Balance with ${contact} has been fully settled.`;
-        }
         return {
-          title: arabicMode ? '✨ تم تسوية الدين بالكامل' : '✨ Debt Fully Settled',
-          message: msg,
+          title: item.title || (arabicMode ? '🤝 تم سداد المعاملة' : '🤝 Payment Recorded'),
+          message: item.message || (arabicMode ? 'تم تسجيل المعاملة بنجاح.' : 'Payment recorded successfully.'),
         };
       }
       case 'DEBT_EXTENSION_ACCEPTED': {
