@@ -34,12 +34,13 @@ jobs:
       - name: Build Application
         run: npm run build
 
-      - name: Run Experimental Tests (Jest Suite - 511 Tests)
+      - name: Run Experimental Tests (Jest Suite - 526 Tests)
         run: npm test
 
-      - name: Start Server for Live Bot Testing
+      - name: Run Real Live Bot Tests (2316 Live Tests)
         run: |
           npx tsx server.ts &
+          SERVER_PID=$!
           for i in {1..30}; do
             if curl -s -f http://localhost:3000/api/health > /dev/null 2>&1; then
               echo "Server is ready on http://localhost:3000"
@@ -48,6 +49,5 @@ jobs:
             echo "Waiting for server to become ready ($i/30)..."
             sleep 1
           done
-
-      - name: Run Real Live Bot Tests (2301 Live Tests)
-        run: node scripts/test-live-bot.js http://localhost:3000
+          node scripts/test-live-bot.js http://localhost:3000
+          kill $SERVER_PID 2>/dev/null || true
