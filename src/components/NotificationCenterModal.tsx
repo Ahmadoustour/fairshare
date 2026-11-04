@@ -321,7 +321,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
       }
       case 'DEBT_EXTENDED': {
         return {
-          title: arabicMode ? '📅 تم تمديد مهلة الدين مباشرة' : '📅 Debt Due Date Extended',
+          title: arabicMode ? '📅 تم تمديد مهلة الدين' : '📅 Debt Due Date Extended',
           message: arabicMode
             ? 'تم تمديد موعد استحقاق الدين وتحديث تاريخ السداد بنجاح.'
             : 'Debt due date was extended successfully.',

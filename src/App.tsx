@@ -1724,14 +1724,16 @@ export default function App() {
                       type: 'DEBT_MODIFICATION_ACCEPTED',
                       title: isArabic
                         ? (latestMod.status === 'APPLIED_DIRECTLY'
-                            ? '📉 تم تخفيض مبلغ الدين مباشرة'
+                            ? (isInc ? '📈 تم تعديل وزيادة مبلغ الدين' : '📉 تم تخفيض مبلغ الدين مباشرة')
                             : (isInc ? '📈 تمت الموافقة على زيادة مبلغ الدين' : '📉 تمت الموافقة على تخفيض مبلغ الدين'))
                         : (latestMod.status === 'APPLIED_DIRECTLY'
-                            ? '📉 Debt Directly Reduced'
+                            ? (isInc ? '📈 Debt Directly Increased' : '📉 Debt Directly Reduced')
                             : (isInc ? '📈 Debt Increase Approved' : '📉 Debt Reduction Approved')),
                       message: isArabic
                         ? (latestMod.status === 'APPLIED_DIRECTLY'
-                            ? `قام الدائن (@${latestMod.modifiedBy}) بتخفيض مبلغ الدين بمقدار (-${diffAbs} ${curr}) ليصبح (${latestMod.newAmount} ${curr}) بدلاً من (${latestMod.previousAmount} ${curr}) ✓`
+                            ? (isInc
+                                ? `تم تعديل وزيادة مبلغ الدين بمقدار (+${diffAbs} ${curr}) ليصبح (${latestMod.newAmount} ${curr}) بدلاً من (${latestMod.previousAmount} ${curr}) ✓`
+                                : `قام الدائن (@${latestMod.modifiedBy}) بتخفيض مبلغ الدين بمقدار (-${diffAbs} ${curr}) ليصبح (${latestMod.newAmount} ${curr}) بدلاً من (${latestMod.previousAmount} ${curr}) ✓`)
                             : (isInc
                                 ? `تمت الموافقة على زيادة مبلغ الدين بمقدار (+${diffAbs} ${curr}) ليصبح (${latestMod.newAmount} ${curr}) بدلاً من (${latestMod.previousAmount} ${curr}) ✓`
                                 : `تمت الموافقة على تخفيض مبلغ الدين بمقدار (-${diffAbs} ${curr}) ليصبح (${latestMod.newAmount} ${curr}) بدلاً من (${latestMod.previousAmount} ${curr}) ✓`))
@@ -1995,21 +1997,29 @@ export default function App() {
     }
     let currentContacts = [...contacts];
 
-    if (!isDirect) {
-      if (newContactName) {
+    if (newContactName) {
+      const contactExists = currentContacts.some(
+        (c) => c.name.toLowerCase() === newContactName.toLowerCase() ||
+               (txData.contactId && c.id === txData.contactId)
+      );
+      if (!contactExists) {
         const newContact: Contact = {
           id: txData.contactId || `c-${Date.now()}`,
           name: newContactName,
           avatarColor: 'bg-emerald-600',
           createdAt: new Date().toISOString(),
-          // For online mode, transaction starts PENDING_APPROVAL so initial balance is 0 until approved!
-          netBalanceUSD: isOnline ? 0 : txData.signedAmount,
-          totalGivenUSD: isOnline ? 0 : (txData.signedAmount > 0 ? txData.signedAmount : 0),
-          totalPaidUSD: isOnline ? 0 : (txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0),
+          // For direct expenses/incomes, initial debt balance is 0. For online debts, starts 0 until approved!
+          netBalanceUSD: !isDirect ? (isOnline ? 0 : txData.signedAmount) : 0,
+          totalGivenUSD: !isDirect ? (isOnline ? 0 : (txData.signedAmount > 0 ? txData.signedAmount : 0)) : 0,
+          totalPaidUSD: !isDirect ? (isOnline ? 0 : (txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0)) : 0,
         };
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
         currentContacts.push(newContact);
-      } else if (!isOnline && (txData.contactId || targetUserClean || (txData.contactName && txData.contactName.trim()))) {
+      }
+      setContacts(currentContacts);
+      storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
+    } else if (!isDirect) {
+      if (!isOnline && (txData.contactId || targetUserClean || (txData.contactName && txData.contactName.trim()))) {
         // Offline debts are confirmed immediately
         const targetCleanLower = (txData.contactName || '').trim().toLowerCase();
         currentContacts = currentContacts.map((c) => {
@@ -4391,7 +4401,8 @@ export default function App() {
       }, counterAccount.id);
     }
 
-    showToast(isArabic ? '✓ تم تمديد مهلة الدين مباشرة بنجاح' : 'Debt extended successfully');
+    const isOffline = activeAccount.mode === 'OFFLINE' || targetTx?.mode === 'OFFLINE';
+    showToast(isArabic ? (isOffline ? '✓ تم تمديد مهلة الدين بنجاح' : '✓ تم تمديد مهلة الدين مباشرة بنجاح') : 'Debt extended successfully');
   };
 
   const handleRequestDebtExtension = (txId: string, newDueDate: string, reason?: string) => {

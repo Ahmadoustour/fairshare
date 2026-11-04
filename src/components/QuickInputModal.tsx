@@ -433,17 +433,22 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     setIsSubmitting(true);
     lastSubmitTimeRef.current = now;
 
-    let contactId = isDirect ? undefined : selectedContact?.id;
+    let contactId = selectedContact?.id;
     let newContactName: string | undefined = undefined;
 
-    if (!isDirect) {
+    if (name.trim()) {
       if (!contactId) {
-        const match = contacts.find((c) => c.name.toLowerCase() === name.toLowerCase());
+        const cleanInputName = name.trim().toLowerCase().replace(/^@+/, '');
+        const match = contacts.find((c) => {
+          const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
+          const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
+          return cNameClean === cleanInputName || (cUserClean && cUserClean === cleanInputName);
+        });
         if (match) {
           contactId = match.id;
         } else {
           contactId = `c-${Date.now()}`;
-          newContactName = name;
+          newContactName = name.trim();
         }
       }
     }
@@ -741,42 +746,38 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 value={contactInput}
                 onChange={(e) => {
                   setContactInput(e.target.value);
-                  if (entryMode === 'DEBT') {
-                    setSelectedContact(null);
-                    setShowDropdown(true);
-                  }
+                  setSelectedContact(null);
+                  setShowDropdown(true);
                   setDuplicateWarning(null);
                 }}
                 onFocus={() => {
-                  if (entryMode === 'DEBT') setShowDropdown(true);
+                  setShowDropdown(true);
                 }}
                 placeholder={
                   entryMode === 'DEBT'
                     ? activeSyncMode === 'ONLINE'
                       ? (isArabic ? 'اختر من الأصدقاء المقبولين (@username)...' : 'Select accepted friend (@username)...')
                       : (isArabic ? 'اختر أو اكتب اسم الشخص...' : 'Select or enter person name...')
-                    : t.sourcePlaceholder
+                    : (isArabic ? 'اسم الشخص، المصدر أو الجهة...' : 'Person, source or place...')
                 }
                 className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:border-emerald-500 dark:focus:border-zinc-700 transition-all font-medium ${
                   entryMode === 'DEBT' && activeSyncMode === 'ONLINE' ? 'font-mono' : ''
                 }`}
                 required={entryMode === 'DEBT'}
               />
-              {entryMode === 'DEBT' && (
-                <button
-                  type="button"
-                  onClick={() => setShowDropdown(!showDropdown)}
-                  className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer`}
-                >
-                  <ChevronDown className="w-4 h-4" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setShowDropdown(!showDropdown)}
+                className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer`}
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
             </div>
 
-            {/* Dropdown suggestions: In ONLINE mode shows accepted friends; in OFFLINE mode shows local contacts */}
-            {entryMode === 'DEBT' && showDropdown && (
+            {/* Dropdown suggestions: In ONLINE DEBT mode shows accepted friends; in all other modes shows local contacts */}
+            {showDropdown && (
               <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-700/80 rounded-xl shadow-xl z-20 max-h-48 overflow-y-auto backdrop-blur-md">
-                {activeSyncMode === 'ONLINE' ? (
+                {entryMode === 'DEBT' && activeSyncMode === 'ONLINE' ? (
                   filteredFriends.length === 0 ? (
                     <div className="p-3 text-xs text-slate-500 dark:text-zinc-400 text-center">
                       {onlineFriends.length === 0

@@ -1180,7 +1180,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                       <Calendar className="w-3.5 h-3.5" />
                                       <span>
                                         {tx.signedAmount < 0
-                                          ? (isArabic ? 'تمديد المهلة (مباشر)' : 'Extend Time (Direct)')
+                                          ? (activeSyncMode !== 'ONLINE' || tx.mode === 'OFFLINE'
+                                              ? (isArabic ? 'تمديد المهلة' : 'Extend Due Date')
+                                              : (isArabic ? 'تمديد المهلة (مباشر)' : 'Extend Time (Direct)'))
                                           : (isArabic ? 'طلب تمديد المهلة' : 'Request Extension')}
                                       </span>
                                     </button>
@@ -1302,15 +1304,44 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                             : 'bg-white/60 dark:bg-zinc-800/60'
                                         }`}
                                       >
-                                        <span className="font-medium">
-                                          {isRej ? '✕ ' : '✓ '}
-                                          @{String(m.modifiedBy || '').replace(/^@/, '')}: {m.previousAmount} ← {m.newAmount} {m.currency}{' '}
-                                          {m.status === 'APPLIED_DIRECTLY'
-                                            ? (isArabic ? '(تخفيض فوري من الدائن)' : '(Direct creditor reduction)')
-                                            : m.status === 'ACCEPTED'
-                                            ? (isArabic ? '(بموافقة الطرفين)' : '(Mutually approved)')
-                                            : (isArabic ? '(مرفوض/ملغى)' : '(Rejected)')}
-                                        </span>
+                                        {(() => {
+                                          const prevNum = Number(m.previousAmount);
+                                          const newNum = Number(m.newAmount);
+                                          const isDecrease = newNum < prevNum;
+                                          const isIncrease = newNum > prevNum;
+                                          const transitionText = isArabic
+                                            ? `من ${m.previousAmount} إلى ${m.newAmount} ${m.currency}`
+                                            : `from ${m.previousAmount} to ${m.newAmount} ${m.currency}`;
+
+                                          let tag = '';
+                                          if (m.status === 'APPLIED_DIRECTLY') {
+                                            if (isDecrease) {
+                                              tag = isArabic ? '(تخفيض فوري من الدائن)' : '(Direct creditor reduction)';
+                                            } else if (isIncrease) {
+                                              tag = isArabic ? '(زيادة مباشرة في الدين)' : '(Direct debt increase)';
+                                            } else {
+                                              tag = isArabic ? '(تعديل مباشر)' : '(Direct update)';
+                                            }
+                                          } else if (m.status === 'ACCEPTED') {
+                                            if (isDecrease) {
+                                              tag = isArabic ? '(تخفيض بموافقة الطرفين)' : '(Reduction by mutual agreement)';
+                                            } else if (isIncrease) {
+                                              tag = isArabic ? '(زيادة بموافقة الطرفين)' : '(Increase by mutual agreement)';
+                                            } else {
+                                              tag = isArabic ? '(بموافقة الطرفين)' : '(Mutually approved)';
+                                            }
+                                          } else {
+                                            tag = isArabic ? '(مرفوض/ملغى)' : '(Rejected)';
+                                          }
+
+                                          return (
+                                            <span className="font-medium">
+                                              {isRej ? '✕ ' : '✓ '}
+                                              @{String(m.modifiedBy || '').replace(/^@/, '')}: {transitionText}{' '}
+                                              <span className="opacity-90">{tag}</span>
+                                            </span>
+                                          );
+                                        })()}
                                         <span className="opacity-70 font-mono text-[9px] flex-shrink-0">
                                           {m.modifiedAt ? new Date(m.modifiedAt).toLocaleDateString(isArabic ? 'ar-SA' : 'en-US') : ''}
                                         </span>

@@ -27,7 +27,7 @@ import { AddContactModal } from './AddContactModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
-import { isTransactionForContact, calculateContactDebtMetrics, cleanUsername } from '../utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername } from '../utils/debtMatching';
 import { storageService } from '../services/storageService';
 
 interface ContactCardListProps {
@@ -185,8 +185,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             (tx) =>
               tx &&
               tx.id &&
-              !tx.isDirectCashflow &&
-              isTransactionForContact(tx, contact, currentUsername)
+              isTransactionAssociatedWithContact(tx, contact, currentUsername)
           )
           .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
@@ -494,7 +493,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       let cashflowIn = 0;
                       let cashflowOut = 0;
                       for (const tx of contactTxs) {
-                        if (!tx) continue;
+                        if (!tx || tx.status === 'REJECTED') continue;
                         const isDirect = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
                         const isSettlement = Boolean(
                           tx.debtTransactionId ||
@@ -748,7 +747,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                             : 'bg-rose-50 text-rose-700 border-rose-200/70 dark:bg-zinc-850 dark:text-rose-400 dark:border-zinc-750'
                                         }`}
                                       >
-                                        {getPaymentMethodPhrase(isCredit, tx.originalCurrency || 'USD', isArabic)}
+                                        {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
                                       </span>
                                     )}
 

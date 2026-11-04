@@ -131,6 +131,85 @@ export function isTransactionForContact(
 }
 
 /**
+ * Checks whether ANY transaction (including direct expenses, revenues/incomes, settlements, and debts)
+ * is associated with a given contact.
+ */
+export function isTransactionAssociatedWithContact(
+  tx: Transaction,
+  contact: Contact,
+  myUsername?: string | null,
+  myId?: string | null
+): boolean {
+  if (!tx || !contact) return false;
+
+  const cId = String(contact.id || '').trim().toLowerCase();
+  const txContactId = String(tx.contactId || '').trim().toLowerCase();
+
+  const cName = cleanUsername(contact.name);
+  const cUsername = cleanUsername(contact.username);
+  const txCName = cleanUsername(tx.contactName);
+
+  let myUser = cleanUsername(myUsername);
+  if (myUser === 'حسابي' || myUser === 'my account' || myUser === 'حساب جديد') {
+    myUser = '';
+  }
+  if (myUser && (cName === myUser || cUsername === myUser)) {
+    return false;
+  }
+
+  // An offline transaction must never match a verified online friend
+  if (tx.mode === 'OFFLINE' && (contact.isOnlineVerified || contact.isOnline || contact.id?.startsWith('c-online-') || contact.name?.startsWith('@'))) {
+    return false;
+  }
+
+  // An offline contact must never match an online transaction
+  const isStrictOfflineContact = Boolean(
+    contact.isOnline === false ||
+    (!contact.isOnline && !contact.isOnlineVerified && !contact.username && !contact.name?.startsWith('@') && /^c-\d+$/.test(cId))
+  );
+  if (isStrictOfflineContact && (tx.mode === 'ONLINE' || Boolean(tx.senderUsername && tx.targetUsername) || tx.contactName?.startsWith('@'))) {
+    return false;
+  }
+
+  // 1. Direct contact ID match
+  if (cId && txContactId && cId === txContactId) {
+    return true;
+  }
+
+  // 2. Name matches
+  if (cName && txCName && cName === txCName) {
+    return true;
+  }
+  if (cUsername && txCName && cUsername === txCName) {
+    return true;
+  }
+
+  // 3. Sender / Target role matches (from current user's perspective)
+  const senderClean = cleanUsername(tx.senderUsername);
+  const targetClean = cleanUsername(tx.targetUsername);
+  const isSenderMe = Boolean(myUser && senderClean === myUser);
+  const isTargetMe = Boolean(myUser && targetClean === myUser);
+
+  if (isSenderMe && targetClean) {
+    if (cUsername && targetClean === cUsername) return true;
+    if (cName && targetClean === cName) return true;
+  } else if (isTargetMe && senderClean) {
+    if (cUsername && senderClean === cUsername) return true;
+    if (cName && senderClean === cName) return true;
+  }
+
+  // Also match peer extracted from contact ID if online
+  if (cId.startsWith('c-online-')) {
+    const peer = cleanUsername(cId.replace('c-online-', ''));
+    if (peer && (senderClean === peer || targetClean === peer || txCName === peer)) {
+      return true;
+    }
+  }
+
+  return isTransactionForContact(tx, contact, myUsername, myId);
+}
+
+/**
  * Normalizes the signed amount of a transaction from the perspective of the current user.
  * - Negative signedAmount (< 0) in FairShare means: You lent / gave money (people owe you / OWES_YOU).
  * - Positive signedAmount (> 0) in FairShare means: You borrowed / received money (you owe people / YOU_OWE).

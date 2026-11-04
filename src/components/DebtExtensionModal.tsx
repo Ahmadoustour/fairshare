@@ -57,11 +57,12 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
   const isCreditor = transaction.signedAmount < 0; // they owe you -> YOU are the creditor
   const isDebtor = transaction.signedAmount > 0; // you owe them -> YOU are the debtor
 
+  const isOffline = !isOnlineMode || transaction.mode === 'OFFLINE';
   // User rule:
   // "الذي له الدين لا يطلب موافقة الاخر اما الذي الدين عليه يجب ان يقبل موافقة الاخر"
   // If creditor: direct extension without approval.
   // If debtor: in online mode, request extension requiring creditor approval.
-  const requiresApproval = isDebtor && isOnlineMode;
+  const requiresApproval = isDebtor && isOnlineMode && !isOffline;
 
   const quickAddDays = (days: number) => {
     const currentDueMs = transaction.dueDate ? new Date(transaction.dueDate).getTime() : 0;
@@ -167,12 +168,16 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {isCreditor
+                {isOffline
+                  ? (isArabic ? 'تمديد مهلة الدين' : 'Extend Debt Due Date')
+                  : isCreditor
                   ? (isArabic ? 'تمديد مهلة الدين (مباشر)' : 'Extend Debt Due Date (Direct)')
                   : (isArabic ? 'طلب تمديد مهلة الدين' : 'Request Debt Extension')}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isCreditor
+                {isOffline
+                  ? (isArabic ? 'تحديد موعد استحقاق جديد لسداد الدين' : 'Set a new due date for debt repayment')
+                  : isCreditor
                   ? (isArabic ? 'بصفتك الدائن: يمكنك تمديد الأجل مباشرة دون الحاجة لموافقة' : 'As creditor: you can extend directly')
                   : (isArabic ? 'بصفتك المدين: سيتم إرسال الطلب للدائن للموافقة عليه' : 'As debtor: request will be sent to creditor for approval')}
               </p>
@@ -298,7 +303,11 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
           <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-800 dark:text-blue-200 text-xs flex items-start gap-2">
             <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
             <p className="text-[11px] leading-relaxed">
-              {requiresApproval
+              {isOffline
+                ? (isArabic
+                    ? 'يتم تمديد موعد استحقاق الدين وحفظه في سجلك المالي.'
+                    : 'The debt due date will be updated in your ledger.')
+                : requiresApproval
                 ? (isArabic
                     ? 'سيتم إشعار الدائن بطلب التمديد. لن يتم تعديل موعد الاستحقاق رسمياً إلا بعد موافقة وقبول الدائن للطلب.'
                     : 'The creditor will be notified of the extension request. It will only take effect once accepted.')
@@ -328,7 +337,12 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
               type="submit"
               className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-xs transition-all shadow-md flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              {requiresApproval ? (
+              {isOffline ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{isArabic ? 'تأكيد تمديد المهلة' : 'Confirm Extension'}</span>
+                </>
+              ) : requiresApproval ? (
                 <>
                   <Send className="w-3.5 h-3.5" />
                   <span>{isArabic ? 'إرسال طلب التمديد للدائن' : 'Send Extension Request'}</span>
