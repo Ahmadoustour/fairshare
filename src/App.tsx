@@ -3032,6 +3032,9 @@ export default function App() {
     );
     setContacts(updatedContacts);
     storageService.trackArchivedContactKey(contactId, activeAccount.id);
+    if (targetContact.name) {
+      storageService.trackArchivedContactKey(targetContact.name, activeAccount.id);
+    }
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     // Also mark its transactions as archived
@@ -3075,6 +3078,9 @@ export default function App() {
     );
     setContacts(updatedContacts);
     storageService.untrackArchivedContactKey(contactId, activeAccount.id);
+    if (targetContact.name) {
+      storageService.untrackArchivedContactKey(targetContact.name, activeAccount.id);
+    }
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     // Also restore its transactions
