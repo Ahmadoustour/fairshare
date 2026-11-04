@@ -517,6 +517,7 @@ export const offlineVaultService = {
     };
   }> {
     const activeAccount = storageService.getActiveAccount();
+    const activeId = activeAccount?.id;
     const currentContacts = storageService.getContacts(activeId, 'OFFLINE');
     const currentTxs = storageService.getTransactions(activeId, 'OFFLINE');
     const deletedKeys = storageService.getDeletedContactKeys(activeId, 'OFFLINE');

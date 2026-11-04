@@ -462,6 +462,7 @@ export const storageService = {
     safeLocalStorageSet(key, JSON.stringify(toSave));
     if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
       this.notifyOfflineChange();
+    }
   },
 
   getFriends(accountId: string): string[] {
