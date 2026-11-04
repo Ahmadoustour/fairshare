@@ -1270,6 +1270,14 @@ export default function App() {
       setAcceptedFriends(cachedFriends);
     }
 
+    // Refresh deletedTxIdsRef from all local and master global keys
+    const rehydratedDeleted = new Set([
+      ...Array.from(deletedTxIdsRef.current),
+      ...storageService.getGlobalDeletedTransactionKeys(),
+      ...storageService.getDeletedTransactionKeys(acc.id, acc.mode),
+    ]);
+    deletedTxIdsRef.current = rehydratedDeleted;
+
     setContacts(accContacts);
     setTransactions(accTxs);
     setSettings((prev) => ({
@@ -1294,21 +1302,30 @@ export default function App() {
           return;
         }
         if (res.success && res.hasData) {
+          const archivedSet = new Set(storageService.getArchivedContactKeys(acc.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
           if (res.transactions && res.transactions.length > 0) {
-            const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions).filter(
-              (t) =>
-                !deletedTxIdsRef.current.has(t.id) &&
-                (!t.originalTxId || !deletedTxIdsRef.current.has(t.originalTxId)) &&
-                !storageService.isTransactionDeleted(t.id, acc.id, acc.mode) &&
-                (!t.originalTxId || !storageService.isTransactionDeleted(t.originalTxId, acc.id, acc.mode))
-            );
+            const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions)
+              .filter(
+                (t) =>
+                  !deletedTxIdsRef.current.has(t.id) &&
+                  (!t.originalTxId || !deletedTxIdsRef.current.has(t.originalTxId)) &&
+                  !storageService.isTransactionDeleted(t.id, acc.id, acc.mode) &&
+                  (!t.originalTxId || !storageService.isTransactionDeleted(t.originalTxId, acc.id, acc.mode))
+              )
+              .map((t) => {
+                const cId = (t.contactId || '').toLowerCase();
+                const cName = (t.contactName || '').toLowerCase().replace(/^@+/, '');
+                const shouldBeArchived = Boolean(t.isArchived) || (archivedSet.size > 0 && (archivedSet.has(cId) || (cName && archivedSet.has(cName))));
+                return shouldBeArchived
+                  ? { ...t, isArchived: true, archivedAt: t.archivedAt || new Date().toISOString() }
+                  : t;
+              });
             setTransactions(cleanRestoredTxs);
             storageService.saveTransactions(cleanRestoredTxs, acc.id, acc.mode);
           }
           if (res.contacts && res.contacts.length > 0) {
             const deletedKeys = storageService.getDeletedContactKeys(acc.id, acc.mode);
             const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
-            const archivedSet = new Set(storageService.getArchivedContactKeys(acc.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
             const filteredContacts = res.contacts
               .filter((c) => !deletedSet.has((c.id || '').toLowerCase()) && !deletedSet.has((c.name || '').toLowerCase().replace(/^@+/, '')))
               .map((c) => {
@@ -1604,30 +1621,7 @@ export default function App() {
               const newRepLen = Array.isArray(ntx.repaymentHistory) ? ntx.repaymentHistory.length : 0;
               const oldRepLen = Array.isArray(match?.repaymentHistory) ? match.repaymentHistory.length : 0;
               if (match && newRepLen > oldRepLen) {
-                const latestRep = ntx.repaymentHistory![newRepLen - 1];
-                const payerClean = String(latestRep.payerUsername || '').replace(/^@/, '').toLowerCase();
-                const selfClean = String(authUser.username || activeAccount.name || '').replace(/^@/, '').toLowerCase();
-                if (payerClean && payerClean !== selfClean) {
-                  notificationService.addNotification({
-                    type: 'TRANSACTION_SETTLED',
-                    title: ntx.settled
-                      ? (isArabic ? '🤝 تم سداد وتصفية الدين بالكامل' : '🤝 Debt Settled in Full')
-                      : (isArabic ? '⚡ تم تسجيل دفعة سداد جزئية' : '⚡ Partial Repayment Recorded'),
-                    message: ntx.settled
-                      ? (isArabic
-                          ? `تم سداد وتصفية كامل الدين مع ${ntx.contactName} (${latestRep.amount} ${ntx.originalCurrency || 'USD'}) ✓`
-                          : `Debt with ${ntx.contactName} settled in full (${latestRep.amount} ${ntx.originalCurrency || 'USD'}) ✓`)
-                      : (isArabic
-                          ? `تم تسجيل دفعة جزئية بقيمة (${latestRep.amount} ${ntx.originalCurrency || 'USD'}) لمعاملة ${ntx.contactName}. المتبقي: ${ntx.remainingAmount ?? 0} ${ntx.originalCurrency || 'USD'}`
-                          : `Partial payment of (${latestRep.amount} ${ntx.originalCurrency || 'USD'}) recorded for ${ntx.contactName}. Remaining: ${ntx.remainingAmount ?? 0} ${ntx.originalCurrency || 'USD'}`),
-                    transactionId: ntx.id,
-                    meta: {
-                      amount: latestRep.amount,
-                      currency: ntx.originalCurrency || 'USD',
-                      contactName: ntx.contactName,
-                    },
-                  }, activeAccount.id);
-                }
+                // Settlement notifications permanently suppressed as requested
               }
 
               // 7. Incoming Debt Amount Modification Request from counterparty
@@ -1810,6 +1804,21 @@ export default function App() {
     if (authUser) {
       inFlightMutationsRef.current += 1;
       mutationCooldownUntilRef.current = Date.now() + 2500;
+      const allDeletedTxs = Array.from(
+        new Set([
+          ...(deletedTransactionIds || []),
+          ...Array.from(deletedTxIdsRef.current),
+          ...storageService.getGlobalDeletedTransactionKeys(),
+          ...storageService.getDeletedTransactionKeys(activeAccount.id, activeAccount.mode),
+        ])
+      );
+      const allDeletedContacts = Array.from(
+        new Set([
+          ...(deletedContactIds || []),
+          ...storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode),
+        ])
+      );
+
       apiService.backupLedger({
         userId: authUser.id,
         accountId: activeAccount.id,
@@ -1817,8 +1826,8 @@ export default function App() {
         contacts: effectiveContacts,
         transactions: effectiveTransactions,
         walletCash: effectiveCash,
-        deletedTransactionIds: deletedTransactionIds || [],
-        deletedContactIds: deletedContactIds || [],
+        deletedTransactionIds: allDeletedTxs,
+        deletedContactIds: allDeletedContacts,
         currency: effectiveSettings.currency || 'USD',
         walletCurrency: effectiveSettings.walletCurrency || 'USD',
         secondaryCurrency: effectiveSettings.secondaryCurrency || 'LBP',

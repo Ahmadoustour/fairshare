@@ -84,6 +84,28 @@ export function getRemainingTimeText(
   };
 }
 
+export function isSettlementNotification(n?: { type?: string; title?: string; message?: string } | null): boolean {
+  if (!n) return false;
+  if (n.type === 'TRANSACTION_SETTLED') return true;
+  const t = (n.title || '').toLowerCase();
+  const m = (n.message || '').toLowerCase();
+  const settlementKeywords = [
+    'تم تسوية',
+    'تصفير الرصيد',
+    'تسوية وتصفير',
+    'سداد وتصفية',
+    'تسوية الدين',
+    'تم سداد وتصفية',
+    'إبراء ذمة',
+    'تخفيض جزء من الدين',
+    'debt settled',
+    'settled in full',
+    'full debt waiver',
+    'debt reduction applied',
+  ];
+  return settlementKeywords.some((kw) => t.includes(kw) || m.includes(kw));
+}
+
 class NotificationService {
   private getStorageKey(accountId?: string): string {
     const acc = accountId || 'default';
@@ -164,6 +186,7 @@ class NotificationService {
       const valid = list.filter((n) => {
         if (!n || !n.id) return false;
         if (deletedMap[n.id]) return false;
+        if (isSettlementNotification(n)) return false;
         const time = new Date(n.createdAt).getTime();
         return isNaN(time) || time >= oneWeekAgo;
       });
@@ -191,9 +214,6 @@ class NotificationService {
     accountId?: string
   ): AppNotification {
     const newId = notification.id || `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const deletedMap = this.getDeletedIdsMap(accountId);
-    const list = this.getNotifications(accountId);
-
     const newNotif: AppNotification = {
       ...notification,
       id: newId,
@@ -201,6 +221,14 @@ class NotificationService {
       read: notification.read ?? false,
       accountId: accountId || notification.accountId,
     };
+
+    // Strict Guard: Permanently eliminate any settlement notifications on full or partial repayment
+    if (isSettlementNotification(newNotif)) {
+      return newNotif;
+    }
+
+    const deletedMap = this.getDeletedIdsMap(accountId);
+    const list = this.getNotifications(accountId);
 
     // Never re-add a notification the user explicitly deleted
     if (deletedMap[newId]) {

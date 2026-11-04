@@ -279,5 +279,85 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       const onlineTxs = storageService.getTransactions(accountId, 'ONLINE');
       expect(onlineTxs.some((t) => t.id === txId)).toBe(false);
     });
+
+    it('Backend /api/sync/backup with deletedTransactionIds purges transactions and /api/sync/restore never resurrects them', async () => {
+      const testUserId = `user_tx_del_test_${Date.now()}`;
+      const tx1: Transaction = {
+        id: 'tx-backup-del-1',
+        contactName: 'مروان',
+        signedAmount: 20,
+        originalAmount: 20,
+        originalCurrency: 'USD',
+        date: new Date().toISOString(),
+        category: 'General',
+        type: 'INCOME',
+        isDirectCashflow: true,
+      };
+      const tx2: Transaction = {
+        id: 'tx-backup-keep-2',
+        contactName: 'مروان',
+        signedAmount: 30,
+        originalAmount: 30,
+        originalCurrency: 'USD',
+        date: new Date().toISOString(),
+        category: 'General',
+        type: 'INCOME',
+        isDirectCashflow: true,
+      };
+
+      // 1. Initial backup with 2 transactions
+      const res1 = await request(app)
+        .post('/api/sync/backup')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_main',
+          mode: 'OFFLINE',
+          contacts: [],
+          transactions: [tx1, tx2],
+          walletCash: 0,
+        });
+      expect(res1.status).toBe(200);
+
+      // 2. Backup with deletedTransactionIds: ['tx-backup-del-1']
+      const res2 = await request(app)
+        .post('/api/sync/backup')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_main',
+          mode: 'OFFLINE',
+          contacts: [],
+          transactions: [tx2],
+          walletCash: 0,
+          deletedTransactionIds: ['tx-backup-del-1'],
+        });
+      expect(res2.status).toBe(200);
+
+      // 3. Restore in ONLINE mode: deleted transaction must not appear
+      const restoreOnline = await request(app)
+        .post('/api/sync/restore')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_main',
+          mode: 'ONLINE',
+        });
+      expect(restoreOnline.status).toBe(200);
+      const onlineRestored = restoreOnline.body.transactions || [];
+      expect(onlineRestored.some((t: any) => t.id === 'tx-backup-del-1')).toBe(false);
+      expect(onlineRestored.some((t: any) => t.id === 'tx-backup-keep-2')).toBe(true);
+
+      // 4. Restore in OFFLINE mode: deleted transaction must not appear
+      const restoreOffline = await request(app)
+        .post('/api/sync/restore')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_main',
+          mode: 'OFFLINE',
+        });
+      expect(restoreOffline.status).toBe(200);
+      const offlineRestored = restoreOffline.body.transactions || [];
+      expect(offlineRestored.some((t: any) => t.id === 'tx-backup-del-1')).toBe(false);
+      expect(offlineRestored.some((t: any) => t.id === 'tx-backup-keep-2')).toBe(true);
+    });
   });
 });
+

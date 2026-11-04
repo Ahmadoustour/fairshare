@@ -18,7 +18,7 @@ import {
   Filter,
 } from 'lucide-react';
 import { AppNotification, NotificationType } from '../types';
-import { notificationService } from '../services/notificationService';
+import { notificationService, isSettlementNotification } from '../services/notificationService';
 import { Language } from '../utils/translations';
 
 interface NotificationCenterModalProps {
@@ -84,6 +84,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   };
 
   const filtered = notifications.filter((n) => {
+    if (!n) return false;
+    if (isSettlementNotification(n)) return false;
+
     if (filter === 'DEBT') {
       return (
         n.type === 'DEBT_DUE_SOON' ||
@@ -112,17 +115,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         n.type === 'TRANSACTION_PENDING' ||
         n.type === 'TRANSACTION_CONFIRMED' ||
         n.type === 'TRANSACTION_REJECTED' ||
-        n.type === 'TRANSACTION_SETTLED' ||
         n.type === 'FRIEND_REQUEST_RECEIVED' ||
         n.type === 'FRIEND_REQUEST_ACCEPTED'
       );
-    }
-    if (
-      n.message?.includes('تم تسوية وتصفير الرصيد المالي') ||
-      n.title?.includes('تم تسوية الدين بالكامل') ||
-      n.title?.includes('Debt Fully Settled')
-    ) {
-      return false;
     }
     return true;
   });

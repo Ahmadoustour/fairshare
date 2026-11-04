@@ -211,46 +211,107 @@ export const storageService = {
         }
       } catch {}
     }
+    const masterRaw = safeLocalStorageGet('fairshare_master_deleted_txs');
+    if (masterRaw) {
+      try {
+        const masterList: string[] = JSON.parse(masterRaw);
+        for (const id of masterList) {
+          if (!list.includes(id)) list.push(id);
+        }
+      } catch {}
+    }
     return list;
+  },
+
+  getGlobalDeletedTransactionKeys(): string[] {
+    const set = new Set<string>();
+    const masterRaw = safeLocalStorageGet('fairshare_master_deleted_txs');
+    if (masterRaw) {
+      try {
+        const parsed = JSON.parse(masterRaw);
+        if (Array.isArray(parsed)) parsed.forEach((id) => set.add(String(id).trim()));
+      } catch {}
+    }
+    // Also scan any existing account-level deleted tx keys
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('fairshare_deleted_txs')) {
+          const raw = localStorage.getItem(k);
+          if (raw) {
+            const arr = JSON.parse(raw);
+            if (Array.isArray(arr)) arr.forEach((id) => set.add(String(id).trim()));
+          }
+        }
+      }
+    } catch {}
+    return Array.from(set);
   },
 
   trackDeletedTransactionKey(txId: string, accountId?: string, mode?: AppSyncMode): void {
     if (!txId) return;
     const cleanId = String(txId).trim();
-    const modes: AppSyncMode[] = ['OFFLINE', 'ONLINE'];
-    for (const m of modes) {
-      const key = this.getStorageKey('fairshare_deleted_txs', accountId, m);
-      const existing = this.getDeletedTransactionKeys(accountId, m);
-      if (!existing.includes(cleanId)) {
-        existing.push(cleanId);
-        safeLocalStorageSet(key, JSON.stringify(existing));
-      }
-      // Also purge immediately from fairshare_txs of both modes so switching never resurrects
-      const txKey = this.getStorageKey('fairshare_txs', accountId, m);
-      const rawTxs = safeLocalStorageGet(txKey);
-      if (rawTxs) {
-        try {
-          const txs: Transaction[] = JSON.parse(rawTxs);
-          const remaining = txs.filter((t) => t && t.id !== cleanId && t.originalTxId !== cleanId);
-          safeLocalStorageSet(txKey, JSON.stringify(remaining));
-        } catch {}
-      }
-    }
-    const globalKey = `fairshare_deleted_txs_${accountId || 'acc_main'}`;
-    const rawGlobal = safeLocalStorageGet(globalKey);
-    let globalList: string[] = [];
+
+    // 1. Master global deleted transactions registry (survives any account or mode change)
+    const masterKey = 'fairshare_master_deleted_txs';
+    const rawMaster = safeLocalStorageGet(masterKey);
+    let masterList: string[] = [];
     try {
-      if (rawGlobal) globalList = JSON.parse(rawGlobal);
+      if (rawMaster) masterList = JSON.parse(rawMaster);
     } catch {}
-    if (!globalList.includes(cleanId)) {
-      globalList.push(cleanId);
-      safeLocalStorageSet(globalKey, JSON.stringify(globalList));
+    if (!masterList.includes(cleanId)) {
+      masterList.push(cleanId);
+      safeLocalStorageSet(masterKey, JSON.stringify(masterList));
+    }
+
+    // 2. Both OFFLINE and ONLINE modes for this account
+    const modes: AppSyncMode[] = ['OFFLINE', 'ONLINE'];
+    const accList = Array.from(new Set([accountId, 'acc_main', 'acc_current'].filter(Boolean) as string[]));
+    for (const acc of accList) {
+      for (const m of modes) {
+        const key = this.getStorageKey('fairshare_deleted_txs', acc, m);
+        const existing = this.getDeletedTransactionKeys(acc, m);
+        if (!existing.includes(cleanId)) {
+          existing.push(cleanId);
+          safeLocalStorageSet(key, JSON.stringify(existing));
+        }
+        // Also purge immediately from fairshare_txs of both modes so switching never resurrects
+        const txKey = this.getStorageKey('fairshare_txs', acc, m);
+        const rawTxs = safeLocalStorageGet(txKey);
+        if (rawTxs) {
+          try {
+            const txs: Transaction[] = JSON.parse(rawTxs);
+            const remaining = txs.filter((t) => t && t.id !== cleanId && t.originalTxId !== cleanId);
+            safeLocalStorageSet(txKey, JSON.stringify(remaining));
+          } catch {}
+        }
+      }
+      const globalKey = `fairshare_deleted_txs_${acc}`;
+      const rawGlobal = safeLocalStorageGet(globalKey);
+      let globalList: string[] = [];
+      try {
+        if (rawGlobal) globalList = JSON.parse(rawGlobal);
+      } catch {}
+      if (!globalList.includes(cleanId)) {
+        globalList.push(cleanId);
+        safeLocalStorageSet(globalKey, JSON.stringify(globalList));
+      }
     }
   },
 
   isTransactionDeleted(txId: string, accountId?: string, mode?: AppSyncMode): boolean {
     if (!txId) return false;
     const cleanId = String(txId).trim();
+
+    // Check master global list first
+    const masterRaw = safeLocalStorageGet('fairshare_master_deleted_txs');
+    if (masterRaw) {
+      try {
+        const masterList: string[] = JSON.parse(masterRaw);
+        if (masterList.includes(cleanId)) return true;
+      } catch {}
+    }
+
     const globalKey = `fairshare_deleted_txs_${accountId || 'acc_main'}`;
     const rawGlobal = safeLocalStorageGet(globalKey);
     if (rawGlobal) {
@@ -264,19 +325,41 @@ export const storageService = {
   },
 
   getArchivedContactKeys(accountId?: string): string[] {
+    const listSet = new Set<string>();
+    const masterRaw = safeLocalStorageGet('fairshare_master_archived_contacts');
+    if (masterRaw) {
+      try {
+        const masterList: string[] = JSON.parse(masterRaw);
+        if (Array.isArray(masterList)) masterList.forEach((k) => listSet.add(k.toLowerCase().replace(/^@+/, '')));
+      } catch {}
+    }
     const key = `fairshare_archived_contacts_${accountId || 'acc_main'}`;
     const raw = safeLocalStorageGet(key);
-    if (!raw) return [];
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return [];
+    if (raw) {
+      try {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) arr.forEach((k: string) => listSet.add(k.toLowerCase().replace(/^@+/, '')));
+      } catch {}
     }
+    return Array.from(listSet);
   },
 
   trackArchivedContactKey(contactId: string, accountId?: string): void {
     if (!contactId) return;
     const clean = String(contactId).trim().toLowerCase().replace(/^@+/, '');
+
+    // Master global archived contacts
+    const masterKey = 'fairshare_master_archived_contacts';
+    const masterRaw = safeLocalStorageGet(masterKey);
+    let masterList: string[] = [];
+    try {
+      if (masterRaw) masterList = JSON.parse(masterRaw);
+    } catch {}
+    if (!masterList.includes(clean)) {
+      masterList.push(clean);
+      safeLocalStorageSet(masterKey, JSON.stringify(masterList));
+    }
+
     const key = `fairshare_archived_contacts_${accountId || 'acc_main'}`;
     const list = this.getArchivedContactKeys(accountId);
     if (!list.includes(clean)) {
@@ -285,40 +368,43 @@ export const storageService = {
     }
     // Cross-mode sync: mark isArchived in both OFFLINE and ONLINE contacts and transactions
     const modes: AppSyncMode[] = ['OFFLINE', 'ONLINE'];
-    for (const m of modes) {
-      const cKey = this.getStorageKey('fairshare_contacts', accountId, m);
-      const rawC = safeLocalStorageGet(cKey);
-      if (rawC) {
-        try {
-          const clist: Contact[] = JSON.parse(rawC);
-          let changed = false;
-          const updated = clist.map((c) => {
-            const matches = (c.id && c.id.toLowerCase() === clean) || (c.name && c.name.toLowerCase().replace(/^@+/, '') === clean);
-            if (matches && !c.isArchived) {
-              changed = true;
-              return { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
-            }
-            return c;
-          });
-          if (changed) safeLocalStorageSet(cKey, JSON.stringify(updated));
-        } catch {}
-      }
-      const tKey = this.getStorageKey('fairshare_txs', accountId, m);
-      const rawT = safeLocalStorageGet(tKey);
-      if (rawT) {
-        try {
-          const tlist: Transaction[] = JSON.parse(rawT);
-          let changed = false;
-          const updated = tlist.map((tx) => {
-            const matches = (tx.contactId && tx.contactId.toLowerCase() === clean) || (tx.contactName && tx.contactName.toLowerCase().replace(/^@+/, '') === clean);
-            if (matches && !tx.isArchived) {
-              changed = true;
-              return { ...tx, isArchived: true, archivedAt: tx.archivedAt || new Date().toISOString() };
-            }
-            return tx;
-          });
-          if (changed) safeLocalStorageSet(tKey, JSON.stringify(updated));
-        } catch {}
+    const accList = Array.from(new Set([accountId, 'acc_main', 'acc_current'].filter(Boolean) as string[]));
+    for (const acc of accList) {
+      for (const m of modes) {
+        const cKey = this.getStorageKey('fairshare_contacts', acc, m);
+        const rawC = safeLocalStorageGet(cKey);
+        if (rawC) {
+          try {
+            const clist: Contact[] = JSON.parse(rawC);
+            let changed = false;
+            const updated = clist.map((c) => {
+              const matches = (c.id && c.id.toLowerCase() === clean) || (c.name && c.name.toLowerCase().replace(/^@+/, '') === clean);
+              if (matches && !c.isArchived) {
+                changed = true;
+                return { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
+              }
+              return c;
+            });
+            if (changed) safeLocalStorageSet(cKey, JSON.stringify(updated));
+          } catch {}
+        }
+        const tKey = this.getStorageKey('fairshare_txs', acc, m);
+        const rawT = safeLocalStorageGet(tKey);
+        if (rawT) {
+          try {
+            const tlist: Transaction[] = JSON.parse(rawT);
+            let changed = false;
+            const updated = tlist.map((tx) => {
+              const matches = (tx.contactId && tx.contactId.toLowerCase() === clean) || (tx.contactName && tx.contactName.toLowerCase().replace(/^@+/, '') === clean);
+              if (matches && !tx.isArchived) {
+                changed = true;
+                return { ...tx, isArchived: true, archivedAt: tx.archivedAt || new Date().toISOString() };
+              }
+              return tx;
+            });
+            if (changed) safeLocalStorageSet(tKey, JSON.stringify(updated));
+          } catch {}
+        }
       }
     }
   },
@@ -326,45 +412,60 @@ export const storageService = {
   untrackArchivedContactKey(contactId: string, accountId?: string): void {
     if (!contactId) return;
     const clean = String(contactId).trim().toLowerCase().replace(/^@+/, '');
+
+    // Master global untrack
+    const masterKey = 'fairshare_master_archived_contacts';
+    const masterRaw = safeLocalStorageGet(masterKey);
+    if (masterRaw) {
+      try {
+        const masterList: string[] = JSON.parse(masterRaw);
+        const updated = masterList.filter((id) => id.toLowerCase().replace(/^@+/, '') !== clean);
+        safeLocalStorageSet(masterKey, JSON.stringify(updated));
+      } catch {}
+    }
+
     const key = `fairshare_archived_contacts_${accountId || 'acc_main'}`;
     const list = this.getArchivedContactKeys(accountId).filter((id) => id.toLowerCase().replace(/^@+/, '') !== clean);
     safeLocalStorageSet(key, JSON.stringify(list));
     // Cross-mode sync: restore isArchived in both OFFLINE and ONLINE contacts and transactions
     const modes: AppSyncMode[] = ['OFFLINE', 'ONLINE'];
-    for (const m of modes) {
-      const cKey = this.getStorageKey('fairshare_contacts', accountId, m);
-      const rawC = safeLocalStorageGet(cKey);
-      if (rawC) {
-        try {
-          const clist: Contact[] = JSON.parse(rawC);
-          let changed = false;
-          const updated = clist.map((c) => {
-            const matches = (c.id && c.id.toLowerCase() === clean) || (c.name && c.name.toLowerCase().replace(/^@+/, '') === clean);
-            if (matches && c.isArchived) {
-              changed = true;
-              return { ...c, isArchived: false, archivedAt: undefined };
-            }
-            return c;
-          });
-          if (changed) safeLocalStorageSet(cKey, JSON.stringify(updated));
-        } catch {}
-      }
-      const tKey = this.getStorageKey('fairshare_txs', accountId, m);
-      const rawT = safeLocalStorageGet(tKey);
-      if (rawT) {
-        try {
-          const tlist: Transaction[] = JSON.parse(rawT);
-          let changed = false;
-          const updated = tlist.map((tx) => {
-            const matches = (tx.contactId && tx.contactId.toLowerCase() === clean) || (tx.contactName && tx.contactName.toLowerCase().replace(/^@+/, '') === clean);
-            if (matches && tx.isArchived) {
-              changed = true;
-              return { ...tx, isArchived: false, archivedAt: undefined };
-            }
-            return tx;
-          });
-          if (changed) safeLocalStorageSet(tKey, JSON.stringify(updated));
-        } catch {}
+    const accList = Array.from(new Set([accountId, 'acc_main', 'acc_current'].filter(Boolean) as string[]));
+    for (const acc of accList) {
+      for (const m of modes) {
+        const cKey = this.getStorageKey('fairshare_contacts', acc, m);
+        const rawC = safeLocalStorageGet(cKey);
+        if (rawC) {
+          try {
+            const clist: Contact[] = JSON.parse(rawC);
+            let changed = false;
+            const updated = clist.map((c) => {
+              const matches = (c.id && c.id.toLowerCase() === clean) || (c.name && c.name.toLowerCase().replace(/^@+/, '') === clean);
+              if (matches && c.isArchived) {
+                changed = true;
+                return { ...c, isArchived: false, archivedAt: undefined };
+              }
+              return c;
+            });
+            if (changed) safeLocalStorageSet(cKey, JSON.stringify(updated));
+          } catch {}
+        }
+        const tKey = this.getStorageKey('fairshare_txs', acc, m);
+        const rawT = safeLocalStorageGet(tKey);
+        if (rawT) {
+          try {
+            const tlist: Transaction[] = JSON.parse(rawT);
+            let changed = false;
+            const updated = tlist.map((tx) => {
+              const matches = (tx.contactId && tx.contactId.toLowerCase() === clean) || (tx.contactName && tx.contactName.toLowerCase().replace(/^@+/, '') === clean);
+              if (matches && tx.isArchived) {
+                changed = true;
+                return { ...tx, isArchived: false, archivedAt: undefined };
+              }
+              return tx;
+            });
+            if (changed) safeLocalStorageSet(tKey, JSON.stringify(updated));
+          } catch {}
+        }
       }
     }
   },
@@ -437,19 +538,25 @@ export const storageService = {
       return !deletedSet.has(cId) && !deletedSet.has(cName);
     });
 
-    // Synchronize archived contacts registry
-    for (const c of filtered) {
+    const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
+    const processed = filtered.map((c) => {
+      const cId = (c.id || '').toLowerCase();
+      const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
+      if (archivedKeys.has(cId) || (cName && archivedKeys.has(cName))) {
+        return { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
+      }
+      return c;
+    });
+
+    for (const c of processed) {
       if (c.isArchived) {
         if (c.id) this.trackArchivedContactKey(c.id, accountId);
         if (c.name) this.trackArchivedContactKey(c.name, accountId);
-      } else if (c.isArchived === false) {
-        if (c.id) this.untrackArchivedContactKey(c.id, accountId);
-        if (c.name) this.untrackArchivedContactKey(c.name, accountId);
       }
     }
 
     const toSave = isOffline
-      ? filtered.filter(
+      ? processed.filter(
           (c) =>
             !c.isOnline &&
             !c.isOnlineVerified &&
@@ -458,7 +565,7 @@ export const storageService = {
             !c.username &&
             !c.userId
         )
-      : filtered;
+      : processed;
     safeLocalStorageSet(key, JSON.stringify(toSave));
     if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
       this.notifyOfflineChange();

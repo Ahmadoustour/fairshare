@@ -1334,6 +1334,8 @@ interface ServerLedgerEntry {
   currency?: string;
   walletCurrency?: string;
   secondaryCurrency?: string;
+  deletedTransactionIds?: string[];
+  deletedContactIds?: string[];
   updatedAt: string;
 }
 
@@ -8461,6 +8463,21 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
+    const combinedDeletedTxIds = Array.from(
+      new Set([
+        ...deletedTxIds,
+        ...(Array.isArray(existingSameMode?.deletedTransactionIds) ? existingSameMode.deletedTransactionIds : []),
+        ...(Array.isArray(existingAnyMode?.deletedTransactionIds) ? existingAnyMode.deletedTransactionIds : []),
+      ])
+    );
+    const combinedDeletedContactIds = Array.from(
+      new Set([
+        ...deletedContactIds,
+        ...(Array.isArray(existingSameMode?.deletedContactIds) ? existingSameMode.deletedContactIds : []),
+        ...(Array.isArray(existingAnyMode?.deletedContactIds) ? existingAnyMode.deletedContactIds : []),
+      ])
+    );
+
     const unifiedPayload = {
       contacts: mergedContacts,
       transactions: cleanMergedTransactions,
@@ -8468,26 +8485,32 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       currency: finalCurrency,
       walletCurrency: finalWalletCurrency,
       secondaryCurrency: finalSecondaryCurrency,
+      deletedTransactionIds: combinedDeletedTxIds,
+      deletedContactIds: combinedDeletedContactIds,
       updatedAt: nowIso,
     };
 
     ledgers[ledgerKey] = { ...unifiedPayload };
 
     // Purge deleted transactions and contacts across ALL ledgers belonging to this user (including opposite mode altKey) so switching modes never resurrects deleted items!
-    if (deletedTxSet.size > 0 || deletedContactSet.size > 0) {
+    if (combinedDeletedTxIds.length > 0 || combinedDeletedContactIds.length > 0) {
+      const allDelTxSet = new Set(combinedDeletedTxIds);
+      const allDelContactSet = new Set(combinedDeletedContactIds);
       for (const [k, lEntry] of Object.entries(ledgers)) {
         if (!k.startsWith(`${userId}_`) || k.endsWith('_accounts_list') || !lEntry) continue;
-        if (deletedTxSet.size > 0 && Array.isArray(lEntry.transactions)) {
+        lEntry.deletedTransactionIds = Array.from(new Set([...(lEntry.deletedTransactionIds || []), ...combinedDeletedTxIds]));
+        lEntry.deletedContactIds = Array.from(new Set([...(lEntry.deletedContactIds || []), ...combinedDeletedContactIds]));
+        if (allDelTxSet.size > 0 && Array.isArray(lEntry.transactions)) {
           lEntry.transactions = lEntry.transactions.filter(
-            (t: any) => !t || (!deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId)))
+            (t: any) => !t || (!allDelTxSet.has(t.id) && (!t.originalTxId || !allDelTxSet.has(t.originalTxId)))
           );
         }
-        if (deletedContactSet.size > 0 && Array.isArray(lEntry.contacts)) {
+        if (allDelContactSet.size > 0 && Array.isArray(lEntry.contacts)) {
           lEntry.contacts = lEntry.contacts.filter((c: any) => {
             if (!c) return false;
             const cId = String(c.id || '').trim().toLowerCase();
             const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
-            return !deletedContactSet.has(cId) && !deletedContactSet.has(cName);
+            return !allDelContactSet.has(cId) && !allDelContactSet.has(cName);
           });
         }
       }
@@ -8673,6 +8696,30 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         const curUser = matchedUser || usersList.find((u) => u.id === userId);
         const myUserClean = (curUser?.username || userUsername || '').trim().toLowerCase().replace(/^@+/, '');
 
+        const userDeletedTxIds = new Set<string>();
+        const userDeletedContactKeys = new Set<string>();
+        const userArchivedContactKeys = new Set<string>();
+
+        for (const [k, lEntry] of Object.entries(ledgers)) {
+          if (!k.startsWith(`${userId}_`) && !userCandidatePrefixes.some((p) => k.startsWith(`${p}_`))) continue;
+          if (Array.isArray(lEntry?.deletedTransactionIds)) {
+            lEntry.deletedTransactionIds.forEach((id: string) => userDeletedTxIds.add(String(id).trim()));
+          }
+          if (Array.isArray(lEntry?.deletedContactIds)) {
+            lEntry.deletedContactIds.forEach((id: string) => userDeletedContactKeys.add(String(id).trim().toLowerCase().replace(/^@+/, '')));
+          }
+          if (Array.isArray(lEntry?.contacts)) {
+            lEntry.contacts.forEach((c: any) => {
+              if (c?.isArchived && c?.name) {
+                userArchivedContactKeys.add(String(c.name).toLowerCase().replace(/^@+/, ''));
+              }
+              if (c?.isArchived && c?.id) {
+                userArchivedContactKeys.add(String(c.id).toLowerCase());
+              }
+            });
+          }
+        }
+
         const mergedTxMap = new Map<string, any>();
         const mergedContactsList: any[] = [];
         let latestEntry = ledgers[primarySameModeKeys[0]];
@@ -8686,13 +8733,23 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (Array.isArray(cand.transactions)) {
             for (const tx of cand.transactions) {
               if (!tx || !tx.id) continue;
-              const canonicalTxKey = tx.originalTxId || tx.id;
+              if (userDeletedTxIds.has(tx.id) || (tx.originalTxId && userDeletedTxIds.has(tx.originalTxId))) continue;
+              const cNameClean = String(tx.contactName || '').toLowerCase().replace(/^@+/, '');
+              const cIdClean = String(tx.contactId || '').toLowerCase();
+              if (userDeletedContactKeys.has(cNameClean) || (cIdClean && userDeletedContactKeys.has(cIdClean))) continue;
+
+              const isContactArchived = userArchivedContactKeys.has(cNameClean) || (cIdClean && userArchivedContactKeys.has(cIdClean));
+              const effectiveTx = isContactArchived
+                ? { ...tx, isArchived: true, archivedAt: tx.archivedAt || new Date().toISOString() }
+                : tx;
+
+              const canonicalTxKey = effectiveTx.originalTxId || effectiveTx.id;
               const prev = mergedTxMap.get(canonicalTxKey);
               if (!prev) {
-                mergedTxMap.set(canonicalTxKey, tx);
+                mergedTxMap.set(canonicalTxKey, effectiveTx);
               } else {
                 const prevFinal = prev.status === 'CONFIRMED' || prev.status === 'REJECTED';
-                const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
+                const txFinal = effectiveTx.status === 'CONFIRMED' || effectiveTx.status === 'REJECTED';
 
                 // CRITICAL INVARIANT: A transaction that is CONFIRMED or REJECTED must NEVER be downgraded
                 // to PENDING_APPROVAL under any circumstances, even if cand.updatedAt is newer!
@@ -8701,10 +8758,10 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                 }
 
                 const prevPending = prev.status === 'PENDING_APPROVAL';
-                const txNewer = tx.updatedAt && (!prev.updatedAt || new Date(tx.updatedAt) > new Date(prev.updatedAt));
+                const txNewer = effectiveTx.updatedAt && (!prev.updatedAt || new Date(effectiveTx.updatedAt) > new Date(prev.updatedAt));
                 if ((txFinal && prevPending) || txNewer) {
-                  const sUser = String(tx.senderUsername || prev.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
-                  const tUser = String(tx.targetUsername || prev.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+                  const sUser = String(effectiveTx.senderUsername || prev.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+                  const tUser = String(effectiveTx.targetUsername || prev.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
                   const isSender = Boolean(myUserClean && sUser === myUserClean);
                   const isTarget = Boolean(myUserClean && tUser === myUserClean);
 
@@ -8713,33 +8770,34 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                   let stableContact = prev.contactName;
 
                   if (isSender) {
-                    const nonMirror = !prev.id.startsWith('tx_mirror_') ? prev : (!tx.id.startsWith('tx_mirror_') ? tx : null);
+                    const nonMirror = !prev.id.startsWith('tx_mirror_') ? prev : (!effectiveTx.id.startsWith('tx_mirror_') ? effectiveTx : null);
                     if (nonMirror) {
                       stableId = nonMirror.id;
                       if (nonMirror.signedAmount !== undefined) stableSign = nonMirror.signedAmount < 0 ? -1 : 1;
                     }
                     if (tUser) stableContact = `@${tUser}`;
                   } else if (isTarget) {
-                    stableId = prev.id || tx.id;
-                    const mirror = prev.id.startsWith('tx_mirror_') ? prev : (tx.id.startsWith('tx_mirror_') ? tx : null);
+                    stableId = prev.id || effectiveTx.id;
+                    const mirror = prev.id.startsWith('tx_mirror_') ? prev : (effectiveTx.id.startsWith('tx_mirror_') ? effectiveTx : null);
                     if (mirror && mirror.signedAmount !== undefined) {
                       stableSign = mirror.signedAmount < 0 ? -1 : 1;
                     }
                     if (sUser) stableContact = `@${sUser}`;
                   }
 
-                  const targetBase = Math.abs(tx.signedAmount !== undefined ? tx.signedAmount : (tx.originalAmount || Math.abs(prev.signedAmount || 0)));
+                  const targetBase = Math.abs(effectiveTx.signedAmount !== undefined ? effectiveTx.signedAmount : (effectiveTx.originalAmount || Math.abs(prev.signedAmount || 0)));
 
                   // Reconcile pendingAmountModification vs amountModificationHistory without resurrection of rejected requests:
-                  const modRec = reconcilePendingAmountModificationServer(prev, tx);
+                  const modRec = reconcilePendingAmountModificationServer(prev, effectiveTx);
 
                   mergedTxMap.set(canonicalTxKey, {
-                    ...tx,
+                    ...effectiveTx,
                     id: stableId,
-                    status: (txFinal || prevFinal) ? (txFinal ? tx.status : prev.status) : tx.status,
-                    isImmutable: (txFinal || prevFinal) ? true : Boolean(tx.isImmutable || prev.isImmutable),
+                    status: (txFinal || prevFinal) ? (txFinal ? effectiveTx.status : prev.status) : effectiveTx.status,
+                    isImmutable: (txFinal || prevFinal) ? true : Boolean(effectiveTx.isImmutable || prev.isImmutable),
+                    isArchived: Boolean(prev.isArchived || effectiveTx.isArchived || isContactArchived),
                     signedAmount: stableSign * targetBase,
-                    contactName: stableContact || tx.contactName,
+                    contactName: stableContact || effectiveTx.contactName,
                     amountModificationHistory: modRec.amountModificationHistory,
                     pendingAmountModification: modRec.pendingAmountModification,
                     negotiationTimestamps: modRec.negotiationTimestamps,
@@ -8753,16 +8811,20 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             for (const c of cand.contacts) {
               if (!c || !c.name) continue;
               const cKey = String(c.name).toLowerCase().replace(/^@+/, '');
+              const cId = String(c.id || '').toLowerCase();
+              if (userDeletedContactKeys.has(cKey) || (cId && userDeletedContactKeys.has(cId))) continue;
+              const isArch = Boolean(c.isArchived || userArchivedContactKeys.has(cKey) || (cId && userArchivedContactKeys.has(cId)));
+              const contactObj = isArch ? { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() } : c;
               const existingIdx = mergedContactsList.findIndex(
                 (x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey
               );
               if (existingIdx === -1) {
-                mergedContactsList.push(c);
-              } else if (c.isArchived) {
+                mergedContactsList.push(contactObj);
+              } else if (isArch) {
                 mergedContactsList[existingIdx] = {
                   ...mergedContactsList[existingIdx],
                   isArchived: true,
-                  archivedAt: c.archivedAt || mergedContactsList[existingIdx].archivedAt,
+                  archivedAt: c.archivedAt || mergedContactsList[existingIdx].archivedAt || new Date().toISOString(),
                 };
               }
             }
