@@ -118,8 +118,8 @@ export const ArchiveRoomModal: React.FC<ArchiveRoomModalProps> = ({
               </h4>
               <p className="text-xs text-slate-500 dark:text-zinc-500 max-w-sm mx-auto">
                 {isArabic
-                  ? 'عند أرشفة أي شخص من شاشة تعديله، سينتقل هو وجميع معاملاته إلى هنا تلقائياً ويمكنك استعادته في أي وقت.'
-                  : 'When you archive any contact, they and their transactions will be safely kept here and can be restored anytime.'}
+                  ? 'عند أرشفة أي جهة اتصال مسوّاة الحساب، ستنتقل هي وجميع معاملاتها إلى هنا تلقائياً ويمكنك استعادتها في أي وقت.'
+                  : 'When you archive any settled contact, they and their transactions will be safely kept here and can be restored anytime.'}
               </p>
             </div>
           ) : (

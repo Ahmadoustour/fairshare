@@ -8,7 +8,6 @@ interface EditContactModalProps {
   contact: Contact | null;
   onClose: () => void;
   onSaveContact: (updatedContact: Contact) => void;
-  onArchiveContact?: (contactId: string) => void;
   lang: Language;
   activeSyncMode?: 'OFFLINE' | 'ONLINE';
 }
@@ -35,7 +34,6 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   contact,
   onClose,
   onSaveContact,
-  onArchiveContact,
   lang,
   activeSyncMode = 'OFFLINE',
 }) => {

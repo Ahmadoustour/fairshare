@@ -219,7 +219,7 @@ export function calculateContactDebtMetrics(
     const normSigned = getNormalizedSignedAmount(t, myUser);
     const curr = t.originalCurrency || 'USD';
     const baseAmt = Math.abs(normSigned);
-    const effAmt = t.remainingAmount !== undefined ? convertToBase(t.remainingAmount, curr) : convertToBase(baseAmt, curr);
+    const effAmt = t.remainingAmount !== undefined ? convertToBase(Math.max(0, t.remainingAmount), curr) : convertToBase(baseAmt, curr);
 
     if (normSigned > 0) {
       // You owe them

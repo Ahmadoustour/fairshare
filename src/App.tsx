@@ -1210,7 +1210,38 @@ export default function App() {
             let nextContacts = (res.contacts && res.contacts.length > 0 ? res.contacts : contactsRef.current)
               .filter((c) => !deletedSet.has((c.id || '').toLowerCase()) && !deletedSet.has((c.name || '').toLowerCase().replace(/^@+/, '')));
             if (res.transactions && res.transactions.length > 0) {
-              const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions);
+              const currentLocal = storageService.getTransactions(currentAcc.id, currentAcc.mode);
+              let combinedTxs = res.transactions;
+              if (currentAcc.mode === 'OFFLINE' && currentLocal.length > 0) {
+                const localMap = new Map(currentLocal.map((t) => [t.id, t]));
+                combinedTxs = res.transactions.map((st) => {
+                  const local = localMap.get(st.id);
+                  if (local) {
+                    const isLocalSettled = local.settled === true;
+                    const isServerSettled = st.settled === true;
+                    return {
+                      ...st,
+                      ...local,
+                      settled: isLocalSettled || isServerSettled,
+                      settledAt: local.settledAt || st.settledAt,
+                      remainingAmount: Math.min(
+                        local.remainingAmount !== undefined ? local.remainingAmount : (local.originalAmount || 0),
+                        st.remainingAmount !== undefined ? st.remainingAmount : (st.originalAmount || 0)
+                      ),
+                      repaymentHistory: (local.repaymentHistory?.length || 0) >= (st.repaymentHistory?.length || 0)
+                        ? local.repaymentHistory
+                        : st.repaymentHistory,
+                    };
+                  }
+                  return st;
+                });
+                for (const lt of currentLocal) {
+                  if (!combinedTxs.some((t) => t.id === lt.id)) {
+                    combinedTxs.push(lt);
+                  }
+                }
+              }
+              const cleanRestoredTxs = deduplicateLedgerTransactions(combinedTxs);
               setTransactions(cleanRestoredTxs);
               storageService.saveTransactions(cleanRestoredTxs, currentAcc.id, currentAcc.mode);
               nextContacts = recalculateContactBalances(nextContacts, cleanRestoredTxs);
@@ -2425,39 +2456,10 @@ export default function App() {
     storageService.saveSettings(updatedSettings);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
 
-    const settlementTx: Transaction = {
-      id: `tx-settle-${Date.now()}`,
-      contactId: contact.id,
-      contactName: contact.name,
-      signedAmount: balancingSignedAmount,
-      originalAmount: settleAmountInDisplay,
-      originalCurrency: displayCurr,
-      category: 'Loan & Repayment',
-      note: isArabic
-        ? (isPartial
-            ? `دفعة سداد جزئية (${settleAmountInDisplay} ${displayCurr})`
-            : isCreditor
-              ? 'تأكيد استلام كامل المبلغ وتصفية الدين بواسطة الدائن ✓'
-              : 'تسديد وتصفية كامل الحساب')
-        : (isPartial
-            ? `Partial settlement payment (${settleAmountInDisplay} ${displayCurr})`
-            : isCreditor
-              ? 'Full payment received and settled by creditor ✓'
-              : 'Full settlement payment'),
-      date: new Date().toISOString(),
-      settled: true,
-      flowType: balancingSignedAmount > 0 ? 'THEY_GAVE_YOU' : 'YOU_PAID_THEM',
-      mode: isOnline ? 'ONLINE' : 'OFFLINE',
-      status: 'CONFIRMED',
-      confirmedBy: activeAccount.name,
-      targetUsername: contact.name.replace(/^@/, ''),
-      senderUsername: authUser?.username,
-      isImmutable: isOnline,
-      updatedAt: new Date().toISOString(),
-    };
-
-    let remainingRepay = settleAmountUSD;
+    const nowIso = new Date().toISOString();
+    let remainingRepayUSD = settleAmountUSD;
     const settledDebtIds: string[] = [];
+
     const updatedExistingTxs = transactions.map((t) => {
       if (t.settled || t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') return t;
       if (!isTransactionForContact(t, contact, authUser?.username, authUser?.id)) return t;
@@ -2466,24 +2468,54 @@ export default function App() {
       const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
       const curRemUSD = convertToBase(curRem, t.originalCurrency || 'USD');
 
-      if (remainingRepay > 0 && curRemUSD > 0) {
-        const payThis = Math.min(remainingRepay, curRemUSD);
-        remainingRepay -= payThis;
-        const newRemUSD = Math.max(0, curRemUSD - payThis);
-        const newRemOrig = convertFromBase(newRemUSD, t.originalCurrency || 'USD');
+      if (remainingRepayUSD > 0 && curRemUSD > 0) {
+        const payThisUSD = Math.min(remainingRepayUSD, curRemUSD);
+        remainingRepayUSD = Math.max(0, remainingRepayUSD - payThisUSD);
+        const newRemUSD = Math.max(0, curRemUSD - payThisUSD);
+        const newRemOrig = ['LBP', 'IQD'].includes(t.originalCurrency || 'USD')
+          ? Math.round(convertFromBase(newRemUSD, t.originalCurrency || 'USD'))
+          : Math.round(convertFromBase(newRemUSD, t.originalCurrency || 'USD') * 100) / 100;
         const isDone = newRemOrig <= 0.01;
         settledDebtIds.push(t.id);
-        return {
+
+        const payThisOrig = ['LBP', 'IQD'].includes(t.originalCurrency || 'USD')
+          ? Math.round(convertFromBase(payThisUSD, t.originalCurrency || 'USD'))
+          : Math.round(convertFromBase(payThisUSD, t.originalCurrency || 'USD') * 100) / 100;
+
+        const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
+        history.push({
+          repaymentId: `rep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          payerUsername: isDebtor ? activeAccount.name : contact.name,
+          amount: payThisOrig,
+          paidAmount: payThisOrig,
+          paymentCurrency: t.originalCurrency || displayCurr,
+          debtCurrency: t.originalCurrency || displayCurr,
+          exchangeRate: 1,
+          date: nowIso,
+          note: isDone
+            ? (isArabic ? 'سداد وتصفية كامل الدين ✓' : 'Settled up in full ✓')
+            : (isArabic ? `سداد دفعة جزئية بقيمة ${payThisOrig} ${t.originalCurrency || displayCurr}` : `Partial payment of ${payThisOrig} ${t.originalCurrency || displayCurr}`),
+        });
+
+        const updatedT: Transaction = {
           ...t,
+          originalAmount: origAmt,
           remainingAmount: isDone ? 0 : newRemOrig,
           settled: isDone,
-          updatedAt: new Date().toISOString(),
+          settledAt: isDone ? nowIso : t.settledAt,
+          repaymentHistory: history,
+          updatedAt: nowIso,
         };
+        if (isDone) {
+          delete updatedT.pendingExtension;
+        }
+        delete updatedT.pendingSettlement;
+        return updatedT;
       }
       return t;
     });
 
-    const updated = deduplicateLedgerTransactions([settlementTx, ...updatedExistingTxs]);
+    const updated = deduplicateLedgerTransactions(updatedExistingTxs);
     setTransactions(updated);
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
@@ -2737,13 +2769,15 @@ export default function App() {
       if (t.id === tx.id) {
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         history.push(repaymentRecord);
+        const nowIso = new Date().toISOString();
         const updatedT: Transaction = {
           ...t,
           originalAmount: origAmount,
           remainingAmount: newRemaining,
           repaymentHistory: history,
           settled: newRemaining <= 0,
-          updatedAt: new Date().toISOString(),
+          settledAt: newRemaining <= 0 ? (t.settledAt || nowIso) : t.settledAt,
+          updatedAt: nowIso,
         };
         if (newRemaining <= 0) {
           delete updatedT.pendingExtension;
@@ -4755,14 +4789,30 @@ export default function App() {
       : (isArabic ? `[تخفيض دين بقيمة ${waiveAmt} ${activeCurrency} من الدائن${reason ? `: ${reason}` : ''}]` : `[Debt reduction of ${waiveAmt} ${activeCurrency} by Creditor${reason ? `: ${reason}` : ''}]`);
 
     // 1. Update the original debt transaction
+    const nowIso = new Date().toISOString();
     let updatedTxs = transactions.map((t) => {
       if (t.id === tx.id) {
+        const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
+        if (waiveAmt > 0) {
+          history.push({
+            repaymentId: `rep_waiver_${Date.now()}`,
+            payerUsername: activeAccount.name,
+            amount: waiveAmt,
+            date: nowIso,
+            note: isFull
+              ? (isArabic ? 'تنازل وإبراء ذمة كامل من الدائن' : 'Full debt waiver by creditor')
+              : (isArabic ? `تخفيض من الدائن بقيمة ${waiveAmt} ${activeCurrency}` : `Debt reduction of ${waiveAmt} ${activeCurrency} by creditor`),
+          });
+        }
         return {
           ...t,
           remainingAmount: newRemaining,
           settled: isFull,
+          settledAt: isFull ? (t.settledAt || nowIso) : t.settledAt,
+          repaymentHistory: history,
           note: (t.note ? t.note + ' • ' : '') + waiverNotice,
           isImmutable: true,
+          updatedAt: nowIso,
         };
       }
       return t;

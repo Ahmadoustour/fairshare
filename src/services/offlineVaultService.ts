@@ -483,6 +483,10 @@ export const offlineVaultService = {
               ...incTx,
               remainingAmount: lowerRem,
               settled: incSettled || existSettled || lowerRem <= 0,
+              settledAt: incTx.settledAt || existing.settledAt,
+              repaymentHistory: (incTx.repaymentHistory && incTx.repaymentHistory.length >= (existing.repaymentHistory?.length || 0))
+                ? incTx.repaymentHistory
+                : (existing.repaymentHistory || incTx.repaymentHistory),
             };
             conflictsResolved++;
           } else {

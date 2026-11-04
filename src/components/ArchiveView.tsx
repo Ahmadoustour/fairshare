@@ -132,7 +132,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             </h4>
             <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto leading-relaxed">
               {isArabic
-                ? 'عند أرشفة أي شخص مسوّى الحساب من شاشة تعديله، سينتقل هو وجميع معاملاته إلى هنا تلقائياً، لحفظ ونظافة شاشتك الرئيسية، ويمكنك استعادته في أي لحظة.'
+                ? 'عند أرشفة أي جهة اتصال مسوّاة الحساب، ستنتقل هي وجميع معاملاتها إلى هنا تلقائياً، لحفظ ونظافة شاشتك الرئيسية، ويمكنك استعادتها في أي لحظة.'
                 : 'When you archive any settled contact, they and all their transactions will be safely kept here to keep your main dashboard clean. You can restore them anytime.'}
             </p>
           </div>

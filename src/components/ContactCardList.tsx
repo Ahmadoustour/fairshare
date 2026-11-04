@@ -25,7 +25,7 @@ import { SettleConfirmModal } from './SettleConfirmModal';
 import { EditContactModal } from './EditContactModal';
 import { AddContactModal } from './AddContactModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
-import { formatLocalDate } from '../utils/dateUtils';
+import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
 import { isTransactionForContact, calculateContactDebtMetrics, cleanUsername } from '../utils/debtMatching';
 import { storageService } from '../services/storageService';
@@ -735,17 +735,40 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                     {tx.note || translatedCat}
                                   </span>
                                   <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                                    <span
-                                      className={`text-[9px] px-1.5 py-0.5 rounded font-medium border ${
-                                        isCredit
-                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70 dark:bg-zinc-850 dark:text-emerald-400 dark:border-zinc-750'
-                                          : 'bg-rose-50 text-rose-700 border-rose-200/70 dark:bg-zinc-850 dark:text-rose-400 dark:border-zinc-750'
-                                      }`}
-                                    >
-                                      {getPaymentMethodPhrase(isCredit, tx.originalCurrency || 'USD', isArabic)}
-                                    </span>
+                                    {tx.settled ? (
+                                      <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-emerald-500/10 text-emerald-700 border-emerald-500/30 dark:text-emerald-300">
+                                        <CheckCircle className="w-2.5 h-2.5 stroke-[2.5]" />
+                                        <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled ✓'}</span>
+                                      </span>
+                                    ) : (
+                                      <span
+                                        className={`text-[9px] px-1.5 py-0.5 rounded font-medium border ${
+                                          isCredit
+                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70 dark:bg-zinc-850 dark:text-emerald-400 dark:border-zinc-750'
+                                            : 'bg-rose-50 text-rose-700 border-rose-200/70 dark:bg-zinc-850 dark:text-rose-400 dark:border-zinc-750'
+                                        }`}
+                                      >
+                                        {getPaymentMethodPhrase(isCredit, tx.originalCurrency || 'USD', isArabic)}
+                                      </span>
+                                    )}
+
+                                    {!tx.settled && tx.remainingAmount !== undefined && tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount)) && (
+                                      <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-amber-500/10 text-amber-700 border-amber-500/30 dark:text-amber-300">
+                                        <span>{isArabic ? 'سداد جزئي' : 'Partially Repaid'}</span>
+                                        <span className="font-normal text-[8px] opacity-80">
+                                          ({isArabic ? 'المتبقي: ' : 'Rem: '}{formatRawInCurrency(tx.remainingAmount, tx.originalCurrency || currencyCode, isArabic)})
+                                        </span>
+                                      </span>
+                                    )}
+
                                     <span className="text-[10px] text-slate-500 dark:text-zinc-500 font-medium">
-                                      {formatLocalDate(tx.date, isArabic)} • {(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [translatedCat]).map((r) => translateCategory(r, lang)).join(', ')}
+                                      {formatLocalDate(tx.date, isArabic)}
+                                      {tx.settledAt && (
+                                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold mr-1">
+                                          {' • '}{isArabic ? 'سُدد: ' : 'Settled: '}{formatLocalDateTime(tx.settledAt, isArabic)}
+                                        </span>
+                                      )}
+                                      {' • '}{(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [translatedCat]).map((r) => translateCategory(r, lang)).join(', ')}
                                     </span>
                                     {tx.settlementRateType && (
                                       <span
@@ -787,7 +810,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                   </a>
                                   <span
                                     className={`font-mono font-bold text-xs tabular-nums ${
-                                      isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                                      tx.settled
+                                        ? 'text-slate-400 dark:text-zinc-500 line-through'
+                                        : isCredit
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-rose-600 dark:text-rose-400'
                                     }`}
                                   >
                                     {isCredit ? '+' : '-'}
@@ -835,10 +862,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         onClose={() => setContactToEdit(null)}
         onSaveContact={(updated) => {
           onUpdateContact(updated);
-          setContactToEdit(null);
-        }}
-        onArchiveContact={(id) => {
-          onArchiveContact?.(id);
           setContactToEdit(null);
         }}
         lang={lang}

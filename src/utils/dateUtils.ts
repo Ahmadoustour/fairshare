@@ -44,7 +44,7 @@ export function formatLocalDateTime(
   try {
     const d = new Date(dateInput);
     if (isNaN(d.getTime())) return '';
-    return d.toLocaleDateString(isArabic ? 'ar-SA' : 'en-US', {
+    return d.toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
