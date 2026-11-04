@@ -12,6 +12,7 @@ import {
   Edit2,
   Clock,
   Archive,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
@@ -21,6 +22,7 @@ import { Language, TRANSLATIONS, translateCategory } from '../utils/translations
 import { SettleConfirmModal } from './SettleConfirmModal';
 import { EditContactModal } from './EditContactModal';
 import { AddContactModal } from './AddContactModal';
+import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { formatLocalDate } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
 import { isTransactionForContact, calculateContactDebtMetrics, cleanUsername } from '../utils/debtMatching';
@@ -87,6 +89,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
   // Add contact modal (Offline mode)
   const [isAddContactOpen, setIsAddContactOpen] = useState(false);
+
+  // Delete contact confirmation modal
+  const [contactToDelete, setContactToDelete] = useState<Contact | null>(null);
 
   const activeContacts = useMemo(() => {
     let unarchived = contacts.filter((c) => !c.isArchived);
@@ -382,7 +387,14 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             const isExpanded = expandedContactId === contact.id;
             const isYouOwe = net.status === 'YOU_OWE';
             const isOwesYou = net.status === 'OWES_YOU';
-            const isSettled = net.status === 'SETTLED';
+            const isHasUnsettledDebt = contactTxs.some(
+              (tx) =>
+                !tx.settled &&
+                !tx.isDirectCashflow &&
+                tx.signedAmount !== 0 &&
+                tx.status !== 'REJECTED'
+            );
+            const isSettled = net.status === 'SETTLED' && !isHasUnsettledDebt && Math.abs(contact.netBalanceUSD || 0) <= 0.01;
 
             return (
               <div
@@ -566,37 +578,38 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                               );
                             })()}
 
-                            {/* In OFFLINE mode: User has freedom to archive even if not settled */}
-                            {activeSyncMode !== 'ONLINE' && onArchiveContact && (
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {onArchiveContact && (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onArchiveContact(contact.id);
                                 }}
-                                className="py-1 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-zinc-850 dark:hover:bg-zinc-800 dark:text-zinc-300 border border-slate-200 dark:border-zinc-750 text-xs font-medium flex items-center gap-1 transition-colors shadow-xs cursor-pointer"
-                                title={isArabic ? 'نقل الحساب إلى غرفة الأرشيف' : 'Move to Archive Room'}
+                                className="py-1 px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-400 border border-amber-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95"
+                                title={isArabic ? 'نقل الحساب المسوى إلى غرفة الأرشيف' : 'Move settled contact to Archive Room'}
                               >
                                 <Archive className="w-3 h-3 stroke-[2.2]" />
                                 <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
                               </button>
                             )}
+                            {activeSyncMode !== 'ONLINE' && !contact.isOnline && onDeleteContact && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setContactToDelete(contact);
+                                }}
+                                className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95"
+                                title={isArabic ? 'حذف جهة الاتصال نهائياً' : 'Delete Contact Permanently'}
+                              >
+                                <Trash2 className="w-3 h-3 stroke-[2.2]" />
+                                <span>{isArabic ? 'حذف' : 'Delete'}</span>
+                              </button>
+                            )}
                           </div>
-                        ) : (
-                          onArchiveContact && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onArchiveContact(contact.id);
-                              }}
-                              className="py-1 px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-400 border border-amber-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95"
-                              title={isArabic ? 'نقل الحساب المسوى إلى غرفة الأرشيف' : 'Move settled contact to Archive Room'}
-                            >
-                              <Archive className="w-3 h-3 stroke-[2.2]" />
-                              <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
-                            </button>
-                          )
                         )}
                       </div>
                     </div>
@@ -728,12 +741,29 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           onArchiveContact?.(id);
           setContactToEdit(null);
         }}
-        onDeleteContact={(id) => {
-          onDeleteContact?.(id);
-          setContactToEdit(null);
-        }}
         lang={lang}
         activeSyncMode={activeSyncMode}
+      />
+
+      {/* Delete Contact Confirmation Modal */}
+      <DeleteConfirmModal
+        isOpen={Boolean(contactToDelete)}
+        onClose={() => setContactToDelete(null)}
+        onConfirm={() => {
+          if (contactToDelete && onDeleteContact) {
+            onDeleteContact(contactToDelete.id);
+          }
+          setContactToDelete(null);
+        }}
+        lang={lang}
+        itemTitle={contactToDelete?.name}
+        customTitle={isArabic ? 'تأكيد حذف جهة الاتصال' : 'Confirm Delete Contact'}
+        customMessage={
+          isArabic
+            ? `هل أنت متأكد من رغبتك في حذف جهة الاتصال "${contactToDelete?.name}" نهائياً من سجلاتك؟ سيتم إزالة كافة معاملاتها نهائياً.`
+            : `Are you sure you want to permanently delete "${contactToDelete?.name}"? All associated transactions will be removed.`
+        }
+        confirmBtnText={isArabic ? 'نعم، احذف نهائياً' : 'Yes, Delete'}
       />
 
       {/* Add Contact Modal (Offline mode) */}

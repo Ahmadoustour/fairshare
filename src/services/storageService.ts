@@ -150,6 +150,46 @@ export const storageService = {
     return `${prefix}_${activeId}_${accMode}`;
   },
 
+  getDeletedContactKeys(accountId?: string, mode?: AppSyncMode): string[] {
+    const key = this.getStorageKey('fairshare_deleted_contacts', accountId, mode);
+    const raw = safeLocalStorageGet(key);
+    if (!raw) return [];
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  },
+
+  addDeletedContact(contactId: string, contactName?: string, accountId?: string, mode?: AppSyncMode): void {
+    const key = this.getStorageKey('fairshare_deleted_contacts', accountId, mode);
+    const current = this.getDeletedContactKeys(accountId, mode);
+    const idKey = contactId.trim().toLowerCase();
+    const nameKey = (contactName || '').trim().toLowerCase().replace(/^@+/, '');
+    const set = new Set(current);
+    if (idKey) set.add(idKey);
+    if (nameKey) set.add(nameKey);
+    safeLocalStorageSet(key, JSON.stringify(Array.from(set)));
+  },
+
+  isContactDeleted(contactId: string, contactName?: string, accountId?: string, mode?: AppSyncMode): boolean {
+    const deleted = this.getDeletedContactKeys(accountId, mode);
+    if (deleted.length === 0) return false;
+    const set = new Set(deleted);
+    const idKey = contactId.trim().toLowerCase();
+    const nameKey = (contactName || '').trim().toLowerCase().replace(/^@+/, '');
+    return set.has(idKey) || (Boolean(nameKey) && set.has(nameKey));
+  },
+
+  clearDeletedContact(contactId: string, contactName?: string, accountId?: string, mode?: AppSyncMode): void {
+    const key = this.getStorageKey('fairshare_deleted_contacts', accountId, mode);
+    const current = this.getDeletedContactKeys(accountId, mode);
+    const idKey = contactId.trim().toLowerCase();
+    const nameKey = (contactName || '').trim().toLowerCase().replace(/^@+/, '');
+    const filtered = current.filter((k) => k !== idKey && k !== nameKey);
+    safeLocalStorageSet(key, JSON.stringify(filtered));
+  },
+
   getContacts(accountId?: string, mode?: AppSyncMode): Contact[] {
     const key = this.getStorageKey('fairshare_contacts', accountId, mode);
     const isOffline = mode === 'OFFLINE' || key.endsWith('_OFFLINE');
@@ -173,6 +213,14 @@ export const storageService = {
         contacts = [];
       }
     }
+    const deletedKeys = this.getDeletedContactKeys(accountId, mode);
+    const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
+    contacts = contacts.filter((c) => {
+      if (!c) return false;
+      const cId = (c.id || '').toLowerCase();
+      const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
+      return !deletedSet.has(cId) && !deletedSet.has(cName);
+    });
     if (isOffline) {
       return contacts.filter(
         (c) =>
@@ -190,8 +238,16 @@ export const storageService = {
   saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_contacts', accountId, mode);
     const isOffline = mode === 'OFFLINE' || key.endsWith('_OFFLINE');
+    const deletedKeys = this.getDeletedContactKeys(accountId, mode);
+    const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
+    const filtered = (contacts || []).filter((c) => {
+      if (!c) return false;
+      const cId = (c.id || '').toLowerCase();
+      const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
+      return !deletedSet.has(cId) && !deletedSet.has(cName);
+    });
     const toSave = isOffline
-      ? contacts.filter(
+      ? filtered.filter(
           (c) =>
             !c.isOnline &&
             !c.isOnlineVerified &&
@@ -200,7 +256,7 @@ export const storageService = {
             !c.username &&
             !c.userId
         )
-      : contacts;
+      : filtered;
     safeLocalStorageSet(key, JSON.stringify(toSave));
     if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
       this.notifyOfflineChange();

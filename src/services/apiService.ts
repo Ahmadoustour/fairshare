@@ -1764,6 +1764,7 @@ export const apiService = {
     transactions: Transaction[];
     walletCash: number;
     deletedTransactionIds?: string[];
+    deletedContactIds?: string[];
     currency?: CurrencyCode;
     walletCurrency?: CurrencyCode;
     secondaryCurrency?: CurrencyCode;

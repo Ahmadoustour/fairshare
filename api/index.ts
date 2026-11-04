@@ -8138,7 +8138,11 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    const { userId, accountId, mode, contacts, transactions, walletCash, currency, walletCurrency, secondaryCurrency } = req.body;
+    const { userId, accountId, mode, contacts, transactions, walletCash, currency, walletCurrency, secondaryCurrency, deletedContactIds: rawDeletedContactIds } = req.body;
+    const deletedContactIds: string[] = Array.isArray(rawDeletedContactIds)
+      ? rawDeletedContactIds.map((id: any) => String(id).trim().toLowerCase().replace(/^@+/, ''))
+      : [];
+    const deletedContactSet = new Set(deletedContactIds);
 
     // Protection: 4MB & 10,000 Transactions Shield across the 4 Ways
     const MAX_BACKUP_BYTES = 4 * 1024 * 1024; // 4 MB (4,194,304 bytes)
@@ -8424,11 +8428,22 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     }
     cleanMergedTransactions.push(...seenPendingCanonicalKeys.values());
 
-    const mergedContacts = Array.isArray(contacts) ? [...contacts] : [];
+    const rawClientContacts = Array.isArray(contacts) ? contacts : [];
+    const mergedContacts = rawClientContacts.filter((c: any) => {
+      if (!c) return false;
+      const cId = String(c.id || '').trim().toLowerCase();
+      const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
+      return !deletedContactSet.has(cId) && !deletedContactSet.has(cName);
+    });
+
     if (currentMode === 'ONLINE') {
       for (const sc of serverExistingContacts) {
+        if (!sc || !sc.name) continue;
+        const scId = String(sc.id || '').trim().toLowerCase();
+        const scName = String(sc.name || '').trim().toLowerCase().replace(/^@+/, '');
+        if (deletedContactSet.has(scId) || deletedContactSet.has(scName)) continue;
         const existsInClient = mergedContacts.some(
-          (c: any) => String(c?.name || '').toLowerCase().replace(/^@+/, '') === String(sc?.name || '').toLowerCase().replace(/^@+/, '')
+          (c: any) => String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName
         );
         if (!existsInClient) {
           mergedContacts.push(sc);
@@ -8715,9 +8730,13 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           }
         }
 
+        const finalContactsList = (currentMode === 'OFFLINE' && Array.isArray(latestEntry?.contacts))
+          ? latestEntry.contacts
+          : mergedContactsList;
+
         entry = {
           ...latestEntry,
-          contacts: mergedContactsList,
+          contacts: finalContactsList,
           transactions: Array.from(mergedTxMap.values()),
         };
       }

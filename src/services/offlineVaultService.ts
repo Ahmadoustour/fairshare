@@ -520,9 +520,10 @@ export const offlineVaultService = {
     const activeId = activeAccount?.id || 'acc_current';
     const currentContacts = storageService.getContacts(activeId, 'OFFLINE');
     const currentTxs = storageService.getTransactions(activeId, 'OFFLINE');
+    const deletedKeys = storageService.getDeletedContactKeys(activeId, 'OFFLINE');
 
-    // If there is already data in localStorage, no need to auto-restore on boot
-    if (currentContacts.length > 0 || currentTxs.length > 0) {
+    // If there is already data in localStorage, or contacts were explicitly deleted by the user, no need to auto-restore on boot
+    if (currentContacts.length > 0 || currentTxs.length > 0 || deletedKeys.length > 0) {
       return { restored: false, reason: 'EXISTING_DATA_FOUND' };
     }
 
