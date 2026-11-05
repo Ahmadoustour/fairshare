@@ -25,8 +25,8 @@ export const TRANSLATIONS = {
     themeDark: 'الوضع الليلي',
 
     // Financial Cards & Wallet Logic
-    activeWalletTitle: 'كاش محفظتك الفعلي (المتاح معك)',
-    activeWalletSub: 'مرتبط بحساباتك: إذا استلمت كاش أو عوائد يزيد، وإذا دفعت كاش أو مصاريف ينقص',
+    activeWalletTitle: 'محفظتك',
+    activeWalletSub: 'إذا كنت تريد زيادة الأموال إلى محفظتك، أضف معاملة استلام عوائد، وستُخصم المصاريف والمدفوعات منها تلقائياً.',
     currentCashTitle: 'رصيد الكاش الحالي',
     editWallet: 'تعديل الكاش',
     saveWallet: 'حفظ الرصيد',
@@ -172,8 +172,8 @@ export const TRANSLATIONS = {
     themeDark: 'Dark Mode',
 
     // Financial Cards & Wallet Logic
-    activeWalletTitle: 'Current Active Cash in Wallet',
-    activeWalletSub: 'Connected: receiving cash or income increases it, paying cash or expenses decreases it',
+    activeWalletTitle: 'Your Wallet',
+    activeWalletSub: 'To increase your wallet funds, add an income transaction. Expenses and payments are deducted automatically.',
     currentCashTitle: 'Current Cash Balance',
     editWallet: 'Edit Cash',
     saveWallet: 'Save Cash',

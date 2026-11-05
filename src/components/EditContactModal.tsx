@@ -100,7 +100,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 {t.editContact}
               </h3>
-              {avatarImage && (
+              {avatarImage && !isOnline && !isOnlineContact && (
                 <button
                   type="button"
                   onClick={() => setAvatarImage(undefined)}
@@ -180,47 +180,49 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                 <Palette className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-400" />
                 <span>{t.chooseColor}</span>
               </label>
-              <label className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer flex items-center gap-1">
-                <span>{avatarImage ? (isArabic ? 'تغيير الصورة' : 'Change Photo') : (isArabic ? 'إضافة صورة' : 'Add Photo')}</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    const reader = new FileReader();
-                    reader.onload = (loadEvent) => {
-                      const img = new Image();
-                      img.onload = () => {
-                        const canvas = document.createElement('canvas');
-                        const maxDim = 200;
-                        let w = img.width;
-                        let h = img.height;
-                        if (w > maxDim || h > maxDim) {
-                          if (w > h) {
-                            h = Math.round((h * maxDim) / w);
-                            w = maxDim;
-                          } else {
-                            w = Math.round((w * maxDim) / h);
-                            h = maxDim;
+              {!isOnline && !isOnlineContact && (
+                <label className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer flex items-center gap-1">
+                  <span>{avatarImage ? (isArabic ? 'تغيير الصورة' : 'Change Photo') : (isArabic ? 'إضافة صورة' : 'Add Photo')}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = (loadEvent) => {
+                        const img = new Image();
+                        img.onload = () => {
+                          const canvas = document.createElement('canvas');
+                          const maxDim = 200;
+                          let w = img.width;
+                          let h = img.height;
+                          if (w > maxDim || h > maxDim) {
+                            if (w > h) {
+                              h = Math.round((h * maxDim) / w);
+                              w = maxDim;
+                            } else {
+                              w = Math.round((w * maxDim) / h);
+                              h = maxDim;
+                            }
                           }
-                        }
-                        canvas.width = w;
-                        canvas.height = h;
-                        const ctx = canvas.getContext('2d');
-                        if (ctx) {
-                          ctx.drawImage(img, 0, 0, w, h);
-                          const compressed = canvas.toDataURL('image/jpeg', 0.8);
-                          setAvatarImage(compressed);
-                        }
+                          canvas.width = w;
+                          canvas.height = h;
+                          const ctx = canvas.getContext('2d');
+                          if (ctx) {
+                            ctx.drawImage(img, 0, 0, w, h);
+                            const compressed = canvas.toDataURL('image/jpeg', 0.8);
+                            setAvatarImage(compressed);
+                          }
+                        };
+                        img.src = String(loadEvent.target?.result || '');
                       };
-                      img.src = String(loadEvent.target?.result || '');
-                    };
-                    reader.readAsDataURL(file);
-                  }}
-                />
-              </label>
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
+              )}
             </div>
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
               {AVATAR_COLORS.map((col) => {

@@ -547,12 +547,12 @@ export const storageService = {
     const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
     if (archivedKeys.size > 0) {
       contacts = contacts.map((c) => {
-        const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);
-        if (c.isArchived === false && !isArchivedInOther) {
-          return c;
-        }
         const cId = (c.id || '').toLowerCase();
         const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
+        const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);
+        if (c.isArchived === false && !isArchivedInOther && !archivedKeys.has(cId) && (!cName || !archivedKeys.has(cName))) {
+          return c;
+        }
         if (archivedKeys.has(cId) || (cName && archivedKeys.has(cName)) || isArchivedInOther) {
           return { ...c, isArchived: true };
         }
@@ -603,7 +603,7 @@ export const storageService = {
       const cId = (c.id || '').toLowerCase();
       const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
       const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);
-      if (c.isArchived === false && !isArchivedInOther) {
+      if (c.isArchived === false && !isArchivedInOther && !archivedKeys.has(cId) && (!cName || !archivedKeys.has(cName))) {
         return { ...c, isArchived: false, archivedAt: undefined };
       }
       if (c.isArchived || archivedKeys.has(cId) || (cName && archivedKeys.has(cName)) || isArchivedInOther) {

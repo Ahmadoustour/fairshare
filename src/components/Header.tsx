@@ -7,8 +7,6 @@ import {
   Eye,
   EyeOff,
   Wallet,
-  Edit2,
-  Check,
   Globe,
   TrendingUp,
   RefreshCw,
@@ -30,7 +28,6 @@ import {
   getStaleRatesWarning,
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
-import { parseSignedAmount } from '../utils/smartParser';
 import { getNormalizedSignedAmount, cleanUsername } from '../utils/debtMatching';
 
 interface HeaderProps {
@@ -100,9 +97,6 @@ export const Header: React.FC<HeaderProps> = ({
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
 
-  const [isEditingWallet, setIsEditingWallet] = useState(false);
-  const [walletInput, setWalletInput] = useState(currentWalletCashUSD.toString());
-  const [editWalletCurrency, setEditWalletCurrency] = useState<CurrencyCode>(walletCurrency);
   const [isSyncingRates, setIsSyncingRates] = useState(false);
 
   const rawMyUser = cleanUsername(currentUsername || activeAccount?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : ''));
@@ -304,15 +298,6 @@ export const Header: React.FC<HeaderProps> = ({
   const isNetOwe = netDebtPositionUSD > 0.01;
   const isNetOwed = netDebtPositionUSD < -0.01;
 
-  const handleSaveWallet = (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsed = parseSignedAmount(walletInput);
-    if (parsed.isValid && parsed.amount >= 0) {
-      onUpdateWalletCash(parsed.amount, editWalletCurrency);
-      setIsEditingWallet(false);
-    }
-  };
-
   const handleSyncRates = async () => {
     setIsSyncingRates(true);
     const res = await syncRealExchangeRates();
@@ -453,13 +438,13 @@ export const Header: React.FC<HeaderProps> = ({
                 <span>{t.activeWalletTitle}</span>
               </span>
 
-              {/* Direct Currency Selector & Edit Button for Wallet Cash */}
+              {/* Direct Currency Selector for Wallet */}
               <div className="flex items-center gap-1.5">
                 <select
                   value={walletCurrency}
                   onChange={(e) => onWalletCurrencyChange(e.target.value as CurrencyCode)}
                   className="bg-slate-50 dark:bg-[#0D1118]/80 border border-slate-200 dark:border-slate-800 text-xs font-mono font-semibold text-slate-800 dark:text-slate-300 py-1 px-2 rounded-lg focus:outline-none focus:border-slate-400 dark:focus:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors"
-                  title={isArabic ? 'تغيير عملة الكاش الفعلي' : 'Change wallet cash currency'}
+                  title={isArabic ? 'تغيير عملة المحفظة' : 'Change wallet currency'}
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                     <option key={code} value={code} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
@@ -467,79 +452,20 @@ export const Header: React.FC<HeaderProps> = ({
                     </option>
                   ))}
                 </select>
-
-                <button
-                  onClick={() => {
-                    setIsEditingWallet(!isEditingWallet);
-                    setWalletInput(activeWalletCash.toString());
-                    setEditWalletCurrency(walletCurrency);
-                  }}
-                  className="text-[11px] font-medium text-slate-700 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-750 transition-colors"
-                  title={t.enterWalletAmount}
-                >
-                  <Edit2 className="w-3 h-3 text-slate-500 dark:text-zinc-400" />
-                  <span>{t.editWallet}</span>
-                </button>
               </div>
             </div>
 
-            {isEditingWallet ? (
-              <form onSubmit={handleSaveWallet} className="pt-2 space-y-2">
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    step="any"
-                    value={walletInput}
-                    onChange={(e) => setWalletInput(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full px-3 py-1.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-750 rounded-xl text-slate-900 dark:text-white font-mono text-sm focus:outline-none focus:border-emerald-500 font-bold"
-                    autoFocus
-                  />
-                  <select
-                    value={editWalletCurrency}
-                    onChange={(e) => setEditWalletCurrency(e.target.value as CurrencyCode)}
-                    className="bg-slate-100 dark:bg-zinc-900 border border-slate-300 dark:border-zinc-750 text-xs font-mono font-bold text-slate-800 dark:text-zinc-200 py-1.5 px-2 rounded-xl focus:outline-none cursor-pointer"
-                  >
-                    {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
-                      <option key={code} value={code} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
-                        {code} ({isArabic ? meta.symbolAr : meta.symbolEn})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="submit"
-                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 text-xs font-bold flex items-center gap-1 shadow-xs"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>{t.saveWallet}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsEditingWallet(false)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-zinc-850 text-slate-700 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200 text-xs"
-                  >
-                    {t.cancel}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div>
-                <div className="flex items-baseline gap-2 pt-1">
-                  {/* Exact Cash in Hand: DOES NOT MULTIPLY OR CHANGE WHEN TOP CURRENCY SWITCHES */}
-                  <span className="text-2xl sm:text-3xl font-extrabold font-mono tracking-tight text-slate-950 dark:text-white tabular-nums">
-                    {hideBalances ? '••••••' : formatRawInCurrency(activeWalletCash, walletCurrency, isArabic)}
-                  </span>
-                  <span className="text-xs text-slate-500 dark:text-zinc-400 font-medium">
-                    {isArabic ? 'كاش متاح بيدك' : 'Liquid cash'}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 leading-relaxed">
-                  {t.activeWalletSub}
-                </p>
+            <div>
+              <div className="flex items-baseline gap-2 pt-1">
+                {/* Exact Cash in Hand: DOES NOT MULTIPLY OR CHANGE WHEN TOP CURRENCY SWITCHES */}
+                <span className="text-2xl sm:text-3xl font-extrabold font-mono tracking-tight text-slate-950 dark:text-white tabular-nums">
+                  {hideBalances ? '••••••' : formatRawInCurrency(activeWalletCash, walletCurrency, isArabic)}
+                </span>
               </div>
-            )}
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 leading-relaxed">
+                {t.activeWalletSub}
+              </p>
+            </div>
           </div>
 
           {/* SMART REAL-RATE SECONDARY CURRENCY COUNTER (Calculates what this exact cash is worth in another currency via real web rate!) */}
