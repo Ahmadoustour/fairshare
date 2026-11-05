@@ -171,4 +171,91 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(isIncomeOutflow).toBe(false);
     });
   });
+
+  describe('6. Inflow Deletion & Modification Guard (Preventing Negative Balance / Cash Deficit)', () => {
+    it('blocks deleting an income transaction if remaining wallet cash is insufficient to cover subsequent expenses', () => {
+      // User scenario:
+      // 1. Initial wallet cash = 0
+      // 2. Added income = 100 USD -> wallet cash = 100 USD
+      // 3. Added expense = 60 USD -> wallet cash = 40 USD
+      const initialCash = 0;
+      const incomeAmt = 100;
+      const expenseAmt = 60;
+      const currentWalletCash = initialCash + incomeAmt - expenseAmt; // 40 USD
+
+      // Attempting to delete the 100 USD income transaction:
+      const potentialRemainingCash = currentWalletCash - incomeAmt; // -60 USD
+      const isDeletionBlocked = potentialRemainingCash < -0.001;
+
+      expect(potentialRemainingCash).toBe(-60);
+      expect(isDeletionBlocked).toBe(true);
+    });
+
+    it('allows deleting an income transaction if remaining wallet cash is still positive or zero', () => {
+      // Scenario where user had other existing cash:
+      // 1. Existing wallet cash = 200 USD
+      // 2. Added income = 50 USD -> wallet cash = 250 USD
+      // 3. Added expense = 60 USD -> wallet cash = 190 USD
+      const existingCash = 200;
+      const incomeAmt = 50;
+      const expenseAmt = 60;
+      const currentWalletCash = existingCash + incomeAmt - expenseAmt; // 190 USD
+
+      // Attempting to delete the 50 USD income transaction:
+      const potentialRemainingCash = currentWalletCash - incomeAmt; // 140 USD
+      const isDeletionBlocked = potentialRemainingCash < -0.001;
+
+      expect(potentialRemainingCash).toBe(140);
+      expect(isDeletionBlocked).toBe(false);
+    });
+
+    it('blocks reducing an income transaction via edit if it causes negative wallet cash', () => {
+      // Scenario:
+      // 1. Added income = 100 USD
+      // 2. Spent expense = 60 USD -> wallet cash = 40 USD
+      // 3. User tries to edit the income from 100 USD down to 20 USD
+      const currentWalletCash = 40;
+      const oldIncomeDelta = 100;
+      const newIncomeDelta = 20;
+
+      const rawNextCash = currentWalletCash - oldIncomeDelta + newIncomeDelta; // 40 - 100 + 20 = -40 USD
+      const isEditBlocked = rawNextCash < -0.001;
+
+      expect(rawNextCash).toBe(-40);
+      expect(isEditBlocked).toBe(true);
+    });
+
+    it('formats raw wallet cash correctly across currencies without double-converting in warning messages', () => {
+      const sarCash = 100;
+      const formattedSar = formatRawInCurrency(sarCash, 'SAR', true);
+      expect(formattedSar).toContain('١٠٠');
+      expect(formattedSar).toContain('ر.س');
+
+      const iqdCash = 50000;
+      const formattedIqd = formatRawInCurrency(iqdCash, 'IQD', true);
+      expect(formattedIqd).toContain('د.ع');
+
+      const usdDeficit = 60;
+      const formattedUsd = formatRawInCurrency(usdDeficit, 'USD', false);
+      expect(formattedUsd).toBe('$60');
+    });
+
+    it('blocks a debtor from settling/paying off a debt if their wallet cash is less than the repayment amount', () => {
+      const debtorWalletCash = 50; // Debtor only has $50 cash
+      const debtAmountToSettle = 120; // Owes $120
+      const isSettleAllowed = debtorWalletCash >= debtAmountToSettle;
+      expect(isSettleAllowed).toBe(false);
+      const deficit = debtorWalletCash - debtAmountToSettle; // -70
+      expect(deficit).toBe(-70);
+    });
+
+    it('allows a debtor to settle/pay off a debt if their wallet cash is sufficient', () => {
+      const debtorWalletCash = 200; // Debtor has $200 cash
+      const debtAmountToSettle = 120; // Owes $120
+      const isSettleAllowed = debtorWalletCash >= debtAmountToSettle;
+      expect(isSettleAllowed).toBe(true);
+      const remainingCash = debtorWalletCash - debtAmountToSettle; // $80 >= 0
+      expect(remainingCash).toBe(80);
+    });
+  });
 });

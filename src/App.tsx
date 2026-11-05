@@ -2250,21 +2250,13 @@ export default function App() {
     const tx = transactions.find((t) => t.id === id);
     if (!tx) return;
 
-    // Track ID in deletedTxIdsRef and persistent storageService so switching modes or reloading will NEVER resurrect it
-    deletedTxIdsRef.current.add(id);
-    storageService.trackDeletedTransactionKey(id, activeAccount.id);
-    if (tx.originalTxId) {
-      deletedTxIdsRef.current.add(tx.originalTxId);
-      storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id);
-    }
-
     const isDirect = Boolean(
       tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
     );
 
     const isOffline = activeAccount.mode === 'OFFLINE' || tx.mode === 'OFFLINE';
 
-    // Guard: Unsettled debts cannot be deleted in ANY mode
+    // Guard 1: Unsettled debts cannot be deleted in ANY mode
     if (!isDirect && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy) {
       showToast(
         isArabic
@@ -2274,7 +2266,7 @@ export default function App() {
       return;
     }
 
-    // Guard: Online bilateral debts cannot be deleted unilaterally
+    // Guard 2: Online bilateral debts cannot be deleted unilaterally
     if (!isDirect && !isOffline) {
       showToast(
         isArabic
@@ -2284,13 +2276,72 @@ export default function App() {
       return;
     }
 
+    // Guard 3: Online network connectivity check for direct cashflow
+    if (isDirect && activeAccount.mode === 'ONLINE' && !isNetworkOnline) {
+      showToast(
+        isArabic
+          ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لحذف المعاملة ومزامنتها'
+          : '⚠️ Online mode requires an active connection (4G or Wi-Fi) to delete and sync transactions'
+      );
+      return;
+    }
+
+    // Guard 4: Wallet Sufficiency Invariant (Strict Cash Deficit Prevention)
+    // You cannot delete an income/inflow transaction if that cash was already spent on subsequent expenses or debts!
+    const walletCurr = settings.walletCurrency || 'USD';
+    const currentCash = settings.currentWalletCashUSD ?? 0;
+
+    if (isDirect) {
+      const oldCashDelta =
+        tx.originalCurrency === walletCurr && tx.originalAmount !== undefined
+          ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
+          : convertFromBase(tx.signedAmount, walletCurr);
+      if (oldCashDelta > 0) {
+        const potentialNextCash = currentCash - oldCashDelta;
+        if (potentialNextCash < -0.001) {
+          const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+          const formattedIncome = formatRawInCurrency(oldCashDelta, walletCurr, isArabic);
+          const formattedDeficit = formatRawInCurrency(Math.abs(potentialNextCash), walletCurr, isArabic);
+          showToast(
+            isArabic
+              ? `⛔ لا يمكن حذف هذه العوائد (${formattedIncome}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ، وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
+              : `⛔ Cannot delete this income (${formattedIncome}) because remaining wallet balance (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please adjust or delete expenses first.`
+          );
+          return;
+        }
+      }
+    } else if (isOffline && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')) {
+      const txCashAmt = tx.originalCurrency && tx.originalAmount
+        ? convertBetweenCurrencies(tx.originalAmount, tx.originalCurrency, walletCurr)
+        : convertFromBase(Math.abs(tx.signedAmount), walletCurr);
+      const potentialNextCash = currentCash - txCashAmt;
+      if (potentialNextCash < -0.001) {
+        const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+        const formattedDebt = formatRawInCurrency(txCashAmt, walletCurr, isArabic);
+        const formattedDeficit = formatRawInCurrency(Math.abs(potentialNextCash), walletCurr, isArabic);
+        showToast(
+          isArabic
+            ? `⛔ لا يمكن حذف هذه المعاملة (${formattedDebt}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ وسيصبح سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
+            : `⛔ Cannot delete this transaction (${formattedDebt}) because remaining wallet balance (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please adjust or delete expenses first.`
+        );
+        return;
+      }
+    }
+
+    // All guards passed: track deleted transaction ID so it will NEVER resurrect
+    deletedTxIdsRef.current.add(id);
+    storageService.trackDeletedTransactionKey(id, activeAccount.id);
+    if (tx.originalTxId) {
+      deletedTxIdsRef.current.add(tx.originalTxId);
+      storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id);
+    }
+
     const altMode: AppSyncMode = activeAccount.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
     const altTxs = storageService.getTransactions(activeAccount.id, altMode).filter((t) => t.id !== id && t.originalTxId !== id);
     storageService.saveTransactions(altTxs, activeAccount.id, altMode);
 
     // Offline Debt Deletion (Settled/Closed debts): Immediately remove and recalculate contact balances
     if (!isDirect && isOffline) {
-      const walletCurr = settings.walletCurrency || 'USD';
       let nextCash = settings.currentWalletCashUSD ?? 0;
       const txCashAmt = tx.originalCurrency && tx.originalAmount
         ? convertBetweenCurrencies(tx.originalAmount, tx.originalCurrency, walletCurr)
@@ -2338,17 +2389,7 @@ export default function App() {
     }
 
     // Direct Cashflow (Income / Expense): Deletable in BOTH Online & Offline modes
-    if (activeAccount.mode === 'ONLINE' && !isNetworkOnline) {
-      showToast(
-        isArabic
-          ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لحذف المعاملة ومزامنتها'
-          : '⚠️ Online mode requires an active connection (4G or Wi-Fi) to delete and sync transactions'
-      );
-      return;
-    }
-
     // Reverse the exact Wallet Cash impact of this Income / Expense
-    const walletCurr = settings.walletCurrency || 'USD';
     const oldCashDelta =
       tx.originalCurrency === walletCurr && tx.originalAmount !== undefined
         ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
@@ -2543,6 +2584,29 @@ export default function App() {
       return;
     }
 
+    const walletCurr = settings.walletCurrency || 'USD';
+    // If debtor settles: physical cash leaves debtor's wallet (-settleAmountUSD)
+    // If creditor receives repayment: physical cash enters creditor's wallet (+settleAmountUSD)
+    const cashDeltaUSD = isDebtor ? -settleAmountUSD : settleAmountUSD;
+    const deltaInWallet = convertBetweenCurrencies(cashDeltaUSD, 'USD', walletCurr);
+
+    // Guard: Debtor settling debt requires sufficient cash in wallet!
+    if (isDebtor && deltaInWallet < 0) {
+      const requiredCash = Math.abs(deltaInWallet);
+      const currentCash = settings.currentWalletCashUSD ?? 0;
+      if (currentCash - requiredCash < -0.001) {
+        const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+        const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
+        const formattedDeficit = formatRawInCurrency(Math.abs(currentCash - requiredCash), walletCurr, isArabic);
+        showToast(
+          isArabic
+            ? `⛔ لا يمكن سداد الدين بمبلغ (${formattedRequired}) لأن رصيد محفظتك المتبقي (${formattedCurrent}) غير كافٍ، وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى إضافة عوائد للمحفظة أولاً.`
+            : `⛔ Cannot settle debt of (${formattedRequired}) because your wallet cash (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please add funds to your wallet first.`
+        );
+        return;
+      }
+    }
+
     const updatedContacts = contacts.map((c) => {
       const isTargetContact = contact.id ? c.id === contact.id : c.name.toLowerCase() === contact.name.toLowerCase();
       if (isTargetContact) {
@@ -2562,11 +2626,6 @@ export default function App() {
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
-    const walletCurr = settings.walletCurrency || 'USD';
-    // If debtor settles: physical cash leaves debtor's wallet (-settleAmountUSD)
-    // If creditor receives repayment: physical cash enters creditor's wallet (+settleAmountUSD)
-    const cashDeltaUSD = isDebtor ? -settleAmountUSD : settleAmountUSD;
-    const deltaInWallet = convertBetweenCurrencies(cashDeltaUSD, 'USD', walletCurr);
     const updatedWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + deltaInWallet) * 100) / 100;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     setSettings(updatedSettings);
@@ -2903,6 +2962,23 @@ export default function App() {
       ? (isDebtor ? -1 : 1) * Math.abs(tx.signedAmount) * (payAmt / origAmount)
       : convertBetweenCurrencies(actualRepayDelta, txCurr, 'USD');
     const repayDeltaInWallet = convertBetweenCurrencies(actualRepayDelta, txCurr, walletCurr);
+
+    // Guard: Debtor settling debt requires sufficient cash in wallet!
+    if (isDebtor && repayDeltaInWallet < 0) {
+      const requiredCash = Math.abs(repayDeltaInWallet);
+      const currentCash = settings.currentWalletCashUSD ?? 0;
+      if (currentCash - requiredCash < -0.001) {
+        const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+        const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
+        const formattedDeficit = formatRawInCurrency(Math.abs(currentCash - requiredCash), walletCurr, isArabic);
+        showToast(
+          isArabic
+            ? `⛔ لا يمكن سداد المعاملة بمبلغ (${formattedRequired}) لأن رصيد محفظتك المتبقي (${formattedCurrent}) غير كافٍ، وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى إضافة عوائد للمحفظة أولاً.`
+            : `⛔ Cannot settle transaction of (${formattedRequired}) because your wallet cash (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please add funds to your wallet first.`
+        );
+        return;
+      }
+    }
 
     let updatedContacts = [...contacts];
     if (targetContact) {
@@ -3520,6 +3596,18 @@ export default function App() {
           ? (nextFlowType === 'EXPENSE' ? -Math.abs(newAmt) : Math.abs(newAmt))
           : convertFromBase(nextSignedAmount, walletCurr);
       const rawNextCash = (settings.currentWalletCashUSD ?? 0) - oldCashDelta + newCashDelta;
+      if (rawNextCash < -0.001) {
+        const currentCash = settings.currentWalletCashUSD ?? 0;
+        const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+        const formattedDeficit = formatRawInCurrency(Math.abs(rawNextCash), walletCurr, isArabic);
+        showToast(
+          isArabic
+            ? `⛔ لا يمكن تعديل المعاملة بهذا المبلغ لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ، وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف والديون المسجلة أولاً.`
+            : `⛔ Cannot edit transaction to this amount because remaining wallet balance (${formattedCurrent}) is insufficient, causing a deficit of (${formattedDeficit}). Please adjust or delete expenses/debts first.`
+        );
+        return;
+      }
+
       const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
         ? Math.round(rawNextCash)
         : Math.round(rawNextCash * 100) / 100;
@@ -6054,6 +6142,8 @@ export default function App() {
               activeSyncMode={activeAccount.mode}
               hideBalances={!!settings.security?.hideBalances}
               currentUsername={authUser?.username || activeAccount?.name}
+              walletCash={settings.currentWalletCashUSD ?? 0}
+              walletCurrency={settings.walletCurrency || 'USD'}
             />
           )}
 
@@ -6081,6 +6171,8 @@ export default function App() {
               onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
               externalEditingTx={externalEditPendingTx}
               onClearExternalEditingTx={() => setExternalEditPendingTx(null)}
+              walletCash={settings.currentWalletCashUSD ?? 0}
+              walletCurrency={settings.walletCurrency || 'USD'}
             />
           )}
 
@@ -6347,6 +6439,8 @@ export default function App() {
         lang={lang}
         activeSyncMode={activeAccount.mode}
         currentUsername={activeAccount.username || authUser?.username}
+        walletCash={settings.currentWalletCashUSD ?? 0}
+        walletCurrency={settings.walletCurrency || 'USD'}
         onClose={() => setSingleTxToSettle(null)}
         onConfirm={(customAmt, paymentMeta) => {
           if (singleTxToSettle) {

@@ -49,6 +49,8 @@ interface ContactCardListProps {
   hideBalances?: boolean;
   activeSyncMode?: 'OFFLINE' | 'ONLINE';
   currentUsername?: string;
+  walletCash?: number;
+  walletCurrency?: CurrencyCode;
 }
 
 export const ContactCardList: React.FC<ContactCardListProps> = ({
@@ -70,6 +72,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   hideBalances = false,
   activeSyncMode = 'OFFLINE',
   currentUsername,
+  walletCash,
+  walletCurrency,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -861,6 +865,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         lang={lang}
         currentUsername={currentUsername}
         activeSyncMode={activeSyncMode}
+        walletCash={walletCash}
+        walletCurrency={walletCurrency}
         onClose={() => setSettleTarget(null)}
         onConfirm={(customAmount) => {
           if (settleTarget) {

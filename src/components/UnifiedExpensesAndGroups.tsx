@@ -33,6 +33,8 @@ import {
   formatRawInCurrency,
   getPaymentMethodPhrase,
   formatTransactionInCurrency,
+  convertFromBase,
+  convertBetweenCurrencies,
   CURRENCY_CONFIG,
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
@@ -76,6 +78,8 @@ interface UnifiedExpensesAndGroupsProps {
   onOpenNegotiateModal?: (tx: Transaction) => void;
   externalEditingTx?: Transaction | null;
   onClearExternalEditingTx?: () => void;
+  walletCash?: number;
+  walletCurrency?: CurrencyCode;
 }
 
 export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> = ({
@@ -100,9 +104,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   onOpenNegotiateModal,
   externalEditingTx,
   onClearExternalEditingTx,
+  walletCash = 0,
+  walletCurrency,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
+  const effectiveWalletCurr = walletCurrency || currencyCode;
 
   type FilterMode = 'ALL' | 'EXPENSE' | 'INCOME' | 'CREDIT' | 'DEBIT' | 'DATED_LENT' | 'DATED_BORROWED' | 'OVERDUE';
   const [filterType, setFilterType] = useState<FilterMode>('ALL');
@@ -116,6 +123,55 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   // Delete modal state
   const [txToDelete, setTxToDelete] = useState<Transaction | null>(null);
+
+  // Wallet Sufficiency Invariant: Block deleting inflows if wallet balance would become negative
+  const isDeleteBlocked = useMemo(() => {
+    if (!txToDelete) return false;
+    const isDirect = Boolean(
+      txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE'
+    );
+    const isOffline = activeSyncMode === 'OFFLINE' || txToDelete.mode === 'OFFLINE';
+
+    if (isDirect) {
+      const oldCashDelta =
+        txToDelete.originalCurrency === effectiveWalletCurr && txToDelete.originalAmount !== undefined
+          ? (txToDelete.signedAmount >= 0 ? Math.abs(txToDelete.originalAmount) : -Math.abs(txToDelete.originalAmount))
+          : convertFromBase(txToDelete.signedAmount, effectiveWalletCurr);
+      if (oldCashDelta > 0) {
+        return (walletCash - oldCashDelta) < -0.001;
+      }
+    } else if (isOffline) {
+      if (txToDelete.signedAmount > 0 || txToDelete.flowType === 'THEY_GAVE_YOU') {
+        const txCashAmt = txToDelete.originalCurrency && txToDelete.originalAmount
+          ? convertBetweenCurrencies(txToDelete.originalAmount, txToDelete.originalCurrency, effectiveWalletCurr)
+          : convertFromBase(Math.abs(txToDelete.signedAmount), effectiveWalletCurr);
+        return (walletCash - txCashAmt) < -0.001;
+      }
+    }
+    return false;
+  }, [txToDelete, walletCash, effectiveWalletCurr, activeSyncMode]);
+
+  const deleteBlockedReason = useMemo(() => {
+    if (!isDeleteBlocked || !txToDelete) return undefined;
+    const isDirect = Boolean(
+      txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE'
+    );
+    const txCashAmt = isDirect
+      ? (txToDelete.originalCurrency === effectiveWalletCurr && txToDelete.originalAmount !== undefined
+          ? Math.abs(txToDelete.originalAmount)
+          : convertFromBase(Math.abs(txToDelete.signedAmount), effectiveWalletCurr))
+      : (txToDelete.originalCurrency && txToDelete.originalAmount
+          ? convertBetweenCurrencies(txToDelete.originalAmount, txToDelete.originalCurrency, effectiveWalletCurr)
+          : convertFromBase(Math.abs(txToDelete.signedAmount), effectiveWalletCurr));
+    const potentialRemaining = walletCash - txCashAmt;
+    const formattedCurrent = formatRawInCurrency(walletCash, effectiveWalletCurr, isArabic);
+    const formattedTxAmt = formatRawInCurrency(txCashAmt, effectiveWalletCurr, isArabic);
+    const formattedDeficit = formatRawInCurrency(Math.abs(potentialRemaining), effectiveWalletCurr, isArabic);
+
+    return isArabic
+      ? `⛔ لا يمكن حذف هذه المعاملة (${formattedTxAmt}) لأن رصيد محفظتك المتبقي (${formattedCurrent}) غير كافٍ، وحذفها سيجعل الرصيد سالباً بعجز قدره (${formattedDeficit}). لحذفها، يجب أولاً تعديل أو حذف المصاريف والديون التي أُنفقت منها.`
+      : `⛔ Cannot delete this transaction (${formattedTxAmt}) because your remaining wallet cash (${formattedCurrent}) is insufficient, and deleting it would result in a deficit of (${formattedDeficit}). To delete it, please first adjust or delete the expenses/debts spent from it.`;
+  }, [isDeleteBlocked, txToDelete, walletCash, effectiveWalletCurr, isArabic]);
 
   // Edit Transaction state
   const [editingPendingTx, setEditingPendingTx] = useState<Transaction | null>(null);
@@ -1760,6 +1816,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
             ? (isArabic ? 'نعم، إلغاء وسحب الطلب' : 'Yes, Cancel Request')
             : undefined
         }
+        isBlocked={isDeleteBlocked}
+        blockedReason={deleteBlockedReason}
       />
 
       {/* Edit Transaction Modal (Direct Income/Expense OR Pending Debt) */}

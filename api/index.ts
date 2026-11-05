@@ -12359,6 +12359,10 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للحذف' });
     }
 
+    if (walletCash !== undefined && typeof walletCash === 'number' && walletCash < -0.001) {
+      return res.status(400).json({ success: false, error: 'لا يمكن حذف هذه العوائد لأن رصيد المحفظة سيصبح سالباً بعجز نقدي' });
+    }
+
     const ledgers = getLedgers();
     const users = getUsers();
     const callerUser = users.find(
@@ -12501,6 +12505,10 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
 
     if (!cleanTxId || !updates || typeof updates !== 'object') {
       return res.status(400).json({ success: false, error: 'معرف المعاملة وبيانات التعديل مطلوبة' });
+    }
+
+    if (walletCash !== undefined && typeof walletCash === 'number' && walletCash < -0.001) {
+      return res.status(400).json({ success: false, error: 'لا يمكن تعديل هذه المعاملة لأن رصيد المحفظة سيصبح سالباً بعجز نقدي' });
     }
 
     if (updates.originalAmount !== undefined) {

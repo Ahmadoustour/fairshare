@@ -22,6 +22,8 @@ interface SettleConfirmModalProps {
   lang: Language;
   currentUsername?: string;
   activeSyncMode?: 'ONLINE' | 'OFFLINE';
+  walletCash?: number;
+  walletCurrency?: CurrencyCode;
   onClose: () => void;
   onConfirm: (customAmount?: number, paymentMeta?: RepaymentPaymentMeta) => void;
 }
@@ -35,6 +37,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   lang,
   currentUsername,
   activeSyncMode,
+  walletCash,
+  walletCurrency,
   onClose,
   onConfirm,
 }) => {
@@ -97,6 +101,11 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const excessInPay = isOver
     ? Math.round(convertBetweenCurrencies(excessInDebt, debtCurrency, paymentCurrency) * 100) / 100
     : 0;
+
+  const effWalletCurr = walletCurrency || 'USD';
+  const requiredCashInWallet = convertBetweenCurrencies(validPayAmt, paymentCurrency, effWalletCurr);
+  const isDirectOutflow = isYouOwe && (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE');
+  const isInsufficientWallet = isDirectOutflow && typeof walletCash === 'number' && validPayAmt > 0 && (walletCash - requiredCashInWallet < -0.001);
 
   const formattedRawAmount = formatRawInCurrency(rawAmount, debtCurrency, isArabic);
   const formattedEnteredPay = formatRawInCurrency(validPayAmt, paymentCurrency, isArabic);
@@ -262,6 +271,23 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               </div>
             )}
 
+            {/* Insufficient Wallet Cash Warning Badge */}
+            {isInsufficientWallet && (
+              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] flex items-start gap-2 leading-relaxed">
+                <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-500 mt-0.5" />
+                <div>
+                  <p className="font-bold">
+                    {isArabic ? 'رصيد المحفظة غير كافٍ لإتمام السداد' : 'Insufficient wallet balance to settle'}
+                  </p>
+                  <p className="font-normal text-[10px] mt-0.5 text-slate-600 dark:text-zinc-400">
+                    {isArabic
+                      ? `رصيدك الحالي: ${formatRawInCurrency(walletCash ?? 0, effWalletCurr, true)} والمطلوب: ${formatRawInCurrency(requiredCashInWallet, effWalletCurr, true)}. لا يمكنك سداد دين إلا بوجود رصيد كافٍ في المحفظة.`
+                      : `Current balance: ${formatRawInCurrency(walletCash ?? 0, effWalletCurr, false)}, Required: ${formatRawInCurrency(requiredCashInWallet, effWalletCurr, false)}. You cannot settle a debt without sufficient funds.`}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Stale Exchange Rates Drift Warning Badge (Requirement 3) */}
             {isRateStale() && (paymentCurrency !== debtCurrency || debtCurrency !== 'USD') && (
               <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] flex items-center gap-1.5 leading-tight">
@@ -284,9 +310,9 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={isSubmitting || validPayAmt < 0.05 || isOver || isRemainingBelowMin}
+            disabled={isSubmitting || validPayAmt < 0.05 || isOver || isRemainingBelowMin || isInsufficientWallet}
             onClick={() => {
-              if (isSubmitting || validPayAmt < 0.05 || isOver || isRemainingBelowMin) return;
+              if (isSubmitting || validPayAmt < 0.05 || isOver || isRemainingBelowMin || isInsufficientWallet) return;
               setIsSubmitting(true);
               try {
                 const settledInDebt = isExact ? rawAmount : enteredInDebtCurrency;
@@ -313,7 +339,9 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               {isSubmitting
                 ? (isArabic ? 'جاري التنفيذ...' : 'Processing...')
                 : isArabic
-                ? isOver
+                ? isInsufficientWallet
+                  ? 'رصيد المحفظة غير كافٍ للسداد'
+                  : isOver
                   ? 'المبلغ يتجاوز الدين (مرفوض)'
                   : validPayAmt < 0.05
                   ? 'الحد الأدنى للسداد 0.05'
@@ -326,6 +354,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   : isYouOwe
                   ? 'إرسال طلب السداد للدائن'
                   : 'تأكيد الاستلام وإغلاق الدين'
+                : isInsufficientWallet
+                ? 'Insufficient Wallet Funds'
                 : isOver
                 ? 'Exceeds Debt (Blocked)'
                 : validPayAmt < 0.05
