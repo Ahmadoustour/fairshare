@@ -9726,7 +9726,7 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
 });
 
 // 5.5 FRIEND REQUEST SYSTEM (Anti-Enumeration Honeypot, 48-Hour TTL, Daily Quotas & Immutability)
-app.post(['/api/friends/send-request', '/friends/send-request'], async (req, res) => {
+app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/request', '/friends/request', '/api/friends/send', '/friends/send'], async (req, res) => {
   try {
     const isAr = !((req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en'));
     const { senderUserId, senderUsername, senderName, senderAvatar, targetUsername } = req.body;
@@ -10111,6 +10111,7 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
     return res.json({
       success: true,
       incoming: enrichedIncoming,
+      requests: enrichedIncoming,
       outgoing,
       friends: uniqueFriends,
       friendsProfiles,
@@ -10123,13 +10124,13 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
 app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
   try {
     const isAr = (req.headers['accept-language'] || '').includes('ar');
-    const { requestId, action, username, userId } = req.body;
+    const { requestId, action, username, userId, responderUsername } = req.body;
 
     if (!requestId || !action) {
       return res.status(400).json({ success: false, error: 'requestId and action are required' });
     }
 
-    const cleanUser = sanitizeUsername(username);
+    const cleanUser = sanitizeUsername(username || responderUsername);
     const cleanId = String(userId || '').trim().toLowerCase();
 
     const requests = getFriendRequests();

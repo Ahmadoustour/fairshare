@@ -341,6 +341,23 @@ export const storageService = {
         if (Array.isArray(arr)) arr.forEach((k: string) => listSet.add(k.toLowerCase().replace(/^@+/, '')));
       } catch {}
     }
+    // Also scan all local storage archived contact keys
+    try {
+      if (typeof localStorage !== 'undefined') {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('fairshare_archived_contacts')) {
+            const r = localStorage.getItem(k);
+            if (r) {
+              const parsed = JSON.parse(r);
+              if (Array.isArray(parsed)) {
+                parsed.forEach((item) => listSet.add(String(item).toLowerCase().replace(/^@+/, '')));
+              }
+            }
+          }
+        }
+      }
+    } catch {}
     return Array.from(listSet);
   },
 
@@ -585,31 +602,24 @@ export const storageService = {
       return !deletedSet.has(cId) && !deletedSet.has(cName);
     });
 
+    const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
     for (const c of filtered) {
-      const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);
       if (c.isArchived) {
         if (c.id) this.trackArchivedContactKey(c.id, accountId);
         if (c.name) this.trackArchivedContactKey(c.name, accountId);
-      } else if (c.isArchived === false) {
-        if (!isArchivedInOther) {
-          if (c.id) this.untrackArchivedContactKey(c.id, accountId);
-          if (c.name) this.untrackArchivedContactKey(c.name, accountId);
-        }
       }
     }
 
-    const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
+    // Re-query after tracking any new archived contacts
+    const activeArchivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
     const processed = filtered.map((c) => {
       const cId = (c.id || '').toLowerCase();
       const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
       const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);
-      if (c.isArchived === false && !isArchivedInOther && !archivedKeys.has(cId) && (!cName || !archivedKeys.has(cName))) {
-        return { ...c, isArchived: false, archivedAt: undefined };
-      }
-      if (c.isArchived || archivedKeys.has(cId) || (cName && archivedKeys.has(cName)) || isArchivedInOther) {
+      if (c.isArchived || activeArchivedKeys.has(cId) || (cName && activeArchivedKeys.has(cName)) || isArchivedInOther) {
         return { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
       }
-      return c;
+      return { ...c, isArchived: false, archivedAt: undefined };
     });
 
     const toSave = isOffline
@@ -739,9 +749,17 @@ export const storageService = {
 
   saveTransactions(transactions: Transaction[], accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_txs', accountId, mode);
-    const filtered = (transactions || []).filter(
-      (tx) => !this.isTransactionDeleted(tx.id, accountId, mode) && (!tx.originalTxId || !this.isTransactionDeleted(tx.originalTxId, accountId, mode))
-    );
+    const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
+    const filtered = (transactions || [])
+      .filter(
+        (tx) => !this.isTransactionDeleted(tx.id, accountId, mode) && (!tx.originalTxId || !this.isTransactionDeleted(tx.originalTxId, accountId, mode))
+      )
+      .map((tx) => {
+        const cId = (tx.contactId || '').toLowerCase();
+        const cName = (tx.contactName || '').toLowerCase().replace(/^@+/, '');
+        const shouldBeArchived = Boolean(tx.isArchived) || (archivedKeys.size > 0 && (archivedKeys.has(cId) || (cName && archivedKeys.has(cName))));
+        return shouldBeArchived ? { ...tx, isArchived: true } : tx;
+      });
     safeLocalStorageSet(key, JSON.stringify(filtered));
     if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
       this.notifyOfflineChange();
@@ -764,6 +782,27 @@ export const storageService = {
       return parseFloat(rawModeVal) || 0;
     }
 
+    // 2. Fallback check for alternate ID keys (e.g. acc_current vs acc_main)
+    const fallbackIds = Array.from(new Set([activeId, 'acc_current', 'acc_main'].filter(Boolean)));
+    for (const fbId of fallbackIds) {
+      const fbKey = `fairshare_wallet_cash_${fbId}_${effectiveMode}`;
+      const fbVal = safeLocalStorageGet(fbKey);
+      if (fbVal !== null) {
+        return parseFloat(fbVal) || 0;
+      }
+    }
+
+    // 3. Fallback to settings if matches mode
+    try {
+      const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
+      if (rawSettings) {
+        const parsed = JSON.parse(rawSettings);
+        if (typeof parsed.currentWalletCashUSD === 'number') {
+          return parsed.currentWalletCashUSD;
+        }
+      }
+    } catch {}
+
     return 0;
   },
 
@@ -775,6 +814,11 @@ export const storageService = {
 
     // 1. Save strictly to this mode's wallet key (separate wallet for OFFLINE and ONLINE)
     safeLocalStorageSet(modeKey, cashStr);
+
+    if (activeId === 'acc_current' || activeId === 'acc_main') {
+      safeLocalStorageSet(`fairshare_wallet_cash_acc_current_${effectiveMode}`, cashStr);
+      safeLocalStorageSet(`fairshare_wallet_cash_acc_main_${effectiveMode}`, cashStr);
+    }
 
     // 2. Mirror into app settings only if this mode matches current active account mode
     try {
@@ -824,8 +868,7 @@ export const storageService = {
     const effectiveAccId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
     const effectiveMode: AppSyncMode = mode || this.getActiveAccount()?.mode || 'OFFLINE';
     if (typeof settings.currentWalletCashUSD === 'number') {
-      const modeKey = `fairshare_wallet_cash_${effectiveAccId}_${effectiveMode}`;
-      safeLocalStorageSet(modeKey, settings.currentWalletCashUSD.toString());
+      this.saveWalletCash(settings.currentWalletCashUSD, effectiveAccId, effectiveMode);
     }
     safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
   },

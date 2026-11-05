@@ -214,5 +214,17 @@
     "createdAt": "2026-11-04T13:45:02.287Z",
     "expiresAt": "2026-11-06T13:45:02.287Z",
     "status": "ACCEPTED"
+  },
+  {
+    "id": "freq_1793881600528_nilrba",
+    "senderId": "mina_1793881600464",
+    "senderUsername": "mina_1793881600464",
+    "senderName": "mina_1793881600464",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "minb_1793881600464",
+    "targetUserId": "usr_1793881600523_a5ed",
+    "createdAt": "2026-11-05T12:26:40.528Z",
+    "expiresAt": "2026-11-07T12:26:40.528Z",
+    "status": "ACCEPTED"
   }
 ]
