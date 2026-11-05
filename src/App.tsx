@@ -204,6 +204,7 @@ export default function App() {
   const contactsRef = useRef<Contact[]>(contacts);
   contactsRef.current = contacts;
   const activeAccountIdRef = useRef<string>(activeAccount?.id || '');
+  activeAccountIdRef.current = activeAccount?.id || '';
   const deletedTxIdsRef = useRef<Set<string>>(
     new Set(storageService.getDeletedTransactionKeys(activeAccount?.id))
   );
@@ -591,7 +592,14 @@ export default function App() {
 
             setContacts((prevContacts) => {
               let updated = false;
-              const nextContacts = [...prevContacts];
+              // Strictly isolate: in ONLINE mode, never keep offline local contacts!
+              const onlineOnly = prevContacts.filter(
+                (c) => Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@') || c.username || c.userId)
+              );
+              if (onlineOnly.length !== prevContacts.length) {
+                updated = true;
+              }
+              const nextContacts = [...onlineOnly];
 
               // Update existing contacts with newest avatarImage and avatarColor (respecting custom chosen colors)
               for (let i = 0; i < nextContacts.length; i++) {
@@ -636,9 +644,10 @@ export default function App() {
               }
               if (updated) {
                 storageService.saveContacts(nextContacts, activeAccount.id, activeAccount.mode);
+                contactsRef.current = nextContacts;
                 return nextContacts;
               }
-              return prevContacts;
+              return onlineOnly.length === prevContacts.length ? prevContacts : onlineOnly;
             });
           } else {
             // Strictly exclude any online friends from offline contacts list
@@ -912,6 +921,8 @@ export default function App() {
         const freshSettings = storageService.getSettings();
         const freshAccounts = storageService.getAccounts();
 
+        contactsRef.current = freshContacts;
+        transactionsRef.current = freshTxs;
         setContacts(freshContacts);
         setTransactions(freshTxs);
         setAccounts(freshAccounts);
@@ -1243,8 +1254,21 @@ export default function App() {
             const deletedKeys = storageService.getDeletedContactKeys(currentAcc.id, currentAcc.mode);
             const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
             const archivedKeys = new Set(storageService.getArchivedContactKeys(currentAcc.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
+            const isOnlineMode = currentAcc.mode === 'ONLINE';
             let nextContacts = (res.contacts && res.contacts.length > 0 ? res.contacts : contactsRef.current)
-              .filter((c) => !deletedSet.has((c.id || '').toLowerCase()) && !deletedSet.has((c.name || '').toLowerCase().replace(/^@+/, '')))
+              .filter((c) => {
+                if (!c) return false;
+                const cId = (c.id || '').toLowerCase();
+                const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
+                if (deletedSet.has(cId) || deletedSet.has(cName)) return false;
+                if (isOnlineMode) {
+                  if (c.isOnline === false) return false;
+                  const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(c.id || '');
+                  return !isStrictOffline;
+                } else {
+                  return !c.isOnline && !c.isOnlineVerified && !c.id?.startsWith('c-online-') && !c.name?.startsWith('@') && !c.username && !c.userId;
+                }
+              })
               .map((c) => {
                 const cId = (c.id || '').toLowerCase();
                 const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
@@ -1287,11 +1311,13 @@ export default function App() {
               }
               const cleanRestoredTxs = deduplicateLedgerTransactions(combinedTxs);
               setTransactions(cleanRestoredTxs);
+              transactionsRef.current = cleanRestoredTxs;
               storageService.saveTransactions(cleanRestoredTxs, currentAcc.id, currentAcc.mode);
               nextContacts = recalculateContactBalances(nextContacts, cleanRestoredTxs);
             }
             if (nextContacts) {
               setContacts(nextContacts);
+              contactsRef.current = nextContacts;
               storageService.saveContacts(nextContacts, currentAcc.id, currentAcc.mode);
             }
           }
@@ -1354,7 +1380,10 @@ export default function App() {
     deletedTxIdsRef.current = rehydratedDeleted;
 
     setContacts(accContacts);
+    contactsRef.current = accContacts;
     setTransactions(accTxs);
+    transactionsRef.current = accTxs;
+    activeAccountIdRef.current = acc.id;
     setSettings((prev) => ({
       ...prev,
       currentWalletCashUSD: accCash,
@@ -1396,13 +1425,27 @@ export default function App() {
                   : t;
               });
             setTransactions(cleanRestoredTxs);
+            transactionsRef.current = cleanRestoredTxs;
             storageService.saveTransactions(cleanRestoredTxs, acc.id, acc.mode);
           }
           if (res.contacts && res.contacts.length > 0) {
             const deletedKeys = storageService.getDeletedContactKeys(acc.id, acc.mode);
             const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
+            const isOnlineMode = acc.mode === 'ONLINE';
             const filteredContacts = res.contacts
-              .filter((c) => !deletedSet.has((c.id || '').toLowerCase()) && !deletedSet.has((c.name || '').toLowerCase().replace(/^@+/, '')))
+              .filter((c) => {
+                if (!c) return false;
+                const cId = (c.id || '').toLowerCase();
+                const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
+                if (deletedSet.has(cId) || deletedSet.has(cName)) return false;
+                if (isOnlineMode) {
+                  if (c.isOnline === false) return false;
+                  const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(c.id || '');
+                  return !isStrictOffline;
+                } else {
+                  return !c.isOnline && !c.isOnlineVerified && !c.id?.startsWith('c-online-') && !c.name?.startsWith('@') && !c.username && !c.userId;
+                }
+              })
               .map((c) => {
                 const cId = (c.id || '').toLowerCase();
                 const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
@@ -1412,6 +1455,7 @@ export default function App() {
                 return c;
               });
             setContacts(filteredContacts);
+            contactsRef.current = filteredContacts;
             storageService.saveContacts(filteredContacts, acc.id, acc.mode);
           }
           if (typeof res.walletCash === 'number') {
@@ -1795,8 +1839,13 @@ export default function App() {
             });
 
             setTransactions(newTxs);
-            storageService.saveTransactions(newTxs, activeAccount.id, 'ONLINE');
-            const baseContacts = Array.isArray(res.contacts) && res.contacts.length > 0 ? res.contacts : contactsRef.current;
+            const rawContacts = Array.isArray(res.contacts) && res.contacts.length > 0 ? res.contacts : (contactsRef.current || []);
+            const baseContacts = rawContacts.filter((c) => {
+              if (!c) return false;
+              if (c.isOnline === false) return false;
+              const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(c.id || '');
+              return !isStrictOffline;
+            });
             const archivedKeys = new Set(storageService.getArchivedContactKeys(activeAccount.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
             const preservedContacts = baseContacts.map((c) => {
               const cId = (c.id || '').toLowerCase();
@@ -1883,7 +1932,20 @@ export default function App() {
     deletedTransactionIds?: string[],
     deletedContactIds?: string[]
   ) => {
-    const effectiveContacts = updatedContacts || contactsRef.current || contacts;
+    const rawEffectiveContacts = updatedContacts || contactsRef.current || contacts;
+    const isOnline = activeAccount.mode === 'ONLINE';
+    const effectiveContacts = (rawEffectiveContacts || []).filter((c) => {
+      if (!c) return false;
+      const isOnlineContact = Boolean(
+        c.isOnline ||
+        c.isOnlineVerified ||
+        c.id?.startsWith('c-online-') ||
+        c.name?.startsWith('@') ||
+        c.username ||
+        c.userId
+      );
+      return isOnline ? isOnlineContact : !isOnlineContact;
+    });
     const effectiveTransactions = updatedTransactions || transactionsRef.current || transactions;
     const effectiveCash = updatedCash !== undefined ? updatedCash : (settings.currentWalletCashUSD ?? 0);
     const effectiveSettings = currentSettings || settings;
@@ -2077,7 +2139,7 @@ export default function App() {
       );
       if (!contactExists) {
         const newContact: Contact = {
-          id: txData.contactId || `c-${Date.now()}`,
+          id: txData.contactId || (isOnline ? `c-online-${targetUserClean || Date.now()}` : `c-${Date.now()}`),
           name: newContactName,
           avatarColor: 'bg-emerald-600',
           createdAt: new Date().toISOString(),
@@ -2085,11 +2147,13 @@ export default function App() {
           netBalanceUSD: !isDirect ? (isOnline ? 0 : txData.signedAmount) : 0,
           totalGivenUSD: !isDirect ? (isOnline ? 0 : (txData.signedAmount > 0 ? txData.signedAmount : 0)) : 0,
           totalPaidUSD: !isDirect ? (isOnline ? 0 : (txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0)) : 0,
+          isOnline: isOnline ? true : false,
         };
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
         currentContacts.push(newContact);
       }
       setContacts(currentContacts);
+      contactsRef.current = currentContacts;
       storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
     } else if (!isDirect) {
       if (!isOnline && (txData.contactId || targetUserClean || (txData.contactName && txData.contactName.trim()))) {
@@ -2119,6 +2183,7 @@ export default function App() {
       }
 
       setContacts(currentContacts);
+      contactsRef.current = currentContacts;
       storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
     }
 
@@ -2135,12 +2200,14 @@ export default function App() {
 
     const updatedTxs = deduplicateLedgerTransactions([newTx, ...transactions]);
     setTransactions(updatedTxs);
+    transactionsRef.current = updatedTxs;
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
     // Recalculate contact net debt balances strictly from confirmed debts: pending transactions stay 0!
     if (!isDirect) {
       currentContacts = recalculateContactBalances(currentContacts, updatedTxs);
       setContacts(currentContacts);
+      contactsRef.current = currentContacts;
       storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
     }
 
@@ -3284,6 +3351,7 @@ export default function App() {
       totalGivenUSD: 0,
       totalPaidUSD: 0,
       isArchived: false,
+      isOnline: false,
     };
 
     storageService.clearDeletedContact(newContact.id, cleanName, activeAccount.id, activeAccount.mode);
@@ -3291,6 +3359,7 @@ export default function App() {
     storageService.untrackArchivedContactKey(cleanName, activeAccount.id);
     const updatedContacts = [...contacts, newContact];
     setContacts(updatedContacts);
+    contactsRef.current = updatedContacts;
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(updatedContacts, transactions, settings.currentWalletCashUSD);
     offlineVaultService.syncToVault().catch(() => {});

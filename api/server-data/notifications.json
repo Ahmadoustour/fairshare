@@ -1,273 +1,36 @@
 {
   "itemsByUser": {
-    "jrega_612905": [
+    "iso_a_041354_ifnt": [
       {
-        "id": "ext_tx_ext_j10_w1_1793881612905_REQUEST_1793881601125",
-        "type": "DEBT_EXTENSION_REQUESTED",
-        "title": "⏳ طلب تمديد أجل سداد دين",
-        "message": "يطلب @jregb_612905 تمديد مهلة سداد الدين (300 USD).",
-        "createdAt": "2026-11-05T12:26:41.125Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w1_1793881612905",
-        "meta": {
-          "amount": 300,
-          "currency": "USD",
-          "contactName": "@jregb_612905",
-          "counterUsername": "jregb_612905",
-          "dueDate": "2026-11-19T12:26:41.123Z",
-          "reason": "Kindly extend until salary arrives"
-        }
-      }
-    ],
-    "usr_jrega_1793881612905": [
-      {
-        "id": "ext_tx_ext_j10_w1_1793881612905_REQUEST_1793881601125",
-        "type": "DEBT_EXTENSION_REQUESTED",
-        "title": "⏳ طلب تمديد أجل سداد دين",
-        "message": "يطلب @jregb_612905 تمديد مهلة سداد الدين (300 USD).",
-        "createdAt": "2026-11-05T12:26:41.125Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w1_1793881612905",
-        "meta": {
-          "amount": 300,
-          "currency": "USD",
-          "contactName": "@jregb_612905",
-          "counterUsername": "jregb_612905",
-          "dueDate": "2026-11-19T12:26:41.123Z",
-          "reason": "Kindly extend until salary arrives"
-        }
-      }
-    ],
-    "jregb_612905": [
-      {
-        "id": "ext_tx_ext_j10_w1_1793881612905_DIRECT_EXTEND_1793881601134",
-        "type": "DEBT_EXTENDED",
-        "title": "📅 تم تمديد أجل الدين",
-        "message": "قام @jrega_612905 بتمديد مهلة سداد الدين (300 USD).",
-        "createdAt": "2026-11-05T12:26:41.134Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w1_1793881612905",
-        "meta": {
-          "amount": 300,
-          "currency": "USD",
-          "contactName": "@jrega_612905",
-          "counterUsername": "jrega_612905",
-          "dueDate": "2026-11-26T12:26:41.132Z"
-        }
-      },
-      {
-        "id": "ext_tx_ext_j10_w1_1793881612905_ACCEPT_1793881601130",
-        "type": "DEBT_EXTENSION_ACCEPTED",
-        "title": "✓ تمت الموافقة على تمديد الأجل",
-        "message": "وافق @jrega_612905 على طلب تمديد مهلة سداد الدين (300 USD).",
-        "createdAt": "2026-11-05T12:26:41.130Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w1_1793881612905",
-        "meta": {
-          "amount": 300,
-          "currency": "USD",
-          "contactName": "@jrega_612905",
-          "counterUsername": "jrega_612905"
-        }
-      }
-    ],
-    "jsubb_612905": [
-      {
-        "id": "ext_tx_ext_j10_w4_1793881612905_DIRECT_EXTEND_1793881601184",
-        "type": "DEBT_EXTENDED",
-        "title": "📅 تم تمديد أجل الدين",
-        "message": "قام @jrega_612905 بتمديد مهلة سداد الدين (220 USD).",
-        "createdAt": "2026-11-05T12:26:41.185Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w4_1793881612905",
-        "meta": {
-          "amount": 220,
-          "currency": "USD",
-          "contactName": "@jrega_612905",
-          "counterUsername": "jrega_612905",
-          "dueDate": "2026-11-30T12:26:41.183Z"
-        }
-      },
-      {
-        "id": "txpend_tx_ext_j10_w4_1793881612905",
+        "id": "txpend_tx_live_notif_041354_ifnt",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @jrega_612905 معاملة جديدة بمبلغ (220 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-05T12:26:41.182Z",
+        "message": "أرسل لك @sender_041354_ifnt معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-05T17:00:41.370Z",
         "read": false,
-        "transactionId": "tx_ext_j10_w4_1793881612905",
+        "transactionId": "tx_live_notif_041354_ifnt",
         "meta": {
-          "amount": 220,
+          "amount": 75,
           "currency": "USD",
-          "contactName": "@jrega_612905",
-          "counterUsername": "jrega_612905"
-        }
-      },
-      {
-        "id": "ext_tx_ext_j10_w3_1793881612905_REJECT_1793881601152",
-        "type": "DEBT_EXTENSION_REJECTED",
-        "title": "✕ تم رفض طلب تمديد الأجل",
-        "message": "رفض @jsuba_612905 طلب تمديد مهلة سداد الدين (180 USD).",
-        "createdAt": "2026-11-05T12:26:41.153Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w3_1793881612905",
-        "meta": {
-          "amount": 180,
-          "currency": "USD",
-          "contactName": "@jsuba_612905",
-          "counterUsername": "jsuba_612905",
-          "dueDate": "2026-11-13T12:26:41.140Z"
-        }
-      },
-      {
-        "id": "txpend_tx_ext_j10_w3_1793881612905",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @jsuba_612905 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-05T12:26:41.146Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w3_1793881612905",
-        "meta": {
-          "amount": 180,
-          "currency": "USD",
-          "contactName": "@jsuba_612905",
-          "counterUsername": "jsuba_612905"
+          "contactName": "@sender_041354_ifnt",
+          "counterUsername": "sender_041354_ifnt"
         }
       }
     ],
-    "acc_jsubb_1793881612905": [
+    "usr_1793898041357_yusi": [
       {
-        "id": "ext_tx_ext_j10_w4_1793881612905_DIRECT_EXTEND_1793881601184",
-        "type": "DEBT_EXTENDED",
-        "title": "📅 تم تمديد أجل الدين",
-        "message": "قام @jrega_612905 بتمديد مهلة سداد الدين (220 USD).",
-        "createdAt": "2026-11-05T12:26:41.185Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w4_1793881612905",
-        "meta": {
-          "amount": 220,
-          "currency": "USD",
-          "contactName": "@jrega_612905",
-          "counterUsername": "jrega_612905",
-          "dueDate": "2026-11-30T12:26:41.183Z"
-        }
-      },
-      {
-        "id": "txpend_tx_ext_j10_w4_1793881612905",
+        "id": "txpend_tx_live_notif_041354_ifnt",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @jrega_612905 معاملة جديدة بمبلغ (220 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-05T12:26:41.182Z",
+        "message": "أرسل لك @sender_041354_ifnt معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-05T17:00:41.370Z",
         "read": false,
-        "transactionId": "tx_ext_j10_w4_1793881612905",
+        "transactionId": "tx_live_notif_041354_ifnt",
         "meta": {
-          "amount": 220,
+          "amount": 75,
           "currency": "USD",
-          "contactName": "@jrega_612905",
-          "counterUsername": "jrega_612905"
-        }
-      },
-      {
-        "id": "ext_tx_ext_j10_w3_1793881612905_REJECT_1793881601152",
-        "type": "DEBT_EXTENSION_REJECTED",
-        "title": "✕ تم رفض طلب تمديد الأجل",
-        "message": "رفض @jsuba_612905 طلب تمديد مهلة سداد الدين (180 USD).",
-        "createdAt": "2026-11-05T12:26:41.153Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w3_1793881612905",
-        "meta": {
-          "amount": 180,
-          "currency": "USD",
-          "contactName": "@jsuba_612905",
-          "counterUsername": "jsuba_612905",
-          "dueDate": "2026-11-13T12:26:41.140Z"
-        }
-      },
-      {
-        "id": "txpend_tx_ext_j10_w3_1793881612905",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @jsuba_612905 معاملة جديدة بمبلغ (180 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-05T12:26:41.146Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w3_1793881612905",
-        "meta": {
-          "amount": 180,
-          "currency": "USD",
-          "contactName": "@jsuba_612905",
-          "counterUsername": "jsuba_612905"
-        }
-      }
-    ],
-    "jsuba_612905": [
-      {
-        "id": "ext_tx_ext_j10_w3_1793881612905_REQUEST_1793881601149",
-        "type": "DEBT_EXTENSION_REQUESTED",
-        "title": "⏳ طلب تمديد أجل سداد دين",
-        "message": "يطلب @jsubb_612905 تمديد مهلة سداد الدين (180 USD).",
-        "createdAt": "2026-11-05T12:26:41.149Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w3_1793881612905",
-        "meta": {
-          "amount": 180,
-          "currency": "USD",
-          "contactName": "@jsubb_612905",
-          "counterUsername": "jsubb_612905",
-          "dueDate": "2026-11-20T12:26:41.147Z",
-          "reason": "Need extra days to balance expenses"
-        }
-      }
-    ],
-    "acc_jsuba_1793881612905": [
-      {
-        "id": "ext_tx_ext_j10_w3_1793881612905_REQUEST_1793881601149",
-        "type": "DEBT_EXTENSION_REQUESTED",
-        "title": "⏳ طلب تمديد أجل سداد دين",
-        "message": "يطلب @jsubb_612905 تمديد مهلة سداد الدين (180 USD).",
-        "createdAt": "2026-11-05T12:26:41.149Z",
-        "read": false,
-        "transactionId": "tx_ext_j10_w3_1793881612905",
-        "meta": {
-          "amount": 180,
-          "currency": "USD",
-          "contactName": "@jsubb_612905",
-          "counterUsername": "jsubb_612905",
-          "dueDate": "2026-11-20T12:26:41.147Z",
-          "reason": "Need extra days to balance expenses"
-        }
-      }
-    ],
-    "ext_rb_1793881601204": [
-      {
-        "id": "txpend_tx_em_1793881601220",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @ext_ra_1793881601204 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-05T12:26:41.223Z",
-        "read": false,
-        "transactionId": "tx_em_1793881601220",
-        "meta": {
-          "amount": 50,
-          "currency": "USD",
-          "contactName": "@ext_ra_1793881601204",
-          "counterUsername": "ext_ra_1793881601204"
-        }
-      }
-    ],
-    "usr_1793881601215_gm7j": [
-      {
-        "id": "txpend_tx_em_1793881601220",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @ext_ra_1793881601204 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-05T12:26:41.223Z",
-        "read": false,
-        "transactionId": "tx_em_1793881601220",
-        "meta": {
-          "amount": 50,
-          "currency": "USD",
-          "contactName": "@ext_ra_1793881601204",
-          "counterUsername": "ext_ra_1793881601204"
+          "contactName": "@sender_041354_ifnt",
+          "counterUsername": "sender_041354_ifnt"
         }
       }
     ]

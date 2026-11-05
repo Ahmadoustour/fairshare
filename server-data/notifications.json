@@ -1,19 +1,36 @@
 {
   "itemsByUser": {
-    "reg2_sec_1793881600548": [
+    "iso_a_041354_ifnt": [
       {
-        "id": "txpend_tx_large_1793881600548",
+        "id": "txpend_tx_live_notif_041354_ifnt",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @reg1_sec_1793881600548 معاملة جديدة بمبلغ (500000000 LBP). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-05T12:26:43.840Z",
+        "message": "أرسل لك @sender_041354_ifnt معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-05T17:00:41.370Z",
         "read": false,
-        "transactionId": "tx_large_1793881600548",
+        "transactionId": "tx_live_notif_041354_ifnt",
         "meta": {
-          "amount": 500000000,
-          "currency": "LBP",
-          "contactName": "@reg1_sec_1793881600548",
-          "counterUsername": "reg1_sec_1793881600548"
+          "amount": 75,
+          "currency": "USD",
+          "contactName": "@sender_041354_ifnt",
+          "counterUsername": "sender_041354_ifnt"
+        }
+      }
+    ],
+    "usr_1793898041357_yusi": [
+      {
+        "id": "txpend_tx_live_notif_041354_ifnt",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @sender_041354_ifnt معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-05T17:00:41.370Z",
+        "read": false,
+        "transactionId": "tx_live_notif_041354_ifnt",
+        "meta": {
+          "amount": 75,
+          "currency": "USD",
+          "contactName": "@sender_041354_ifnt",
+          "counterUsername": "sender_041354_ifnt"
         }
       }
     ]

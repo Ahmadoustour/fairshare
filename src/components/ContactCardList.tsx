@@ -109,6 +109,14 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         if (n.startsWith('@')) return false;
         return true;
       });
+    } else if (activeSyncMode === 'ONLINE') {
+      unarchived = unarchived.filter((c) => {
+        if (!c) return false;
+        if (c.isOnline === false) return false;
+        const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(c.id || '');
+        if (isStrictOffline) return false;
+        return true;
+      });
     }
     const seen = new Set<string>();
     const deduplicated: Contact[] = [];

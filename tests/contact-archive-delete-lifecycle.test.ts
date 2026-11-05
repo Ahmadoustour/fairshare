@@ -451,6 +451,57 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       const settings = storageService.getSettings('acc_current', 'OFFLINE');
       expect(settings.currentWalletCashUSD).toBe(0);
     });
+
+    it('Offline contact creation & rapid switch to Online: offline contact is strictly isolated and never leaks into online friends or storage', async () => {
+      const testAccId = 'acc_rapid_switch_user';
+      const offlineContact: Contact = {
+        id: `c-${Date.now()}`,
+        name: 'سامر الأوفلاين',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+        isOnline: false,
+      };
+
+      // 1. Add contact in OFFLINE mode
+      storageService.saveContacts([offlineContact], testAccId, 'OFFLINE');
+      expect(storageService.getContacts(testAccId, 'OFFLINE')).toHaveLength(1);
+
+      // 2. Switch quickly to ONLINE mode: online contacts must be strictly empty
+      const onlineContacts = storageService.getContacts(testAccId, 'ONLINE');
+      expect(onlineContacts).toHaveLength(0);
+
+      // 3. Attempting to backup ledger with offline contact in ONLINE mode must strictly filter it out
+      const backupRes = await request(app)
+        .post('/api/sync/backup')
+        .send({
+          userId: testAccId,
+          accountId: testAccId,
+          mode: 'ONLINE',
+          contacts: [offlineContact],
+          transactions: [],
+          walletCash: 0,
+        });
+      expect(backupRes.status).toBe(200);
+
+      // 4. On page reload or /api/sync/restore in ONLINE mode: offline contact is never returned
+      const restoreRes = await request(app)
+        .post('/api/sync/restore')
+        .send({
+          userId: testAccId,
+          accountId: testAccId,
+          mode: 'ONLINE',
+        });
+      expect(restoreRes.status).toBe(200);
+      const restoredContacts = restoreRes.body.contacts || [];
+      expect(restoredContacts.some((c: any) => c.name === 'سامر الأوفلاين')).toBe(false);
+
+      // 5. Offline contacts in OFFLINE mode remain 100% intact
+      const preservedOffline = storageService.getContacts(testAccId, 'OFFLINE');
+      expect(preservedOffline).toHaveLength(1);
+      expect(preservedOffline[0].name).toBe('سامر الأوفلاين');
+    });
   });
 });
 

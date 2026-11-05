@@ -8441,16 +8441,24 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     cleanMergedTransactions.push(...seenPendingCanonicalKeys.values());
 
     const rawClientContacts = Array.isArray(contacts) ? contacts : [];
+    const isOnlineSync = currentMode === 'ONLINE';
     const mergedContacts = rawClientContacts.filter((c: any) => {
       if (!c) return false;
       const cId = String(c.id || '').trim().toLowerCase();
       const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
-      return !deletedContactSet.has(cId) && !deletedContactSet.has(cName);
+      if (deletedContactSet.has(cId) || deletedContactSet.has(cName)) return false;
+      const isStrictOffline = c.isOnline === false || (!c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || '')));
+      if (isOnlineSync && isStrictOffline) return false;
+      const isStrictOnline = Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@') || c.username || c.userId);
+      if (!isOnlineSync && isStrictOnline) return false;
+      return true;
     });
 
     if (currentMode === 'ONLINE') {
       for (const sc of serverExistingContacts) {
         if (!sc || !sc.name) continue;
+        const isStrictOffline = sc.isOnline === false || (!sc.isOnline && !sc.isOnlineVerified && !sc.username && !sc.userId && !sc.name?.startsWith('@') && /^c-\d+$/.test(String(sc.id || '')));
+        if (isStrictOffline) continue;
         const scId = String(sc.id || '').trim().toLowerCase();
         const scName = String(sc.name || '').trim().toLowerCase().replace(/^@+/, '');
         if (deletedContactSet.has(scId) || deletedContactSet.has(scName)) continue;
@@ -8810,6 +8818,17 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (Array.isArray(cand.contacts)) {
             for (const c of cand.contacts) {
               if (!c || !c.name) continue;
+              const isStrictOffline = c.isOnline === false || (!c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || '')));
+              const isCOnline = Boolean(
+                c.isOnline ||
+                c.isOnlineVerified ||
+                c.id?.startsWith('c-online-') ||
+                c.name?.startsWith('@') ||
+                c.username ||
+                c.userId
+              );
+              if (currentMode === 'ONLINE' && isStrictOffline) continue;
+              if (currentMode === 'OFFLINE' && isCOnline) continue;
               const cKey = String(c.name).toLowerCase().replace(/^@+/, '');
               const cId = String(c.id || '').toLowerCase();
               if (userDeletedContactKeys.has(cKey) || (cId && userDeletedContactKeys.has(cId))) continue;
@@ -8832,8 +8851,15 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         }
 
         const finalContactsList = (currentMode === 'OFFLINE' && Array.isArray(latestEntry?.contacts))
-          ? latestEntry.contacts
-          : mergedContactsList;
+          ? latestEntry.contacts.filter((c: any) => !c.isOnline && !c.isOnlineVerified && !c.id?.startsWith('c-online-') && !c.name?.startsWith('@') && !c.username && !c.userId)
+          : (currentMode === 'ONLINE'
+              ? mergedContactsList.filter((c: any) => {
+                  if (!c) return false;
+                  if (c.isOnline === false) return false;
+                  const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || ''));
+                  return !isStrictOffline;
+                })
+              : mergedContactsList);
 
         entry = {
           ...latestEntry,
@@ -8940,17 +8966,41 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
     // Fallback 1: Check the alternate mode ONLY if this specific mode has no entry at all and we are requesting ONLINE
     if (!entry && currentMode === 'ONLINE' && (ledgers[altKey] || ledgers[`${rawUserId}_${safeAccountId}_${altMode}`])) {
-      entry = ledgers[altKey] || ledgers[`${rawUserId}_${safeAccountId}_${altMode}`];
+      const altEntry = ledgers[altKey] || ledgers[`${rawUserId}_${safeAccountId}_${altMode}`];
+      if (altEntry) {
+        entry = {
+          ...altEntry,
+          contacts: (altEntry.contacts || []).filter((c: any) => {
+            if (!c) return false;
+            if (c.isOnline === false) return false;
+            const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || ''));
+            return !isStrictOffline;
+          }),
+        };
+      }
     }
 
     // Fallbacks 2, 3, 4: ONLY for primary / default account requests when no specific sub-account is targeted
     if (!isSpecificSubAccount && !entry) {
       for (const p of userCandidatePrefixes) {
-        entry =
+        const altCand =
           ledgers[`${p}_${p}_${altMode}`] ||
           ledgers[`${p}_acc_current_${altMode}`] ||
           ledgers[`${p}_acc_main_${altMode}`];
-        if (entry) break;
+        if (altCand) {
+          entry = currentMode === 'ONLINE'
+            ? {
+                ...altCand,
+                contacts: (altCand.contacts || []).filter((c: any) => {
+                  if (!c) return false;
+                  if (c.isOnline === false) return false;
+                  const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || ''));
+                  return !isStrictOffline;
+                }),
+              }
+            : altCand;
+          break;
+        }
       }
 
       if (!entry || (!entry.contacts?.length && !entry.transactions?.length)) {
@@ -9208,6 +9258,13 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         return true;
       });
     } else {
+      // In ONLINE mode, strictly filter out any offline contacts
+      finalContacts = finalContacts.filter((c: any) => {
+        if (!c) return false;
+        if (c.isOnline === false) return false;
+        const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || ''));
+        return !isStrictOffline;
+      });
       // In ONLINE mode, enrich contacts with latest avatarImage and avatarColor from usersList
       for (const c of finalContacts) {
         if (!c) continue;

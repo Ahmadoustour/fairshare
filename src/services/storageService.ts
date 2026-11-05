@@ -600,7 +600,19 @@ export const storageService = {
           !c.userId
       );
     }
-    return contacts;
+    // Strict isolation for ONLINE mode: Never return offline manual contacts!
+    const onlineFiltered = contacts.filter((c) => {
+      if (!c) return false;
+      if (c.isOnline === false) return false;
+      const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(c.id || '');
+      if (isStrictOffline) return false;
+      return true;
+    });
+    // If any stale offline contacts were stored in the online key, clean them up
+    if (onlineFiltered.length !== contacts.length) {
+      safeLocalStorageSet(key, JSON.stringify(onlineFiltered));
+    }
+    return onlineFiltered;
   },
 
   saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
@@ -651,7 +663,13 @@ export const storageService = {
             !c.username &&
             !c.userId
         )
-      : processed;
+      : processed.filter((c) => {
+          if (!c) return false;
+          if (c.isOnline === false) return false;
+          const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(c.id || '');
+          if (isStrictOffline) return false;
+          return true;
+        });
     safeLocalStorageSet(key, JSON.stringify(toSave));
     if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
       this.notifyOfflineChange();
