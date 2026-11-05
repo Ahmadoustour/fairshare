@@ -67,13 +67,13 @@ export default function App() {
   const [accounts, setAccounts] = useState<UserAccount[]>(() => {
     return storageService.getAccounts();
   });
-  const [activeAccount, setActiveAccount] = useState<UserAccount>(() => {
+  const initialContext = (() => {
     const saved = storageService.getActiveAccount();
     const session = apiService.getCurrentSession();
     if (session?.user) {
       const isVerified = Boolean(session.user.emailVerified);
       const effectiveMode: AppSyncMode = saved?.id === session.user.id && saved?.mode ? saved.mode : (isVerified ? 'ONLINE' : 'OFFLINE');
-      return {
+      const acc: UserAccount = {
         id: session.user.id,
         name: session.user.name || session.user.username,
         username: session.user.username,
@@ -87,16 +87,18 @@ export default function App() {
         isCurrent: true,
         emailVerified: isVerified,
       };
+      return { account: acc, accId: acc.id, mode: effectiveMode };
     }
     if (saved && saved.id !== 'acc_main') {
       const isVerified = Boolean(saved.emailVerified && saved.email?.trim());
-      return {
+      const acc: UserAccount = {
         ...saved,
         mode: isVerified ? saved.mode : 'OFFLINE',
         emailVerified: isVerified,
       };
+      return { account: acc, accId: acc.id, mode: acc.mode };
     }
-    return {
+    const defaultAcc: UserAccount = {
       id: 'acc_current',
       name: 'حسابي',
       phone: '',
@@ -106,28 +108,15 @@ export default function App() {
       isCurrent: true,
       emailVerified: false,
     };
-  });
+    return { account: defaultAcc, accId: 'acc_current', mode: 'OFFLINE' as AppSyncMode };
+  })();
+
+  const [activeAccount, setActiveAccount] = useState<UserAccount>(() => initialContext.account);
   const [contacts, setContacts] = useState<Contact[]>(() => {
-    const saved = storageService.getActiveAccount();
-    const session = apiService.getCurrentSession();
-    const curAuth = session?.user;
-    const isVerified = Boolean(curAuth?.emailVerified);
-    const effectiveMode: AppSyncMode = saved?.id === curAuth?.id && saved?.mode
-      ? saved.mode
-      : (curAuth ? (isVerified ? 'ONLINE' : 'OFFLINE') : (saved?.mode || 'OFFLINE'));
-    const accId = curAuth?.id || saved?.id || 'acc_current';
-    return storageService.getContacts(accId, effectiveMode);
+    return storageService.getContacts(initialContext.accId, initialContext.mode);
   });
   const [transactions, setTransactions] = useState<Transaction[]>(() => {
-    const saved = storageService.getActiveAccount();
-    const session = apiService.getCurrentSession();
-    const curAuth = session?.user;
-    const isVerified = Boolean(curAuth?.emailVerified);
-    const effectiveMode: AppSyncMode = saved?.id === curAuth?.id && saved?.mode
-      ? saved.mode
-      : (curAuth ? (isVerified ? 'ONLINE' : 'OFFLINE') : (saved?.mode || 'OFFLINE'));
-    const accId = curAuth?.id || saved?.id || 'acc_current';
-    return storageService.getTransactions(accId, effectiveMode);
+    return storageService.getTransactions(initialContext.accId, initialContext.mode);
   });
   const [verificationModalState, setVerificationModalState] = useState<{
     isOpen: boolean;
@@ -140,15 +129,7 @@ export default function App() {
   });
   const [singleTxToSettle, setSingleTxToSettle] = useState<Transaction | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => {
-    const saved = storageService.getActiveAccount();
-    const session = apiService.getCurrentSession();
-    const curAuth = session?.user;
-    const isVerified = Boolean(curAuth?.emailVerified);
-    const effectiveMode: AppSyncMode = saved?.id === curAuth?.id && saved?.mode
-      ? saved.mode
-      : (curAuth ? (isVerified ? 'ONLINE' : 'OFFLINE') : (saved?.mode || 'OFFLINE'));
-    const accId = curAuth?.id || saved?.id || 'acc_current';
-    return storageService.getSettings(accId, effectiveMode);
+    return storageService.getSettings(initialContext.accId, initialContext.mode);
   });
 
   const lang = settings.language || 'ar';
@@ -3246,19 +3227,23 @@ export default function App() {
   };
 
   // Point 9: Archive Room Handlers (Moving contact & all its transactions to archive room)
+  // Point 9: Archive Room Handlers (Moving contact & all its transactions to archive room)
   const handleArchiveContact = (contactId: string) => {
     const targetContact = contacts.find((c) => c.id === contactId);
     if (!targetContact) return;
 
+    const targetNameClean = (targetContact.name || '').trim().toLowerCase().replace(/^@+/, '');
+    const targetUserClean = (targetContact.username || '').trim().toLowerCase().replace(/^@+/, '');
+
     // Strict Guard: No contact with debt (either owing money or owed money, or having unsettled debt transactions) can ever be archived in ONLINE or OFFLINE mode!
-    const hasUnsettledDebt = transactions.some(
-      (tx) =>
-        (tx.contactId === contactId || tx.contactName.toLowerCase() === targetContact.name.toLowerCase()) &&
-        !tx.settled &&
-        !tx.isDirectCashflow &&
-        tx.signedAmount !== 0 &&
-        tx.status !== 'REJECTED'
-    );
+    const hasUnsettledDebt = transactions.some((tx) => {
+      if (tx.settled || tx.isDirectCashflow || tx.signedAmount === 0 || tx.status === 'REJECTED') return false;
+      return (
+        tx.contactId === contactId ||
+        isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id) ||
+        (targetNameClean && (tx.contactName || '').trim().toLowerCase().replace(/^@+/, '') === targetNameClean)
+      );
+    });
 
     if (Math.abs(targetContact.netBalanceUSD || 0) > 0.01 || hasUnsettledDebt) {
       showToast(
@@ -3270,38 +3255,57 @@ export default function App() {
     }
 
     const nowIso = new Date().toISOString();
-    const updatedContacts = contacts.map((c) =>
-      c.id === contactId ? { ...c, isArchived: true, archivedAt: nowIso } : c
-    );
+    const updatedContacts = contacts.map((c) => {
+      const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
+      const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const isMatch =
+        c.id === contactId ||
+        (targetNameClean && cNameClean === targetNameClean) ||
+        (targetUserClean && (cUserClean === targetUserClean || cNameClean === targetUserClean));
+      return isMatch ? { ...c, isArchived: true, archivedAt: c.archivedAt || nowIso } : c;
+    });
     contactsRef.current = updatedContacts;
     setContacts(updatedContacts);
     storageService.trackArchivedContactKey(contactId, activeAccount.id);
     if (targetContact.name) {
       storageService.trackArchivedContactKey(targetContact.name, activeAccount.id);
     }
+    if (targetContact.username) {
+      storageService.trackArchivedContactKey(targetContact.username, activeAccount.id);
+    }
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     // Also mark its transactions as archived
-    const updatedTxs = transactions.map((tx) =>
-      tx.contactId === contactId || tx.contactName.toLowerCase() === targetContact.name.toLowerCase()
-        ? { ...tx, isArchived: true, archivedAt: nowIso }
-        : tx
-    );
+    const updatedTxs = transactions.map((tx) => {
+      const isMatch =
+        tx.contactId === contactId ||
+        isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id) ||
+        (targetNameClean && (tx.contactName || '').trim().toLowerCase().replace(/^@+/, '') === targetNameClean);
+      return isMatch ? { ...tx, isArchived: true, archivedAt: tx.archivedAt || nowIso } : tx;
+    });
     transactionsRef.current = updatedTxs;
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
     // Save across alternate mode so switching modes never unarchives it
     const altMode: AppSyncMode = activeAccount.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-    const altContacts = storageService.getContacts(activeAccount.id, altMode).map((c) =>
-      c.id === contactId ? { ...c, isArchived: true, archivedAt: nowIso } : c
-    );
+    const altContacts = storageService.getContacts(activeAccount.id, altMode).map((c) => {
+      const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
+      const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const isMatch =
+        c.id === contactId ||
+        (targetNameClean && cNameClean === targetNameClean) ||
+        (targetUserClean && (cUserClean === targetUserClean || cNameClean === targetUserClean));
+      return isMatch ? { ...c, isArchived: true, archivedAt: c.archivedAt || nowIso } : c;
+    });
     storageService.saveContacts(altContacts, activeAccount.id, altMode);
-    const altTxs = storageService.getTransactions(activeAccount.id, altMode).map((tx) =>
-      tx.contactId === contactId || tx.contactName.toLowerCase() === targetContact.name.toLowerCase()
-        ? { ...tx, isArchived: true, archivedAt: nowIso }
-        : tx
-    );
+    const altTxs = storageService.getTransactions(activeAccount.id, altMode).map((tx) => {
+      const isMatch =
+        tx.contactId === contactId ||
+        isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id) ||
+        (targetNameClean && (tx.contactName || '').trim().toLowerCase().replace(/^@+/, '') === targetNameClean);
+      return isMatch ? { ...tx, isArchived: true, archivedAt: tx.archivedAt || nowIso } : tx;
+    });
     storageService.saveTransactions(altTxs, activeAccount.id, altMode);
 
     syncCurrentLedger(updatedContacts, updatedTxs);
@@ -3318,44 +3322,60 @@ export default function App() {
     const targetContact = contacts.find((c) => c.id === contactId);
     if (!targetContact) return;
 
-    const targetNameClean = (targetContact.name || '').trim().toLowerCase();
+    const targetNameClean = (targetContact.name || '').trim().toLowerCase().replace(/^@+/, '');
+    const targetUserClean = (targetContact.username || '').trim().toLowerCase().replace(/^@+/, '');
 
-    const updatedContacts = contacts.map((c) =>
-      c.id === contactId || (targetNameClean && (c.name || '').trim().toLowerCase() === targetNameClean)
-        ? { ...c, isArchived: false, archivedAt: undefined }
-        : c
-    );
+    const updatedContacts = contacts.map((c) => {
+      const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
+      const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const isMatch =
+        c.id === contactId ||
+        (targetNameClean && cNameClean === targetNameClean) ||
+        (targetUserClean && (cUserClean === targetUserClean || cNameClean === targetUserClean));
+      return isMatch ? { ...c, isArchived: false, archivedAt: undefined } : c;
+    });
     contactsRef.current = updatedContacts;
     setContacts(updatedContacts);
     storageService.untrackArchivedContactKey(contactId, activeAccount.id);
     if (targetContact.name) {
       storageService.untrackArchivedContactKey(targetContact.name, activeAccount.id);
     }
+    if (targetContact.username) {
+      storageService.untrackArchivedContactKey(targetContact.username, activeAccount.id);
+    }
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     // Also restore its transactions
-    const updatedTxs = transactions.map((tx) =>
-      tx.contactId === contactId || (targetNameClean && (tx.contactName || '').trim().toLowerCase() === targetNameClean)
-        ? { ...tx, isArchived: false, archivedAt: undefined }
-        : tx
-    );
+    const updatedTxs = transactions.map((tx) => {
+      const isMatch =
+        tx.contactId === contactId ||
+        isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id) ||
+        (targetNameClean && (tx.contactName || '').trim().toLowerCase().replace(/^@+/, '') === targetNameClean);
+      return isMatch ? { ...tx, isArchived: false, archivedAt: undefined } : tx;
+    });
     transactionsRef.current = updatedTxs;
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
     // Restore across alternate mode as well
     const altMode: AppSyncMode = activeAccount.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-    const altContacts = storageService.getContacts(activeAccount.id, altMode).map((c) =>
-      c.id === contactId || (targetNameClean && (c.name || '').trim().toLowerCase() === targetNameClean)
-        ? { ...c, isArchived: false, archivedAt: undefined }
-        : c
-    );
+    const altContacts = storageService.getContacts(activeAccount.id, altMode).map((c) => {
+      const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
+      const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const isMatch =
+        c.id === contactId ||
+        (targetNameClean && cNameClean === targetNameClean) ||
+        (targetUserClean && (cUserClean === targetUserClean || cNameClean === targetUserClean));
+      return isMatch ? { ...c, isArchived: false, archivedAt: undefined } : c;
+    });
     storageService.saveContacts(altContacts, activeAccount.id, altMode);
-    const altTxs = storageService.getTransactions(activeAccount.id, altMode).map((tx) =>
-      tx.contactId === contactId || (targetNameClean && (tx.contactName || '').trim().toLowerCase() === targetNameClean)
-        ? { ...tx, isArchived: false, archivedAt: undefined }
-        : tx
-    );
+    const altTxs = storageService.getTransactions(activeAccount.id, altMode).map((tx) => {
+      const isMatch =
+        tx.contactId === contactId ||
+        isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id) ||
+        (targetNameClean && (tx.contactName || '').trim().toLowerCase().replace(/^@+/, '') === targetNameClean);
+      return isMatch ? { ...tx, isArchived: false, archivedAt: undefined } : tx;
+    });
     storageService.saveTransactions(altTxs, activeAccount.id, altMode);
 
     syncCurrentLedger(updatedContacts, updatedTxs);

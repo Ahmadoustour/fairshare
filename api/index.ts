@@ -8983,29 +8983,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       finalWalletCash = typeof entry?.walletCash === 'number'
         ? entry.walletCash
         : (typeof user?.walletCash === 'number' ? user.walletCash : 0);
-
-      if (finalWalletCash === 0 && typeof user?.walletCash === 'number') {
-        finalWalletCash = user.walletCash;
-      }
-      if (finalWalletCash === 0) {
-        for (const k of Object.keys(ledgers)) {
-          if (k.endsWith('_ONLINE') && userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && typeof ledgers[k]?.walletCash === 'number' && ledgers[k].walletCash !== 0) {
-            finalWalletCash = ledgers[k].walletCash;
-            break;
-          }
-        }
-      }
     } else {
       // OFFLINE mode: strictly isolated to OFFLINE storage; never reads online profile cash!
       finalWalletCash = typeof entry?.walletCash === 'number' ? entry.walletCash : 0;
-      if (finalWalletCash === 0) {
-        for (const k of Object.keys(ledgers)) {
-          if (k.endsWith('_OFFLINE') && userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && typeof ledgers[k]?.walletCash === 'number' && ledgers[k].walletCash !== 0) {
-            finalWalletCash = ledgers[k].walletCash;
-            break;
-          }
-        }
-      }
     }
 
     const finalCurrency = entry?.currency || user?.preferredCurrency || 'USD';
@@ -12488,7 +12468,8 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       }
     }
 
-    if (typeof walletCash === 'number' && !isNaN(walletCash) && effectiveUserId) {
+    const callerMode = req.body?.mode || 'ONLINE';
+    if (callerMode === 'ONLINE' && typeof walletCash === 'number' && !isNaN(walletCash) && effectiveUserId) {
       const uIdx = users.findIndex((u) => u.id === effectiveUserId);
       if (uIdx !== -1) {
         users[uIdx].walletCash = walletCash;

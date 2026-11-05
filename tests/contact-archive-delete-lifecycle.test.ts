@@ -358,6 +358,99 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(offlineRestored.some((t: any) => t.id === 'tx-backup-del-1')).toBe(false);
       expect(offlineRestored.some((t: any) => t.id === 'tx-backup-keep-2')).toBe(true);
     });
+
+    it('Zero-lag Instant Archive Persistence: Archiving a contact ensures immediate archived status on fresh retrieval without reverting on reload', () => {
+      const contactId = 'c-immediate-archive-1';
+      const c = makeTestContact(contactId, 'جمال', 0);
+      c.isArchived = true;
+      c.archivedAt = new Date().toISOString();
+
+      // Track archived contact key and save
+      storageService.trackArchivedContactKey(contactId, accountId);
+      storageService.trackArchivedContactKey('جمال', accountId);
+      storageService.saveContacts([c], accountId, mode);
+
+      // On simulated immediate reload (fresh getContacts):
+      const reloadedContacts = storageService.getContacts(accountId, mode);
+      expect(reloadedContacts).toHaveLength(1);
+      expect(reloadedContacts[0].isArchived).toBe(true);
+
+      // Verify that unarchived list in UI would exclude it instantly
+      const activeUnarchived = reloadedContacts.filter((item) => !item.isArchived);
+      expect(activeUnarchived).toHaveLength(0);
+
+      // Verify archived list includes it
+      const archivedList = reloadedContacts.filter((item) => item.isArchived);
+      expect(archivedList).toHaveLength(1);
+      expect(archivedList[0].name).toBe('جمال');
+    });
+
+    it('Wallet Balance Exact Preservation on Direct Transaction Deletion & Reload: Deleting direct income remains exact 0 on restore without being overwritten by stale ledgers', async () => {
+      const testUserId = `user_wallet_del_test_${Date.now()}`;
+      const directTxId = `tx-income-del-${Date.now()}`;
+      const directIncomeTx: Transaction = {
+        id: directTxId,
+        contactName: 'دخل إضافي',
+        signedAmount: 150,
+        originalAmount: 150,
+        originalCurrency: 'USD',
+        date: new Date().toISOString(),
+        category: 'Income',
+        type: 'INCOME',
+        isDirectCashflow: true,
+      };
+
+      // 1. Initial backup with 150 cash from income
+      const backup1 = await request(app)
+        .post('/api/sync/backup')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+          contacts: [],
+          transactions: [directIncomeTx],
+          walletCash: 150,
+        });
+      expect(backup1.status).toBe(200);
+
+      // 2. User deletes this direct income transaction, bringing walletCash down to 0
+      const deleteRes = await request(app)
+        .post('/api/transactions/delete-direct')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          transactionId: directTxId,
+          mode: 'ONLINE',
+          walletCash: 0,
+        });
+      expect(deleteRes.status).toBe(200);
+      expect(deleteRes.body.success).toBe(true);
+      expect(deleteRes.body.walletCash).toBe(0);
+
+      // 3. User reloads page and /api/sync/restore is invoked:
+      // Must return exactly walletCash: 0 and NOT revive the old 150!
+      const restoreRes = await request(app)
+        .post('/api/sync/restore')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+        });
+      expect(restoreRes.status).toBe(200);
+      expect(restoreRes.body.walletCash).toBe(0);
+      const remainingTxs = restoreRes.body.transactions || [];
+      expect(remainingTxs.some((t: any) => t.id === directTxId)).toBe(false);
+
+      // 4. In OFFLINE mode: local storage deletion preserves exact cash
+      storageService.saveWalletCash(250, 'acc_current', 'OFFLINE');
+      expect(storageService.getWalletCash('acc_current', 'OFFLINE')).toBe(250);
+
+      // Deleting expense/income brings wallet cash to 0
+      storageService.saveWalletCash(0, 'acc_current', 'OFFLINE');
+      expect(storageService.getWalletCash('acc_current', 'OFFLINE')).toBe(0);
+      const settings = storageService.getSettings('acc_current', 'OFFLINE');
+      expect(settings.currentWalletCashUSD).toBe(0);
+    });
   });
 });
 
