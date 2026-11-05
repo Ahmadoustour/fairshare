@@ -132,7 +132,14 @@ export default function App() {
   });
   const [singleTxToSettle, setSingleTxToSettle] = useState<Transaction | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => {
-    return storageService.getSettings();
+    const session = apiService.getCurrentSession();
+    const curAuth = session?.user;
+    const acc = curAuth
+      ? { id: curAuth.id, mode: curAuth.emailVerified ? ('ONLINE' as AppSyncMode) : ('OFFLINE' as AppSyncMode) }
+      : storageService.getActiveAccount();
+    const accId = acc?.id || 'acc_current';
+    const accMode = acc?.mode || 'OFFLINE';
+    return storageService.getSettings(accId, accMode);
   });
 
   const lang = settings.language || 'ar';
@@ -1960,6 +1967,25 @@ export default function App() {
       return;
     }
 
+    // Protection 2b: Wallet Cash Sufficiency Guard
+    // Neither expenses nor lending debt ("دين لك") can be recorded without sufficient wallet balance!
+    const isOutflow = (isDirect && (txData.flowType === 'EXPENSE' || txData.signedAmount < 0)) ||
+                      (!isDirect && (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0));
+    if (isOutflow) {
+      const walletCurr = settings.walletCurrency || 'USD';
+      const parsedAmt = txData.originalAmount !== undefined ? txData.originalAmount : Math.abs(txData.signedAmount);
+      const outflowInWallet = convertBetweenCurrencies(parsedAmt, txData.originalCurrency || 'USD', walletCurr);
+      const currentCash = storageService.getWalletCash(activeAccount.id, activeAccount.mode);
+      if (currentCash < outflowInWallet) {
+        showToast(
+          isArabic
+            ? `⚠️ رصيد المحفظة غير كافٍ (${formatRawInCurrency(currentCash, walletCurr, true)}). لا يمكن تسجيل مصاريف أو دين لك بدون رصيد كافٍ في المحفظة.`
+            : `⚠️ Insufficient wallet balance (${formatRawInCurrency(currentCash, walletCurr, false)}). You cannot record an expense or loan without sufficient funds.`
+        );
+        return;
+      }
+    }
+
     // Protection 0: Mandatory Network Guard for Online Mode
     if (isOnline && !isNetworkOnline) {
       showToast(
@@ -2094,22 +2120,36 @@ export default function App() {
     }
 
     // Wallet Cash ("الأموال التي عندك"):
-    // Direct income/expense changes wallet cash.
-    // In addition, receiving borrowed money (أن أتدين من أحد - signedAmount > 0) in offline mode physically adds cash to wallet!
+    // Direct income adds cash, direct expense removes cash.
+    // Lending debt ("دين لك" - YOU_PAID_THEM / signedAmount < 0): you gave cash out of pocket -> deducted from wallet in BOTH OFFLINE and ONLINE modes!
+    // Borrowing debt ("دين عليك" - THEY_GAVE_YOU / signedAmount > 0): you received cash -> added to offline wallet (and upon confirmation in online mode).
     const walletCurr = settings.walletCurrency || 'USD';
-    const isBorrowingDebt = !isDirect && !isOnline && (txData.signedAmount > 0 || txData.flowType === 'THEY_GAVE_YOU');
-    const borrowedCash = convertBetweenCurrencies(
+    const txCashAmt = convertBetweenCurrencies(
       txData.originalAmount !== undefined ? txData.originalAmount : Math.abs(txData.signedAmount),
       txData.originalCurrency || 'USD',
       walletCurr
     );
-    const cashDelta = isDirect
-      ? convertFromBase(txData.signedAmount, walletCurr)
-      : (isBorrowingDebt ? borrowedCash : 0);
-    const updatedWalletCash = (settings.currentWalletCashUSD ?? 0) + cashDelta;
+    let cashDelta = 0;
+    if (isDirect) {
+      cashDelta = txData.flowType === 'EXPENSE' || txData.signedAmount < 0 ? -txCashAmt : txCashAmt;
+    } else {
+      if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
+        // Lent cash out to someone: deducted from wallet in BOTH OFFLINE and ONLINE modes!
+        cashDelta = -txCashAmt;
+      } else if (txData.flowType === 'THEY_GAVE_YOU' || txData.signedAmount > 0) {
+        if (!isOnline) {
+          // Received borrowed cash in offline mode: added to wallet!
+          cashDelta = txCashAmt;
+        }
+      }
+    }
+    const rawNextCash = (settings.currentWalletCashUSD ?? 0) + cashDelta;
+    const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
+      ? Math.round(rawNextCash)
+      : Math.round(rawNextCash * 100) / 100;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     setSettings(updatedSettings);
-    storageService.saveSettings(updatedSettings);
+    storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
     const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
     if (isOnline && !isDirect) {
@@ -2227,15 +2267,19 @@ export default function App() {
     if (!isDirect && isOffline) {
       const walletCurr = settings.walletCurrency || 'USD';
       let nextCash = settings.currentWalletCashUSD ?? 0;
-      if (tx.signedAmount > 0) {
-        // Reverse borrowed cash that was added to offline wallet
-        const borrowedAmt = tx.originalCurrency && tx.originalAmount
-          ? convertBetweenCurrencies(tx.originalAmount, tx.originalCurrency, walletCurr)
-          : convertFromBase(Math.abs(tx.signedAmount), walletCurr);
-        nextCash = Math.max(0, Math.round((nextCash - borrowedAmt) * 100) / 100);
-        storageService.saveWalletCash(nextCash, activeAccount.id, activeAccount.mode);
-        setSettings((prev) => ({ ...prev, currentWalletCashUSD: nextCash }));
+      const txCashAmt = tx.originalCurrency && tx.originalAmount
+        ? convertBetweenCurrencies(tx.originalAmount, tx.originalCurrency, walletCurr)
+        : convertFromBase(Math.abs(tx.signedAmount), walletCurr);
+
+      if (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU') {
+        // Reverse borrowed cash: subtract it
+        nextCash = Math.round((nextCash - txCashAmt) * 100) / 100;
+      } else if (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM') {
+        // Reverse lent cash that was deducted: refund it back to wallet!
+        nextCash = Math.round((nextCash + txCashAmt) * 100) / 100;
       }
+      storageService.saveWalletCash(nextCash, activeAccount.id, activeAccount.mode);
+      setSettings((prev) => ({ ...prev, currentWalletCashUSD: nextCash }));
       const remainingTxs = transactions.filter((t) => t.id !== id && t.originalTxId !== id);
       transactionsRef.current = remainingTxs;
       const updatedContacts = recalculateContactBalances(contacts, remainingTxs);
@@ -2311,6 +2355,7 @@ export default function App() {
           currency: updatedSettings.currency,
           walletCurrency: updatedSettings.walletCurrency,
           secondaryCurrency: updatedSettings.secondaryCurrency,
+          mode: activeAccount.mode,
         });
       }).catch(() => {});
     }
@@ -2980,6 +3025,7 @@ export default function App() {
         currency: newSettings.currency,
         walletCurrency: newSettings.walletCurrency,
         secondaryCurrency: newSettings.secondaryCurrency,
+        mode: activeAccount.mode,
       });
     }
 
@@ -2991,7 +3037,7 @@ export default function App() {
   const handleLanguageChange = (newLang: Language) => {
     const newSettings = { ...settings, language: newLang };
     setSettings(newSettings);
-    storageService.saveSettings(newSettings);
+    storageService.saveSettings(newSettings, activeAccount.id, activeAccount.mode);
     showToast(newLang === 'ar' ? 'تم تحويل اللغة إلى العربية' : 'Switched to English');
   };
 
@@ -3002,7 +3048,7 @@ export default function App() {
       ...(newCurrency ? { walletCurrency: newCurrency } : {}),
     };
     setSettings(newSettings);
-    storageService.saveSettings(newSettings);
+    storageService.saveSettings(newSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(newCash, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(contacts, transactions, newCash, newSettings);
     if (authUser) {
@@ -3012,6 +3058,7 @@ export default function App() {
         currency: newSettings.currency,
         walletCurrency: newSettings.walletCurrency,
         secondaryCurrency: newSettings.secondaryCurrency,
+        mode: activeAccount.mode,
       });
     }
     showToast(t.walletUpdated);
@@ -3034,7 +3081,7 @@ export default function App() {
         settings.secondaryCurrency === newCurr ? oldCurr : settings.secondaryCurrency,
     };
     setSettings(newSettings);
-    storageService.saveSettings(newSettings);
+    storageService.saveSettings(newSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(roundedCash, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(contacts, transactions, roundedCash, newSettings);
 
@@ -3045,6 +3092,7 @@ export default function App() {
         currency: newSettings.currency,
         walletCurrency: newSettings.walletCurrency,
         secondaryCurrency: newSettings.secondaryCurrency,
+        mode: activeAccount.mode,
       });
     }
 
@@ -6104,6 +6152,8 @@ export default function App() {
           setIsQuickInputOpen(false);
           setIsAddContactModalOpen(true);
         }}
+        walletCash={settings.currentWalletCashUSD ?? 0}
+        walletCurrency={settings.walletCurrency || 'USD'}
       />
 
       {/* Add Contact Modal triggered from Quick Input or in Offline mode */}

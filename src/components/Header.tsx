@@ -433,9 +433,16 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="p-4 rounded-2xl bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800/80 shadow-xs dark:shadow-md flex flex-col justify-between relative overflow-hidden transition-colors">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
                 <Wallet className="w-3.5 h-3.5 text-slate-500 dark:text-slate-300" />
                 <span>{t.activeWalletTitle}</span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold border tracking-normal ${
+                  activeAccount?.mode === 'ONLINE'
+                    ? 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/25'
+                    : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                }`}>
+                  {activeAccount?.mode === 'ONLINE' ? t.onlineWalletBadge : t.offlineWalletBadge}
+                </span>
               </span>
 
               {/* Direct Currency Selector for Wallet */}
@@ -458,7 +465,9 @@ export const Header: React.FC<HeaderProps> = ({
             <div>
               <div className="flex items-baseline gap-2 pt-1">
                 {/* Exact Cash in Hand: DOES NOT MULTIPLY OR CHANGE WHEN TOP CURRENCY SWITCHES */}
-                <span className="text-2xl sm:text-3xl font-extrabold font-mono tracking-tight text-slate-950 dark:text-white tabular-nums">
+                <span className={`text-2xl sm:text-3xl font-extrabold font-mono tracking-tight tabular-nums ${
+                  activeWalletCash < -0.00001 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-950 dark:text-white'
+                }`}>
                   {hideBalances ? '••••••' : formatRawInCurrency(activeWalletCash, walletCurrency, isArabic)}
                 </span>
               </div>

@@ -26,7 +26,11 @@ export const TRANSLATIONS = {
 
     // Financial Cards & Wallet Logic
     activeWalletTitle: 'محفظتك',
-    activeWalletSub: 'إذا كنت تريد زيادة الأموال إلى محفظتك، أضف معاملة استلام عوائد، وستُخصم المصاريف والمدفوعات منها تلقائياً.',
+    activeWalletSub: 'إذا كنت تريد زيادة الأموال إلى محفظتك، أضف معاملة استلام عوائد.',
+    insufficientWalletBalance: 'رصيد المحفظة غير كافٍ لإتمام هذه المعاملة',
+    insufficientWalletBalanceDesc: 'لا يمكن تسجيل مصاريف أو دين لك بدون وجود رصيد كافٍ في محفظتك. يرجى زيادة رصيد المحفظة أولاً.',
+    offlineWalletBadge: 'أوفلاين',
+    onlineWalletBadge: 'أونلاين',
     currentCashTitle: 'رصيد الكاش الحالي',
     editWallet: 'تعديل الكاش',
     saveWallet: 'حفظ الرصيد',
@@ -173,7 +177,11 @@ export const TRANSLATIONS = {
 
     // Financial Cards & Wallet Logic
     activeWalletTitle: 'Your Wallet',
-    activeWalletSub: 'To increase your wallet funds, add an income transaction. Expenses and payments are deducted automatically.',
+    activeWalletSub: 'To increase your wallet funds, add an income transaction.',
+    insufficientWalletBalance: 'Insufficient wallet balance to complete this transaction',
+    insufficientWalletBalanceDesc: 'You cannot record an expense or loan because your current wallet balance is less than the required amount.',
+    offlineWalletBadge: 'Offline',
+    onlineWalletBadge: 'Online',
     currentCashTitle: 'Current Cash Balance',
     editWallet: 'Edit Cash',
     saveWallet: 'Save Cash',

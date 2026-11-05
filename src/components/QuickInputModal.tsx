@@ -24,7 +24,15 @@ import {
   interpretTransaction,
   calculateNetBalance,
 } from '../utils/smartParser';
-import { CURRENCY_CONFIG, convertToBase, getExchangeRateFromUSD, isRateStale, getStaleRatesWarning } from '../utils/currencyRates';
+import {
+  CURRENCY_CONFIG,
+  convertToBase,
+  convertBetweenCurrencies,
+  formatRawInCurrency,
+  getExchangeRateFromUSD,
+  isRateStale,
+  getStaleRatesWarning,
+} from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { apiService } from '../services/apiService';
 import { CooldownStorage } from '../utils/cooldown';
@@ -45,6 +53,8 @@ interface QuickInputModalProps {
   currentAccountName?: string;
   onOpenFriendRequests?: () => void;
   onOpenAddContact?: (initialName?: string) => void;
+  walletCash?: number;
+  walletCurrency?: CurrencyCode;
 }
 
 export const QuickInputModal: React.FC<QuickInputModalProps> = ({
@@ -63,6 +73,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   currentAccountName = '',
   onOpenFriendRequests,
   onOpenAddContact,
+  walletCash = 0,
+  walletCurrency = 'USD',
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -409,6 +421,24 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const name = contactInput.trim() || (isDirect ? fallbackDirectName : '');
 
     if (!isDirect && !name) return;
+
+    // Point 4: Wallet Balance Sufficiency Guard
+    // Neither expenses nor lending debt ("دين لك") can be recorded without sufficient wallet balance!
+    const isOutflow = (isDirect && amountSign === '-') || (!isDirect && amountSign === '-');
+    if (isOutflow) {
+      const parsedAmtVal = parseAmountInput(rawAmountValue);
+      const effWalletCurr = walletCurrency || 'USD';
+      const requiredCash = convertBetweenCurrencies(parsedAmtVal, txCurrency, effWalletCurr);
+      const availableCash = walletCash ?? 0;
+      if (availableCash < requiredCash) {
+        setDuplicateWarning(
+          isArabic
+            ? `⚠️ رصيد المحفظة غير كافٍ لإتمام هذه المعاملة. رصيدك الحالي: ${formatRawInCurrency(availableCash, effWalletCurr, true)} والمطلوب: ${formatRawInCurrency(requiredCash, effWalletCurr, true)}. لا يمكنك تسجيل مصاريف أو دين لك إلا بوجود رصيد كافٍ في المحفظة.`
+            : `⚠️ Insufficient wallet balance to complete this transaction. Current balance: ${formatRawInCurrency(availableCash, effWalletCurr, false)}, Required: ${formatRawInCurrency(requiredCash, effWalletCurr, false)}. You cannot record an expense or loan without sufficient wallet balance.`
+        );
+        return;
+      }
+    }
 
     const identifierKey = activeSyncMode === 'ONLINE' ? 'online' : 'global';
 
@@ -987,6 +1017,36 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <span>⛔ {isArabic ? 'الحد الأدنى للمبلغ هو 0.05 بأي عملة' : 'Minimum amount is 0.05 in any currency'}</span>
               </div>
             )}
+
+            {/* Live Wallet Balance Indicator for Outflow */}
+            {amountSign === '-' && (
+              <div className="mt-2 p-2 rounded-xl bg-slate-100 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 flex items-center justify-between text-[11px]">
+                <span className="text-slate-600 dark:text-zinc-400">
+                  {isArabic ? 'رصيد المحفظة المتوفر:' : 'Available wallet balance:'}
+                </span>
+                <span className={`font-mono font-bold ${walletCash <= 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-zinc-200'}`}>
+                  {formatRawInCurrency(walletCash, walletCurrency, isArabic)}
+                </span>
+              </div>
+            )}
+
+            {/* Live Insufficient Wallet Balance Alert */}
+            {amountSign === '-' && rawAmountValue.trim() !== '' && parseAmountInput(rawAmountValue) >= 0.05 && (() => {
+              const reqCash = convertBetweenCurrencies(parseAmountInput(rawAmountValue), txCurrency, walletCurrency);
+              if (walletCash < reqCash) {
+                return (
+                  <div className="mt-2 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-semibold flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-500" />
+                    <span>
+                      {isArabic
+                        ? `رصيد المحفظة غير كافٍ لإتمام هذه المعاملة (المطلوب: ${formatRawInCurrency(reqCash, walletCurrency, true)})`
+                        : `Insufficient wallet balance to complete this transaction (Required: ${formatRawInCurrency(reqCash, walletCurrency, false)})`}
+                    </span>
+                  </div>
+                );
+              }
+              return null;
+            })()}
 
             {/* Real rate live equivalent indicator if not USD */}
             {rawAmountValue && txCurrency !== 'USD' && (

@@ -1790,6 +1790,7 @@ export const apiService = {
     currency?: CurrencyCode;
     walletCurrency?: CurrencyCode;
     secondaryCurrency?: CurrencyCode;
+    mode?: AppSyncMode;
   }): Promise<boolean> {
     try {
       const res = await fetch('/api/sync/wallet-cash', {

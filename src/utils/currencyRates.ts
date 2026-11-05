@@ -336,16 +336,18 @@ export function formatCurrencyValue(
   const converted = convertFromBase(amountInUSD, currencyCode);
 
   const hasDecimals = currencyCode !== 'LBP' && currencyCode !== 'IQD' && converted % 1 !== 0;
+  const isNegative = converted < -0.00001;
   const formattedNumber = Math.abs(converted).toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
     minimumFractionDigits: hasDecimals ? 2 : 0,
     maximumFractionDigits: 2,
   });
 
+  const sign = isNegative ? '-' : '';
   if (isArabic) {
-    return `${formattedNumber} ${symbol}`;
+    return isNegative ? `\u200E-${formattedNumber} ${symbol}` : `${formattedNumber} ${symbol}`;
   } else {
     const isPrefix = ['$', '€', '£', '₹', 'CA$', 'AU$', '₺'].includes(symbol);
-    return isPrefix ? `${symbol}${formattedNumber}` : `${formattedNumber} ${symbol}`;
+    return isPrefix ? `${sign}${symbol}${formattedNumber}` : `${sign}${formattedNumber} ${symbol}`;
   }
 }
 
@@ -360,16 +362,18 @@ export function formatRawInCurrency(
   const meta = CURRENCY_CONFIG[currencyCode] || CURRENCY_CONFIG.USD;
   const symbol = isArabic ? meta.symbolAr : meta.symbolEn;
   const hasDecimals = currencyCode !== 'LBP' && currencyCode !== 'IQD' && amount % 1 !== 0;
+  const isNegative = amount < -0.00001;
   const formattedNumber = Math.abs(amount).toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
     minimumFractionDigits: hasDecimals ? 2 : 0,
     maximumFractionDigits: 2,
   });
 
+  const sign = isNegative ? '-' : '';
   if (isArabic) {
-    return `${formattedNumber} ${symbol}`;
+    return isNegative ? `\u200E-${formattedNumber} ${symbol}` : `${formattedNumber} ${symbol}`;
   } else {
     const isPrefix = ['$', '€', '£', '₹', 'CA$', 'AU$', '₺'].includes(symbol);
-    return isPrefix ? `${symbol}${formattedNumber}` : `${formattedNumber} ${symbol}`;
+    return isPrefix ? `${sign}${symbol}${formattedNumber}` : `${sign}${formattedNumber} ${symbol}`;
   }
 }
 

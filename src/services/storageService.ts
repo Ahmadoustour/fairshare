@@ -811,20 +811,22 @@ export const storageService = {
     safeLocalStorageSet(STORAGE_KEYS.GROUPS, JSON.stringify(groups));
   },
 
-  getSettings(): AppSettings {
+  getSettings(accountId?: string, mode?: AppSyncMode): AppSettings {
     const raw = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
-    if (!raw) {
-      this.saveSettings(DEFAULT_SETTINGS);
-      return DEFAULT_SETTINGS;
-    }
-    try {
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-    } catch {
-      return DEFAULT_SETTINGS;
-    }
+    const parsed: AppSettings = raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
+    const effectiveAccId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+    const effectiveMode: AppSyncMode = mode || this.getActiveAccount()?.mode || 'OFFLINE';
+    parsed.currentWalletCashUSD = this.getWalletCash(effectiveAccId, effectiveMode);
+    return parsed;
   },
 
-  saveSettings(settings: AppSettings): void {
+  saveSettings(settings: AppSettings, accountId?: string, mode?: AppSyncMode): void {
+    const effectiveAccId = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || 'acc_main';
+    const effectiveMode: AppSyncMode = mode || this.getActiveAccount()?.mode || 'OFFLINE';
+    if (typeof settings.currentWalletCashUSD === 'number') {
+      const modeKey = `fairshare_wallet_cash_${effectiveAccId}_${effectiveMode}`;
+      safeLocalStorageSet(modeKey, settings.currentWalletCashUSD.toString());
+    }
     safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
   },
 
