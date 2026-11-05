@@ -140,7 +140,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       if (oldCashDelta > 0) {
         return (walletCash - oldCashDelta) < -0.001;
       }
-    } else if (isOffline) {
+    } else if (isOffline && !txToDelete.settled) {
       if (txToDelete.signedAmount > 0 || txToDelete.flowType === 'THEY_GAVE_YOU') {
         const txCashAmt = txToDelete.originalCurrency && txToDelete.originalAmount
           ? convertBetweenCurrencies(txToDelete.originalAmount, txToDelete.originalCurrency, effectiveWalletCurr)
@@ -427,7 +427,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
       .replace(/[،,]/g, '.');
     const numAmt = Number(cleanAmt);
-    if (isNaN(numAmt) || numAmt <= 0) return;
+    if (isNaN(numAmt) || numAmt < 0.05) {
+      setEditError(
+        isArabic
+          ? '⛔ خطأ: لا يمكن تسجيل معاملة بمبلغ أقل من 0.05 بأي عملة!'
+          : '⛔ Error: Transaction amount cannot be less than 0.05 in any currency!'
+      );
+      return;
+    }
 
     const isDirectEdit = Boolean(
       editingPendingTx.isDirectCashflow ||

@@ -2377,7 +2377,7 @@ export default function App() {
           return;
         }
       }
-    } else if (isOffline && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')) {
+    } else if (isOffline && !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')) {
       const txCashAmt = tx.originalCurrency && tx.originalAmount
         ? convertBetweenCurrencies(tx.originalAmount, tx.originalCurrency, walletCurr)
         : convertFromBase(Math.abs(tx.signedAmount), walletCurr);
@@ -2410,21 +2410,27 @@ export default function App() {
     // Offline Debt Deletion (Settled/Closed debts): Immediately remove and recalculate contact balances
     if (!isDirect && isOffline) {
       let nextCash = settings.currentWalletCashUSD ?? 0;
-      const txCashAmt = tx.originalCurrency && tx.originalAmount
-        ? convertBetweenCurrencies(tx.originalAmount, tx.originalCurrency, walletCurr)
-        : convertFromBase(Math.abs(tx.signedAmount), walletCurr);
+      let updatedSettings = settings;
+      // Settled debts: The borrowing and repayment already balanced out to 0 net wallet effect upon settlement.
+      // Deleting a settled debt record from the ledger does NOT alter wallet cash!
+      // Only unsettled debts (if ever permitted to be canceled/deleted) would reverse unreconciled principal cash.
+      if (!tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy) {
+        const txCashAmt = tx.originalCurrency && tx.originalAmount
+          ? convertBetweenCurrencies(tx.originalAmount, tx.originalCurrency, walletCurr)
+          : convertFromBase(Math.abs(tx.signedAmount), walletCurr);
 
-      if (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU') {
-        // Reverse borrowed cash: subtract it
-        nextCash = Math.round((nextCash - txCashAmt) * 100) / 100;
-      } else if (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM') {
-        // Reverse lent cash that was deducted: refund it back to wallet!
-        nextCash = Math.round((nextCash + txCashAmt) * 100) / 100;
+        if (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU') {
+          // Reverse borrowed cash: subtract it
+          nextCash = Math.round((nextCash - txCashAmt) * 100) / 100;
+        } else if (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM') {
+          // Reverse lent cash that was deducted: refund it back to wallet!
+          nextCash = Math.round((nextCash + txCashAmt) * 100) / 100;
+        }
+        storageService.saveWalletCash(nextCash, activeAccount.id, activeAccount.mode);
+        updatedSettings = { ...settings, currentWalletCashUSD: nextCash };
+        storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+        setSettings(updatedSettings);
       }
-      storageService.saveWalletCash(nextCash, activeAccount.id, activeAccount.mode);
-      const updatedSettings = { ...settings, currentWalletCashUSD: nextCash };
-      storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
-      setSettings(updatedSettings);
       const remainingTxs = transactions.filter((t) => t.id !== id && t.originalTxId !== id);
       transactionsRef.current = remainingTxs;
       const updatedContacts = recalculateContactBalances(contacts, remainingTxs);
@@ -3632,8 +3638,8 @@ export default function App() {
 
       const targetCurrency = (updates.newCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
       const newAmt = updates.newAmount !== undefined ? updates.newAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
-      if (isNaN(newAmt) || newAmt <= 0) {
-        showToast(isArabic ? '⚠️ يجب أن يكون المبلغ أكبر من الصفر' : '⚠️ Amount must be greater than zero');
+      if (isNaN(newAmt) || newAmt < 0.05) {
+        showToast(isArabic ? '⛔ خطأ: لا يمكن تسجيل معاملة بمبلغ أقل من 0.05 بأي عملة!' : '⛔ Error: Transaction amount cannot be less than 0.05 in any currency!');
         return;
       }
 
@@ -3783,8 +3789,8 @@ export default function App() {
       const currentEffective =
         tx.remainingAmount !== undefined ? Number(tx.remainingAmount) : currentOrig;
       const rawTargetAmt = updates.newAmount !== undefined ? Number(updates.newAmount) : currentEffective;
-      if (isNaN(rawTargetAmt) || rawTargetAmt <= 0) {
-        showToast(isArabic ? '⚠️ يجب أن يكون المبلغ الجديد أكبر من الصفر' : '⚠️ New amount must be greater than zero');
+      if (isNaN(rawTargetAmt) || rawTargetAmt < 0.05) {
+        showToast(isArabic ? '⛔ خطأ: لا يمكن أن يكون المبلغ الجديد أقل من 0.05 بأي عملة!' : '⛔ Error: New amount cannot be less than 0.05 in any currency!');
         return;
       }
       const normalizedNew = isZeroDec ? Math.round(rawTargetAmt) : Math.round(rawTargetAmt * 100) / 100;
@@ -3973,6 +3979,10 @@ export default function App() {
           const isNegative = (t.signedAmount || 0) < 0;
           const targetCurrency = (updates.newCurrency || t.originalCurrency || settings.currency || 'USD') as CurrencyCode;
           const newAmt = updates.newAmount !== undefined ? updates.newAmount : (t.originalAmount || Math.abs(t.signedAmount));
+          if (isNaN(newAmt) || newAmt < 0.05) {
+            showToast(isArabic ? '⛔ خطأ: لا يمكن أن يكون المبلغ أقل من 0.05 بأي عملة!' : '⛔ Error: Amount cannot be less than 0.05 in any currency!');
+            return;
+          }
           const baseUsd = convertToBase(newAmt, targetCurrency);
           const updatedReasons =
             Array.isArray(updates.newReasons) && updates.newReasons.length > 0

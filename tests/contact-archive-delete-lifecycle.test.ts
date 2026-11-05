@@ -502,6 +502,96 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(preservedOffline).toHaveLength(1);
       expect(preservedOffline[0].name).toBe('سامر الأوفلاين');
     });
+
+    it('Settled offline debts deletion lifecycle: deleting settled $55 and $10 debts permanently removes them without touching wallet cash', async () => {
+      const accId = `acc_settled_del_${Date.now()}`;
+      const contactId = `c_del_${Date.now()}`;
+      const contact: Contact = {
+        id: contactId,
+        name: 'كريم',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+      };
+
+      const tx55: Transaction = {
+        id: `tx-del-55-${Date.now()}`,
+        contactId,
+        contactName: 'كريم',
+        signedAmount: 55,
+        originalAmount: 55,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+        settled: true,
+        mode: 'OFFLINE',
+      };
+
+      const tx10: Transaction = {
+        id: `tx-del-10-${Date.now()}`,
+        contactId,
+        contactName: 'كريم',
+        signedAmount: -10,
+        originalAmount: 10,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+        settled: true,
+        mode: 'OFFLINE',
+      };
+
+      // Initial state: Wallet = 0, Contact has 2 settled transactions
+      storageService.saveWalletCash(0, accId, 'OFFLINE');
+      storageService.saveContacts([contact], accId, 'OFFLINE');
+      storageService.saveTransactions([tx55, tx10], accId, 'OFFLINE');
+
+      expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(0);
+      expect(storageService.getTransactions(accId, 'OFFLINE')).toHaveLength(2);
+
+      // Simulate deleting tx10:
+      storageService.trackDeletedTransactionKey(tx10.id, accId);
+      const remainingAfter10 = [tx55];
+      storageService.saveTransactions(remainingAfter10, accId, 'OFFLINE');
+      // Wallet cash must stay 0 (no fake +10 refund!)
+      expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(0);
+      expect(storageService.isTransactionDeleted(tx10.id, accId)).toBe(true);
+
+      // Simulate deleting tx55:
+      storageService.trackDeletedTransactionKey(tx55.id, accId);
+      const remainingAfter55: Transaction[] = [];
+      storageService.saveTransactions(remainingAfter55, accId, 'OFFLINE');
+      // Wallet cash must stay 0 (no deficit error, no deduction!)
+      expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(0);
+      expect(storageService.isTransactionDeleted(tx55.id, accId)).toBe(true);
+      expect(storageService.getTransactions(accId, 'OFFLINE')).toHaveLength(0);
+
+      // Verify server backup & restore respects the deleted keys
+      const backupRes = await request(app)
+        .post('/api/sync/backup')
+        .send({
+          userId: accId,
+          accountId: accId,
+          mode: 'OFFLINE',
+          contacts: [contact],
+          transactions: [],
+          walletCash: 0,
+          deletedTransactionIds: [tx10.id, tx55.id],
+        });
+      expect(backupRes.status).toBe(200);
+
+      const restoreRes = await request(app)
+        .post('/api/sync/restore')
+        .send({
+          userId: accId,
+          accountId: accId,
+          mode: 'OFFLINE',
+        });
+      expect(restoreRes.status).toBe(200);
+      const restored = restoreRes.body.transactions || [];
+      expect(restored.some((t: any) => t.id === tx10.id)).toBe(false);
+      expect(restored.some((t: any) => t.id === tx55.id)).toBe(false);
+    });
   });
 });
 

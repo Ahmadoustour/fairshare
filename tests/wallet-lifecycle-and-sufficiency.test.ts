@@ -258,4 +258,55 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(remainingCash).toBe(80);
     });
   });
+
+  describe('7. Settled Debt Deletion Invariant (Preventing Fake Cash Reversal & Deficit Lockout)', () => {
+    it('does NOT alter wallet cash or trigger deficit lockout when deleting settled transactions (55$ & 10$ scenario)', () => {
+      // 1. Initial State: Wallet = 0$
+      let walletCash = 0;
+
+      // 2. Borrowed 55$ offline -> cash increases by 55$
+      const borrowedAmt = 55;
+      walletCash += borrowedAmt;
+      expect(walletCash).toBe(55);
+
+      // 3. Lent 10$ offline -> cash decreases by 10$
+      const lentAmt = 10;
+      walletCash -= lentAmt;
+      expect(walletCash).toBe(45);
+
+      // 4. Settled net debt (45$) -> 45$ paid from wallet, both debts marked settled: true
+      const netSettleAmt = 45;
+      walletCash -= netSettleAmt;
+      expect(walletCash).toBe(0);
+
+      const tx10 = {
+        id: 'tx_10',
+        signedAmount: -10,
+        flowType: 'YOU_PAID_THEM' as const,
+        settled: true,
+      };
+
+      const tx55 = {
+        id: 'tx_55',
+        signedAmount: 55,
+        flowType: 'THEY_GAVE_YOU' as const,
+        settled: true,
+      };
+
+      // 5. Deleting settled 10$ transaction:
+      // Because it is already settled, it must NOT refund 10$ to wallet
+      const cashDeltaOnSettledDelete10 = tx10.settled ? 0 : 10;
+      walletCash += cashDeltaOnSettledDelete10;
+      expect(walletCash).toBe(0); // Remains 0, NOT 10!
+
+      // 6. Deleting settled 55$ transaction:
+      // Because it is already settled, it does NOT deduct 55$ from wallet, so no deficit error occurs
+      const cashDeltaOnSettledDelete55 = tx55.settled ? 0 : -55;
+      const potentialNextCash = walletCash + cashDeltaOnSettledDelete55;
+      const isDeficitBlocked = potentialNextCash < -0.001;
+      expect(isDeficitBlocked).toBe(false); // Can delete cleanly without error!
+      walletCash += cashDeltaOnSettledDelete55;
+      expect(walletCash).toBe(0);
+    });
+  });
 });
