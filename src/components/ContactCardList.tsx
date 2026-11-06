@@ -27,7 +27,7 @@ import { AddContactModal } from './AddContactModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
-import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername } from '../utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isContactOffline, isTransactionOnline } from '../utils/debtMatching';
 import { storageService } from '../services/storageService';
 
 interface ContactCardListProps {
@@ -102,21 +102,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   const activeContacts = useMemo(() => {
     let unarchived = contacts.filter((c) => !c.isArchived);
     if (activeSyncMode === 'OFFLINE') {
-      unarchived = unarchived.filter((c) => {
-        if (!c) return false;
-        if (c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.username || c.userId) return false;
-        const n = String(c.name || '').trim();
-        if (n.startsWith('@')) return false;
-        return true;
-      });
+      unarchived = unarchived.filter(isContactOffline);
     } else if (activeSyncMode === 'ONLINE') {
-      unarchived = unarchived.filter((c) => {
-        if (!c) return false;
-        if (c.isOnline === false) return false;
-        const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(c.id || '');
-        if (isStrictOffline) return false;
-        return true;
-      });
+      unarchived = unarchived.filter(isContactOnline);
     }
     const seen = new Set<string>();
     const deduplicated: Contact[] = [];
@@ -127,7 +115,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         .toLowerCase()
         .replace(/^@+/, '')
         .replace(/@+$/, '');
-      const isOnlineContact = Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@'));
+      const isOnlineContact = isContactOnline(c);
       const key = isOnlineContact ? `online:${cleanName}` : `offline:${c.id || cleanName}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -138,7 +126,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     if (activeSyncMode === 'ONLINE') {
       const myClean = cleanUsername(currentUsername);
       for (const tx of transactions || []) {
-        if (!tx || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
+        if (!tx || !isTransactionOnline(tx) || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
         const sClean = cleanUsername(tx.senderUsername);
         const tgClean = cleanUsername(tx.targetUsername);
         const isSenderMe = Boolean(myClean && sClean === myClean);

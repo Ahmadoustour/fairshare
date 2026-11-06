@@ -8108,6 +8108,47 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
   }
 });
 
+function isContactOnlineServer(c: any): boolean {
+  if (!c || typeof c !== 'object') return false;
+  if (c.isOnline === false) return false;
+  if (c.isOnline === true || c.isOnlineVerified === true) return true;
+  const id = String(c.id || '');
+  if (id.startsWith('c-online-')) return true;
+  const name = String(c.name || '').trim();
+  if (name.startsWith('@')) return true;
+  const username = String(c.username || '').trim();
+  if (username && !c.name && c.isOnline !== false) return true;
+  if (username && username.startsWith('@')) return true;
+  return false;
+}
+
+function isContactOfflineServer(c: any): boolean {
+  return !isContactOnlineServer(c);
+}
+
+function isTransactionOnlineServer(tx: any): boolean {
+  if (!tx || typeof tx !== 'object') return false;
+  if (tx.mode === 'ONLINE') return true;
+  if (tx.mode === 'OFFLINE') return false;
+
+  const senderUser = String(tx.senderUsername || '').trim();
+  const targetUser = String(tx.targetUsername || '').trim();
+  const contactName = String(tx.contactName || '').trim();
+  const contactId = String(tx.contactId || '');
+
+  if (senderUser || targetUser) return true;
+  if (contactName.startsWith('@')) return true;
+  if (contactId.startsWith('c-online-')) return true;
+  if (tx.status === 'PENDING_APPROVAL' || tx.confirmedBy || tx.rejectedBy) return true;
+  if (tx.pendingExtension || tx.pendingAmountModification) return true;
+
+  return false;
+}
+
+function isTransactionOfflineServer(tx: any): boolean {
+  return !isTransactionOnlineServer(tx);
+}
+
 // 3. BACKUP / SYNC TO SERVER
 // Explicit requirement: Transactions, Contacts, Net Debts, and Wallet Balance are synced to the server to prevent loss.
 // Security lock (PIN / Pattern) is NEVER transferred or stored here!
@@ -8224,12 +8265,16 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     const nowIso = new Date().toISOString();
 
-    // Sanitize transactions: accept valid numeric amounts including zero and negative values
-    const sanitizedTransactions = (Array.isArray(transactions) ? transactions : []).filter((tx: any) => {
-      if (!tx || typeof tx !== 'object') return false;
-      const amt = Number(tx.originalAmount !== undefined ? tx.originalAmount : (tx.signedAmount !== undefined ? tx.signedAmount : 0));
-      return !isNaN(amt) && isFinite(amt);
-    });
+    const isOnlineSync = currentMode === 'ONLINE';
+
+    // Sanitize transactions: accept valid numeric amounts including zero and negative values and filter strictly by mode
+    const sanitizedTransactions = (Array.isArray(transactions) ? transactions : [])
+      .filter((tx: any) => {
+        if (!tx || typeof tx !== 'object') return false;
+        const amt = Number(tx.originalAmount !== undefined ? tx.originalAmount : (tx.signedAmount !== undefined ? tx.signedAmount : 0));
+        return !isNaN(amt) && isFinite(amt);
+      })
+      .filter(isOnlineSync ? isTransactionOnlineServer : isTransactionOfflineServer);
 
     // Collect existing server transactions across all primary keys of the SAME mode so multi-key splits never cause flickering
     const sameModeKeys = isSpecificSubAccount
@@ -8247,14 +8292,14 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       const smEntry = ledgers[smKey];
       if (Array.isArray(smEntry?.transactions)) {
         for (const stx of smEntry.transactions) {
-          if (stx && stx.id && !serverExistingTxs.some((x) => x.id === stx.id || (stx.originalTxId && x.originalTxId === stx.originalTxId))) {
+          if (stx && stx.id && (isOnlineSync ? isTransactionOnlineServer(stx) : isTransactionOfflineServer(stx)) && !serverExistingTxs.some((x) => x.id === stx.id || (stx.originalTxId && x.originalTxId === stx.originalTxId))) {
             serverExistingTxs.push(stx);
           }
         }
       }
       if (Array.isArray(smEntry?.contacts)) {
         for (const sc of smEntry.contacts) {
-          if (sc && sc.name && !serverExistingContacts.some((x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === String(sc.name || '').toLowerCase().replace(/^@+/, ''))) {
+          if (sc && sc.name && (isOnlineSync ? isContactOnlineServer(sc) : isContactOfflineServer(sc)) && !serverExistingContacts.some((x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === String(sc.name || '').toLowerCase().replace(/^@+/, ''))) {
             serverExistingContacts.push(sc);
           }
         }
@@ -8441,24 +8486,17 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     cleanMergedTransactions.push(...seenPendingCanonicalKeys.values());
 
     const rawClientContacts = Array.isArray(contacts) ? contacts : [];
-    const isOnlineSync = currentMode === 'ONLINE';
     const mergedContacts = rawClientContacts.filter((c: any) => {
       if (!c) return false;
       const cId = String(c.id || '').trim().toLowerCase();
       const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
       if (deletedContactSet.has(cId) || deletedContactSet.has(cName)) return false;
-      const isStrictOffline = c.isOnline === false || (!c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || '')));
-      if (isOnlineSync && isStrictOffline) return false;
-      const isStrictOnline = Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@') || c.username || c.userId);
-      if (!isOnlineSync && isStrictOnline) return false;
-      return true;
+      return isOnlineSync ? isContactOnlineServer(c) : isContactOfflineServer(c);
     });
 
     if (currentMode === 'ONLINE') {
       for (const sc of serverExistingContacts) {
-        if (!sc || !sc.name) continue;
-        const isStrictOffline = sc.isOnline === false || (!sc.isOnline && !sc.isOnlineVerified && !sc.username && !sc.userId && !sc.name?.startsWith('@') && /^c-\d+$/.test(String(sc.id || '')));
-        if (isStrictOffline) continue;
+        if (!sc || !sc.name || !isContactOnlineServer(sc)) continue;
         const scId = String(sc.id || '').trim().toLowerCase();
         const scName = String(sc.name || '').trim().toLowerCase().replace(/^@+/, '');
         if (deletedContactSet.has(scId) || deletedContactSet.has(scName)) continue;
@@ -8741,6 +8779,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (Array.isArray(cand.transactions)) {
             for (const tx of cand.transactions) {
               if (!tx || !tx.id) continue;
+              if (currentMode === 'ONLINE' && !isTransactionOnlineServer(tx)) continue;
+              if (currentMode === 'OFFLINE' && !isTransactionOfflineServer(tx)) continue;
               if (userDeletedTxIds.has(tx.id) || (tx.originalTxId && userDeletedTxIds.has(tx.originalTxId))) continue;
               const cNameClean = String(tx.contactName || '').toLowerCase().replace(/^@+/, '');
               const cIdClean = String(tx.contactId || '').toLowerCase();
@@ -8797,12 +8837,16 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
                   // Reconcile pendingAmountModification vs amountModificationHistory without resurrection of rejected requests:
                   const modRec = reconcilePendingAmountModificationServer(prev, effectiveTx);
+                  const isSettled = Boolean(effectiveTx.settled || prev.settled);
+                  const remAmt = isSettled ? 0 : (effectiveTx.remainingAmount !== undefined ? effectiveTx.remainingAmount : prev.remainingAmount);
 
                   mergedTxMap.set(canonicalTxKey, {
                     ...effectiveTx,
                     id: stableId,
                     status: (txFinal || prevFinal) ? (txFinal ? effectiveTx.status : prev.status) : effectiveTx.status,
                     isImmutable: (txFinal || prevFinal) ? true : Boolean(effectiveTx.isImmutable || prev.isImmutable),
+                    settled: isSettled ? true : effectiveTx.settled,
+                    remainingAmount: remAmt,
                     isArchived: Boolean(prev.isArchived || effectiveTx.isArchived || isContactArchived),
                     signedAmount: stableSign * targetBase,
                     contactName: stableContact || effectiveTx.contactName,
@@ -8818,17 +8862,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (Array.isArray(cand.contacts)) {
             for (const c of cand.contacts) {
               if (!c || !c.name) continue;
-              const isStrictOffline = c.isOnline === false || (!c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || '')));
-              const isCOnline = Boolean(
-                c.isOnline ||
-                c.isOnlineVerified ||
-                c.id?.startsWith('c-online-') ||
-                c.name?.startsWith('@') ||
-                c.username ||
-                c.userId
-              );
-              if (currentMode === 'ONLINE' && isStrictOffline) continue;
-              if (currentMode === 'OFFLINE' && isCOnline) continue;
+              if (currentMode === 'ONLINE' && !isContactOnlineServer(c)) continue;
+              if (currentMode === 'OFFLINE' && !isContactOfflineServer(c)) continue;
               const cKey = String(c.name).toLowerCase().replace(/^@+/, '');
               const cId = String(c.id || '').toLowerCase();
               if (userDeletedContactKeys.has(cKey) || (cId && userDeletedContactKeys.has(cId))) continue;
@@ -8850,21 +8885,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           }
         }
 
-        const finalContactsList = (currentMode === 'OFFLINE' && Array.isArray(latestEntry?.contacts))
-          ? latestEntry.contacts.filter((c: any) => !c.isOnline && !c.isOnlineVerified && !c.id?.startsWith('c-online-') && !c.name?.startsWith('@') && !c.username && !c.userId)
-          : (currentMode === 'ONLINE'
-              ? mergedContactsList.filter((c: any) => {
-                  if (!c) return false;
-                  if (c.isOnline === false) return false;
-                  const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || ''));
-                  return !isStrictOffline;
-                })
-              : mergedContactsList);
+        const finalContactsList = currentMode === 'ONLINE'
+          ? mergedContactsList.filter(isContactOnlineServer)
+          : mergedContactsList.filter(isContactOfflineServer);
 
         entry = {
           ...latestEntry,
           contacts: finalContactsList,
-          transactions: Array.from(mergedTxMap.values()),
+          transactions: Array.from(mergedTxMap.values()).filter(currentMode === 'ONLINE' ? isTransactionOnlineServer : isTransactionOfflineServer),
         };
       }
     }
@@ -8970,12 +8998,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       if (altEntry) {
         entry = {
           ...altEntry,
-          contacts: (altEntry.contacts || []).filter((c: any) => {
-            if (!c) return false;
-            if (c.isOnline === false) return false;
-            const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || ''));
-            return !isStrictOffline;
-          }),
+          contacts: (altEntry.contacts || []).filter((c: any) => isContactOnlineServer(c)),
+          transactions: (altEntry.transactions || []).filter((t: any) => isTransactionOnlineServer(t)),
         };
       }
     }
@@ -8991,14 +9015,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           entry = currentMode === 'ONLINE'
             ? {
                 ...altCand,
-                contacts: (altCand.contacts || []).filter((c: any) => {
-                  if (!c) return false;
-                  if (c.isOnline === false) return false;
-                  const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || ''));
-                  return !isStrictOffline;
-                }),
+                contacts: (altCand.contacts || []).filter((c: any) => isContactOnlineServer(c)),
+                transactions: (altCand.transactions || []).filter((t: any) => isTransactionOnlineServer(t)),
               }
-            : altCand;
+            : {
+                ...altCand,
+                contacts: (altCand.contacts || []).filter((c: any) => isContactOfflineServer(c)),
+                transactions: (altCand.transactions || []).filter((t: any) => isTransactionOfflineServer(t)),
+              };
           break;
         }
       }
@@ -9019,7 +9043,16 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             return timeB.localeCompare(timeA);
           });
           if (pickList.length > 0) {
-            entry = ledgers[pickList[0]];
+            const rawPick = ledgers[pickList[0]];
+            entry = {
+              ...rawPick,
+              contacts: (rawPick.contacts || []).filter((c: any) =>
+                currentMode === 'ONLINE' ? isContactOnlineServer(c) : isContactOfflineServer(c)
+              ),
+              transactions: (rawPick.transactions || []).filter((t: any) =>
+                currentMode === 'ONLINE' ? isTransactionOnlineServer(t) : isTransactionOfflineServer(t)
+              ),
+            };
           }
         }
       }
@@ -9055,7 +9088,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       });
     }
 
-    let returnTxs = Array.isArray(entry.transactions) ? [...entry.transactions] : [];
+    let returnTxs = (Array.isArray(entry.transactions) ? [...entry.transactions] : []).filter((t: any) =>
+      currentMode === 'ONLINE' ? isTransactionOnlineServer(t) : isTransactionOfflineServer(t)
+    );
     if (returnTxs.length > 0) {
       const confirmedRestoreKeys = new Set<string>();
       for (const t of returnTxs) {
@@ -9097,9 +9132,17 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
             // Reconcile histories and pending modification without resurrecting rejected requests
             const modRec = reconcilePendingAmountModificationServer(prev, t);
+            const isSettled = Boolean(chosen.settled || prev.settled || t.settled);
+            const remainingAmt = isSettled
+              ? 0
+              : (chosen.remainingAmount !== undefined
+                  ? chosen.remainingAmount
+                  : (prev.remainingAmount !== undefined ? prev.remainingAmount : t.remainingAmount));
 
             seenConfirmedRestoreMap.set(canonicalKey, {
               ...chosen,
+              settled: isSettled ? true : chosen.settled,
+              remainingAmount: remainingAmt,
               amountModificationHistory: modRec.amountModificationHistory,
               pendingAmountModification: modRec.pendingAmountModification,
               negotiationTimestamps: modRec.negotiationTimestamps,
@@ -9251,20 +9294,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       const friendsSet = new Set(userFriends);
       finalContacts = finalContacts.filter((c: any) => {
         if (!c) return false;
-        if (c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.username || c.userId) return false;
+        if (!isContactOfflineServer(c)) return false;
         const n = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
         if (friendsSet.has(n)) return false;
-        if (n.startsWith('@')) return false;
         return true;
       });
     } else {
       // In ONLINE mode, strictly filter out any offline contacts
-      finalContacts = finalContacts.filter((c: any) => {
-        if (!c) return false;
-        if (c.isOnline === false) return false;
-        const isStrictOffline = !c.isOnline && !c.isOnlineVerified && !c.username && !c.userId && !c.name?.startsWith('@') && /^c-\d+$/.test(String(c.id || ''));
-        return !isStrictOffline;
-      });
+      finalContacts = finalContacts.filter((c: any) => isContactOnlineServer(c));
       // In ONLINE mode, enrich contacts with latest avatarImage and avatarColor from usersList
       for (const c of finalContacts) {
         if (!c) continue;

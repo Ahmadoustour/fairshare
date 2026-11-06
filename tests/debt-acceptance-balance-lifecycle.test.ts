@@ -727,7 +727,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
 
       // Step 4: Debtor requests settlement ONLY for Debt 1 (99 USD)
       const settleTx1Id = `tx-settle-claim-99-${ts}`;
-      await request(app).post('/api/transactions/create-online').send({
+      const resStep4 = await request(app).post('/api/transactions/create-online').send({
         senderUsername: userDebIso,
         senderName: 'Isolation Debtor',
         targetUsername: userCredIso,
@@ -745,7 +745,6 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           date: new Date().toISOString(),
         },
       });
-
       // Step 5: Creditor confirms settlement for Debt 1 (99 USD)
       await request(app).post('/api/transactions/respond-online').send({
         responderUsername: userCredIso,

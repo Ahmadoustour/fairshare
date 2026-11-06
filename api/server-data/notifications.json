@@ -33,6 +33,1584 @@
           "counterUsername": "sender_041354_ifnt"
         }
       }
+    ],
+    "minb_1793962801266": [
+      {
+        "id": "txpend_tx_debt_1793962801478",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793962801266 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:00:01.483Z",
+        "read": false,
+        "transactionId": "tx_debt_1793962801478",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793962801266",
+          "counterUsername": "mina_1793962801266"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793962801470",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793962801266 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:00:01.476Z",
+        "read": false,
+        "transactionId": "tx_ok_1793962801470",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793962801266",
+          "counterUsername": "mina_1793962801266"
+        }
+      },
+      {
+        "id": "freq_freq_1793962801433_6p8wk6",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793962801266)",
+        "createdAt": "2026-11-06T11:00:01.433Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793962801266",
+          "contactName": "@mina_1793962801266"
+        }
+      }
+    ],
+    "usr_1793962801423_m2oc": [
+      {
+        "id": "txpend_tx_debt_1793962801478",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793962801266 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:00:01.483Z",
+        "read": false,
+        "transactionId": "tx_debt_1793962801478",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793962801266",
+          "counterUsername": "mina_1793962801266"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793962801470",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793962801266 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:00:01.476Z",
+        "read": false,
+        "transactionId": "tx_ok_1793962801470",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793962801266",
+          "counterUsername": "mina_1793962801266"
+        }
+      },
+      {
+        "id": "freq_freq_1793962801433_6p8wk6",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793962801266)",
+        "createdAt": "2026-11-06T11:00:01.433Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793962801266",
+          "contactName": "@mina_1793962801266"
+        }
+      }
+    ],
+    "mina_1793962801266": [
+      {
+        "id": "freq_acc_freq_1793962801433_6p8wk6",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793962801266 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:00:01.459Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793962801266",
+          "contactName": "@minb_1793962801266"
+        }
+      }
+    ],
+    "usr_1793962801397_6p10": [
+      {
+        "id": "freq_acc_freq_1793962801433_6p8wk6",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793962801266 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:00:01.459Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793962801266",
+          "contactName": "@minb_1793962801266"
+        }
+      }
+    ],
+    "test_cred_1793962801583": [
+      {
+        "id": "txresp_tx-test-debt-1793962801604_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_deb_1793962801583 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:00:01.668Z",
+        "read": false,
+        "transactionId": "tx-test-debt-1793962801604",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_deb_1793962801583",
+          "counterUsername": "test_deb_1793962801583"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793962801596_98gxc",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @test_deb_1793962801583 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:00:01.602Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "test_deb_1793962801583",
+          "contactName": "@test_deb_1793962801583"
+        }
+      }
+    ],
+    "test_deb_1793962801583": [
+      {
+        "id": "txresp_tx-settle-claim-1793962801670_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_cred_1793962801583 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:00:01.736Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-1793962801670",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_cred_1793962801583",
+          "counterUsername": "test_cred_1793962801583"
+        }
+      }
+    ],
+    "iso_cred_1793962801752": [
+      {
+        "id": "txresp_tx-iso-50-1793962801752_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793962801752 بالموافقة على المعاملة (50 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:00:01.909Z",
+        "read": false,
+        "transactionId": "tx-iso-50-1793962801752",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793962801752",
+          "counterUsername": "iso_deb_1793962801752"
+        }
+      },
+      {
+        "id": "txresp_tx-iso-99-1793962801752_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793962801752 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:00:01.845Z",
+        "read": false,
+        "transactionId": "tx-iso-99-1793962801752",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793962801752",
+          "counterUsername": "iso_deb_1793962801752"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793962801773_8fqqx",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @iso_deb_1793962801752 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:00:01.782Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "iso_deb_1793962801752",
+          "contactName": "@iso_deb_1793962801752"
+        }
+      }
+    ],
+    "u_osc_c_1793962801930": [
+      {
+        "id": "mod_req_tx_mirror_1793962801959_730s",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @u_osc_d_1793962801930 تعديل مبلغ الدين من 100 إلى 85 USD.",
+        "createdAt": "2026-11-06T11:00:02.049Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793962801959_730s",
+        "meta": {
+          "amount": 85,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793962801930"
+        }
+      },
+      {
+        "id": "txresp_tx_osc_1793962801930_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @u_osc_d_1793962801930 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:00:02.022Z",
+        "read": false,
+        "transactionId": "tx_osc_1793962801930",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793962801930",
+          "counterUsername": "u_osc_d_1793962801930"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793962801943_wipcd",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @u_osc_d_1793962801930 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:00:01.952Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "u_osc_d_1793962801930",
+          "contactName": "@u_osc_d_1793962801930"
+        }
+      }
+    ],
+    "u_osc_d_1793962801930": [
+      {
+        "id": "mod_rej_tx_osc_1793962801930_1793962802038",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @u_osc_c_1793962801930 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-06T11:00:02.038Z",
+        "read": false,
+        "transactionId": "tx_osc_1793962801930",
+        "meta": {
+          "contactName": "@u_osc_c_1793962801930"
+        }
+      }
+    ],
+    "minb_1793962924262": [
+      {
+        "id": "txpend_tx_debt_1793962924426",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793962924262 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:02:04.433Z",
+        "read": false,
+        "transactionId": "tx_debt_1793962924426",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793962924262",
+          "counterUsername": "mina_1793962924262"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793962924417",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793962924262 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:02:04.424Z",
+        "read": false,
+        "transactionId": "tx_ok_1793962924417",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793962924262",
+          "counterUsername": "mina_1793962924262"
+        }
+      },
+      {
+        "id": "freq_freq_1793962924384_eldahw",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793962924262)",
+        "createdAt": "2026-11-06T11:02:04.384Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793962924262",
+          "contactName": "@mina_1793962924262"
+        }
+      }
+    ],
+    "usr_1793962924372_5t5m": [
+      {
+        "id": "txpend_tx_debt_1793962924426",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793962924262 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:02:04.433Z",
+        "read": false,
+        "transactionId": "tx_debt_1793962924426",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793962924262",
+          "counterUsername": "mina_1793962924262"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793962924417",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793962924262 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:02:04.424Z",
+        "read": false,
+        "transactionId": "tx_ok_1793962924417",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793962924262",
+          "counterUsername": "mina_1793962924262"
+        }
+      },
+      {
+        "id": "freq_freq_1793962924384_eldahw",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793962924262)",
+        "createdAt": "2026-11-06T11:02:04.384Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793962924262",
+          "contactName": "@mina_1793962924262"
+        }
+      }
+    ],
+    "mina_1793962924262": [
+      {
+        "id": "freq_acc_freq_1793962924384_eldahw",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793962924262 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:02:04.404Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793962924262",
+          "contactName": "@minb_1793962924262"
+        }
+      }
+    ],
+    "usr_1793962924332_jzcg": [
+      {
+        "id": "freq_acc_freq_1793962924384_eldahw",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793962924262 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:02:04.404Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793962924262",
+          "contactName": "@minb_1793962924262"
+        }
+      }
+    ],
+    "test_cred_1793962924530": [
+      {
+        "id": "txresp_tx-test-debt-1793962924549_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_deb_1793962924530 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:02:04.615Z",
+        "read": false,
+        "transactionId": "tx-test-debt-1793962924549",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_deb_1793962924530",
+          "counterUsername": "test_deb_1793962924530"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793962924538_ctche",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @test_deb_1793962924530 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:02:04.546Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "test_deb_1793962924530",
+          "contactName": "@test_deb_1793962924530"
+        }
+      }
+    ],
+    "test_deb_1793962924530": [
+      {
+        "id": "txresp_tx-settle-claim-1793962924618_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_cred_1793962924530 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:02:04.684Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-1793962924618",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_cred_1793962924530",
+          "counterUsername": "test_cred_1793962924530"
+        }
+      }
+    ],
+    "iso_cred_1793962924697": [
+      {
+        "id": "txresp_tx-iso-50-1793962924697_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793962924697 بالموافقة على المعاملة (50 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:02:04.851Z",
+        "read": false,
+        "transactionId": "tx-iso-50-1793962924697",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793962924697",
+          "counterUsername": "iso_deb_1793962924697"
+        }
+      },
+      {
+        "id": "txresp_tx-iso-99-1793962924697_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793962924697 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:02:04.783Z",
+        "read": false,
+        "transactionId": "tx-iso-99-1793962924697",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793962924697",
+          "counterUsername": "iso_deb_1793962924697"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793962924708_vyxje",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @iso_deb_1793962924697 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:02:04.715Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "iso_deb_1793962924697",
+          "contactName": "@iso_deb_1793962924697"
+        }
+      }
+    ],
+    "u_osc_c_1793962924895": [
+      {
+        "id": "mod_req_tx_mirror_1793962924926_4bvo",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @u_osc_d_1793962924895 تعديل مبلغ الدين من 100 إلى 85 USD.",
+        "createdAt": "2026-11-06T11:02:05.021Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793962924926_4bvo",
+        "meta": {
+          "amount": 85,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793962924895"
+        }
+      },
+      {
+        "id": "txresp_tx_osc_1793962924895_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @u_osc_d_1793962924895 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:02:04.995Z",
+        "read": false,
+        "transactionId": "tx_osc_1793962924895",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793962924895",
+          "counterUsername": "u_osc_d_1793962924895"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793962924909_ssskr",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @u_osc_d_1793962924895 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:02:04.917Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "u_osc_d_1793962924895",
+          "contactName": "@u_osc_d_1793962924895"
+        }
+      }
+    ],
+    "u_osc_d_1793962924895": [
+      {
+        "id": "mod_rej_tx_osc_1793962924895_1793962925011",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @u_osc_c_1793962924895 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-06T11:02:05.011Z",
+        "read": false,
+        "transactionId": "tx_osc_1793962924895",
+        "meta": {
+          "contactName": "@u_osc_c_1793962924895"
+        }
+      }
+    ],
+    "minb_1793963019448": [
+      {
+        "id": "txpend_tx_debt_1793963019608",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963019448 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:03:39.617Z",
+        "read": false,
+        "transactionId": "tx_debt_1793963019608",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793963019448",
+          "counterUsername": "mina_1793963019448"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793963019591",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963019448 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:03:39.604Z",
+        "read": false,
+        "transactionId": "tx_ok_1793963019591",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793963019448",
+          "counterUsername": "mina_1793963019448"
+        }
+      },
+      {
+        "id": "freq_freq_1793963019553_4ooxy6",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793963019448)",
+        "createdAt": "2026-11-06T11:03:39.553Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793963019448",
+          "contactName": "@mina_1793963019448"
+        }
+      }
+    ],
+    "usr_1793963019542_p9q1": [
+      {
+        "id": "txpend_tx_debt_1793963019608",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963019448 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:03:39.617Z",
+        "read": false,
+        "transactionId": "tx_debt_1793963019608",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793963019448",
+          "counterUsername": "mina_1793963019448"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793963019591",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963019448 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:03:39.604Z",
+        "read": false,
+        "transactionId": "tx_ok_1793963019591",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793963019448",
+          "counterUsername": "mina_1793963019448"
+        }
+      },
+      {
+        "id": "freq_freq_1793963019553_4ooxy6",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793963019448)",
+        "createdAt": "2026-11-06T11:03:39.553Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793963019448",
+          "contactName": "@mina_1793963019448"
+        }
+      }
+    ],
+    "mina_1793963019448": [
+      {
+        "id": "freq_acc_freq_1793963019553_4ooxy6",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793963019448 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:03:39.576Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793963019448",
+          "contactName": "@minb_1793963019448"
+        }
+      }
+    ],
+    "usr_1793963019521_9v91": [
+      {
+        "id": "freq_acc_freq_1793963019553_4ooxy6",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793963019448 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:03:39.576Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793963019448",
+          "contactName": "@minb_1793963019448"
+        }
+      }
+    ],
+    "test_cred_1793963019708": [
+      {
+        "id": "txresp_tx-test-debt-1793963019727_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_deb_1793963019708 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:03:39.794Z",
+        "read": false,
+        "transactionId": "tx-test-debt-1793963019727",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_deb_1793963019708",
+          "counterUsername": "test_deb_1793963019708"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963019717_w5ckp",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @test_deb_1793963019708 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:03:39.724Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "test_deb_1793963019708",
+          "contactName": "@test_deb_1793963019708"
+        }
+      }
+    ],
+    "test_deb_1793963019708": [
+      {
+        "id": "txresp_tx-settle-claim-1793963019797_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_cred_1793963019708 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:03:39.865Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-1793963019797",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_cred_1793963019708",
+          "counterUsername": "test_cred_1793963019708"
+        }
+      }
+    ],
+    "iso_cred_1793963019884": [
+      {
+        "id": "txresp_tx-iso-50-1793963019884_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793963019884 بالموافقة على المعاملة (50 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:03:40.045Z",
+        "read": false,
+        "transactionId": "tx-iso-50-1793963019884",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793963019884",
+          "counterUsername": "iso_deb_1793963019884"
+        }
+      },
+      {
+        "id": "txresp_tx-iso-99-1793963019884_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793963019884 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:03:39.976Z",
+        "read": false,
+        "transactionId": "tx-iso-99-1793963019884",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793963019884",
+          "counterUsername": "iso_deb_1793963019884"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963019894_r3v2e",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @iso_deb_1793963019884 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:03:39.902Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "iso_deb_1793963019884",
+          "contactName": "@iso_deb_1793963019884"
+        }
+      }
+    ],
+    "u_osc_c_1793963020097": [
+      {
+        "id": "mod_req_tx_mirror_1793963020128_27rv",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @u_osc_d_1793963020097 تعديل مبلغ الدين من 100 إلى 85 USD.",
+        "createdAt": "2026-11-06T11:03:40.234Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793963020128_27rv",
+        "meta": {
+          "amount": 85,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793963020097"
+        }
+      },
+      {
+        "id": "txresp_tx_osc_1793963020097_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @u_osc_d_1793963020097 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:03:40.205Z",
+        "read": false,
+        "transactionId": "tx_osc_1793963020097",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793963020097",
+          "counterUsername": "u_osc_d_1793963020097"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963020111_riexg",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @u_osc_d_1793963020097 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:03:40.121Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "u_osc_d_1793963020097",
+          "contactName": "@u_osc_d_1793963020097"
+        }
+      }
+    ],
+    "u_osc_d_1793963020097": [
+      {
+        "id": "mod_rej_tx_osc_1793963020097_1793963020223",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @u_osc_c_1793963020097 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-06T11:03:40.223Z",
+        "read": false,
+        "transactionId": "tx_osc_1793963020097",
+        "meta": {
+          "contactName": "@u_osc_c_1793963020097"
+        }
+      }
+    ],
+    "minb_1793963033951": [
+      {
+        "id": "txpend_tx_debt_1793963034134",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963033951 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:03:54.146Z",
+        "read": false,
+        "transactionId": "tx_debt_1793963034134",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793963033951",
+          "counterUsername": "mina_1793963033951"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793963034122",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963033951 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:03:54.131Z",
+        "read": false,
+        "transactionId": "tx_ok_1793963034122",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793963033951",
+          "counterUsername": "mina_1793963033951"
+        }
+      },
+      {
+        "id": "freq_freq_1793963034063_x7zxpm",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793963033951)",
+        "createdAt": "2026-11-06T11:03:54.063Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793963033951",
+          "contactName": "@mina_1793963033951"
+        }
+      }
+    ],
+    "usr_1793963034053_4mud": [
+      {
+        "id": "txpend_tx_debt_1793963034134",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963033951 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:03:54.146Z",
+        "read": false,
+        "transactionId": "tx_debt_1793963034134",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793963033951",
+          "counterUsername": "mina_1793963033951"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793963034122",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963033951 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:03:54.131Z",
+        "read": false,
+        "transactionId": "tx_ok_1793963034122",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793963033951",
+          "counterUsername": "mina_1793963033951"
+        }
+      },
+      {
+        "id": "freq_freq_1793963034063_x7zxpm",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793963033951)",
+        "createdAt": "2026-11-06T11:03:54.063Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793963033951",
+          "contactName": "@mina_1793963033951"
+        }
+      }
+    ],
+    "mina_1793963033951": [
+      {
+        "id": "freq_acc_freq_1793963034063_x7zxpm",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793963033951 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:03:54.107Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793963033951",
+          "contactName": "@minb_1793963033951"
+        }
+      }
+    ],
+    "usr_1793963034030_qjxh": [
+      {
+        "id": "freq_acc_freq_1793963034063_x7zxpm",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793963033951 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:03:54.107Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793963033951",
+          "contactName": "@minb_1793963033951"
+        }
+      }
+    ],
+    "test_cred_1793963034259": [
+      {
+        "id": "txresp_tx-test-debt-1793963034288_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_deb_1793963034259 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:03:54.365Z",
+        "read": false,
+        "transactionId": "tx-test-debt-1793963034288",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_deb_1793963034259",
+          "counterUsername": "test_deb_1793963034259"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963034274_cor5v",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @test_deb_1793963034259 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:03:54.283Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "test_deb_1793963034259",
+          "contactName": "@test_deb_1793963034259"
+        }
+      }
+    ],
+    "test_deb_1793963034259": [
+      {
+        "id": "txresp_tx-settle-claim-1793963034368_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_cred_1793963034259 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:03:54.441Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-1793963034368",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_cred_1793963034259",
+          "counterUsername": "test_cred_1793963034259"
+        }
+      }
+    ],
+    "iso_cred_1793963034464": [
+      {
+        "id": "txresp_tx-iso-50-1793963034464_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793963034464 بالموافقة على المعاملة (50 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:03:54.640Z",
+        "read": false,
+        "transactionId": "tx-iso-50-1793963034464",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793963034464",
+          "counterUsername": "iso_deb_1793963034464"
+        }
+      },
+      {
+        "id": "txresp_tx-iso-99-1793963034464_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793963034464 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:03:54.564Z",
+        "read": false,
+        "transactionId": "tx-iso-99-1793963034464",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793963034464",
+          "counterUsername": "iso_deb_1793963034464"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963034475_5def8",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @iso_deb_1793963034464 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:03:54.482Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "iso_deb_1793963034464",
+          "contactName": "@iso_deb_1793963034464"
+        }
+      }
+    ],
+    "u_osc_c_1793963034755": [
+      {
+        "id": "mod_req_tx_mirror_1793963034779_fws0",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @u_osc_d_1793963034755 تعديل مبلغ الدين من 100 إلى 85 USD.",
+        "createdAt": "2026-11-06T11:03:54.887Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793963034779_fws0",
+        "meta": {
+          "amount": 85,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793963034755"
+        }
+      },
+      {
+        "id": "txresp_tx_osc_1793963034755_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @u_osc_d_1793963034755 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:03:54.851Z",
+        "read": false,
+        "transactionId": "tx_osc_1793963034755",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793963034755",
+          "counterUsername": "u_osc_d_1793963034755"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963034765_yxcog",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @u_osc_d_1793963034755 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:03:54.771Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "u_osc_d_1793963034755",
+          "contactName": "@u_osc_d_1793963034755"
+        }
+      }
+    ],
+    "u_osc_d_1793963034755": [
+      {
+        "id": "mod_rej_tx_osc_1793963034755_1793963034873",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @u_osc_c_1793963034755 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-06T11:03:54.873Z",
+        "read": false,
+        "transactionId": "tx_osc_1793963034755",
+        "meta": {
+          "contactName": "@u_osc_c_1793963034755"
+        }
+      }
+    ],
+    "minb_1793963167606": [
+      {
+        "id": "txpend_tx_debt_1793963167791",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963167606 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:06:07.804Z",
+        "read": false,
+        "transactionId": "tx_debt_1793963167791",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793963167606",
+          "counterUsername": "mina_1793963167606"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793963167774",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963167606 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:06:07.786Z",
+        "read": false,
+        "transactionId": "tx_ok_1793963167774",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793963167606",
+          "counterUsername": "mina_1793963167606"
+        }
+      },
+      {
+        "id": "freq_freq_1793963167735_kusf71",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793963167606)",
+        "createdAt": "2026-11-06T11:06:07.735Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793963167606",
+          "contactName": "@mina_1793963167606"
+        }
+      }
+    ],
+    "usr_1793963167724_wbxc": [
+      {
+        "id": "txpend_tx_debt_1793963167791",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963167606 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:06:07.804Z",
+        "read": false,
+        "transactionId": "tx_debt_1793963167791",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793963167606",
+          "counterUsername": "mina_1793963167606"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793963167774",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963167606 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:06:07.786Z",
+        "read": false,
+        "transactionId": "tx_ok_1793963167774",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793963167606",
+          "counterUsername": "mina_1793963167606"
+        }
+      },
+      {
+        "id": "freq_freq_1793963167735_kusf71",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793963167606)",
+        "createdAt": "2026-11-06T11:06:07.735Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793963167606",
+          "contactName": "@mina_1793963167606"
+        }
+      }
+    ],
+    "mina_1793963167606": [
+      {
+        "id": "freq_acc_freq_1793963167735_kusf71",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793963167606 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:06:07.758Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793963167606",
+          "contactName": "@minb_1793963167606"
+        }
+      }
+    ],
+    "usr_1793963167686_sn33": [
+      {
+        "id": "freq_acc_freq_1793963167735_kusf71",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793963167606 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:06:07.758Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793963167606",
+          "contactName": "@minb_1793963167606"
+        }
+      }
+    ],
+    "test_cred_1793963167899": [
+      {
+        "id": "txresp_tx-test-debt-1793963167921_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_deb_1793963167899 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:06:07.999Z",
+        "read": false,
+        "transactionId": "tx-test-debt-1793963167921",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_deb_1793963167899",
+          "counterUsername": "test_deb_1793963167899"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963167909_akqpt",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @test_deb_1793963167899 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:06:07.915Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "test_deb_1793963167899",
+          "contactName": "@test_deb_1793963167899"
+        }
+      }
+    ],
+    "test_deb_1793963167899": [
+      {
+        "id": "txresp_tx-settle-claim-1793963168011_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_cred_1793963167899 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:06:08.086Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-1793963168011",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_cred_1793963167899",
+          "counterUsername": "test_cred_1793963167899"
+        }
+      }
+    ],
+    "iso_cred_1793963168101": [
+      {
+        "id": "txresp_tx-iso-50-1793963168101_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793963168101 بالموافقة على المعاملة (50 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:06:08.274Z",
+        "read": false,
+        "transactionId": "tx-iso-50-1793963168101",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793963168101",
+          "counterUsername": "iso_deb_1793963168101"
+        }
+      },
+      {
+        "id": "txresp_tx-iso-99-1793963168101_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793963168101 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:06:08.197Z",
+        "read": false,
+        "transactionId": "tx-iso-99-1793963168101",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793963168101",
+          "counterUsername": "iso_deb_1793963168101"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963168111_tzhf7",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @iso_deb_1793963168101 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:06:08.120Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "iso_deb_1793963168101",
+          "contactName": "@iso_deb_1793963168101"
+        }
+      }
+    ],
+    "u_osc_c_1793963168320": [
+      {
+        "id": "mod_req_tx_mirror_1793963168351_9jp0",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @u_osc_d_1793963168320 تعديل مبلغ الدين من 100 إلى 85 USD.",
+        "createdAt": "2026-11-06T11:06:08.474Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793963168351_9jp0",
+        "meta": {
+          "amount": 85,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793963168320"
+        }
+      },
+      {
+        "id": "txresp_tx_osc_1793963168320_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @u_osc_d_1793963168320 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:06:08.429Z",
+        "read": false,
+        "transactionId": "tx_osc_1793963168320",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793963168320",
+          "counterUsername": "u_osc_d_1793963168320"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963168332_seksf",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @u_osc_d_1793963168320 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:06:08.340Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "u_osc_d_1793963168320",
+          "contactName": "@u_osc_d_1793963168320"
+        }
+      }
+    ],
+    "u_osc_d_1793963168320": [
+      {
+        "id": "mod_rej_tx_osc_1793963168320_1793963168455",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @u_osc_c_1793963168320 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-06T11:06:08.455Z",
+        "read": false,
+        "transactionId": "tx_osc_1793963168320",
+        "meta": {
+          "contactName": "@u_osc_c_1793963168320"
+        }
+      }
+    ],
+    "minb_1793963277810": [
+      {
+        "id": "txpend_tx_debt_1793963277980",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963277810 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:07:57.995Z",
+        "read": false,
+        "transactionId": "tx_debt_1793963277980",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793963277810",
+          "counterUsername": "mina_1793963277810"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793963277964",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963277810 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:07:57.977Z",
+        "read": false,
+        "transactionId": "tx_ok_1793963277964",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793963277810",
+          "counterUsername": "mina_1793963277810"
+        }
+      },
+      {
+        "id": "freq_freq_1793963277924_opf7bg",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793963277810)",
+        "createdAt": "2026-11-06T11:07:57.924Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793963277810",
+          "contactName": "@mina_1793963277810"
+        }
+      }
+    ],
+    "usr_1793963277915_0e4y": [
+      {
+        "id": "txpend_tx_debt_1793963277980",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963277810 معاملة جديدة بمبلغ (50 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:07:57.995Z",
+        "read": false,
+        "transactionId": "tx_debt_1793963277980",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@mina_1793963277810",
+          "counterUsername": "mina_1793963277810"
+        }
+      },
+      {
+        "id": "txpend_tx_ok_1793963277964",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @mina_1793963277810 معاملة جديدة بمبلغ (0.05 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-06T11:07:57.977Z",
+        "read": false,
+        "transactionId": "tx_ok_1793963277964",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@mina_1793963277810",
+          "counterUsername": "mina_1793963277810"
+        }
+      },
+      {
+        "id": "freq_freq_1793963277924_opf7bg",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@mina_1793963277810)",
+        "createdAt": "2026-11-06T11:07:57.924Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "mina_1793963277810",
+          "contactName": "@mina_1793963277810"
+        }
+      }
+    ],
+    "mina_1793963277810": [
+      {
+        "id": "freq_acc_freq_1793963277924_opf7bg",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793963277810 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:07:57.945Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793963277810",
+          "contactName": "@minb_1793963277810"
+        }
+      }
+    ],
+    "usr_1793963277889_p3c8": [
+      {
+        "id": "freq_acc_freq_1793963277924_opf7bg",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @minb_1793963277810 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:07:57.945Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "minb_1793963277810",
+          "contactName": "@minb_1793963277810"
+        }
+      }
+    ],
+    "test_cred_1793963278095": [
+      {
+        "id": "txresp_tx-test-debt-1793963278120_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_deb_1793963278095 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:07:58.198Z",
+        "read": false,
+        "transactionId": "tx-test-debt-1793963278120",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_deb_1793963278095",
+          "counterUsername": "test_deb_1793963278095"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963278105_wu7ya",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @test_deb_1793963278095 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:07:58.113Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "test_deb_1793963278095",
+          "contactName": "@test_deb_1793963278095"
+        }
+      }
+    ],
+    "test_deb_1793963278095": [
+      {
+        "id": "txresp_tx-settle-claim-1793963278200_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @test_cred_1793963278095 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:07:58.276Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-1793963278200",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@test_cred_1793963278095",
+          "counterUsername": "test_cred_1793963278095"
+        }
+      }
+    ],
+    "iso_cred_1793963278293": [
+      {
+        "id": "txresp_tx-iso-50-1793963278293_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793963278293 بالموافقة على المعاملة (50 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:07:58.481Z",
+        "read": false,
+        "transactionId": "tx-iso-50-1793963278293",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793963278293",
+          "counterUsername": "iso_deb_1793963278293"
+        }
+      },
+      {
+        "id": "txresp_tx-iso-99-1793963278293_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @iso_deb_1793963278293 بالموافقة على المعاملة (99 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:07:58.404Z",
+        "read": false,
+        "transactionId": "tx-iso-99-1793963278293",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@iso_deb_1793963278293",
+          "counterUsername": "iso_deb_1793963278293"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963278302_5bpbu",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @iso_deb_1793963278293 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:07:58.323Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "iso_deb_1793963278293",
+          "contactName": "@iso_deb_1793963278293"
+        }
+      }
+    ],
+    "u_osc_c_1793963278566": [
+      {
+        "id": "mod_req_tx_mirror_1793963278597_yom5",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📉 طلب تخفيض مبلغ الدين",
+        "message": "طلب @u_osc_d_1793963278566 تعديل مبلغ الدين من 100 إلى 85 USD.",
+        "createdAt": "2026-11-06T11:07:58.717Z",
+        "read": false,
+        "transactionId": "tx_mirror_1793963278597_yom5",
+        "meta": {
+          "amount": 85,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793963278566"
+        }
+      },
+      {
+        "id": "txresp_tx_osc_1793963278566_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @u_osc_d_1793963278566 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-06T11:07:58.677Z",
+        "read": false,
+        "transactionId": "tx_osc_1793963278566",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@u_osc_d_1793963278566",
+          "counterUsername": "u_osc_d_1793963278566"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1793963278576_ccg99",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @u_osc_d_1793963278566 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-06T11:07:58.587Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "u_osc_d_1793963278566",
+          "contactName": "@u_osc_d_1793963278566"
+        }
+      }
+    ],
+    "u_osc_d_1793963278566": [
+      {
+        "id": "mod_rej_tx_osc_1793963278566_1793963278698",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "✕ تم رفض طلب تعديل مبلغ الدين",
+        "message": "رفض @u_osc_c_1793963278566 طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.",
+        "createdAt": "2026-11-06T11:07:58.699Z",
+        "read": false,
+        "transactionId": "tx_osc_1793963278566",
+        "meta": {
+          "contactName": "@u_osc_c_1793963278566"
+        }
+      }
     ]
   },
   "deletedIdsByUser": {}

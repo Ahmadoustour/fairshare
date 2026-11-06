@@ -1,1 +1,158 @@
-[]
+[
+  {
+    "id": "usr_1793962801397_6p10",
+    "username": "mina_1793962801266",
+    "email": "mina_1793962801266@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:00:01.397Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793962801423_m2oc",
+    "username": "minb_1793962801266",
+    "email": "minb_1793962801266@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:00:01.423Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793962924332_jzcg",
+    "username": "mina_1793962924262",
+    "email": "mina_1793962924262@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:02:04.332Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793962924372_5t5m",
+    "username": "minb_1793962924262",
+    "email": "minb_1793962924262@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:02:04.372Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793963019521_9v91",
+    "username": "mina_1793963019448",
+    "email": "mina_1793963019448@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:03:39.521Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793963019542_p9q1",
+    "username": "minb_1793963019448",
+    "email": "minb_1793963019448@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:03:39.542Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793963034030_qjxh",
+    "username": "mina_1793963033951",
+    "email": "mina_1793963033951@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:03:54.030Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793963034053_4mud",
+    "username": "minb_1793963033951",
+    "email": "minb_1793963033951@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:03:54.053Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793963167686_sn33",
+    "username": "mina_1793963167606",
+    "email": "mina_1793963167606@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:06:07.686Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793963167724_wbxc",
+    "username": "minb_1793963167606",
+    "email": "minb_1793963167606@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:06:07.724Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793963277889_p3c8",
+    "username": "mina_1793963277810",
+    "email": "mina_1793963277810@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:07:57.889Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1793963277915_0e4y",
+    "username": "minb_1793963277810",
+    "email": "minb_1793963277810@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "User Min B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-06T11:07:57.915Z",
+    "emailVerified": false
+  }
+]
