@@ -705,33 +705,35 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           </>
         )}
 
-        <button
-          onClick={() => setFilterType('CREDIT')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-            filterType === 'CREDIT'
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs'
-              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-          }`}
-        >
-          <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-          <span>{t.receivedPlus}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
-            ({creditCount})
-          </span>
-        </button>
-
+        {/* Debts Owed to You (Undated) Pill */}
         <button
           onClick={() => setFilterType('DEBIT')}
           className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
             filterType === 'DEBIT'
-              ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs'
+              ? 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-zinc-800 dark:text-teal-300 dark:border-zinc-700/80 shadow-xs'
               : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
           }`}
         >
-          <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
-          <span>{t.paidMinus}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
+          <ArrowUpRight className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 stroke-[2.2]" />
+          <span>{t.debtsOwedToYouUndated}</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-teal-100/70 dark:bg-zinc-850 font-bold text-teal-700 dark:text-teal-300">
             ({debitCount})
+          </span>
+        </button>
+
+        {/* Debts Owed by You (Undated) Pill */}
+        <button
+          onClick={() => setFilterType('CREDIT')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+            filterType === 'CREDIT'
+              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-zinc-800 dark:text-amber-300 dark:border-zinc-700/80 shadow-xs'
+              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+          }`}
+        >
+          <ArrowDownLeft className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 stroke-[2.2]" />
+          <span>{t.debtsOwedByYouUndated}</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-700 dark:text-amber-300">
+            ({creditCount})
           </span>
         </button>
 
