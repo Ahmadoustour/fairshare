@@ -1690,13 +1690,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                           {/* Edit Button for Direct Cashflow or Offline Transactions (Hidden permanently after settlement or if confirmed request transaction) */}
                           {(() => {
-                            const isConfirmedRequest = Boolean((tx.isRequestCashflow || tx.isImmutable) && (tx.status === 'CONFIRMED' || tx.isImmutable));
+                            const isConfirmedRequest = Boolean(tx.isRequestCashflow && (tx.status === 'CONFIRMED' || tx.isImmutable));
                             if (isConfirmedRequest || tx.settled) return null;
+
+                            const isPendingRequestCashflow = Boolean(tx.isRequestCashflow && tx.status === 'PENDING_APPROVAL');
+                            const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
+                            const isSenderOfPending = isPendingRequestCashflow && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean);
+
                             const canEditDirectOrOffline = Boolean(
                               (tx.isDirectCashflow && !tx.isRequestCashflow) ||
                               ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow) ||
                               activeSyncMode === 'OFFLINE' ||
-                              tx.mode === 'OFFLINE'
+                              tx.mode === 'OFFLINE' ||
+                              isSenderOfPending
                             );
                             if (!canEditDirectOrOffline) return null;
 
@@ -1720,7 +1726,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {/* Quick Actions Toolbar in Expanded View (WhatsApp Share, Copy Receipt, Single Delete Button) */}
                           {(() => {
                             const isConfirmedRequest = Boolean(
-                              (tx.isRequestCashflow || tx.isImmutable) && (tx.status === 'CONFIRMED' || tx.isImmutable)
+                              tx.isRequestCashflow && (tx.status === 'CONFIRMED' || tx.isImmutable)
                             );
                             const isDirectCashflow = Boolean(
                               (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow
@@ -1863,17 +1869,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
       {/* Edit Transaction Modal (Direct Income/Expense OR Pending Debt) */}
       {editingPendingTx && (() => {
+        const isRequestCashflow = Boolean(editingPendingTx.isRequestCashflow);
         const isEditingDirect = Boolean(
-          editingPendingTx.isDirectCashflow ||
-          editingPendingTx.flowType === 'INCOME' ||
-          editingPendingTx.flowType === 'EXPENSE'
+          (!isRequestCashflow && editingPendingTx.isDirectCashflow) ||
+          (!isRequestCashflow && (editingPendingTx.flowType === 'INCOME' || editingPendingTx.flowType === 'EXPENSE'))
         );
 
         const isConfirmedDebtEdit =
-          !isEditingDirect && editingPendingTx.status !== 'PENDING_APPROVAL';
+          !isEditingDirect && !isRequestCashflow && editingPendingTx.status !== 'PENDING_APPROVAL';
         const isCreditorOnEdit = (editingPendingTx.signedAmount || 0) < 0;
         const baseEffectiveAmt =
-          !isEditingDirect && editingPendingTx.remainingAmount !== undefined
+          !isEditingDirect && !isRequestCashflow && editingPendingTx.remainingAmount !== undefined
             ? editingPendingTx.remainingAmount
             : (editingPendingTx.originalAmount || Math.abs(editingPendingTx.signedAmount));
         const parsedPreviewAmt = Number(
@@ -1894,8 +1900,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                 <div className="flex items-center gap-2">
                   <Edit2 className="w-4 h-4 text-blue-500" />
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {isEditingDirect
-                      ? (isArabic ? 'تعديل معاملة العوائد / المصاريف' : 'Edit Income / Expense')
+                    {isRequestCashflow
+                      ? (isArabic
+                          ? (editingPendingTx.flowType === 'INCOME' ? 'تعديل طلب العائد المعلق' : 'تعديل طلب المصروف المعلق')
+                          : 'Edit Pending Request')
+                      : isEditingDirect
+                      ? (isArabic ? 'تعديل المعاملة في سجلات الأونلاين' : 'Edit Online Record Entry')
                       : isConfirmedDebtEdit
                       ? (isArabic ? 'تعديل مبلغ الدين القائم' : 'Modify Active Debt Amount')
                       : (isArabic ? 'تعديل المعاملة المعلقة والوسوم' : 'Edit Pending Entry & Tags')}
@@ -1911,6 +1921,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               </div>
 
               <form onSubmit={handleSaveEditPending} className="space-y-3">
+                {isRequestCashflow && (
+                  <div className="p-2.5 rounded-xl border border-blue-500/30 bg-blue-500/10 text-blue-800 dark:text-blue-200 text-xs font-medium space-y-1">
+                    <p className="font-bold flex items-center gap-1.5">
+                      <span>📩</span>
+                      <span>
+                        {isArabic
+                          ? `طلب ${editingPendingTx.flowType === 'INCOME' ? 'عائد' : 'مصروف'} معلق بانتظار موافقة الصديق`
+                          : 'Pending Request awaiting friend approval'}
+                      </span>
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-blue-700 dark:text-blue-300">
+                      {isArabic
+                        ? '💡 يمكنك تعديل تفاصيل ومبلغ الطلب قبل قبول الطرف الآخر فقط. بعد القبول تصبح المعاملة ثابتة ومعتمدة ولا يمكن تعديلها أو حذفها نهائياً حتى بعد السداد.'
+                        : '💡 Editable before counterparty approval only. Once accepted, it becomes immutable and cannot be edited or deleted even after settlement.'}
+                    </p>
+                  </div>
+                )}
+
                 {isConfirmedDebtEdit && activeSyncMode === 'ONLINE' && !isNaN(parsedPreviewAmt) && parsedPreviewAmt > 0 && Math.abs(previewDelta) > 0.001 && (
                   <div
                     className={`p-2.5 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
@@ -1935,6 +1963,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             ? `تخفيض من الدائن (${baseEffectiveAmt} ← ${parsedPreviewAmt} ${editCurrency}): سيُطبَّق التخفيض فوراً دون الحاجة لطلب موافقة المدين!`
                             : `Creditor reduction (${baseEffectiveAmt} -> ${parsedPreviewAmt} ${editCurrency}): Applies immediately without debtor approval!`)}
                     </span>
+                  </div>
+                )}
+
+                {isRequestCashflow && (
+                  <div>
+                    <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1">
+                      {isArabic ? 'الصديق المستلم للطلب:' : 'Recipient Friend:'}
+                    </label>
+                    <div className="w-full px-3 py-2 bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-mono font-bold text-slate-800 dark:text-zinc-200 select-none">
+                      {editingPendingTx.targetUsername ? `@${editingPendingTx.targetUsername.replace(/^@+/, '')}` : editingPendingTx.contactName}
+                    </div>
                   </div>
                 )}
 
@@ -1974,7 +2013,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                     <div>
                       <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1">
-                        {isArabic ? 'الجهة / المصدر (اختياري):' : 'Source / Place (Optional):'}
+                        {isArabic ? 'اسم جهة الاتصال أو المصدر (يبقى في قائمة الأصدقاء):' : 'Contact Name / Source (Stays in Friends list):'}
                       </label>
                       <input
                         type="text"

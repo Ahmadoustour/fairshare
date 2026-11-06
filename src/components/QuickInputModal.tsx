@@ -780,11 +780,19 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           {activeSyncMode === 'ONLINE' && entryMode === 'DIRECT' && (
             <div className="space-y-1.5 p-2.5 rounded-xl bg-slate-100/80 dark:bg-zinc-900/80 border border-slate-200 dark:border-zinc-800 animate-in fade-in-50 duration-150">
               <div className="flex items-center justify-between text-[11px] px-1 font-semibold text-slate-600 dark:text-zinc-400">
-                <span>{isArabic ? 'نوع تسجيل المعاملة في الأونلاين:' : 'Online Entry Type:'}</span>
+                <span>
+                  {amountSign === '+'
+                    ? (isArabic ? 'نوع تسجيل العوائد في الأونلاين:' : 'Online Revenue Entry Type:')
+                    : (isArabic ? 'نوع تسجيل المصاريف في الأونلاين:' : 'Online Expense Entry Type:')}
+                </span>
                 <span className={`text-[10px] font-mono font-bold ${onlineCashflowType === 'REQUEST' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                   {onlineCashflowType === 'REQUEST'
-                    ? (isArabic ? '📩 طلب متبادل مع صديق' : '📩 Peer Request')
-                    : (isArabic ? '👤 محلي في سجلات الأونلاين' : '👤 Local Online')}
+                    ? (amountSign === '+'
+                        ? (isArabic ? '📩 طلب عائد متبادل' : '📩 Revenue Request')
+                        : (isArabic ? '📩 طلب مصروف متبادل' : '📩 Expense Request'))
+                    : (amountSign === '+'
+                        ? (isArabic ? '👤 عائد محلي بأونلاين' : '👤 Local Revenue')
+                        : (isArabic ? '👤 مصروف محلي بأونلاين' : '👤 Local Expense'))}
                 </span>
               </div>
 
@@ -802,7 +810,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   }`}
                 >
                   <span>📩</span>
-                  <span>{isArabic ? 'إرسال طلب لصديق' : 'Send Request'}</span>
+                  <span>
+                    {amountSign === '+'
+                      ? (isArabic ? 'إرسال طلب عائد' : 'Revenue Request')
+                      : (isArabic ? 'إرسال طلب مصروف' : 'Expense Request')}
+                  </span>
                 </button>
 
                 <button
@@ -818,7 +830,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   }`}
                 >
                   <span>👤</span>
-                  <span>{isArabic ? 'تسجيل محلي (مثل الأوفلاين)' : 'Local Online'}</span>
+                  <span>
+                    {amountSign === '+'
+                      ? (isArabic ? 'عائد محلي (مثل الأوفلاين)' : 'Local Online Revenue')
+                      : (isArabic ? 'مصروف محلي (مثل الأوفلاين)' : 'Local Online Expense')}
+                  </span>
                 </button>
               </div>
 
@@ -826,9 +842,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="text-[11px] leading-relaxed p-2 rounded-lg bg-white/90 dark:bg-zinc-950/80 border border-slate-200/80 dark:border-zinc-800/80">
                 {onlineCashflowType === 'REQUEST' ? (
                   <p className="text-blue-800 dark:text-blue-300 font-medium">
-                    {isArabic
-                      ? '💡 إرسال طلب لصديق: تتطلب موافقة الطرف الآخر • قابلة للتعديل والإلغاء قبل القبول فقط • لا يمكن حذفها نهائياً بعد موافقة الصديق حتى بعد السداد • لا تعتبر ديناً (لا تؤثر على صافي ديون الشخصين).'
-                      : '💡 Friend Request: Requires friend approval. Editable/cancellable before approval only. Cannot be deleted once approved even after settlement. Not a debt (does not affect net balance).'}
+                    {amountSign === '+'
+                      ? (isArabic
+                          ? '💡 إرسال طلب عائد لصديق: تتطلب موافقة الطرف الآخر • قابلة للتعديل والإلغاء قبل القبول فقط • لا يمكن حذفها نهائياً بعد موافقة الصديق حتى بعد السداد • لا تعتبر ديناً (لا تؤثر على صافي ديون الشخصين).'
+                          : '💡 Revenue Request: Requires friend approval. Editable/cancellable before approval only. Cannot be deleted once approved even after settlement. Not a debt (does not affect net balance).')
+                      : (isArabic
+                          ? '💡 إرسال طلب مصروف لصديق: تتطلب موافقة الطرف الآخر • قابلة للتعديل والإلغاء قبل القبول فقط • لا يمكن حذفها نهائياً بعد موافقة الصديق حتى بعد السداد • لا تعتبر ديناً (لا تؤثر على صافي ديون الشخصين).'
+                          : '💡 Expense Request: Requires friend approval. Editable/cancellable before approval only. Cannot be deleted once approved even after settlement. Not a debt (does not affect net balance).')}
                   </p>
                 ) : (
                   <p className="text-emerald-800 dark:text-emerald-300 font-medium">

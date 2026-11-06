@@ -9198,7 +9198,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     // Ensure all confirmed active debt counterparties exist in contacts (ONLINE mode only)
     if (currentMode === 'ONLINE') {
       for (const t of returnTxs) {
-        if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow) {
+        if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow && !t.isRequestCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE') {
           const sClean = (t.senderUsername || '').toLowerCase().replace(/^@+/, '');
           const tgClean = (t.targetUsername || '').toLowerCase().replace(/^@+/, '');
           const peerClean = currentClean && sClean === currentClean ? tgClean : sClean;
@@ -9246,7 +9246,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       let hadConfirmedDebt = false;
 
       for (const t of returnTxs) {
-        if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow) continue;
+        if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow || t.isRequestCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') continue;
         const cKey = t.originalTxId || t.id;
         if (!cKey || seenDebtKeys.has(cKey)) continue;
 
@@ -11430,7 +11430,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 let recalculatedPaid = 0;
 
                 for (const t of entry.transactions) {
-                  if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow) continue;
+                  if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow || t.isRequestCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') continue;
                   const isSettlementReceipt = Boolean(
                     t.debtTransactionId ||
                     String(t.id || '').startsWith('tx-settle-') ||
@@ -11654,7 +11654,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               let recalculatedPaid = 0;
 
               for (const t of entry.transactions) {
-                if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow) continue;
+                if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow || t.isRequestCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') continue;
                 const isSettlementReceipt = Boolean(
                   t.debtTransactionId ||
                   String(t.id || '').startsWith('tx-settle-') ||
@@ -12509,7 +12509,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
     // STRICT BILATERAL DEBT & CONFIRMED REQUEST IMMUTABILITY SHIELD
     if (locatedTx) {
       const isConfirmedRequestCashflow = Boolean(
-        (locatedTx.isRequestCashflow || locatedTx.isImmutable) &&
+        locatedTx.isRequestCashflow &&
         (locatedTx.status === 'CONFIRMED' || locatedTx.isImmutable)
       );
       if (isConfirmedRequestCashflow) {
@@ -12688,8 +12688,21 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
     }
 
     if (locatedTx) {
+      const isConfirmedRequestCashflow = Boolean(
+        locatedTx.isRequestCashflow &&
+        (locatedTx.status === 'CONFIRMED' || locatedTx.isImmutable)
+      );
+      if (isConfirmedRequestCashflow) {
+        return res.status(403).json({
+          success: false,
+          immutableError: true,
+          error: 'لا يمكن تعديل معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر لحماية الحقوق والنزاهة المالية',
+        });
+      }
+
       const isDirectCashflow = Boolean(
         locatedTx.isDirectCashflow ||
+        locatedTx.isRequestCashflow ||
         locatedTx.flowType === 'INCOME' ||
         locatedTx.flowType === 'EXPENSE'
       );
@@ -12735,15 +12748,17 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
       let modified = false;
       for (const tx of entry.transactions) {
         if (!tx || (tx.id !== cleanTxId && tx.originalTxId !== cleanTxId)) continue;
-        const isDirect = Boolean(
-          tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
+        const isCashflow = Boolean(
+          tx.isDirectCashflow || tx.isRequestCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
         );
-        if (!isDirect) continue;
+        if (!isCashflow) continue;
 
-        if (updates.contactName !== undefined) tx.contactName = String(updates.contactName).trim();
+        if (updates.contactName !== undefined && !tx.isRequestCashflow) tx.contactName = String(updates.contactName).trim();
         if (updates.flowType === 'INCOME' || updates.flowType === 'EXPENSE') {
           tx.flowType = updates.flowType;
-          tx.isDirectCashflow = true;
+          if (!tx.isRequestCashflow) {
+            tx.isDirectCashflow = true;
+          }
         }
         if (updates.originalAmount !== undefined) tx.originalAmount = Number(updates.originalAmount);
         if (updates.signedAmount !== undefined) tx.signedAmount = Number(updates.signedAmount);
@@ -12755,7 +12770,9 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
         } else if (updates.category) {
           tx.category = updates.category;
         }
-        tx.isImmutable = false;
+        if (!tx.isRequestCashflow) {
+          tx.isImmutable = false;
+        }
         tx.updatedAt = nowIso;
         modified = true;
         updatedCount++;
@@ -12768,6 +12785,42 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
         const callerMode = req.body?.mode || (key.endsWith('_OFFLINE') ? 'OFFLINE' : 'ONLINE');
         if (key.endsWith(`_${callerMode}`)) {
           entry.walletCash = walletCash;
+          entry.updatedAt = nowIso;
+        }
+      }
+    }
+
+    if (locatedTx && locatedTx.isRequestCashflow) {
+      const cleanTargetUser = String(locatedTx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+      const cleanSenderUser = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+      for (const [key, entry] of Object.entries(ledgers)) {
+        if (!entry || !Array.isArray(entry.transactions)) continue;
+        const keyLower = key.toLowerCase();
+        const isCounterparty = cleanTargetUser && (keyLower.startsWith(`${cleanTargetUser}_`) || keyLower === cleanTargetUser);
+        if (!isCounterparty) continue;
+
+        let peerModified = false;
+        for (const tx of entry.transactions) {
+          if (!tx || (tx.id !== cleanTxId && tx.originalTxId !== cleanTxId)) continue;
+          if (updates.originalAmount !== undefined) tx.originalAmount = Number(updates.originalAmount);
+          if (updates.signedAmount !== undefined) tx.signedAmount = -Number(updates.signedAmount);
+          if (updates.originalCurrency) tx.originalCurrency = String(updates.originalCurrency).toUpperCase();
+          if (updates.flowType === 'INCOME' || updates.flowType === 'EXPENSE') {
+            tx.flowType = updates.flowType === 'INCOME' ? 'EXPENSE' : 'INCOME';
+          }
+          if (updates.note !== undefined) {
+            tx.note = updates.note ? `[من @${cleanSenderUser}] ${String(updates.note)}` : `[معاملة من @${cleanSenderUser}]`;
+          }
+          if (Array.isArray(updates.reasons) && updates.reasons.length > 0) {
+            tx.reasons = updates.reasons;
+            tx.category = updates.category || updates.reasons[0];
+          } else if (updates.category) {
+            tx.category = updates.category;
+          }
+          tx.updatedAt = nowIso;
+          peerModified = true;
+        }
+        if (peerModified) {
           entry.updatedAt = nowIso;
         }
       }
@@ -13304,7 +13357,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
                 const contactClean = String(targetContact.name || '').toLowerCase().replace(/^@+/, '');
 
                 for (const t of entry.transactions) {
-                  if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow) continue;
+                  if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow || t.isRequestCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') continue;
                   const cKey = t.originalTxId || t.id;
                   if (!cKey || seenKeys.has(cKey)) continue;
 

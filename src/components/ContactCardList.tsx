@@ -734,7 +734,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                 <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
                               </button>
                             )}
-                            {activeSyncMode !== 'ONLINE' && !contact.isOnline && onDeleteContact && (
+                            {(activeSyncMode !== 'ONLINE' || Boolean(contact.isOnlineLocal)) && onDeleteContact && (
                               <button
                                 type="button"
                                 onClick={(e) => {

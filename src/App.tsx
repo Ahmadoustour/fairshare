@@ -2194,9 +2194,15 @@ export default function App() {
       storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
     }
 
+    const matchedContact = currentContacts.find(
+      (c) => (newContactName ? c.name.toLowerCase() === newContactName.toLowerCase() : false) ||
+             Boolean(txData.contactId && c.id === txData.contactId)
+    );
+
     const newTx: Transaction = {
       ...txData,
       id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      contactId: txData.contactId || matchedContact?.id,
       mode: isOnline ? 'ONLINE' : 'OFFLINE',
       status: isOnline && (!isDirect || isRequestCashflow) ? 'PENDING_APPROVAL' : 'CONFIRMED',
       initiatedBy: activeAccount.name,
@@ -2268,13 +2274,6 @@ export default function App() {
         mutationCooldownUntilRef.current = Date.now() + 3000;
         apiService
           .createOnlineTransaction({
-            senderUserId: authUser.id,
-            senderUsername: authUser.username,
-            senderName: activeAccount.name,
-            targetUsername: newTx.targetUsername || newTx.contactName,
-            transaction: newTx,
-            walletCash: updatedWalletCash,
-          })
             senderUserId: authUser.id,
             senderUsername: authUser.username,
             senderName: activeAccount.name,
@@ -2358,7 +2357,21 @@ export default function App() {
     const tx = transactions.find((t) => t.id === id);
     if (!tx) return;
 
-    const isDirect = Boolean(
+    const isRequestCashflow = Boolean(tx.isRequestCashflow);
+    const isConfirmedRequest = Boolean(
+      isRequestCashflow &&
+      (tx.status === 'CONFIRMED' || tx.isImmutable)
+    );
+    if (isConfirmedRequest) {
+      showToast(
+        isArabic
+          ? '⛔ لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر ولا حتى بعد سدادها.'
+          : '⛔ Confirmed request transactions (income or expense) cannot be deleted after approval, even after settlement.'
+      );
+      return;
+    }
+
+    const isDirect = !isRequestCashflow && Boolean(
       tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
     );
 
@@ -3647,11 +3660,12 @@ export default function App() {
     const targetContact = contacts.find((c) => c.id === contactId);
     if (!targetContact) return;
 
-    if (activeAccount.mode === 'ONLINE' || targetContact.isOnline) {
+    const isProtectedOnlinePeer = !targetContact.isOnlineLocal && (activeAccount.mode === 'ONLINE' || targetContact.isOnline);
+    if (isProtectedOnlinePeer) {
       showToast(
         isArabic
-          ? 'عذراً! لا يمكن حذف جهات الاتصال في وضع الأونلاين لحماية النزاهة المالية (استخدم الأرشفة بعد السداد)'
-          : 'Cannot delete contacts in Online mode'
+          ? 'عذراً! لا يمكن حذف جهات الاتصال الموثقة مع مستخدمي الأونلاين لحماية النزاهة المالية (استخدم الأرشفة بعد السداد)'
+          : 'Cannot delete verified online peers in Online mode'
       );
       return;
     }
@@ -3716,8 +3730,22 @@ export default function App() {
       newFlowType?: 'INCOME' | 'EXPENSE';
     }
   ) => {
+    const isRequestCashflow = Boolean(tx.isRequestCashflow);
+    const isConfirmedRequest = Boolean(
+      isRequestCashflow &&
+      (tx.status === 'CONFIRMED' || tx.isImmutable)
+    );
+    if (isConfirmedRequest) {
+      showToast(
+        isArabic
+          ? '⛔ لا يمكن تعديل معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر لحماية الحقوق والنزاهة المالية.'
+          : '⛔ Confirmed request transactions cannot be edited after peer approval.'
+      );
+      return;
+    }
+
     const isDirect = Boolean(
-      tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
+      tx.isDirectCashflow || isRequestCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
     );
 
     if (isDirect) {
@@ -3799,9 +3827,12 @@ export default function App() {
         if (t.id === tx.id) {
           return {
             ...t,
-            contactName: nextContactName,
+            contactName: isRequestCashflow ? t.contactName : nextContactName,
             flowType: nextFlowType,
-            isDirectCashflow: true,
+            isDirectCashflow: !isRequestCashflow,
+            isRequestCashflow: isRequestCashflow,
+            requestCashflowKind: isRequestCashflow ? nextFlowType : t.requestCashflowKind,
+            status: isRequestCashflow ? 'PENDING_APPROVAL' : t.status,
             isImmutable: false,
             originalAmount: newAmt,
             signedAmount: nextSignedAmount,
@@ -3814,12 +3845,24 @@ export default function App() {
         return t;
       });
 
+      let nextContacts = contacts;
+      if (!isRequestCashflow && tx.contactId && nextContactName && nextContactName !== tx.contactName) {
+        nextContacts = contacts.map((c) => {
+          if (c.id === tx.contactId) {
+            return { ...c, name: nextContactName };
+          }
+          return c;
+        });
+        setContacts(nextContacts);
+        storageService.saveContacts(nextContacts, activeAccount.id, activeAccount.mode);
+      }
+
       setTransactions(updatedTxs);
       setSettings(updatedSettings);
       storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
       storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
       storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
-      syncCurrentLedger(contacts, updatedTxs, updatedWalletCash, updatedSettings);
+      syncCurrentLedger(nextContacts, updatedTxs, updatedWalletCash, updatedSettings);
 
       if (authUser) {
         if (activeAccount.mode === 'ONLINE') {
@@ -3833,7 +3876,7 @@ export default function App() {
             username: authUser.username,
             transactionId: tx.id,
             updates: {
-              contactName: nextContactName,
+              contactName: isRequestCashflow ? tx.contactName : nextContactName,
               flowType: nextFlowType,
               originalAmount: newAmt,
               signedAmount: nextSignedAmount,
@@ -3844,24 +3887,12 @@ export default function App() {
             },
             walletCash: updatedWalletCash,
           })
-          .catch(() => {});
-        apiService
-          .syncWalletCash({
-            userId: authUser.id,
-            walletCash: updatedWalletCash,
-            currency: updatedSettings.currency,
-            walletCurrency: updatedSettings.walletCurrency,
-            secondaryCurrency: updatedSettings.secondaryCurrency,
-            mode: activeAccount.mode,
+          .then(() => {
+            broadcastRealtimeSync();
           })
           .catch(() => {});
       }
 
-      showToast(
-        isArabic
-          ? '✓ تم تعديل معاملة العوائد/المصاريف وتحديث رصيد الكاش بنجاح'
-          : '✓ Income/Expense updated and wallet cash recalculated'
-      );
       return;
     }
 
