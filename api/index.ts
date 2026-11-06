@@ -8110,18 +8110,24 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
 
 function isContactOnlineServer(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
-  if (c.isOnline === false) return false;
   if (c.isOnline === true || c.isOnlineVerified === true) return true;
+  if (c.mode === 'ONLINE') return true;
+  if (c.isOnline === false) return false;
+  if (c.mode === 'OFFLINE') return false;
   const id = String(c.id || '');
   if (id.startsWith('c-') && !id.startsWith('c-online-')) return false;
-  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_')) return true;
-  if (c.username) return true;
-  if (c.name && String(c.name).startsWith('@')) return true;
-  return false;
+  return true;
 }
 
 function isContactOfflineServer(c: any): boolean {
-  return !isContactOnlineServer(c);
+  if (!c || typeof c !== 'object') return false;
+  if (c.isOnline === true || c.isOnlineVerified === true) return false;
+  if (c.mode === 'ONLINE') return false;
+  const id = String(c.id || '');
+  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_')) return false;
+  if (c.username) return false;
+  if (c.name && String(c.name).startsWith('@')) return false;
+  return true;
 }
 
 function isTransactionOnlineServer(tx: any): boolean {
