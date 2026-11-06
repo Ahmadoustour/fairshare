@@ -39,7 +39,7 @@ import {
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime, toLocalDatetimeInputString } from '../utils/dateUtils';
-import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, isTransactionOffline } from '../utils/debtMatching';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 
 interface UnifiedExpensesAndGroupsProps {
@@ -239,6 +239,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     () =>
       (transactions || []).filter((t) => {
         if (!t || !t.id || t.isArchived) return false;
+        if (activeSyncMode === 'OFFLINE' && !isTransactionOffline(t)) return false;
+        if (activeSyncMode === 'ONLINE' && !isTransactionOnline(t)) return false;
         // Unaccepted transactions (both pending approvals and active modifications)
         // are strictly displayed AT THE TOP in PendingOnlineBanner.
         // They must never appear down in the regular ledger feed.
@@ -247,7 +249,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         }
         return true;
       }),
-    [transactions]
+    [transactions, activeSyncMode]
   );
   const totalCount = activeTransactions.length;
   const expenseCount = useMemo(

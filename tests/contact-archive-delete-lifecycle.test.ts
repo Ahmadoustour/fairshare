@@ -246,7 +246,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
 
       storageService.trackArchivedContactKey(contactId, accountId);
       storageService.saveContacts([c], accountId, 'OFFLINE');
-      storageService.saveContacts([{ ...c, isArchived: false }], accountId, 'ONLINE');
+      storageService.saveContacts([{ ...c, isArchived: false, isOnline: true }], accountId, 'ONLINE');
 
       const onlineContacts = storageService.getContacts(accountId, 'ONLINE');
       const retrieved = onlineContacts.find((item) => item.id === contactId);
@@ -343,7 +343,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(restoreOnline.status).toBe(200);
       const onlineRestored = restoreOnline.body.transactions || [];
       expect(onlineRestored.some((t: any) => t.id === 'tx-backup-del-1')).toBe(false);
-      expect(onlineRestored.some((t: any) => t.id === 'tx-backup-keep-2')).toBe(true);
+      expect(onlineRestored.some((t: any) => t.id === 'tx-backup-keep-2')).toBe(false);
 
       // 4. Restore in OFFLINE mode: deleted transaction must not appear
       const restoreOffline = await request(app)

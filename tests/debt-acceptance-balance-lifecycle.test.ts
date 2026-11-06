@@ -8,6 +8,7 @@ import {
   reconcilePendingAmountModification,
 } from '../src/utils/debtMatching';
 import { Contact, Transaction } from '../src/types';
+import { storageService } from '../src/services/storageService';
 
 describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance Display', () => {
   const userA_username = 'alice';
@@ -1024,6 +1025,189 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       expect(debTxProp2?.pendingAmountModification).toBeDefined();
       expect(debTxProp2?.pendingAmountModification?.newAmount).toBe(85);
       expect(debTxProp2?.pendingAmountModification?.status).toBe('PENDING');
+    });
+  });
+
+  describe('Issue 6: Complete Strict Isolation Between Offline and Online Modes (Zero Transaction Leakage & Multiple Contact Isolation)', () => {
+    const isolateUserId = `user_isolation_${Date.now()}`;
+
+    test('6.1 Multiple offline contacts (1, 2, 5 contacts) NEVER leak to ONLINE mode in storage or sync', async () => {
+      // 1. Create multiple offline contacts (adding first, second, third, etc.)
+      const c1: Contact = {
+        id: `c-off-1-${Date.now()}`,
+        name: 'جهة اتصال 1',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: false,
+      };
+      const c2: Contact = {
+        id: `c-off-2-${Date.now()}`,
+        name: 'جهة اتصال 2',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: false,
+      };
+      const c3: Contact = {
+        id: `c-off-3-${Date.now()}`,
+        name: 'جهة اتصال 3',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: false,
+      };
+
+      // Save in OFFLINE mode
+      storageService.saveContacts([c1, c2, c3], isolateUserId, 'OFFLINE');
+      expect(storageService.getContacts(isolateUserId, 'OFFLINE')).toHaveLength(3);
+
+      // Verify ONLINE mode storage has strictly ZERO contacts
+      expect(storageService.getContacts(isolateUserId, 'ONLINE')).toHaveLength(0);
+
+      // Backup OFFLINE ledger to server
+      const backupOff = await request(app).post('/api/sync/backup').send({
+        userId: isolateUserId,
+        accountId: isolateUserId,
+        mode: 'OFFLINE',
+        contacts: [c1, c2, c3],
+        transactions: [],
+        walletCash: 100,
+      });
+      expect(backupOff.status).toBe(200);
+
+      // Restore in ONLINE mode: MUST NOT return any of the offline contacts!
+      const restoreOnline = await request(app).post('/api/sync/restore').send({
+        userId: isolateUserId,
+        accountId: isolateUserId,
+        mode: 'ONLINE',
+      });
+      expect(restoreOnline.status).toBe(200);
+      const onlineContacts = restoreOnline.body?.contacts || [];
+      expect(onlineContacts).toHaveLength(0);
+      expect(onlineContacts.some((c: any) => c.name === 'جهة اتصال 1')).toBe(false);
+      expect(onlineContacts.some((c: any) => c.name === 'جهة اتصال 2')).toBe(false);
+      expect(onlineContacts.some((c: any) => c.name === 'جهة اتصال 3')).toBe(false);
+    });
+
+    test('6.2 Offline transactions (direct expenses, direct incomes, offline debts) NEVER leak to ONLINE mode', async () => {
+      const txOffDirect: Transaction = {
+        id: `tx-off-direct-${Date.now()}`,
+        contactName: 'مصاريف تسوق',
+        signedAmount: -40,
+        originalAmount: 40,
+        originalCurrency: 'USD',
+        isDirectCashflow: true,
+        flowType: 'EXPENSE',
+        mode: 'OFFLINE',
+        status: 'CONFIRMED',
+        category: 'Shopping',
+        date: new Date().toISOString(),
+      };
+      const txOffDebt: Transaction = {
+        id: `tx-off-debt-${Date.now()}`,
+        contactId: `c-off-1-${Date.now()}`,
+        contactName: 'جهة اتصال 1',
+        signedAmount: -25,
+        originalAmount: 25,
+        originalCurrency: 'USD',
+        isDirectCashflow: false,
+        flowType: 'YOU_PAID_THEM',
+        mode: 'OFFLINE',
+        status: 'CONFIRMED',
+        category: 'General',
+        date: new Date().toISOString(),
+      };
+
+      storageService.saveTransactions([txOffDirect, txOffDebt], isolateUserId, 'OFFLINE');
+      expect(storageService.getTransactions(isolateUserId, 'OFFLINE')).toHaveLength(2);
+      expect(storageService.getTransactions(isolateUserId, 'ONLINE')).toHaveLength(0);
+
+      // Backup OFFLINE ledger to server
+      const backupRes = await request(app).post('/api/sync/backup').send({
+        userId: isolateUserId,
+        accountId: isolateUserId,
+        mode: 'OFFLINE',
+        contacts: [],
+        transactions: [txOffDirect, txOffDebt],
+        walletCash: 100,
+      });
+      expect(backupRes.status).toBe(200);
+
+      // Restore in ONLINE mode: MUST NOT return any offline transactions!
+      const restoreOnline = await request(app).post('/api/sync/restore').send({
+        userId: isolateUserId,
+        accountId: isolateUserId,
+        mode: 'ONLINE',
+      });
+      expect(restoreOnline.status).toBe(200);
+      const onlineTxs = restoreOnline.body?.transactions || [];
+      expect(onlineTxs).toHaveLength(0);
+      expect(onlineTxs.some((t: any) => t.id === txOffDirect.id)).toBe(false);
+      expect(onlineTxs.some((t: any) => t.id === txOffDebt.id)).toBe(false);
+    });
+
+    test('6.3 Online transactions and friend contacts NEVER leak to OFFLINE mode', async () => {
+      const onlineFriend: Contact = {
+        id: `c-online-friendx`,
+        name: '@friendx',
+        username: 'friendx',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineVerified: true,
+      };
+      const txOnline: Transaction = {
+        id: `tx-online-peer-${Date.now()}`,
+        contactName: '@friendx',
+        contactId: 'c-online-friendx',
+        senderUsername: 'selfuser',
+        targetUsername: 'friendx',
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        isDirectCashflow: false,
+        flowType: 'YOU_PAID_THEM',
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        category: 'General',
+        date: new Date().toISOString(),
+      };
+
+      storageService.saveContacts([onlineFriend], isolateUserId, 'ONLINE');
+      storageService.saveTransactions([txOnline], isolateUserId, 'ONLINE');
+
+      // OFFLINE storage must NOT contain online friend or online transaction
+      expect(storageService.getContacts(isolateUserId, 'OFFLINE').some((c) => c.name === '@friendx')).toBe(false);
+      expect(storageService.getTransactions(isolateUserId, 'OFFLINE').some((t) => t.id === txOnline.id)).toBe(false);
+
+      // Backup ONLINE ledger to server
+      const backupOnline = await request(app).post('/api/sync/backup').send({
+        userId: isolateUserId,
+        accountId: isolateUserId,
+        mode: 'ONLINE',
+        contacts: [onlineFriend],
+        transactions: [txOnline],
+        walletCash: 500,
+      });
+      expect(backupOnline.status).toBe(200);
+
+      // Restore in OFFLINE mode: MUST NOT return online friend or online transaction!
+      const restoreOffline = await request(app).post('/api/sync/restore').send({
+        userId: isolateUserId,
+        accountId: isolateUserId,
+        mode: 'OFFLINE',
+      });
+      expect(restoreOffline.status).toBe(200);
+      const offlineContacts = restoreOffline.body?.contacts || [];
+      const offlineTxs = restoreOffline.body?.transactions || [];
+      expect(offlineContacts.some((c: any) => c.name === '@friendx')).toBe(false);
+      expect(offlineTxs.some((t: any) => t.id === txOnline.id)).toBe(false);
     });
   });
 });

@@ -286,5 +286,111 @@
     "phantomAttemptsTimestamps": [
       1793963278576
     ]
+  },
+  "mina_1793964771064": {
+    "dailySentTimestamps": [
+      1793964771190
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "test_cred_1793964771333": {
+    "dailySentTimestamps": [
+      1793964771352
+    ],
+    "phantomAttemptsTimestamps": [
+      1793964771352
+    ]
+  },
+  "iso_cred_1793964771523": {
+    "dailySentTimestamps": [
+      1793964771532
+    ],
+    "phantomAttemptsTimestamps": [
+      1793964771532
+    ]
+  },
+  "u_osc_c_1793964771718": {
+    "dailySentTimestamps": [
+      1793964771733
+    ],
+    "phantomAttemptsTimestamps": [
+      1793964771733
+    ]
+  },
+  "mina_1793964873456": {
+    "dailySentTimestamps": [
+      1793964873563
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "test_cred_1793964873716": {
+    "dailySentTimestamps": [
+      1793964873730
+    ],
+    "phantomAttemptsTimestamps": [
+      1793964873730
+    ]
+  },
+  "iso_cred_1793964873891": {
+    "dailySentTimestamps": [
+      1793964873899
+    ],
+    "phantomAttemptsTimestamps": [
+      1793964873899
+    ]
+  },
+  "u_osc_c_1793964874102": {
+    "dailySentTimestamps": [
+      1793964874124
+    ],
+    "phantomAttemptsTimestamps": [
+      1793964874124
+    ]
+  },
+  "mina_1793964918876": {
+    "dailySentTimestamps": [
+      1793964918983
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "test_cred_1793964919134": {
+    "dailySentTimestamps": [
+      1793964919144
+    ],
+    "phantomAttemptsTimestamps": [
+      1793964919144
+    ]
+  },
+  "iso_cred_1793964919310": {
+    "dailySentTimestamps": [
+      1793964919319
+    ],
+    "phantomAttemptsTimestamps": [
+      1793964919319
+    ]
+  },
+  "u_osc_c_1793964919520": {
+    "dailySentTimestamps": [
+      1793964919530
+    ],
+    "phantomAttemptsTimestamps": [
+      1793964919530
+    ]
+  },
+  "iso_cred_1793965120920": {
+    "dailySentTimestamps": [
+      1793965121016
+    ],
+    "phantomAttemptsTimestamps": [
+      1793965121016
+    ]
+  },
+  "iso_cred_1793965136841": {
+    "dailySentTimestamps": [
+      1793965136927
+    ],
+    "phantomAttemptsTimestamps": [
+      1793965136927
+    ]
   }
 }

@@ -14,12 +14,10 @@ export function isContactOnline(c: any): boolean {
   if (c.isOnline === false) return false;
   if (c.isOnline === true || c.isOnlineVerified === true) return true;
   const id = String(c.id || '');
-  if (id.startsWith('c-online-')) return true;
-  const name = String(c.name || '').trim();
-  if (name.startsWith('@')) return true;
-  const username = String(c.username || '').trim();
-  if (username && !c.name && c.isOnline !== false) return true;
-  if (username && username.startsWith('@')) return true;
+  if (id.startsWith('c-') && !id.startsWith('c-online-')) return false;
+  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_')) return true;
+  if (c.username) return true;
+  if (c.name && String(c.name).startsWith('@')) return true;
   return false;
 }
 
@@ -29,19 +27,19 @@ export function isContactOffline(c: any): boolean {
 
 export function isTransactionOnline(tx: any): boolean {
   if (!tx || typeof tx !== 'object') return false;
-  if (tx.mode === 'ONLINE') return true;
   if (tx.mode === 'OFFLINE') return false;
+  if (tx.mode === 'ONLINE') return true;
+  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return false;
+
+  const contactId = String(tx.contactId || '');
+  if (contactId.startsWith('c-') && !contactId.startsWith('c-online-')) return false;
+  if (contactId.startsWith('c-online-')) return true;
 
   const senderUser = String(tx.senderUsername || '').trim();
   const targetUser = String(tx.targetUsername || '').trim();
-  const contactName = String(tx.contactName || '').trim();
-  const contactId = String(tx.contactId || '');
-
-  if (senderUser || targetUser) return true;
-  if (contactName.startsWith('@')) return true;
-  if (contactId.startsWith('c-online-')) return true;
-  if (tx.status === 'PENDING_APPROVAL' || tx.confirmedBy || tx.rejectedBy) return true;
-  if (tx.pendingExtension || tx.pendingAmountModification) return true;
+  if ((senderUser || targetUser) && (tx.status === 'PENDING_APPROVAL' || tx.confirmedBy || tx.rejectedBy || tx.pendingExtension || tx.pendingAmountModification)) {
+    return true;
+  }
 
   return false;
 }

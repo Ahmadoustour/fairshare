@@ -44,6 +44,7 @@ import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries,
 import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isContactOffline, isTransactionOnline, isTransactionOffline } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
+import { areEmailsEqual } from './utils/canonicalEmail';
 
 const broadcastRealtimeSync = () => {
   try {
@@ -2175,7 +2176,8 @@ export default function App() {
       mode: isOnline ? 'ONLINE' : 'OFFLINE',
       status: isOnline && !isDirect ? 'PENDING_APPROVAL' : 'CONFIRMED',
       initiatedBy: activeAccount.name,
-      senderUsername: isOnline && authUser ? authUser.username : txData.senderUsername,
+      senderUsername: isOnline ? (authUser ? authUser.username : txData.senderUsername) : undefined,
+      targetUsername: isOnline ? txData.targetUsername : undefined,
       isImmutable: isDirect ? false : Boolean(txData.isImmutable),
       updatedAt: new Date().toISOString(),
     };
@@ -3329,7 +3331,7 @@ export default function App() {
     }
 
     const newContact: Contact = {
-      id: `c-${Date.now()}`,
+      id: `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
       phone: newContactData.phone?.trim() || undefined,
       notes: newContactData.notes?.trim() || undefined,
@@ -3358,7 +3360,7 @@ export default function App() {
       storageService.clearDeletedContact(newContact.id, cleanName, activeAccount.id, 'OFFLINE');
       storageService.untrackArchivedContactKey(newContact.id, activeAccount.id);
       storageService.untrackArchivedContactKey(cleanName, activeAccount.id);
-      const updatedOffline = [...offlineContacts, newContact];
+      const updatedOffline = [...offlineContacts.filter(isContactOffline), newContact];
       storageService.saveContacts(updatedOffline, activeAccount.id, 'OFFLINE');
       offlineVaultService.syncToVault().catch(() => {});
       showToast(

@@ -126,7 +126,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     if (activeSyncMode === 'ONLINE') {
       const myClean = cleanUsername(currentUsername);
       for (const tx of transactions || []) {
-        if (!tx || !isTransactionOnline(tx) || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
+        if (!tx || !isTransactionOnline(tx) || tx.mode === 'OFFLINE' || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
         const sClean = cleanUsername(tx.senderUsername);
         const tgClean = cleanUsername(tx.targetUsername);
         const isSenderMe = Boolean(myClean && sClean === myClean);
@@ -140,7 +140,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         const onlineKey = `online:${peer}`;
         if (!seen.has(onlineKey)) {
           seen.add(onlineKey);
-          const existingMatch = contacts.find((c) => Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@')) && cleanUsername(c.username || c.name) === peer);
+          const existingMatch = contacts.find((c) => isContactOnline(c) && cleanUsername(c.username || c.name) === peer);
           deduplicated.push({
             id: `c-online-${peer}`,
             name: `@${peer}`,
@@ -151,6 +151,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             netBalanceUSD: 0,
             totalGivenUSD: 0,
             totalPaidUSD: 0,
+            isOnline: true,
             isOnlineVerified: true,
           });
         }

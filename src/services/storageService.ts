@@ -590,16 +590,17 @@ export const storageService = {
         return c;
       });
     }
-    if (isOffline) {
+    if (mode === 'OFFLINE') {
       return contacts.filter(isContactOffline);
     }
-    // Strict isolation for ONLINE mode: Never return offline manual contacts!
-    const onlineFiltered = contacts.filter((c) => c.isOnline !== false);
-    // If any stale offline contacts were stored in the online key, clean them up
-    if (onlineFiltered.length !== contacts.length) {
-      safeLocalStorageSet(key, JSON.stringify(onlineFiltered));
+    if (mode === 'ONLINE' || key.endsWith('_ONLINE')) {
+      const onlineFiltered = contacts.filter(isContactOnline);
+      if (onlineFiltered.length !== contacts.length) {
+        safeLocalStorageSet(key, JSON.stringify(onlineFiltered));
+      }
+      return onlineFiltered;
     }
-    return onlineFiltered;
+    return isOffline ? contacts.filter(isContactOffline) : contacts;
   },
 
   saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
@@ -640,9 +641,12 @@ export const storageService = {
       return { ...c, isArchived: false, archivedAt: undefined };
     });
 
-    const toSave = isOffline
-      ? processed.filter(isContactOffline)
-      : processed.filter((c) => c.isOnline !== false);
+    let toSave = processed;
+    if (mode === 'OFFLINE') {
+      toSave = processed.filter(isContactOffline);
+    } else if (mode === 'ONLINE') {
+      toSave = processed.filter(isContactOnline);
+    }
     safeLocalStorageSet(key, JSON.stringify(toSave));
     if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {
       this.notifyOfflineChange();
@@ -756,17 +760,21 @@ export const storageService = {
           const shouldBeArchived = Boolean(tx.isArchived) || isArchivedByKey;
           return {
             ...tx,
+            settled: Boolean(tx.settled),
             isArchived: shouldBeArchived ? true : tx.isArchived,
             originalAmount: tx.originalAmount ?? Math.abs(tx.signedAmount),
             originalCurrency: tx.originalCurrency ?? 'USD',
           };
         });
 
-      const modeFiltered = isOffline
-        ? processed.filter(isTransactionOffline)
-        : processed.filter(isTransactionOnline);
+      let modeFiltered = processed;
+      if (mode === 'ONLINE') {
+        modeFiltered = processed.filter(isTransactionOnline);
+      } else if (mode === 'OFFLINE') {
+        modeFiltered = processed.filter(isTransactionOffline);
+      }
 
-      if (modeFiltered.length !== parsed.length) {
+      if (mode && modeFiltered.length !== parsed.length) {
         safeLocalStorageSet(key, JSON.stringify(modeFiltered));
       }
       return modeFiltered;
@@ -777,7 +785,6 @@ export const storageService = {
 
   saveTransactions(transactions: Transaction[], accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_txs', accountId, mode);
-    const isOffline = mode === 'OFFLINE' || key.endsWith('_OFFLINE');
     const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
     const filtered = (transactions || [])
       .filter(
@@ -793,9 +800,12 @@ export const storageService = {
         return shouldBeArchived ? { ...tx, isArchived: true } : tx;
       });
 
-    const toSave = isOffline
-      ? filtered.filter(isTransactionOffline)
-      : filtered.filter(isTransactionOnline);
+    let toSave = filtered;
+    if (mode === 'OFFLINE') {
+      toSave = filtered.filter(isTransactionOffline);
+    } else if (mode === 'ONLINE') {
+      toSave = filtered.filter(isTransactionOnline);
+    }
 
     safeLocalStorageSet(key, JSON.stringify(toSave));
     if (!mode || mode === 'OFFLINE' || key.includes('OFFLINE')) {

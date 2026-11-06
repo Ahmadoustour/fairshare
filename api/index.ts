@@ -8113,12 +8113,10 @@ function isContactOnlineServer(c: any): boolean {
   if (c.isOnline === false) return false;
   if (c.isOnline === true || c.isOnlineVerified === true) return true;
   const id = String(c.id || '');
-  if (id.startsWith('c-online-')) return true;
-  const name = String(c.name || '').trim();
-  if (name.startsWith('@')) return true;
-  const username = String(c.username || '').trim();
-  if (username && !c.name && c.isOnline !== false) return true;
-  if (username && username.startsWith('@')) return true;
+  if (id.startsWith('c-') && !id.startsWith('c-online-')) return false;
+  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_')) return true;
+  if (c.username) return true;
+  if (c.name && String(c.name).startsWith('@')) return true;
   return false;
 }
 
@@ -8128,19 +8126,19 @@ function isContactOfflineServer(c: any): boolean {
 
 function isTransactionOnlineServer(tx: any): boolean {
   if (!tx || typeof tx !== 'object') return false;
-  if (tx.mode === 'ONLINE') return true;
   if (tx.mode === 'OFFLINE') return false;
+  if (tx.mode === 'ONLINE') return true;
+  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return false;
+
+  const contactId = String(tx.contactId || '');
+  if (contactId.startsWith('c-') && !contactId.startsWith('c-online-')) return false;
+  if (contactId.startsWith('c-online-')) return true;
 
   const senderUser = String(tx.senderUsername || '').trim();
   const targetUser = String(tx.targetUsername || '').trim();
-  const contactName = String(tx.contactName || '').trim();
-  const contactId = String(tx.contactId || '');
-
-  if (senderUser || targetUser) return true;
-  if (contactName.startsWith('@')) return true;
-  if (contactId.startsWith('c-online-')) return true;
-  if (tx.status === 'PENDING_APPROVAL' || tx.confirmedBy || tx.rejectedBy) return true;
-  if (tx.pendingExtension || tx.pendingAmountModification) return true;
+  if ((senderUser || targetUser) && (tx.status === 'PENDING_APPROVAL' || tx.confirmedBy || tx.rejectedBy || tx.pendingExtension || tx.pendingAmountModification)) {
+    return true;
+  }
 
   return false;
 }
@@ -8274,6 +8272,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         const amt = Number(tx.originalAmount !== undefined ? tx.originalAmount : (tx.signedAmount !== undefined ? tx.signedAmount : 0));
         return !isNaN(amt) && isFinite(amt);
       })
+      .map((tx: any) => ({
+        ...tx,
+        mode: isOnlineSync ? 'ONLINE' : 'OFFLINE',
+      }))
       .filter(isOnlineSync ? isTransactionOnlineServer : isTransactionOfflineServer);
 
     // Collect existing server transactions across all primary keys of the SAME mode so multi-key splits never cause flickering
@@ -8982,79 +8984,31 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       }
     }
 
-    // Fallback 0: Direct check on ledgers[userId] if keyed simply
-    if (!entry) {
-      for (const p of userCandidatePrefixes) {
-        if (ledgers[p]) {
-          entry = ledgers[p];
-          break;
-        }
-      }
-    }
-
-    // Fallback 1: Check the alternate mode ONLY if this specific mode has no entry at all and we are requesting ONLINE
-    if (!entry && currentMode === 'ONLINE' && (ledgers[altKey] || ledgers[`${rawUserId}_${safeAccountId}_${altMode}`])) {
-      const altEntry = ledgers[altKey] || ledgers[`${rawUserId}_${safeAccountId}_${altMode}`];
-      if (altEntry) {
-        entry = {
-          ...altEntry,
-          contacts: (altEntry.contacts || []).filter((c: any) => isContactOnlineServer(c)),
-          transactions: (altEntry.transactions || []).filter((t: any) => isTransactionOnlineServer(t)),
-        };
-      }
-    }
-
-    // Fallbacks 2, 3, 4: ONLY for primary / default account requests when no specific sub-account is targeted
+    // Strict Mode Isolation: Only query ledgers belonging strictly to the SAME mode (currentMode)
+    // Never fall back to opposite mode (altMode) — offline transactions/contacts must NEVER leak to online or vice-versa!
     if (!isSpecificSubAccount && !entry) {
-      for (const p of userCandidatePrefixes) {
-        const altCand =
-          ledgers[`${p}_${p}_${altMode}`] ||
-          ledgers[`${p}_acc_current_${altMode}`] ||
-          ledgers[`${p}_acc_main_${altMode}`];
-        if (altCand) {
-          entry = currentMode === 'ONLINE'
-            ? {
-                ...altCand,
-                contacts: (altCand.contacts || []).filter((c: any) => isContactOnlineServer(c)),
-                transactions: (altCand.transactions || []).filter((t: any) => isTransactionOnlineServer(t)),
-              }
-            : {
-                ...altCand,
-                contacts: (altCand.contacts || []).filter((c: any) => isContactOfflineServer(c)),
-                transactions: (altCand.transactions || []).filter((t: any) => isTransactionOfflineServer(t)),
-              };
-          break;
-        }
-      }
-
-      if (!entry || (!entry.contacts?.length && !entry.transactions?.length)) {
-        const candidateKeys = Object.keys(ledgers).filter(
-          (k) => userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && !k.endsWith('_accounts_list')
-        );
-        const withData = candidateKeys.filter(
-          (k) => (ledgers[k]?.transactions?.length > 0 || ledgers[k]?.contacts?.length > 0)
-        );
-        if (withData.length > 0) {
-          const modeCandidates = withData.filter((k) => k.endsWith(`_${currentMode}`));
-          const pickList = modeCandidates.length > 0 ? modeCandidates : withData;
-          pickList.sort((a, b) => {
-            const timeA = ledgers[a]?.updatedAt || '';
-            const timeB = ledgers[b]?.updatedAt || '';
-            return timeB.localeCompare(timeA);
-          });
-          if (pickList.length > 0) {
-            const rawPick = ledgers[pickList[0]];
-            entry = {
-              ...rawPick,
-              contacts: (rawPick.contacts || []).filter((c: any) =>
-                currentMode === 'ONLINE' ? isContactOnlineServer(c) : isContactOfflineServer(c)
-              ),
-              transactions: (rawPick.transactions || []).filter((t: any) =>
-                currentMode === 'ONLINE' ? isTransactionOnlineServer(t) : isTransactionOfflineServer(t)
-              ),
-            };
-          }
-        }
+      const modeKeys = Object.keys(ledgers).filter(
+        (k) => userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && k.endsWith(`_${currentMode}`) && !k.endsWith('_accounts_list')
+      );
+      const withData = modeKeys.filter(
+        (k) => (ledgers[k]?.transactions?.length > 0 || ledgers[k]?.contacts?.length > 0)
+      );
+      if (withData.length > 0) {
+        withData.sort((a, b) => {
+          const timeA = ledgers[a]?.updatedAt || '';
+          const timeB = ledgers[b]?.updatedAt || '';
+          return timeB.localeCompare(timeA);
+        });
+        const rawPick = ledgers[withData[0]];
+        entry = {
+          ...rawPick,
+          contacts: (rawPick.contacts || []).filter((c: any) =>
+            currentMode === 'ONLINE' ? isContactOnlineServer(c) : isContactOfflineServer(c)
+          ),
+          transactions: (rawPick.transactions || []).filter((t: any) =>
+            currentMode === 'ONLINE' ? isTransactionOnlineServer(t) : isTransactionOfflineServer(t)
+          ),
+        };
       }
     }
 
@@ -10783,10 +10737,15 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       const checkEntries = Object.entries(ledgers).filter(([k]) => 
         k.startsWith(`${senderUserId}_`) || (sender?.id && k.startsWith(`${sender.id}_`)) || (cleanSenderUser && k.startsWith(`${cleanSenderUser}_`))
       );
+      const seen24hTxKeys = new Set<string>();
       for (const [, lEntry] of checkEntries) {
         if (!Array.isArray(lEntry?.transactions)) continue;
         for (const t of lEntry.transactions) {
           if (!t || t.isDirectCashflow || t.status === 'REJECTED') continue;
+          const txKey = t.originalTxId || t.id;
+          if (!txKey || seen24hTxKeys.has(txKey)) continue;
+          seen24hTxKeys.add(txKey);
+
           const tTarget = sanitizeUsername(t.targetUsername || t.contactName);
           const tSender = sanitizeUsername(t.senderUsername);
           if (
