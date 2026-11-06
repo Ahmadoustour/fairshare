@@ -11,6 +11,7 @@ export function cleanUsername(val?: string | null): string {
 
 export function isContactOnline(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
+  if (c.isOnlineLocal === true) return true;
   if (c.isOnline === true || c.isOnlineVerified === true) return true;
   if (c.mode === 'ONLINE') return true;
   if (c.isOnline === false) return false;
@@ -22,6 +23,7 @@ export function isContactOnline(c: any): boolean {
 
 export function isContactOffline(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
+  if (c.isOnlineLocal === true) return false;
   if (c.isOnline === true || c.isOnlineVerified === true) return false;
   if (c.mode === 'ONLINE') return false;
   const id = String(c.id || '');

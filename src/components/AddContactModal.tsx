@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, User, Phone, FileText, Check, Palette, Plus } from 'lucide-react';
 import { Language, TRANSLATIONS } from '../utils/translations';
+import { AppSyncMode } from '../types';
 
 interface AddContactModalProps {
   isOpen: boolean;
@@ -14,6 +15,7 @@ interface AddContactModalProps {
   lang: Language;
   existingContactNames?: string[];
   initialName?: string;
+  mode?: AppSyncMode;
 }
 
 const AVATAR_COLORS = [
@@ -34,6 +36,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
   lang,
   existingContactNames = [],
   initialName = '',
+  mode = 'OFFLINE',
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -112,7 +115,9 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                 {isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                {isArabic ? 'حساب محلي (وضع الأوفلاين)' : 'Local Account (Offline Mode)'}
+                {isArabic
+                  ? (mode === 'ONLINE' ? 'جهة اتصال محلية (وضع الأونلاين)' : 'جهة اتصال محلية (وضع الأوفلاين)')
+                  : (mode === 'ONLINE' ? 'Local Contact (Online Mode)' : 'Local Contact (Offline Mode)')}
               </p>
             </div>
           </div>

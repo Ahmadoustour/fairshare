@@ -930,7 +930,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         confirmBtnText={isArabic ? 'نعم، احذف نهائياً' : 'Yes, Delete'}
       />
 
-      {/* Add Contact Modal (Offline mode) */}
+      {/* Add Contact Modal */}
       {onAddContact && (
         <AddContactModal
           isOpen={isAddContactOpen}
@@ -941,7 +941,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             setContactSearchQuery('');
           }}
           lang={lang}
-          existingContactNames={contacts.filter((c) => !c.isOnline && !c.isOnlineVerified && !c.id?.startsWith('c-online-')).map((c) => c.name)}
+          mode={activeSyncMode}
+          existingContactNames={contacts.map((c) => c.name)}
           initialName={contactSearchQuery.trim()}
         />
       )}

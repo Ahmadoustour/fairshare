@@ -19,7 +19,7 @@ const __dirname: string = getDirname();
 const isDev = process.env.NODE_ENV !== 'production';
 const portArgIdx = process.argv.indexOf('--port');
 const portFromArgs = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? Number(process.argv[portArgIdx + 1]) : null;
-const PORT = portFromArgs || (process.env.PORT && process.env.PORT !== '8080' ? Number(process.env.PORT) : 3000);
+const PORT = portFromArgs || 3000;
 const server = http.createServer(app);
 
 async function startServer() {

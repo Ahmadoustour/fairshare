@@ -3420,12 +3420,14 @@ export default function App() {
     const cleanName = newContactData.name.trim();
     if (!cleanName) return;
 
+    const isOnline = activeAccount.mode === 'ONLINE';
+
+    // Check if contact already exists in active contacts list
     const exists = contacts.some(
       (c) =>
-        !c.isOnline &&
-        !c.isOnlineVerified &&
-        !c.id?.startsWith('c-online-') &&
-        c.name.toLowerCase() === cleanName.toLowerCase()
+        c &&
+        !c.isArchived &&
+        cleanUsername(c.username || c.name) === cleanUsername(cleanName)
     );
     if (exists) {
       showToast(
@@ -3437,7 +3439,9 @@ export default function App() {
     }
 
     const newContact: Contact = {
-      id: `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: isOnline
+        ? `c-online-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+        : `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
       phone: newContactData.phone?.trim() || undefined,
       notes: newContactData.notes?.trim() || undefined,
@@ -3447,49 +3451,28 @@ export default function App() {
       totalGivenUSD: 0,
       totalPaidUSD: 0,
       isArchived: false,
-      isOnline: false,
+      isOnline: isOnline,
+      isOnlineLocal: isOnline ? true : undefined,
+      mode: isOnline ? 'ONLINE' : 'OFFLINE',
     };
 
-    if (activeAccount.mode === 'ONLINE') {
-      const offlineContacts = storageService.getContacts(activeAccount.id, 'OFFLINE');
-      const offlineExists = offlineContacts.some(
-        (c) => isContactOffline(c) && c.name.toLowerCase() === cleanName.toLowerCase()
-      );
-      if (offlineExists) {
-        showToast(
-          isArabic
-            ? `⚠️ جهة الاتصال "${cleanName}" موجودة بالفعل مسبقاً في وضع الأوفلاين`
-            : `⚠️ Contact "${cleanName}" already exists in Offline mode`
-        );
-        return;
-      }
-      storageService.clearDeletedContact(newContact.id, cleanName, activeAccount.id, 'OFFLINE');
-      storageService.untrackArchivedContactKey(newContact.id, activeAccount.id);
-      storageService.untrackArchivedContactKey(cleanName, activeAccount.id);
-      const updatedOffline = [...offlineContacts.filter(isContactOffline), newContact];
-      storageService.saveContacts(updatedOffline, activeAccount.id, 'OFFLINE');
-      offlineVaultService.syncToVault().catch(() => {});
-      showToast(
-        isArabic
-          ? `✓ تم حفظ جهة الاتصال "${cleanName}" في وضع الأوفلاين (المحلي) بنجاح`
-          : `✓ Contact "${cleanName}" saved to Offline mode successfully`
-      );
-      return;
-    }
-
-    storageService.clearDeletedContact(newContact.id, cleanName, activeAccount.id, 'OFFLINE');
+    storageService.clearDeletedContact(newContact.id, cleanName, activeAccount.id, activeAccount.mode);
     storageService.untrackArchivedContactKey(newContact.id, activeAccount.id);
     storageService.untrackArchivedContactKey(cleanName, activeAccount.id);
-    const updatedContacts = [...contacts.filter(isContactOffline), newContact];
+
+    const baseContacts = contacts.filter((c) => (isOnline ? isContactOnline(c) : isContactOffline(c)));
+    const updatedContacts = [...baseContacts, newContact];
     setContacts(updatedContacts);
     contactsRef.current = updatedContacts;
-    storageService.saveContacts(updatedContacts, activeAccount.id, 'OFFLINE');
+    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(updatedContacts, transactions, settings.currentWalletCashUSD);
     offlineVaultService.syncToVault().catch(() => {});
 
     showToast(
       isArabic
-        ? `✓ تم إضافة جهة الاتصال "${cleanName}" بنجاح`
+        ? (isOnline
+            ? `✓ تم إضافة جهة الاتصال المحلية "${cleanName}" إلى قائمة الأصدقاء بنجاح`
+            : `✓ تم إضافة جهة الاتصال "${cleanName}" بنجاح`)
         : `✓ Contact "${cleanName}" added successfully`
     );
   };
@@ -6262,7 +6245,10 @@ export default function App() {
             setIsAuthModalOpen(true);
           }}
           onNavigateToAccountSecurity={() => setActiveTab('ACCOUNT_SECURITY')}
-          onOpenAddContact={() => setIsAddContactModalOpen(true)}
+          onOpenAddContact={() => {
+            setQuickInputPrefill({ contactName: '', sign: '+' });
+            setIsAddContactModalOpen(true);
+          }}
           onOpenFriendRequests={
             activeAccount.mode === 'ONLINE' && authUser?.username
               ? () => setIsFriendRequestsOpen(true)
@@ -6364,7 +6350,10 @@ export default function App() {
               onOpenQuickInputForContact={handleOpenQuickInputForContact}
               onUpdateContact={handleUpdateContact}
               onAddContact={handleAddContact}
-              onOpenAddContactModal={() => setIsAddContactModalOpen(true)}
+              onOpenAddContactModal={() => {
+                setQuickInputPrefill({ contactName: '', sign: '+' });
+                setIsAddContactModalOpen(true);
+              }}
               onArchiveContact={handleArchiveContact}
               onRestoreContact={handleRestoreContact}
               onDeleteContact={handleDeleteContact}
@@ -6560,24 +6549,22 @@ export default function App() {
         walletCurrency={settings.walletCurrency || 'USD'}
       />
 
-      {/* Add Contact Modal triggered from Quick Input or in Offline mode */}
+      {/* Add Contact Modal triggered from Contacts view or Quick Input */}
       {isAddContactModalOpen && (
         <AddContactModal
           isOpen={isAddContactModalOpen}
-          onClose={() => setIsAddContactModalOpen(false)}
+          onClose={() => {
+            setIsAddContactModalOpen(false);
+            setQuickInputPrefill({ contactName: '', sign: '+' });
+          }}
           onAddContact={(newC) => {
             handleAddContact(newC);
             setIsAddContactModalOpen(false);
-            if (quickInputPrefill.contactName) {
-              setQuickInputPrefill((prev) => ({
-                ...prev,
-                contactName: newC.name,
-              }));
-              setIsQuickInputOpen(true);
-            }
+            setQuickInputPrefill({ contactName: '', sign: '+' });
           }}
           lang={lang}
-          existingContactNames={contacts.filter((c) => !c.isOnline && !c.isOnlineVerified && !c.id?.startsWith('c-online-')).map((c) => c.name)}
+          mode={activeAccount.mode}
+          existingContactNames={contacts.map((c) => c.name)}
           initialName={quickInputPrefill.contactName}
         />
       )}
