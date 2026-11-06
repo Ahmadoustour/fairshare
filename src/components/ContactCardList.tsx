@@ -115,6 +115,12 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     } catch {}
   };
 
+  React.useEffect(() => {
+    if (activeSyncMode === 'OFFLINE' && viewCategory === 'FRIENDS') {
+      setViewCategory('CONTACTS');
+    }
+  }, [activeSyncMode]);
+
   const activeContacts = useMemo(() => {
     let unarchived = contacts.filter((c) => !c.isArchived);
     if (activeSyncMode === 'OFFLINE') {

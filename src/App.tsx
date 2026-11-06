@@ -2149,7 +2149,7 @@ export default function App() {
       if (!contactExists) {
         const isOnlineLocalContact = isOnline && (!targetUserClean || !newContactName.startsWith('@'));
         const newContact: Contact = {
-          id: txData.contactId || (isOnline ? (isOnlineLocalContact ? `c-local-${Date.now()}` : `c-online-${targetUserClean || Date.now()}`) : `c-${Date.now()}`),
+          id: txData.contactId || (isOnline ? (isOnlineLocalContact ? `c-online-local-${Date.now()}` : `c-online-${targetUserClean || Date.now()}`) : `c-${Date.now()}`),
           name: newContactName,
           username: isPeerFriend ? (targetUserClean || cleanUsername(newContactName)) : undefined,
           avatarColor: 'bg-emerald-600',
@@ -2161,6 +2161,7 @@ export default function App() {
           isOnline: isOnline ? true : false,
           isOnlineLocal: isOnlineLocalContact,
           isOnlineVerified: isOnline && isPeerFriend,
+          isFriend: Boolean(isOnline && isPeerFriend),
           mode: isOnline ? 'ONLINE' : 'OFFLINE',
         };
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
