@@ -33,6 +33,30 @@ export function isContactOffline(c: any): boolean {
   return true;
 }
 
+/**
+ * Checks whether a contact is a verified online friend (linked to a registered account on the server).
+ * Strictly excludes local contacts created in online mode (c.isOnlineLocal === true).
+ */
+export function isFriendContact(c: any): boolean {
+  if (!c || typeof c !== 'object') return false;
+  if (c.isOnlineLocal === true) return false;
+  if (c.isOnlineVerified === true) return true;
+  const id = String(c.id || '');
+  if (id.startsWith('c-online-') && !id.startsWith('c-online-local-')) return true;
+  if (c.username && !c.isOnlineLocal) return true;
+  if (c.name && String(c.name).trim().startsWith('@') && !c.isOnlineLocal) return true;
+  return false;
+}
+
+/**
+ * Checks whether a contact is a local contact (personal contact entry, not a server-verified friend).
+ * Includes all offline contacts and local-only contacts in online mode.
+ */
+export function isLocalContact(c: any): boolean {
+  if (!c || typeof c !== 'object') return false;
+  return !isFriendContact(c);
+}
+
 export function isTransactionOnline(tx: any): boolean {
   if (!tx || typeof tx !== 'object') return false;
   if (tx.mode === 'OFFLINE') return false;
@@ -93,6 +117,11 @@ export function isTransactionForContact(
 
   // An offline contact must never match an online transaction
   if (contact.isOnline === false && isTransactionOnline(tx)) {
+    return false;
+  }
+
+  // A local contact must never match bilateral online transactions created between registered peer users unless explicitly linked by contactId
+  if (isLocalContact(contact) && (tx.senderUsername || tx.targetUsername) && !tx.contactId) {
     return false;
   }
 
@@ -211,8 +240,14 @@ export function isTransactionAssociatedWithContact(
   }
 
   // 1. Direct contact ID match
-  if (cId && txContactId && cId === txContactId) {
-    return true;
+  if (cId && txContactId) {
+    if (cId === txContactId) return true;
+    return false;
+  }
+
+  // A local contact must never match bilateral online transactions created between registered peer users unless explicitly linked by contactId
+  if (isLocalContact(contact) && (tx.senderUsername || tx.targetUsername) && !txContactId) {
+    return false;
   }
 
   // 2. Name matches

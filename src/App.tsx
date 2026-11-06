@@ -41,7 +41,7 @@ import { AddContactModal } from './components/AddContactModal';
 
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
-import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isContactOffline, isTransactionOnline, isTransactionOffline } from './utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isContactOffline, isTransactionOnline, isTransactionOffline, isFriendContact, isLocalContact } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
 import { areEmailsEqual } from './utils/canonicalEmail';
@@ -566,7 +566,7 @@ export default function App() {
             .filter((f: string) => Boolean(f) && f !== myClean);
 
           const contactFriends = (contactsRef.current || [])
-            .filter((c) => Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@')))
+            .filter(isFriendContact)
             .map((c) => String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, ''))
             .filter((n) => Boolean(n) && n !== myClean);
 
@@ -595,10 +595,8 @@ export default function App() {
 
             setContacts((prevContacts) => {
               let updated = false;
-              // Strictly isolate: in ONLINE mode, never keep offline local contacts!
-              const onlineOnly = prevContacts.filter(
-                (c) => Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@') || c.username || c.userId)
-              );
+              // Strictly isolate: in ONLINE mode, retain only online contacts (both verified friends and local online contacts)
+              const onlineOnly = prevContacts.filter(isContactOnline);
               if (onlineOnly.length !== prevContacts.length) {
                 updated = true;
               }
@@ -623,7 +621,7 @@ export default function App() {
 
               for (const friendName of sanitizedFriends) {
                 const alreadyInContacts = nextContacts.some(
-                  (c) => Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@')) &&
+                  (c) => isFriendContact(c) &&
                     String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === friendName
                 );
                 const prof = profilesMap.get(friendName);
@@ -2137,15 +2135,21 @@ export default function App() {
     let currentContacts = [...contacts];
 
     if (newContactName) {
+      const isPeerFriend = newContactName.startsWith('@');
       const contactExists = currentContacts.some(
-        (c) => c.name.toLowerCase() === newContactName.toLowerCase() ||
-               (txData.contactId && c.id === txData.contactId)
+        (c) =>
+          (txData.contactId && c.id === txData.contactId) ||
+          (!txData.contactId && (
+            (isPeerFriend && isFriendContact(c) && cleanUsername(c.username || c.name) === cleanUsername(newContactName)) ||
+            (!isPeerFriend && isLocalContact(c) && cleanUsername(c.name) === cleanUsername(newContactName))
+          ))
       );
       if (!contactExists) {
         const isOnlineLocalContact = isOnline && (!targetUserClean || !newContactName.startsWith('@'));
         const newContact: Contact = {
           id: txData.contactId || (isOnline ? (isOnlineLocalContact ? `c-local-${Date.now()}` : `c-online-${targetUserClean || Date.now()}`) : `c-${Date.now()}`),
           name: newContactName,
+          username: isPeerFriend ? (targetUserClean || cleanUsername(newContactName)) : undefined,
           avatarColor: 'bg-emerald-600',
           createdAt: new Date().toISOString(),
           // For direct expenses/incomes and request cashflows, initial debt balance is 0. For online debts, starts 0 until approved!
@@ -2154,6 +2158,7 @@ export default function App() {
           totalPaidUSD: !isDirect && !isRequestCashflow ? (isOnline ? 0 : (txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0)) : 0,
           isOnline: isOnline ? true : false,
           isOnlineLocal: isOnlineLocalContact,
+          isOnlineVerified: isOnline && isPeerFriend,
           mode: isOnline ? 'ONLINE' : 'OFFLINE',
         };
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
@@ -3422,12 +3427,14 @@ export default function App() {
 
     const isOnline = activeAccount.mode === 'ONLINE';
 
-    // Check if contact already exists in active contacts list
+    // Check if contact already exists in active local contacts list (friends do not block local contacts with the same name)
     const exists = contacts.some(
       (c) =>
         c &&
         !c.isArchived &&
-        cleanUsername(c.username || c.name) === cleanUsername(cleanName)
+        isLocalContact(c) &&
+        (isOnline ? isContactOnline(c) : isContactOffline(c)) &&
+        cleanUsername(c.name) === cleanUsername(cleanName)
     );
     if (exists) {
       showToast(
@@ -3453,6 +3460,7 @@ export default function App() {
       isArchived: false,
       isOnline: isOnline,
       isOnlineLocal: isOnline ? true : undefined,
+      isOnlineVerified: false,
       mode: isOnline ? 'ONLINE' : 'OFFLINE',
     };
 
@@ -3470,9 +3478,7 @@ export default function App() {
 
     showToast(
       isArabic
-        ? (isOnline
-            ? `✓ تم إضافة جهة الاتصال المحلية "${cleanName}" إلى قائمة الأصدقاء بنجاح`
-            : `✓ تم إضافة جهة الاتصال "${cleanName}" بنجاح`)
+        ? `✓ تم إضافة جهة الاتصال "${cleanName}" بنجاح`
         : `✓ Contact "${cleanName}" added successfully`
     );
   };
@@ -6564,7 +6570,9 @@ export default function App() {
           }}
           lang={lang}
           mode={activeAccount.mode}
-          existingContactNames={contacts.map((c) => c.name)}
+          existingContactNames={contacts
+            .filter((c) => !c.isArchived && isLocalContact(c) && (activeAccount.mode === 'ONLINE' ? isContactOnline(c) : isContactOffline(c)))
+            .map((c) => c.name)}
           initialName={quickInputPrefill.contactName}
         />
       )}
@@ -6594,7 +6602,7 @@ export default function App() {
             }
             setContacts((prev) => {
               const exists = prev.some((c) => {
-                const isOnlineFriend = Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@'));
+                const isOnlineFriend = isFriendContact(c);
                 if (!isOnlineFriend) return false;
                 const cUser = String(c.username || c.name || '')
                   .toLowerCase()
@@ -6605,7 +6613,7 @@ export default function App() {
               });
               if (exists) return prev;
               const newC: Contact = {
-                id: friendContact.id || `c-${Date.now()}`,
+                id: friendContact.id || `c-online-${cleanFriendUser}`,
                 name: friendContact.name || `@${cleanFriendUser}`,
                 username: cleanFriendUser,
                 phone: friendContact.phone || undefined,

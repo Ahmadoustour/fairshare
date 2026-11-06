@@ -593,5 +593,171 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(restored.some((t: any) => t.id === tx55.id)).toBe(false);
     });
   });
+
+  describe('9. Friends vs Contacts Isolation & Same-Name Coexistence Suite', () => {
+    const { isFriendContact, isLocalContact, isTransactionForContact, cleanUsername } = require('../src/utils/debtMatching');
+
+    it('Correctly distinguishes verified online friends from local online contacts', () => {
+      const friend: Contact = {
+        id: 'c-online-ahmed',
+        name: '@ahmed',
+        username: 'ahmed',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineVerified: true,
+      };
+
+      const localContact: Contact = {
+        id: 'c-online-local-12345',
+        name: 'ahmed',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineLocal: true,
+        isOnlineVerified: false,
+        mode: 'ONLINE',
+      };
+
+      const offlineContact: Contact = {
+        id: 'c-67890',
+        name: 'ahmed',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: false,
+        mode: 'OFFLINE',
+      };
+
+      expect(isFriendContact(friend)).toBe(true);
+      expect(isLocalContact(friend)).toBe(false);
+
+      expect(isFriendContact(localContact)).toBe(false);
+      expect(isLocalContact(localContact)).toBe(true);
+
+      expect(isFriendContact(offlineContact)).toBe(false);
+      expect(isLocalContact(offlineContact)).toBe(true);
+    });
+
+    it('Allows a friend and a local contact with the identical name to coexist without deduplication collision', () => {
+      const friend: Contact = {
+        id: 'c-online-ahmed',
+        name: '@ahmed',
+        username: 'ahmed',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineVerified: true,
+      };
+
+      const localContact: Contact = {
+        id: 'c-online-local-99999',
+        name: 'ahmed',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineLocal: true,
+        isOnlineVerified: false,
+        mode: 'ONLINE',
+      };
+
+      const list = [friend, localContact];
+      const seen = new Set<string>();
+      const deduplicated: Contact[] = [];
+
+      for (const c of list) {
+        const cleanName = String(c.username || c.name || '')
+          .trim()
+          .toLowerCase()
+          .replace(/^@+/, '')
+          .replace(/@+$/, '');
+        const isOnlineContact = c.isOnline === true;
+        const isFriend = isFriendContact(c);
+        const key = isFriend
+          ? `friend:${cleanName}`
+          : (isOnlineContact ? `online:local:${c.id || cleanName}` : `offline:${c.id || cleanName}`);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        deduplicated.push(c);
+      }
+
+      expect(deduplicated).toHaveLength(2);
+      expect(deduplicated.find(isFriendContact)?.id).toBe('c-online-ahmed');
+      expect(deduplicated.find(isLocalContact)?.id).toBe('c-online-local-99999');
+    });
+
+    it('Strictly isolates transactions between friend and local contact sharing the same name', () => {
+      const friend: Contact = {
+        id: 'c-online-ahmed',
+        name: '@ahmed',
+        username: 'ahmed',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineVerified: true,
+      };
+
+      const localContact: Contact = {
+        id: 'c-online-local-99999',
+        name: 'ahmed',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineLocal: true,
+        isOnlineVerified: false,
+        mode: 'ONLINE',
+      };
+
+      const friendTx: Transaction = {
+        id: 'tx-friend-1',
+        contactId: 'c-online-ahmed',
+        contactName: '@ahmed',
+        targetUsername: 'ahmed',
+        signedAmount: 100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        settled: false,
+        status: 'CONFIRMED',
+      };
+
+      const localTx: Transaction = {
+        id: 'tx-local-1',
+        contactId: 'c-online-local-99999',
+        contactName: 'ahmed',
+        signedAmount: 50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        settled: false,
+        status: 'CONFIRMED',
+      };
+
+      // Friend tx matches friend, but NOT local contact
+      expect(isTransactionForContact(friendTx, friend, 'me', 'my-id')).toBe(true);
+      expect(isTransactionForContact(friendTx, localContact, 'me', 'my-id')).toBe(false);
+
+      // Local tx matches local contact, but NOT friend
+      expect(isTransactionForContact(localTx, localContact, 'me', 'my-id')).toBe(true);
+      expect(isTransactionForContact(localTx, friend, 'me', 'my-id')).toBe(false);
+    });
+  });
 });
 

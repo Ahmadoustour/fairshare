@@ -27,7 +27,7 @@ import { AddContactModal } from './AddContactModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
-import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isContactOffline, isTransactionOnline } from '../utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isContactOffline, isTransactionOnline, isFriendContact, isLocalContact } from '../utils/debtMatching';
 import { storageService } from '../services/storageService';
 
 interface ContactCardListProps {
@@ -99,6 +99,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   // Delete contact confirmation modal
   const [contactToDelete, setContactToDelete] = useState<Contact | null>(null);
 
+  // Category view filter: Friends only vs Contacts only vs All
+  const [viewCategory, setViewCategory] = useState<'ALL' | 'FRIENDS' | 'CONTACTS'>('ALL');
+
   const activeContacts = useMemo(() => {
     let unarchived = contacts.filter((c) => !c.isArchived);
     if (activeSyncMode === 'OFFLINE') {
@@ -116,8 +119,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         .replace(/^@+/, '')
         .replace(/@+$/, '');
       const isOnlineContact = isContactOnline(c);
-      const isOnlineLocal = Boolean(c.isOnlineLocal || (!c.username && !c.name.startsWith('@') && isOnlineContact));
-      const key = isOnlineLocal ? `online:local:${c.id || cleanName}` : isOnlineContact ? `online:${cleanName}` : `offline:${c.id || cleanName}`;
+      const isFriend = isFriendContact(c);
+      // Friends key uses username; local contact key uses unique contact ID to guarantee that identical names never collide!
+      const key = isFriend
+        ? `friend:${cleanName}`
+        : (isOnlineContact ? `online:local:${c.id || cleanName}` : `offline:${c.id || cleanName}`);
       if (seen.has(key)) continue;
       seen.add(key);
       deduplicated.push(c);
@@ -138,10 +144,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         else peer = sClean !== myClean ? sClean : tgClean;
 
         if (!peer || peer === 'حسابي' || peer === 'my account' || peer === myClean) continue;
-        const onlineKey = `online:${peer}`;
+        const onlineKey = `friend:${peer}`;
         if (!seen.has(onlineKey)) {
           seen.add(onlineKey);
-          const existingMatch = contacts.find((c) => isContactOnline(c) && cleanUsername(c.username || c.name) === peer);
+          const existingMatch = contacts.find((c) => isFriendContact(c) && cleanUsername(c.username || c.name) === peer);
           deduplicated.push({
             id: `c-online-${peer}`,
             name: `@${peer}`,
@@ -162,13 +168,29 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     return deduplicated;
   }, [contacts, transactions, currentUsername, activeSyncMode]);
 
+  const friendsCount = useMemo(() => {
+    return activeContacts.filter(isFriendContact).length;
+  }, [activeContacts]);
+
+  const localContactsCount = useMemo(() => {
+    return activeContacts.filter(isLocalContact).length;
+  }, [activeContacts]);
+
   const toggleExpand = (contactId: string) => {
     setExpandedContactId((prev) => (prev === contactId ? null : contactId));
   };
 
-  // Filter contacts based on search query
+  // Filter contacts based on category view filter and search query
   const filteredContacts = useMemo(() => {
-    if (!contactSearchQuery.trim()) return activeContacts;
+    let list = activeContacts;
+
+    if (viewCategory === 'FRIENDS') {
+      list = list.filter(isFriendContact);
+    } else if (viewCategory === 'CONTACTS') {
+      list = list.filter(isLocalContact);
+    }
+
+    if (!contactSearchQuery.trim()) return list;
     const rawQ = contactSearchQuery;
     const q = rawQ.toLowerCase().trim();
     const hasTrailingSpace = rawQ.endsWith(' ');
@@ -176,7 +198,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     if (hasTrailingSpace) {
       const normQ = q.replace(/\s+/g, ' ');
       const cleanQ = cleanUsername(q);
-      const exactMatches = activeContacts.filter((c) => {
+      const exactMatches = list.filter((c) => {
         const normName = (c.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
         const normUser = cleanUsername(c.username || c.name);
         return normName === normQ || (cleanQ !== '' && (normUser === cleanQ || `@${normUser}` === normQ));
@@ -186,13 +208,13 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
       }
     }
 
-    return activeContacts.filter(
+    return list.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         c.notes?.toLowerCase().includes(q) ||
         c.phone?.includes(q)
     );
-  }, [activeContacts, contactSearchQuery]);
+  }, [activeContacts, viewCategory, contactSearchQuery]);
 
   const contactsWithBalances = useMemo(() => {
     return filteredContacts
@@ -324,6 +346,74 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         </div>
       </div>
 
+      {/* Category View Filter: Friends vs Contacts vs All */}
+      <div className="bg-slate-100/90 dark:bg-[#121721] p-1 rounded-2xl border border-slate-200/90 dark:border-zinc-800 grid grid-cols-3 gap-1 shadow-xs">
+        <button
+          type="button"
+          onClick={() => setViewCategory('FRIENDS')}
+          className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            viewCategory === 'FRIENDS'
+              ? 'bg-white dark:bg-zinc-800 text-teal-700 dark:text-teal-300 shadow-xs border border-slate-200/60 dark:border-zinc-700'
+              : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5 flex-shrink-0" />
+          <span className="truncate">{isArabic ? 'الأصدقاء' : 'Friends'}</span>
+          <span
+            className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
+              viewCategory === 'FRIENDS'
+                ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
+            }`}
+          >
+            {friendsCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setViewCategory('CONTACTS')}
+          className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            viewCategory === 'CONTACTS'
+              ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-xs border border-slate-200/60 dark:border-zinc-700'
+              : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+          }`}
+        >
+          <User className="w-3.5 h-3.5 flex-shrink-0" />
+          <span className="truncate">{isArabic ? 'جهات الاتصال' : 'Contacts'}</span>
+          <span
+            className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
+              viewCategory === 'CONTACTS'
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
+            }`}
+          >
+            {localContactsCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setViewCategory('ALL')}
+          className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            viewCategory === 'ALL'
+              ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs border border-slate-200/60 dark:border-zinc-700'
+              : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+          }`}
+        >
+          <span className="truncate">{isArabic ? 'الكل' : 'All'}</span>
+          <span
+            className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
+              viewCategory === 'ALL'
+                ? 'bg-slate-200 dark:bg-zinc-700 text-slate-900 dark:text-white'
+                : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
+            }`}
+          >
+            {activeContacts.length}
+          </span>
+        </button>
+      </div>
+
       {/* SEARCH BAR FOR CONTACTS */}
       <div className="relative">
         <Search className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-zinc-400`} />
@@ -348,9 +438,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
       <div className="space-y-2.5">
         {contactsWithBalances.length === 0 ? (
           <div className="py-10 px-4 text-center rounded-2xl bg-white/60 dark:bg-[#121721]/40 border border-slate-200/90 dark:border-zinc-800 shadow-xs">
-            <User className="w-8 h-8 text-slate-400 dark:text-zinc-600 mx-auto mb-2 stroke-[1.5]" />
             {contactSearchQuery.trim() ? (
               <>
+                <User className="w-8 h-8 text-slate-400 dark:text-zinc-600 mx-auto mb-2 stroke-[1.5]" />
                 <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">{t.noContactsFound}</p>
                 <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1">"{contactSearchQuery}"</p>
                 {activeSyncMode !== 'ONLINE' && (
@@ -370,29 +460,117 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                   </button>
                 )}
               </>
-            ) : activeSyncMode === 'ONLINE' ? (
-              <>
-                <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
-                  {isArabic ? 'لا يوجد أصدقاء مقبولون بعد' : 'No accepted friends yet'}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1">
-                  {isArabic
-                    ? 'استخدم طلبات الصداقة للبدء بتسجيل الديون المشتركة'
-                    : 'Use Friend Requests to start recording shared debts'}
-                </p>
-                {onOpenFriendRequests && (
+            ) : viewCategory === 'FRIENDS' ? (
+              activeSyncMode === 'ONLINE' ? (
+                <>
+                  <Users className="w-8 h-8 text-teal-500/70 dark:text-teal-400/70 mx-auto mb-2 stroke-[1.5]" />
+                  <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
+                    {isArabic ? 'لا يوجد أصدقاء موثقون بعد' : 'No verified friends yet'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1 max-w-sm mx-auto">
+                    {isArabic
+                      ? 'أضف أصدقاءك بالمعرف الشخصي (@username) أو اقبل طلبات الصداقة للمزامنة الحية المتبادلة'
+                      : 'Add friends via @username or accept incoming friend requests for mutual sync'}
+                  </p>
+                  {onOpenFriendRequests && (
+                    <button
+                      type="button"
+                      onClick={onOpenFriendRequests}
+                      className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                    >
+                      <Users className="w-3.5 h-3.5 text-white stroke-[2.2]" />
+                      <span>{isArabic ? 'فتح طلبات الصداقة والبحث' : 'Open Friend Requests & Search'}</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Users className="w-8 h-8 text-slate-400 dark:text-zinc-600 mx-auto mb-2 stroke-[1.5]" />
+                  <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
+                    {isArabic ? 'الأصدقاء متاحون في وضع الأونلاين' : 'Friends available in Online Mode'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1 max-w-sm mx-auto">
+                    {isArabic
+                      ? 'وضع الأوفلاين مخصص لجهات الاتصال والديون الشخصية. انتقل إلى وضع الأونلاين للمزامنة مع الأصدقاء.'
+                      : 'Offline mode is for local contacts. Switch to Online mode to sync with friends.'}
+                  </p>
                   <button
                     type="button"
-                    onClick={onOpenFriendRequests}
-                    className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                    onClick={() => setViewCategory('CONTACTS')}
+                    className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 text-slate-800 dark:text-zinc-200 text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
                   >
-                    <Users className="w-3.5 h-3.5 text-white stroke-[2.2]" />
-                    <span>{isArabic ? 'فتح طلبات الصداقة' : 'Open Friend Requests'}</span>
+                    <User className="w-3.5 h-3.5 stroke-[2]" />
+                    <span>{isArabic ? 'عرض جهات الاتصال المحلية' : 'View Local Contacts'}</span>
                   </button>
-                )}
+                </>
+              )
+            ) : viewCategory === 'CONTACTS' ? (
+              <>
+                <User className="w-8 h-8 text-emerald-500/70 dark:text-emerald-400/70 mx-auto mb-2 stroke-[1.5]" />
+                <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
+                  {isArabic ? 'لا توجد جهات اتصال محلية بعد' : 'No local contacts yet'}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1 max-w-sm mx-auto">
+                  {isArabic
+                    ? 'أضف جهة اتصال محلية لتسجيل معاملات خاصة بك دون الحاجة لربطها بحساب أونلاين'
+                    : 'Add local contacts to record personal transactions without needing an online account'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenAddContactModal) {
+                      onOpenAddContactModal();
+                    } else {
+                      setIsAddContactOpen(true);
+                    }
+                  }}
+                  className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                >
+                  <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
+                  <span>{isArabic ? 'إضافة جهة اتصال محلية' : 'Add Local Contact'}</span>
+                </button>
+              </>
+            ) : activeSyncMode === 'ONLINE' ? (
+              <>
+                <User className="w-8 h-8 text-slate-400 dark:text-zinc-600 mx-auto mb-2 stroke-[1.5]" />
+                <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
+                  {isArabic ? 'لا يوجد أصدقاء أو جهات اتصال بعد' : 'No friends or contacts yet'}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1 max-w-sm mx-auto">
+                  {isArabic
+                    ? 'أضف أصدقاءك بالمعرف (@username) أو أضف جهات اتصال محلية لتسجيل المعاملات'
+                    : 'Add friends via @username or add local contacts to record transactions'}
+                </p>
+                <div className="mt-3 flex items-center justify-center gap-2 flex-wrap">
+                  {onOpenFriendRequests && (
+                    <button
+                      type="button"
+                      onClick={onOpenFriendRequests}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                    >
+                      <Users className="w-3.5 h-3.5 text-white stroke-[2.2]" />
+                      <span>{isArabic ? 'طلبات الصداقة' : 'Friend Requests'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onOpenAddContactModal) {
+                        onOpenAddContactModal();
+                      } else {
+                        setIsAddContactOpen(true);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
+                    <span>{isArabic ? '+ جهة اتصال محلية' : '+ Local Contact'}</span>
+                  </button>
+                </div>
               </>
             ) : (
               <>
+                <User className="w-8 h-8 text-slate-400 dark:text-zinc-600 mx-auto mb-2 stroke-[1.5]" />
                 <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
                   {isArabic ? 'لا توجد جهات اتصال بعد' : 'No contacts yet'}
                 </p>
@@ -475,9 +653,13 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                     <div className="min-w-0 flex-1">
                       <h4 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5 truncate">
                         <span className="truncate">{contact.name}</span>
-                        {activeSyncMode === 'ONLINE' && (contact.isOnlineLocal || (!contact.username && !contact.name.startsWith('@'))) && (
+                        {isFriendContact(contact) ? (
+                          <span className="text-[10px] font-bold text-teal-700 dark:text-teal-300 bg-teal-500/10 border border-teal-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
+                            {isArabic ? '👥 صديق' : 'Friend'}
+                          </span>
+                        ) : (
                           <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
-                            {isArabic ? '👤 محلي' : 'Local'}
+                            {isArabic ? '👤 جهة اتصال' : 'Contact'}
                           </span>
                         )}
                         <span className="text-[10px] text-slate-500 dark:text-zinc-500 font-normal flex-shrink-0">
@@ -734,7 +916,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                 <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
                               </button>
                             )}
-                            {(activeSyncMode !== 'ONLINE' || Boolean(contact.isOnlineLocal)) && onDeleteContact && (
+                            {(activeSyncMode !== 'ONLINE' || isLocalContact(contact) || Boolean(contact.isOnlineLocal)) && onDeleteContact && (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -942,7 +1124,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           }}
           lang={lang}
           mode={activeSyncMode}
-          existingContactNames={contacts.map((c) => c.name)}
+          existingContactNames={activeContacts.filter(isLocalContact).map((c) => c.name)}
           initialName={contactSearchQuery.trim()}
         />
       )}

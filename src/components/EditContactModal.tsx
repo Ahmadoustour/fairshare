@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, User, Phone, FileText, Check, Palette } from 'lucide-react';
 import { Contact } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
+import { isFriendContact } from '../utils/debtMatching';
 
 interface EditContactModalProps {
   isOpen: boolean;
@@ -78,9 +79,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   };
 
   const isOnlineContact = Boolean(
-    isOnline &&
-    !contact?.isOnlineLocal &&
-    (contact?.name.trim().startsWith('@') || contact?.isOnlineVerified || (contact?.isOnline && Boolean(contact?.username)) || contact?.id?.startsWith('c-online-'))
+    isOnline && isFriendContact(contact)
   );
 
   return (
