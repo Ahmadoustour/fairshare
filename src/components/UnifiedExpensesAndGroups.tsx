@@ -224,9 +224,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return !isNaN(dueTime) && dueTime < now;
   };
 
-  // Helper: Determine if a transaction is an unaccepted pending debt
+  // Helper: Determine if a transaction is an unaccepted pending debt or request cashflow
   const isTxPending = (t: Transaction): boolean => {
-    if (!t || t.isDirectCashflow) return false;
+    if (!t) return false;
+    if (t.isDirectCashflow && !t.isRequestCashflow) return false;
     return (
       t.status === 'PENDING_APPROVAL' ||
       t.status === 'PENDING' ||
@@ -939,6 +940,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                                   <ShieldCheck className="w-2.5 h-2.5" />
                                   <span>{isArabic ? 'موثق أونلاين' : 'Verified'}</span>
+                                </span>
+                              )}
+                              {tx.isRequestCashflow && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-500/15 border border-blue-500/30 px-2 py-0.5 rounded-md">
+                                  <span>📩</span>
+                                  <span>{isArabic ? 'طلب متبادل (غير دين)' : 'Peer Request'}</span>
+                                </span>
+                              )}
+                              {tx.isDirectCashflow && !tx.isRequestCashflow && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded-md">
+                                  <span>👤</span>
+                                  <span>{isArabic ? 'محلي أونلاين' : 'Local Online'}</span>
                                 </span>
                               )}
                             </>
@@ -1675,31 +1688,50 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </div>
                           )}
 
-                          {/* Edit Button for Direct Cashflow or Offline Transactions (Hidden permanently after settlement) */}
-                          {!tx.settled && (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE') && (
-                            <div className="pt-1">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleStartEditPending(tx);
-                                }}
-                                className="w-full py-2 px-3 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                                <span>{isArabic ? 'تعديل المعاملة' : 'Edit Entry'}</span>
-                              </button>
-                            </div>
-                          )}
+                          {/* Edit Button for Direct Cashflow or Offline Transactions (Hidden permanently after settlement or if confirmed request transaction) */}
+                          {(() => {
+                            const isConfirmedRequest = Boolean((tx.isRequestCashflow || tx.isImmutable) && (tx.status === 'CONFIRMED' || tx.isImmutable));
+                            if (isConfirmedRequest || tx.settled) return null;
+                            const canEditDirectOrOffline = Boolean(
+                              (tx.isDirectCashflow && !tx.isRequestCashflow) ||
+                              ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow) ||
+                              activeSyncMode === 'OFFLINE' ||
+                              tx.mode === 'OFFLINE'
+                            );
+                            if (!canEditDirectOrOffline) return null;
+
+                            return (
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleStartEditPending(tx);
+                                  }}
+                                  className="w-full py-2 px-3 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                  <span>{isArabic ? 'تعديل المعاملة' : 'Edit Entry'}</span>
+                                </button>
+                              </div>
+                            );
+                          })()}
 
                           {/* Quick Actions Toolbar in Expanded View (WhatsApp Share, Copy Receipt, Single Delete Button) */}
                           {(() => {
-                            const isDirectCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
+                            const isConfirmedRequest = Boolean(
+                              (tx.isRequestCashflow || tx.isImmutable) && (tx.status === 'CONFIRMED' || tx.isImmutable)
+                            );
+                            const isDirectCashflow = Boolean(
+                              (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow
+                            );
                             const isOnlineMode = activeSyncMode === 'ONLINE' || tx.mode === 'ONLINE';
-                            const isBilateralOnlineDebt = isOnlineMode && !isDirectCashflow;
-                            const isDebtUnsettled = !isDirectCashflow && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
-                            const isDeleteDisabled = isDebtUnsettled || isBilateralOnlineDebt;
-                            const deleteTooltip = isBilateralOnlineDebt
+                            const isBilateralOnlineDebt = isOnlineMode && !isDirectCashflow && !tx.isRequestCashflow;
+                            const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
+                            const isDeleteDisabled = isDebtUnsettled || isBilateralOnlineDebt || isConfirmedRequest;
+                            const deleteTooltip = isConfirmedRequest
+                              ? (isArabic ? 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر' : 'Confirmed request transactions cannot be deleted')
+                              : isBilateralOnlineDebt
                               ? (isArabic ? 'لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق' : 'Bilateral online debts cannot be deleted')
                               : isDebtUnsettled
                               ? (isArabic ? 'لا يمكن حذف المعاملة لأنها لم تسدد بعد' : 'Cannot delete transaction because it is not settled yet')

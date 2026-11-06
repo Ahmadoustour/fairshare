@@ -116,7 +116,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         .replace(/^@+/, '')
         .replace(/@+$/, '');
       const isOnlineContact = isContactOnline(c);
-      const key = isOnlineContact ? `online:${cleanName}` : `offline:${c.id || cleanName}`;
+      const isOnlineLocal = Boolean(c.isOnlineLocal || (!c.username && !c.name.startsWith('@') && isOnlineContact));
+      const key = isOnlineLocal ? `online:local:${c.id || cleanName}` : isOnlineContact ? `online:${cleanName}` : `offline:${c.id || cleanName}`;
       if (seen.has(key)) continue;
       seen.add(key);
       deduplicated.push(c);
@@ -271,21 +272,38 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         </div>
         <div className="flex items-center gap-1.5 flex-shrink-0">
           {activeSyncMode === 'ONLINE' ? (
-            onOpenFriendRequests && (
+            <>
+              {onOpenFriendRequests && (
+                <button
+                  onClick={onOpenFriendRequests}
+                  className="relative px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
+                  title={isArabic ? 'طلبات الصداقة' : 'Friend Requests'}
+                >
+                  <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                  <span>{isArabic ? 'طلبات الصداقة' : 'Friend Requests'}</span>
+                  {friendRequestsCount > 0 && (
+                    <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center font-mono animate-pulse">
+                      {friendRequestsCount}
+                    </span>
+                  )}
+                </button>
+              )}
               <button
-                onClick={onOpenFriendRequests}
-                className="relative px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
-                title={isArabic ? 'طلبات الصداقة' : 'Friend Requests'}
+                type="button"
+                onClick={() => {
+                  if (onOpenAddContactModal) {
+                    onOpenAddContactModal();
+                  } else {
+                    setIsAddContactOpen(true);
+                  }
+                }}
+                className="relative px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
+                title={isArabic ? 'إضافة جهة اتصال محلية في سجلات الأونلاين' : 'Add Local Online Contact'}
               >
-                <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                <span>{isArabic ? 'طلبات الصداقة' : 'Friend Requests'}</span>
-                {friendRequestsCount > 0 && (
-                  <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center font-mono animate-pulse">
-                    {friendRequestsCount}
-                  </span>
-                )}
+                <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
+                <span>{isArabic ? '+ جهة اتصال محلية' : '+ Local Contact'}</span>
               </button>
-            )
+            </>
           ) : (
             <button
               type="button"
@@ -457,6 +475,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                     <div className="min-w-0 flex-1">
                       <h4 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5 truncate">
                         <span className="truncate">{contact.name}</span>
+                        {activeSyncMode === 'ONLINE' && (contact.isOnlineLocal || (!contact.username && !contact.name.startsWith('@'))) && (
+                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
+                            {isArabic ? '👤 محلي' : 'Local'}
+                          </span>
+                        )}
                         <span className="text-[10px] text-slate-500 dark:text-zinc-500 font-normal flex-shrink-0">
                           ({contactTxs.length})
                         </span>

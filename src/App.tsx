@@ -2002,10 +2002,11 @@ export default function App() {
     newContactName?: string
   ) => {
     const isOnline = activeAccount.mode === 'ONLINE';
-    const isDirect = !!txData.isDirectCashflow;
+    const isRequestCashflow = Boolean(txData.isRequestCashflow);
+    const isDirect = !isRequestCashflow && Boolean(txData.isDirectCashflow || txData.flowType === 'INCOME' || txData.flowType === 'EXPENSE');
 
-    // Protection 1: Self-Lending Shield (applies across ALL modes - cannot send/record debt with oneself)
-    const targetUserClean = !isDirect
+    // Protection 1: Self-Transaction Shield (applies across ALL modes)
+    const targetUserClean = (!isDirect || isRequestCashflow)
       ? (txData.targetUsername || txData.contactName || '').replace(/^@+/, '').trim().toLowerCase()
       : '';
     const myIdClean = (authUser?.id || activeAccount.id || '').trim().toLowerCase();
@@ -2013,7 +2014,7 @@ export default function App() {
     const myUserClean = (authUser?.username || activeAccount.username || '').replace(/^@+/, '').trim().toLowerCase();
     const myAccountNameClean = (activeAccount.name || '').replace(/^@+/, '').trim().toLowerCase();
     if (
-      !isDirect &&
+      (!isDirect || isRequestCashflow) &&
       targetUserClean &&
       ((myUserClean && targetUserClean === myUserClean) ||
         (myIdClean && targetUserClean === myIdClean) ||
@@ -2021,17 +2022,17 @@ export default function App() {
         (myEmailClean && targetUserClean === myEmailClean.split('@')[0]) ||
         (myAccountNameClean && myAccountNameClean !== 'حسابي' && myAccountNameClean !== 'my account' && targetUserClean === myAccountNameClean))
     ) {
-      showToast(isArabic ? '⚠️ لا يمكن إرسال أو تسجيل معاملة دين لنفسك!' : '⚠️ You cannot send or record a debt transaction to yourself!');
+      showToast(isArabic ? '⚠️ لا يمكن إرسال أو تسجيل معاملة مالية لنفسك!' : '⚠️ You cannot send or record a financial transaction to yourself!');
       return;
     }
 
-    // Protection 1b: Strictly rely on Accepted Friend Requests for all peer debts in ONLINE mode
-    if (!isDirect && isOnline) {
+    // Protection 1b: Strictly rely on Accepted Friend Requests for peer debts and peer request cashflows in ONLINE mode
+    if ((!isDirect || isRequestCashflow) && isOnline) {
       if (!authUser?.username) {
         showToast(
           isArabic
-            ? '⚠️ معاملات الديون تعتمد حصرياً على طلبات الصداقة في وضع الأونلاين. يرجى تسجيل الدخول وإضافة صديق أولاً.'
-            : '⚠️ Debt transactions rely strictly on accepted friend requests in Online mode.'
+            ? '⚠️ المعاملات المتبادلة تعتمد حصرياً على طلبات الصداقة في وضع الأونلاين. يرجى تسجيل الدخول وإضافة صديق أولاً.'
+            : '⚠️ Peer transactions rely strictly on accepted friend requests in Online mode.'
         );
         return;
       }
@@ -2040,8 +2041,8 @@ export default function App() {
       if (!targetUserClean || !isAllowedFriend) {
         showToast(
           isArabic
-            ? '⚠️ لا يمكن إضافة أو طلب دين إلا مع الأشخاص الذين وافقوا على طلب الصداقة فقط'
-            : '⚠️ Debts can only be added or requested with accepted friends'
+            ? '⚠️ لا يمكن إضافة أو طلب معاملة إلا مع الأشخاص الذين وافقوا على طلب الصداقة فقط'
+            : '⚠️ Requests can only be added with accepted friends'
         );
         return;
       }
@@ -2059,7 +2060,8 @@ export default function App() {
     // Protection 2b: Wallet Cash Sufficiency Guard
     // Neither expenses nor lending debt ("دين لك") can be recorded without sufficient wallet balance!
     const isOutflow = (isDirect && (txData.flowType === 'EXPENSE' || txData.signedAmount < 0)) ||
-                      (!isDirect && (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0));
+                      (isRequestCashflow && (txData.flowType === 'EXPENSE' || txData.signedAmount < 0)) ||
+                      (!isDirect && !isRequestCashflow && (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0));
     if (isOutflow) {
       const walletCurr = settings.walletCurrency || 'USD';
       const parsedAmt = txData.originalAmount !== undefined ? txData.originalAmount : Math.abs(txData.signedAmount);
@@ -2140,16 +2142,19 @@ export default function App() {
                (txData.contactId && c.id === txData.contactId)
       );
       if (!contactExists) {
+        const isOnlineLocalContact = isOnline && (!targetUserClean || !newContactName.startsWith('@'));
         const newContact: Contact = {
-          id: txData.contactId || (isOnline ? `c-online-${targetUserClean || Date.now()}` : `c-${Date.now()}`),
+          id: txData.contactId || (isOnline ? (isOnlineLocalContact ? `c-local-${Date.now()}` : `c-online-${targetUserClean || Date.now()}`) : `c-${Date.now()}`),
           name: newContactName,
           avatarColor: 'bg-emerald-600',
           createdAt: new Date().toISOString(),
-          // For direct expenses/incomes, initial debt balance is 0. For online debts, starts 0 until approved!
-          netBalanceUSD: !isDirect ? (isOnline ? 0 : txData.signedAmount) : 0,
-          totalGivenUSD: !isDirect ? (isOnline ? 0 : (txData.signedAmount > 0 ? txData.signedAmount : 0)) : 0,
-          totalPaidUSD: !isDirect ? (isOnline ? 0 : (txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0)) : 0,
+          // For direct expenses/incomes and request cashflows, initial debt balance is 0. For online debts, starts 0 until approved!
+          netBalanceUSD: !isDirect && !isRequestCashflow ? (isOnline ? 0 : txData.signedAmount) : 0,
+          totalGivenUSD: !isDirect && !isRequestCashflow ? (isOnline ? 0 : (txData.signedAmount > 0 ? txData.signedAmount : 0)) : 0,
+          totalPaidUSD: !isDirect && !isRequestCashflow ? (isOnline ? 0 : (txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0)) : 0,
           isOnline: isOnline ? true : false,
+          isOnlineLocal: isOnlineLocalContact,
+          mode: isOnline ? 'ONLINE' : 'OFFLINE',
         };
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
         currentContacts.push(newContact);
@@ -2157,7 +2162,7 @@ export default function App() {
       setContacts(currentContacts);
       contactsRef.current = currentContacts;
       storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
-    } else if (!isDirect) {
+    } else if (!isDirect && !isRequestCashflow) {
       if (!isOnline && (txData.contactId || targetUserClean || (txData.contactName && txData.contactName.trim()))) {
         // Offline debts are confirmed immediately
         const targetCleanLower = (txData.contactName || '').trim().toLowerCase();
@@ -2193,11 +2198,12 @@ export default function App() {
       ...txData,
       id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       mode: isOnline ? 'ONLINE' : 'OFFLINE',
-      status: isOnline && !isDirect ? 'PENDING_APPROVAL' : 'CONFIRMED',
+      status: isOnline && (!isDirect || isRequestCashflow) ? 'PENDING_APPROVAL' : 'CONFIRMED',
       initiatedBy: activeAccount.name,
       senderUsername: isOnline ? (authUser ? authUser.username : txData.senderUsername) : undefined,
       targetUsername: isOnline ? txData.targetUsername : undefined,
       isImmutable: isDirect ? false : Boolean(txData.isImmutable),
+      isRequestCashflow: isRequestCashflow,
       updatedAt: new Date().toISOString(),
     };
 
@@ -2207,7 +2213,7 @@ export default function App() {
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
     // Recalculate contact net debt balances strictly from confirmed debts: pending transactions stay 0!
-    if (!isDirect) {
+    if (!isDirect && !isRequestCashflow) {
       currentContacts = recalculateContactBalances(currentContacts, updatedTxs);
       setContacts(currentContacts);
       contactsRef.current = currentContacts;
@@ -2227,6 +2233,10 @@ export default function App() {
     let cashDelta = 0;
     if (isDirect) {
       cashDelta = txData.flowType === 'EXPENSE' || txData.signedAmount < 0 ? -txCashAmt : txCashAmt;
+    } else if (isRequestCashflow) {
+      if (txData.flowType === 'EXPENSE' || txData.signedAmount < 0) {
+        cashDelta = -txCashAmt;
+      }
     } else {
       if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
         // Lent cash out to someone: deducted from wallet in BOTH OFFLINE and ONLINE modes!
@@ -2252,12 +2262,19 @@ export default function App() {
     storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
     const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
-    if (isOnline && !isDirect) {
+    if (isOnline && (!isDirect || isRequestCashflow)) {
       if (authUser) {
         inFlightMutationsRef.current += 1;
         mutationCooldownUntilRef.current = Date.now() + 3000;
         apiService
           .createOnlineTransaction({
+            senderUserId: authUser.id,
+            senderUsername: authUser.username,
+            senderName: activeAccount.name,
+            targetUsername: newTx.targetUsername || newTx.contactName,
+            transaction: newTx,
+            walletCash: updatedWalletCash,
+          })
             senderUserId: authUser.id,
             senderUsername: authUser.username,
             senderName: activeAccount.name,

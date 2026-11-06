@@ -157,7 +157,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
   const allPendingItems: PendingItem[] = [];
 
   for (const tx of transactions) {
-    if (!tx || tx.isArchived || tx.isDirectCashflow || tx.status === 'REJECTED' || (tx.settled && tx.status !== 'PENDING_APPROVAL')) continue;
+    if (!tx || tx.isArchived || (tx.isDirectCashflow && !tx.isRequestCashflow) || tx.status === 'REJECTED' || (tx.settled && tx.status !== 'PENDING_APPROVAL')) continue;
     if (isTxClaimed(tx)) continue;
 
     // 1. Debt amount modification / negotiation request
@@ -496,6 +496,13 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                             ? '🤝 طلب تأكيد استلام سداد دين (أونلاين)'
                             : '🤝 Debt Repayment Confirmation Request'}
                         </>
+                      ) : tx.isRequestCashflow ? (
+                        <>
+                          <BellRing className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                          {tx.flowType === 'EXPENSE'
+                            ? (isArabic ? '🧾 طلب اعتماد تسجيل مصروف (أونلاين - لا يعتبر ديناً)' : '🧾 Expense Request (Online - Not a debt)')
+                            : (isArabic ? '💰 طلب اعتماد تسجيل عوائد (أونلاين - لا يعتبر ديناً)' : '💰 Income Request (Online - Not a debt)')}
+                        </>
                       ) : (
                         <>
                           <BellRing className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
@@ -549,8 +556,8 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   )}
                 </div>
 
-                {/* Action Buttons: For settlement claims, Accept on right, Reject on left */}
-                {isSettlementClaim ? (
+                {/* Action Buttons: For settlement claims & request cashflows, Accept / Reject buttons */}
+                {isSettlementClaim || tx.isRequestCashflow ? (
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -558,7 +565,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap"
                     >
                       <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-                      <span>{isArabic ? 'تأكيد استلام المبلغ وتصفية الدين ✓' : 'Confirm Receipt & Settle Debt ✓'}</span>
+                      <span>{isSettlementClaim ? (isArabic ? 'تأكيد استلام المبلغ وتصفية الدين ✓' : 'Confirm Receipt & Settle Debt ✓') : (isArabic ? 'قبول واعتماد المعاملة ✓' : 'Accept & Confirm ✓')}</span>
                     </button>
                     <button
                       type="button"
@@ -566,7 +573,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       className="py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
                     >
                       <XCircle className="w-4 h-4 flex-shrink-0" />
-                      <span>{isArabic ? 'رفض طلب السداد ✗' : 'Reject Settlement Claim ✗'}</span>
+                      <span>{isSettlementClaim ? (isArabic ? 'رفض طلب السداد ✗' : 'Reject Settlement Claim ✗') : (isArabic ? 'رفض الطلب ✗' : 'Reject Request ✗')}</span>
                     </button>
                   </div>
                 ) : (
@@ -654,8 +661,12 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                         ? (isArabic
                             ? '🤝 طلب سداد دين أرسلته للدائن (بانتظار تأكيد استلامه للمبلغ)'
                             : '🤝 Debt Repayment Claim Sent (Awaiting Creditor Approval)')
+                        : tx.isRequestCashflow
+                        ? (isArabic
+                            ? `⏳ طلب ${tx.flowType === 'EXPENSE' ? 'مصروف' : 'عوائد'} أرسلته (بانتظار موافقة الطرف الآخر - لا يعتبر ديناً)`
+                            : `⏳ Outgoing ${tx.flowType === 'EXPENSE' ? 'Expense' : 'Income'} Request (Awaiting Approval - Not a debt)`)
                         : (isArabic
-                            ? '⏳ معاملة أرسلتها (بانتظار موافقة الطرف الآخر)'
+                            ? '⏳ معاملة دين أرسلتها (بانتظار موافقة الطرف الآخر)'
                             : '⏳ Outgoing Request (Awaiting Approval)')}
                     </span>
                   </div>

@@ -78,7 +78,9 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   };
 
   const isOnlineContact = Boolean(
-    isOnline && (contact?.name.trim().startsWith('@') || contact?.isOnline || contact?.isOnlineVerified || contact?.id?.startsWith('c-online-'))
+    isOnline &&
+    !contact?.isOnlineLocal &&
+    (contact?.name.trim().startsWith('@') || contact?.isOnlineVerified || (contact?.isOnline && Boolean(contact?.username)) || contact?.id?.startsWith('c-online-'))
   );
 
   return (

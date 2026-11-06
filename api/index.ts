@@ -10850,7 +10850,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       const isGenericSenderName = !senderName || senderName === 'حسابي' || senderName.toLowerCase() === 'my account' || senderName === 'حساب جديد';
       const safePeerDisplayName = isGenericSenderName ? `@${cleanSenderUser}` : senderName;
 
-      // Invert signed amount for the counterparty
+      // Invert signed amount and cashflow flowType for the counterparty
       const mirroredTx = {
         ...transaction,
         id: `tx_mirror_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -10859,6 +10859,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         senderUsername: cleanSenderUser,
         targetUsername: cleanTargetUser,
         signedAmount: -transaction.signedAmount,
+        flowType: transaction.flowType === 'INCOME' ? 'EXPENSE' : (transaction.flowType === 'EXPENSE' ? 'INCOME' : transaction.flowType),
+        isRequestCashflow: Boolean(transaction.isRequestCashflow),
         settled: Boolean(transaction.settled),
         status: transaction.status || 'PENDING_APPROVAL',
         isImmutable: transaction.isImmutable !== undefined ? Boolean(transaction.isImmutable) : false,
@@ -10983,11 +10985,22 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     if (targetUser && cleanTargetUser) {
       const txAmt = Math.abs(Number(transaction.originalAmount || transaction.signedAmount || 0));
       const txCurr = transaction.originalCurrency || 'USD';
+      let notifTitle = '📩 معاملة جديدة بانتظار موافقتك!';
+      let notifMsg = `أرسل لك @${cleanSenderUser} معاملة جديدة بمبلغ (${txAmt} ${txCurr}). يرجى المراجعة والقبول أو الرفض.`;
+      if (transaction.isRequestCashflow || transaction.flowType === 'EXPENSE' || transaction.flowType === 'INCOME') {
+        if (transaction.flowType === 'EXPENSE') {
+          notifTitle = '🧾 طلب تسجيل مصروف بانتظار موافقتك!';
+          notifMsg = `أرسل لك @${cleanSenderUser} طلب تسجيل مصروف بمبلغ (${txAmt} ${txCurr}) (لا يعتبر ديناً). يرجى المراجعة والقبول أو الرفض.`;
+        } else if (transaction.flowType === 'INCOME') {
+          notifTitle = '💰 طلب تسجيل عوائد بانتظار موافقتك!';
+          notifMsg = `أرسل لك @${cleanSenderUser} طلب تسجيل عوائد بمبلغ (${txAmt} ${txCurr}) (لا يعتبر ديناً). يرجى المراجعة والقبول أو الرفض.`;
+        }
+      }
       pushServerNotification(cleanTargetUser, {
         id: `txpend_${transaction.id}`,
         type: 'TRANSACTION_PENDING',
-        title: '📩 معاملة جديدة بانتظار موافقتك!',
-        message: `أرسل لك @${cleanSenderUser} معاملة جديدة بمبلغ (${txAmt} ${txCurr}). يرجى المراجعة والقبول أو الرفض.`,
+        title: notifTitle,
+        message: notifMsg,
         transactionId: transaction.id,
         meta: {
           amount: txAmt,
@@ -12493,12 +12506,23 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       }
     }
 
-    // STRICT BILATERAL DEBT IMMUTABILITY SHIELD: Active Bilateral Debts can NEVER be deleted by either Creditor or Debtor!
+    // STRICT BILATERAL DEBT & CONFIRMED REQUEST IMMUTABILITY SHIELD
     if (locatedTx) {
+      const isConfirmedRequestCashflow = Boolean(
+        (locatedTx.isRequestCashflow || locatedTx.isImmutable) &&
+        (locatedTx.status === 'CONFIRMED' || locatedTx.isImmutable)
+      );
+      if (isConfirmedRequestCashflow) {
+        return res.status(403).json({
+          success: false,
+          immutableError: true,
+          error: 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر لحماية الحقوق والنزاهة المالية',
+        });
+      }
+
       const isDirectCashflow = Boolean(
         locatedTx.isDirectCashflow ||
-        locatedTx.flowType === 'INCOME' ||
-        locatedTx.flowType === 'EXPENSE'
+        (!locatedTx.isRequestCashflow && !locatedTx.targetUsername && (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE'))
       );
       if (!isDirectCashflow) {
         const isSettledOrClosed = Boolean(

@@ -57,6 +57,8 @@ export interface Transaction {
   type?: 'GIVE' | 'TAKE' | 'CREDIT' | 'DEBIT' | 'EXPENSE' | 'INCOME' | string;
   subType?: 'SETTLEMENT' | string;
   isDirectCashflow?: boolean; // true for INCOME and EXPENSE (affects wallet cash, NOT debt!)
+  isRequestCashflow?: boolean; // true for bilateral request-based INCOME and EXPENSE (sent as request to friend, immutable after acceptance, not debt!)
+  requestCashflowKind?: 'EXPENSE' | 'INCOME';
   mode?: AppSyncMode; // 'OFFLINE' or 'ONLINE'
   status?: TxApprovalStatus; // 'CONFIRMED' | 'PENDING_APPROVAL' | 'REJECTED'
   initiatedBy?: string; // Name of person who registered it
@@ -236,6 +238,8 @@ export interface Contact {
   totalGivenUSD: number;   // Total cash received from this person
   totalPaidUSD: number;    // Total cash paid to this person
   isOnline?: boolean;
+  isOnlineLocal?: boolean; // Contact created for local online entries (appears in friends list, name editable like offline)
+  mode?: AppSyncMode;
   isOnlineVerified?: boolean;
   username?: string;
   userId?: string;
