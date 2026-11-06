@@ -94,7 +94,7 @@
     "tests/debt-acceptance-balance-lifecycle.test.ts": "حزمة اختبارات مؤتمتة لدورة قبول الديون، تصفير الأرصدة، القفل الذري، ومعيار الحد الأدنى 0.05 لجميع المعاملات والعملات وحظر الرصيد المتبقي أقل من 0.05.",
     "server-data/pending_email_verifications.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (pending_email_verifications) على الخادم.",
     "server-data/pending_password_resets.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (pending_password_resets) على الخادم.",
-    "package-lock.json": "ملف تكوين ومصدر برمجي للمشروع (package-lock.json).",
-    "tests/contact-archive-delete-lifecycle.test.ts": "حزمة اختبارات وتحقق مؤتمتة (contact-archive-delete-lifecycle.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
+    "tests/contact-archive-delete-lifecycle.test.ts": "حزمة اختبارات وتحقق مؤتمتة (contact-archive-delete-lifecycle.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/wallet-lifecycle-and-sufficiency.test.ts": "حزمة اختبارات وتحقق مؤتمتة (wallet-lifecycle-and-sufficiency.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
   }
 }

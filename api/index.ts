@@ -8590,13 +8590,27 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    // Unify walletCash strictly across ledgers of the SAME mode belonging to this user
-    for (const key of Object.keys(ledgers)) {
-      if (key.startsWith(`${userId}_`) && key.endsWith(`_${currentMode}`) && !key.endsWith('_accounts_list')) {
-        ledgers[key].walletCash = finalWalletCash;
-        ledgers[key].currency = finalCurrency;
-        ledgers[key].walletCurrency = finalWalletCurrency;
-        ledgers[key].secondaryCurrency = finalSecondaryCurrency;
+    // Unify walletCash strictly across all ledgers of the SAME mode belonging to this user
+    const backupCandidatePrefixes = Array.from(new Set([
+      userId,
+      user?.id,
+      user?.username,
+      req.body?.username,
+      accountId,
+    ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
+
+    for (const [key, lEntry] of Object.entries(ledgers)) {
+      if (!lEntry || key.endsWith('_accounts_list') || !key.endsWith(`_${currentMode}`)) continue;
+      const keyLower = key.toLowerCase();
+      const belongsToUser = backupCandidatePrefixes.some(
+        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
+      );
+      if (belongsToUser) {
+        lEntry.walletCash = finalWalletCash;
+        lEntry.currency = finalCurrency;
+        lEntry.walletCurrency = finalWalletCurrency;
+        lEntry.secondaryCurrency = finalSecondaryCurrency;
+        lEntry.updatedAt = nowIso;
       }
     }
 
@@ -8648,12 +8662,27 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash'], (req, res) => {
 
     const ledgers = getLedgers();
     let updatedAny = false;
-    for (const key of Object.keys(ledgers)) {
-      if (key.startsWith(`${userId}_`) && key.endsWith(`_${targetMode}`) && !key.endsWith('_accounts_list')) {
-        ledgers[key].walletCash = walletCash;
-        if (currency) ledgers[key].currency = currency;
-        if (walletCurrency) ledgers[key].walletCurrency = walletCurrency;
-        if (secondaryCurrency) ledgers[key].secondaryCurrency = secondaryCurrency;
+    const nowIso = new Date().toISOString();
+    const walletSyncCandidatePrefixes = Array.from(new Set([
+      userId,
+      user?.id,
+      user?.username,
+      req.body?.username,
+      req.body?.accountId,
+    ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
+
+    for (const [key, lEntry] of Object.entries(ledgers)) {
+      if (!lEntry || key.endsWith('_accounts_list') || !key.endsWith(`_${targetMode}`)) continue;
+      const keyLower = key.toLowerCase();
+      const belongsToUser = walletSyncCandidatePrefixes.some(
+        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
+      );
+      if (belongsToUser) {
+        lEntry.walletCash = walletCash;
+        if (currency) lEntry.currency = currency;
+        if (walletCurrency) lEntry.walletCurrency = walletCurrency;
+        if (secondaryCurrency) lEntry.secondaryCurrency = secondaryCurrency;
+        lEntry.updatedAt = nowIso;
         updatedAny = true;
       }
     }
@@ -9023,9 +9052,12 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     // Determine final wallet cash: isolated strictly per mode (OFFLINE has its own wallet, ONLINE has its own wallet)
     let finalWalletCash = 0;
     if (currentMode === 'ONLINE') {
-      finalWalletCash = typeof entry?.walletCash === 'number'
-        ? entry.walletCash
-        : (typeof user?.walletCash === 'number' ? user.walletCash : 0);
+      const userCash = typeof user?.walletCash === 'number' ? user.walletCash : undefined;
+      const entryCash = typeof entry?.walletCash === 'number' ? entry.walletCash : undefined;
+      finalWalletCash = entryCash !== undefined ? entryCash : (userCash !== undefined ? userCash : 0);
+      if (entry) {
+        entry.walletCash = finalWalletCash;
+      }
     } else {
       // OFFLINE mode: strictly isolated to OFFLINE storage; never reads online profile cash!
       finalWalletCash = typeof entry?.walletCash === 'number' ? entry.walletCash : 0;
@@ -12527,6 +12559,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
         const callerMode = req.body?.mode || (key.endsWith('_OFFLINE') ? 'OFFLINE' : 'ONLINE');
         if (key.endsWith(`_${callerMode}`)) {
           entry.walletCash = walletCash;
+          entry.updatedAt = nowIso;
         }
       }
     }
@@ -12631,11 +12664,21 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
     let updatedCount = 0;
     const nowIso = new Date().toISOString();
 
+    const callerCandidatePrefixes = Array.from(new Set([
+      effectiveUserId,
+      cleanUid,
+      cleanUsername,
+      cleanAccId,
+      callerUser?.id,
+      callerUser?.username,
+    ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
+
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
-      const belongsToCaller =
-        (effectiveUserId && (key.startsWith(`${effectiveUserId}_`) || key === effectiveUserId)) ||
-        (cleanAccId && (key === cleanAccId || key.includes(`_${cleanAccId}_`)));
+      const keyLower = key.toLowerCase();
+      const belongsToCaller = callerCandidatePrefixes.some(
+        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
+      );
       if (!belongsToCaller) continue;
 
       let modified = false;
@@ -12671,7 +12714,11 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
         entry.updatedAt = nowIso;
       }
       if (typeof walletCash === 'number' && !isNaN(walletCash) && !key.endsWith('_accounts_list')) {
-        entry.walletCash = walletCash;
+        const callerMode = req.body?.mode || (key.endsWith('_OFFLINE') ? 'OFFLINE' : 'ONLINE');
+        if (key.endsWith(`_${callerMode}`)) {
+          entry.walletCash = walletCash;
+          entry.updatedAt = nowIso;
+        }
       }
     }
 
