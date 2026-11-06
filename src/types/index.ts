@@ -241,6 +241,7 @@ export interface Contact {
   isOnlineLocal?: boolean; // Contact created for local online entries (appears in friends list, name editable like offline)
   mode?: AppSyncMode;
   isOnlineVerified?: boolean;
+  isFriend?: boolean; // Strictly true only for accepted/verified online friends
   username?: string;
   userId?: string;
   customColorSet?: boolean;

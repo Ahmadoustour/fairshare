@@ -99,8 +99,21 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   // Delete contact confirmation modal
   const [contactToDelete, setContactToDelete] = useState<Contact | null>(null);
 
-  // Category view filter: Friends only vs Contacts only vs All
-  const [viewCategory, setViewCategory] = useState<'ALL' | 'FRIENDS' | 'CONTACTS'>('ALL');
+  // Category view filter: 2 distinct tabs - Friends only vs Contacts only
+  const [viewCategory, setViewCategory] = useState<'FRIENDS' | 'CONTACTS'>(() => {
+    try {
+      const saved = localStorage.getItem('fairshare_contacts_view_tab_v3');
+      if (saved === 'FRIENDS' || saved === 'CONTACTS') return saved;
+    } catch {}
+    return activeSyncMode === 'ONLINE' ? 'FRIENDS' : 'CONTACTS';
+  });
+
+  const handleSelectCategory = (cat: 'FRIENDS' | 'CONTACTS') => {
+    setViewCategory(cat);
+    try {
+      localStorage.setItem('fairshare_contacts_view_tab_v3', cat);
+    } catch {}
+  };
 
   const activeContacts = useMemo(() => {
     let unarchived = contacts.filter((c) => !c.isArchived);
@@ -134,6 +147,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
       const myClean = cleanUsername(currentUsername);
       for (const tx of transactions || []) {
         if (!tx || !isTransactionOnline(tx) || tx.mode === 'OFFLINE' || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
+        // Never manufacture an online friend from a transaction tied to a local contact ID
+        if (tx.contactId && (tx.contactId.startsWith('c-online-local-') || tx.contactId.startsWith('c-local-') || (tx.contactId.startsWith('c-') && !tx.contactId.startsWith('c-online-')))) continue;
         const sClean = cleanUsername(tx.senderUsername);
         const tgClean = cleanUsername(tx.targetUsername);
         const isSenderMe = Boolean(myClean && sClean === myClean);
@@ -346,21 +361,21 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         </div>
       </div>
 
-      {/* Category View Filter: Friends vs Contacts vs All */}
-      <div className="bg-slate-100/90 dark:bg-[#121721] p-1 rounded-2xl border border-slate-200/90 dark:border-zinc-800 grid grid-cols-3 gap-1 shadow-xs">
+      {/* Category View Filter: 2 Clean Options (Friends Only vs Contacts Only) */}
+      <div className="bg-slate-100/90 dark:bg-[#121721] p-1.5 rounded-2xl border border-slate-200/90 dark:border-zinc-800 grid grid-cols-2 gap-1.5 shadow-xs">
         <button
           type="button"
-          onClick={() => setViewCategory('FRIENDS')}
-          className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+          onClick={() => handleSelectCategory('FRIENDS')}
+          className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
             viewCategory === 'FRIENDS'
-              ? 'bg-white dark:bg-zinc-800 text-teal-700 dark:text-teal-300 shadow-xs border border-slate-200/60 dark:border-zinc-700'
+              ? 'bg-white dark:bg-zinc-800 text-teal-700 dark:text-teal-300 shadow-sm border border-slate-200/60 dark:border-zinc-700'
               : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
           }`}
         >
-          <Users className="w-3.5 h-3.5 flex-shrink-0" />
+          <Users className="w-4 h-4 flex-shrink-0" />
           <span className="truncate">{isArabic ? 'الأصدقاء' : 'Friends'}</span>
           <span
-            className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
+            className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
               viewCategory === 'FRIENDS'
                 ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
                 : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
@@ -372,44 +387,23 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
         <button
           type="button"
-          onClick={() => setViewCategory('CONTACTS')}
-          className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+          onClick={() => handleSelectCategory('CONTACTS')}
+          className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
             viewCategory === 'CONTACTS'
-              ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-xs border border-slate-200/60 dark:border-zinc-700'
+              ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-sm border border-slate-200/60 dark:border-zinc-700'
               : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
           }`}
         >
-          <User className="w-3.5 h-3.5 flex-shrink-0" />
+          <User className="w-4 h-4 flex-shrink-0" />
           <span className="truncate">{isArabic ? 'جهات الاتصال' : 'Contacts'}</span>
           <span
-            className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
+            className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
               viewCategory === 'CONTACTS'
                 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                 : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
             }`}
           >
             {localContactsCount}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setViewCategory('ALL')}
-          className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-            viewCategory === 'ALL'
-              ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs border border-slate-200/60 dark:border-zinc-700'
-              : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-          }`}
-        >
-          <span className="truncate">{isArabic ? 'الكل' : 'All'}</span>
-          <span
-            className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
-              viewCategory === 'ALL'
-                ? 'bg-slate-200 dark:bg-zinc-700 text-slate-900 dark:text-white'
-                : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
-            }`}
-          >
-            {activeContacts.length}
           </span>
         </button>
       </div>

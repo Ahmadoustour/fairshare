@@ -39,12 +39,17 @@ export function isContactOffline(c: any): boolean {
  */
 export function isFriendContact(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
+  if (c.isFriend === false) return false;
   if (c.isOnlineLocal === true) return false;
-  if (c.isOnlineVerified === true) return true;
   const id = String(c.id || '');
+  if (id.startsWith('c-online-local-') || id.startsWith('c-local-') || (id.startsWith('c-') && !id.startsWith('c-online-'))) {
+    return false;
+  }
+  if (c.isFriend === true) return true;
+  if (c.isOnlineVerified === true && !c.isOnlineLocal) return true;
   if (id.startsWith('c-online-') && !id.startsWith('c-online-local-')) return true;
-  if (c.username && !c.isOnlineLocal) return true;
-  if (c.name && String(c.name).trim().startsWith('@') && !c.isOnlineLocal) return true;
+  if (c.username && !c.isOnlineLocal && c.isFriend !== false) return true;
+  if (c.name && String(c.name).trim().startsWith('@') && !c.isOnlineLocal && c.isFriend !== false) return true;
   return false;
 }
 

@@ -566,8 +566,8 @@ export default function App() {
             .filter((f: string) => Boolean(f) && f !== myClean);
 
           const contactFriends = (contactsRef.current || [])
-            .filter(isFriendContact)
-            .map((c) => String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, ''))
+            .filter((c) => isFriendContact(c) && !isLocalContact(c) && c.isOnlineVerified === true && c.isFriend !== false && !c.isOnlineLocal)
+            .map((c) => String(c.username || (c.name?.startsWith('@') ? c.name : '')).trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, ''))
             .filter((n) => Boolean(n) && n !== myClean);
 
           const combinedFriends = Array.from(new Set([...sanitizedFriends, ...contactFriends]));
@@ -636,6 +636,8 @@ export default function App() {
                     createdAt: new Date().toISOString(),
                     isOnline: true,
                     isOnlineVerified: true,
+                    isFriend: true,
+                    isOnlineLocal: false,
                     netBalanceUSD: 0,
                     totalGivenUSD: 0,
                     totalPaidUSD: 0,
@@ -3459,8 +3461,9 @@ export default function App() {
       totalPaidUSD: 0,
       isArchived: false,
       isOnline: isOnline,
-      isOnlineLocal: isOnline ? true : undefined,
+      isOnlineLocal: isOnline ? true : false,
       isOnlineVerified: false,
+      isFriend: false,
       mode: isOnline ? 'ONLINE' : 'OFFLINE',
     };
 
@@ -3468,7 +3471,7 @@ export default function App() {
     storageService.untrackArchivedContactKey(newContact.id, activeAccount.id);
     storageService.untrackArchivedContactKey(cleanName, activeAccount.id);
 
-    const baseContacts = contacts.filter((c) => (isOnline ? isContactOnline(c) : isContactOffline(c)));
+    const baseContacts = contacts.filter((c) => c && c.id !== newContact.id);
     const updatedContacts = [...baseContacts, newContact];
     setContacts(updatedContacts);
     contactsRef.current = updatedContacts;
@@ -6623,6 +6626,8 @@ export default function App() {
                 createdAt: new Date().toISOString(),
                 isOnline: true,
                 isOnlineVerified: true,
+                isFriend: true,
+                isOnlineLocal: false,
                 netBalanceUSD: 0,
                 totalGivenUSD: 0,
                 totalPaidUSD: 0,

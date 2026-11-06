@@ -10101,23 +10101,8 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
       })
       .filter(Boolean);
 
-    // Also include verified online friends from server ledgers
-    const ledgers = getLedgers();
-    const ledgerFriends = new Set<string>();
-    for (const [k, lEntry] of Object.entries(ledgers)) {
-      if ((k.startsWith(`${rawUserId}_`) || k.includes(`_${rawUsername}_`)) && k.endsWith('_ONLINE')) {
-        if (Array.isArray(lEntry.contacts)) {
-          for (const c of lEntry.contacts) {
-            const cName = sanitizeUsername(c?.name || c?.username);
-            if (cName && cName !== rawUsername) {
-              ledgerFriends.add(cName);
-            }
-          }
-        }
-      }
-    }
-
-    const uniqueFriends = Array.from(new Set([...acceptedFriends, ...Array.from(ledgerFriends)]));
+    // Friends are STRICTLY accepted friend requests only - NEVER convert arbitrary ledger contacts into friends!
+    const uniqueFriends = Array.from(new Set(acceptedFriends));
     const friendsSet = new Set(uniqueFriends);
 
     let requestsModified = false;
