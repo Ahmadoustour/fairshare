@@ -8760,9 +8760,10 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       ledgers[`${rawUserId}_${safeAccountId}_${currentMode}`] ||
       ledgers[`${userUsername}_${safeAccountId}_${currentMode}`];
 
+    let primarySameModeKeys: string[] = [];
     if (!isSpecificSubAccount) {
       // Deterministically merge across all primary same-mode keys so polling NEVER flickers between acc_current and userId keys
-      const primarySameModeKeys = Array.from(new Set([
+      primarySameModeKeys = Array.from(new Set([
         ledgerKey,
         ...userCandidatePrefixes.flatMap((p) => [
           `${p}_${p}_${currentMode}`,
@@ -9054,9 +9055,21 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     if (currentMode === 'ONLINE') {
       const userCash = typeof user?.walletCash === 'number' ? user.walletCash : undefined;
       const entryCash = typeof entry?.walletCash === 'number' ? entry.walletCash : undefined;
-      finalWalletCash = entryCash !== undefined ? entryCash : (userCash !== undefined ? userCash : 0);
+      // In ONLINE mode, user profile cash is authoritative ground truth across all devices and sessions
+      finalWalletCash = userCash !== undefined ? userCash : (entryCash !== undefined ? entryCash : 0);
       if (entry) {
         entry.walletCash = finalWalletCash;
+      }
+      if (user && user.walletCash !== finalWalletCash) {
+        user.walletCash = finalWalletCash;
+      }
+      // Ensure all primary same-mode keys share the exact same walletCash so no stale key can ever cause flickering
+      if (primarySameModeKeys && primarySameModeKeys.length > 0) {
+        for (const smKey of primarySameModeKeys) {
+          if (ledgers[smKey]) {
+            ledgers[smKey].walletCash = finalWalletCash;
+          }
+        }
       }
     } else {
       // OFFLINE mode: strictly isolated to OFFLINE storage; never reads online profile cash!
@@ -12570,6 +12583,20 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       if (uIdx !== -1) {
         users[uIdx].walletCash = walletCash;
         saveUsers(users);
+      }
+    }
+
+    if (typeof walletCash === 'number' && !isNaN(walletCash)) {
+      for (const [key, lEntry] of Object.entries(ledgers)) {
+        if (!lEntry || key.endsWith('_accounts_list')) continue;
+        const keyLower = key.toLowerCase();
+        const belongs = callerCandidatePrefixes.some(
+          (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
+        );
+        if (belongs && (key.endsWith(`_${callerMode}`) || keyLower.endsWith(`_${callerMode.toLowerCase()}`))) {
+          lEntry.walletCash = walletCash;
+          lEntry.updatedAt = nowIso;
+        }
       }
     }
 

@@ -305,8 +305,95 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       const potentialNextCash = walletCash + cashDeltaOnSettledDelete55;
       const isDeficitBlocked = potentialNextCash < -0.001;
       expect(isDeficitBlocked).toBe(false); // Can delete cleanly without error!
-      walletCash += cashDeltaOnSettledDelete55;
-      expect(walletCash).toBe(0);
+        walletCash += cashDeltaOnSettledDelete55;
+        expect(walletCash).toBe(0);
+      });
+    });
+
+    describe('8. Online Income and Expense Addition and Deletion Stability (Zero Oscillation Invariant)', () => {
+    it('accurately maintains cash at 0 when adding income (100) and then deleting it, with no oscillation or stale resurrection', () => {
+      const accId = 'usr_online_tester';
+      const mode = 'ONLINE';
+
+      // 1. Initial State: Wallet Cash = 0
+      storageService.saveWalletCash(0, accId, mode);
+      expect(storageService.getWalletCash(accId, mode)).toBe(0);
+
+      // Also verify fallback keys stay in sync with 0
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
+
+      // 2. Add Income of 100 USD
+      const incomeAmt = 100;
+      let currentCash = storageService.getWalletCash(accId, mode);
+      let updatedCash = currentCash + incomeAmt;
+      storageService.saveWalletCash(updatedCash, accId, mode);
+
+      expect(storageService.getWalletCash(accId, mode)).toBe(100);
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(100);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(100);
+
+      // 3. Delete Income transaction: cash delta is reversed (+100 -> -100)
+      const oldIncomeDelta = 100;
+      currentCash = storageService.getWalletCash(accId, mode);
+      const postDeleteCash = currentCash - oldIncomeDelta; // 100 - 100 = 0
+      expect(postDeleteCash).toBe(0);
+
+      storageService.saveWalletCash(postDeleteCash, accId, mode);
+
+      // 4. Verify all account aliases and fallback keys are 0, completely preventing oscillation back to 100
+      expect(storageService.getWalletCash(accId, mode)).toBe(0);
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
+    });
+
+    it('accurately restores initial balance when adding expense (40) and deleting it, with no oscillation', () => {
+      const accId = 'usr_online_tester';
+      const mode = 'ONLINE';
+
+      // 1. Initial State: Wallet Cash = 100
+      storageService.saveWalletCash(100, accId, mode);
+      expect(storageService.getWalletCash(accId, mode)).toBe(100);
+
+      // 2. Add Expense of 40 USD
+      const expenseAmt = 40;
+      let currentCash = storageService.getWalletCash(accId, mode);
+      let updatedCash = currentCash - expenseAmt; // 100 - 40 = 60
+      storageService.saveWalletCash(updatedCash, accId, mode);
+
+      expect(storageService.getWalletCash(accId, mode)).toBe(60);
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(60);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(60);
+
+      // 3. Delete Expense transaction: cash delta is reversed (-40 -> +40)
+      const oldExpenseDelta = -40;
+      currentCash = storageService.getWalletCash(accId, mode);
+      const postDeleteCash = currentCash - oldExpenseDelta; // 60 - (-40) = 100
+      expect(postDeleteCash).toBe(100);
+
+      storageService.saveWalletCash(postDeleteCash, accId, mode);
+
+      // 4. Verify all account aliases and fallback keys are 100, completely stable
+      expect(storageService.getWalletCash(accId, mode)).toBe(100);
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(100);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(100);
+    });
+
+    it('prevents deficit when trying to delete income whose funds have already been spent', () => {
+      const accId = 'usr_online_tester';
+      const mode = 'ONLINE';
+
+      // User had 0, added 100 income, then spent 70 on expenses -> remaining is 30
+      storageService.saveWalletCash(30, accId, mode);
+      const currentCash = storageService.getWalletCash(accId, mode);
+
+      // Attempting to delete the 100 income:
+      const incomeToDelete = 100;
+      const potentialNextCash = currentCash - incomeToDelete; // 30 - 100 = -70
+      const isDeficit = potentialNextCash < -0.001;
+
+      expect(isDeficit).toBe(true);
+      expect(potentialNextCash).toBe(-70);
     });
   });
 });

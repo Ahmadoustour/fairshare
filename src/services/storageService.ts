@@ -864,10 +864,9 @@ export const storageService = {
     // 1. Save strictly to this mode's wallet key (separate wallet for OFFLINE and ONLINE)
     safeLocalStorageSet(modeKey, cashStr);
 
-    if (activeId === 'acc_current' || activeId === 'acc_main') {
-      safeLocalStorageSet(`fairshare_wallet_cash_acc_current_${effectiveMode}`, cashStr);
-      safeLocalStorageSet(`fairshare_wallet_cash_acc_main_${effectiveMode}`, cashStr);
-    }
+    // Always keep standard alias keys (acc_current and acc_main) in lockstep with the active account's wallet
+    safeLocalStorageSet(`fairshare_wallet_cash_acc_current_${effectiveMode}`, cashStr);
+    safeLocalStorageSet(`fairshare_wallet_cash_acc_main_${effectiveMode}`, cashStr);
 
     // 2. Mirror into app settings only if this mode matches current active account mode
     try {
@@ -1219,13 +1218,17 @@ export const storageService = {
           k.startsWith(`fairshare_wallet_cash_${accountId}`) ||
           k.startsWith(`fairshare_vault_${accountId}`) ||
           k === 'fairshare_draft_ONLINE' ||
-          k === `fairshare_draft_${accountId}`
+          k === `fairshare_draft_${accountId}` ||
+          k === 'fairshare_wallet_cash_acc_current_ONLINE' ||
+          k === 'fairshare_wallet_cash_acc_main_ONLINE'
         ) {
           keysToRemove.push(k);
         }
       }
       keysToRemove.forEach((k) => localStorage.removeItem(k));
       localStorage.removeItem('fairshare_draft_ONLINE');
+      localStorage.removeItem('fairshare_wallet_cash_acc_current_ONLINE');
+      localStorage.removeItem('fairshare_wallet_cash_acc_main_ONLINE');
     } catch {}
   },
 };

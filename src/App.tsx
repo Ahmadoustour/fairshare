@@ -929,6 +929,7 @@ export default function App() {
         setContacts(freshContacts);
         setTransactions(freshTxs);
         setAccounts(freshAccounts);
+        currentWalletCashRef.current = freshCash;
         setSettings((prev) => ({
           ...prev,
           ...freshSettings,
@@ -1025,6 +1026,7 @@ export default function App() {
 
           setContacts(loadedContacts);
           setTransactions(loadedTransactions);
+          currentWalletCashRef.current = loadedWalletCash;
           setSettings({
             ...loadedSettings,
             currentWalletCashUSD: loadedWalletCash,
@@ -1158,6 +1160,7 @@ export default function App() {
 
     setContacts(loadedContacts);
     setTransactions(loadedTransactions);
+    currentWalletCashRef.current = loadedWalletCash;
     setSettings({
       ...loadedSettings,
       currentWalletCashUSD: loadedWalletCash,
@@ -1217,6 +1220,7 @@ export default function App() {
         if (typeof fresh.walletCash === 'number') {
           storageService.saveWalletCash(fresh.walletCash, fresh.id, 'ONLINE');
           if (currentAcc.mode === 'ONLINE') {
+            currentWalletCashRef.current = fresh.walletCash ?? 0;
             setSettings((prev) => ({ ...prev, currentWalletCashUSD: fresh.walletCash ?? 0 }));
           }
         }
@@ -1251,6 +1255,7 @@ export default function App() {
         if (res.success) {
           if (typeof res.walletCash === 'number' && currentAcc.mode === 'ONLINE') {
             storageService.saveWalletCash(res.walletCash, currentAcc.id, 'ONLINE');
+            currentWalletCashRef.current = res.walletCash ?? 0;
             setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash ?? 0 }));
           }
           if (res.hasData) {
@@ -1386,6 +1391,8 @@ export default function App() {
     setTransactions(accTxs);
     transactionsRef.current = accTxs;
     activeAccountIdRef.current = acc.id;
+    currentWalletCashRef.current = accCash;
+    lastLocalWalletCashMutationRef.current = Date.now();
     setSettings((prev) => ({
       ...prev,
       currentWalletCashUSD: accCash,
@@ -1458,6 +1465,7 @@ export default function App() {
           if (typeof res.walletCash === 'number') {
             const freshCash = res.walletCash;
             storageService.saveWalletCash(freshCash, acc.id, acc.mode);
+            currentWalletCashRef.current = freshCash;
             setSettings((prev) => ({
               ...prev,
               currentWalletCashUSD: freshCash,
@@ -1941,7 +1949,7 @@ export default function App() {
     const effectiveTransactions = (rawEffectiveTransactions || []).filter((tx) => {
       return isOnline ? isTransactionOnline(tx) : isTransactionOffline(tx);
     });
-    const effectiveCash = updatedCash !== undefined ? updatedCash : (settings.currentWalletCashUSD ?? 0);
+    const effectiveCash = updatedCash !== undefined ? updatedCash : (typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0));
     const effectiveSettings = currentSettings || settings;
 
     if (authUser) {
@@ -2230,7 +2238,8 @@ export default function App() {
         }
       }
     }
-    const rawNextCash = (settings.currentWalletCashUSD ?? 0) + cashDelta;
+    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
+    const rawNextCash = currentCash + cashDelta;
     const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
       ? Math.round(rawNextCash)
       : Math.round(rawNextCash * 100) / 100;
@@ -2371,7 +2380,7 @@ export default function App() {
     // Guard 4: Wallet Sufficiency Invariant (Strict Cash Deficit Prevention)
     // You cannot delete an income/inflow transaction if that cash was already spent on subsequent expenses or debts!
     const walletCurr = settings.walletCurrency || 'USD';
-    const currentCash = settings.currentWalletCashUSD ?? 0;
+    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
 
     if (isDirect) {
       const oldCashDelta =
@@ -2482,7 +2491,7 @@ export default function App() {
       tx.originalCurrency === walletCurr && tx.originalAmount !== undefined
         ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
         : convertFromBase(tx.signedAmount, walletCurr);
-    const rawNextCash = (settings.currentWalletCashUSD ?? 0) - oldCashDelta;
+    const rawNextCash = currentCash - oldCashDelta;
     const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
       ? Math.round(rawNextCash)
       : Math.round(rawNextCash * 100) / 100;
@@ -3198,6 +3207,8 @@ export default function App() {
     const fresh = storageService.resetToDefault();
     setContacts(fresh.contacts);
     setTransactions(fresh.transactions);
+    currentWalletCashRef.current = 0;
+    lastLocalWalletCashMutationRef.current = Date.now();
     setSettings({
       ...settings,
       currentWalletCashUSD: 0,
@@ -3746,9 +3757,9 @@ export default function App() {
         targetCurrency === walletCurr
           ? (nextFlowType === 'EXPENSE' ? -Math.abs(newAmt) : Math.abs(newAmt))
           : convertFromBase(nextSignedAmount, walletCurr);
-      const rawNextCash = (settings.currentWalletCashUSD ?? 0) - oldCashDelta + newCashDelta;
+      const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
+      const rawNextCash = currentCash - oldCashDelta + newCashDelta;
       if (rawNextCash < -0.001) {
-        const currentCash = settings.currentWalletCashUSD ?? 0;
         const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
         const formattedDeficit = formatRawInCurrency(Math.abs(rawNextCash), walletCurr, isArabic);
         showToast(
@@ -3789,7 +3800,7 @@ export default function App() {
       setTransactions(updatedTxs);
       setSettings(updatedSettings);
       storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-      storageService.saveSettings(updatedSettings);
+      storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
       storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
       syncCurrentLedger(contacts, updatedTxs, updatedWalletCash, updatedSettings);
 
@@ -3824,6 +3835,7 @@ export default function App() {
             currency: updatedSettings.currency,
             walletCurrency: updatedSettings.walletCurrency,
             secondaryCurrency: updatedSettings.secondaryCurrency,
+            mode: activeAccount.mode,
           })
           .catch(() => {});
       }
@@ -5889,8 +5901,10 @@ export default function App() {
     setTransactions(localTxs);
     if (typeof user.walletCash === 'number') {
       storageService.saveWalletCash(user.walletCash, targetAcc.id, targetAcc.mode);
+      currentWalletCashRef.current = user.walletCash ?? 0;
       setSettings((prev) => ({ ...prev, currentWalletCashUSD: user.walletCash ?? 0 }));
     } else if (localCash > 0) {
+      currentWalletCashRef.current = localCash;
       setSettings((prev) => ({ ...prev, currentWalletCashUSD: localCash }));
     }
 
@@ -5922,6 +5936,7 @@ export default function App() {
       }
       if (typeof restored.walletCash === 'number' && (!isNewRegistration || restored.walletCash !== 0)) {
         storageService.saveWalletCash(restored.walletCash, targetAcc.id, targetAcc.mode);
+        currentWalletCashRef.current = restored.walletCash ?? 0;
         setSettings((prev) => ({ ...prev, currentWalletCashUSD: restored.walletCash ?? 0 }));
       }
       if (restored.currency || restored.walletCurrency || restored.secondaryCurrency || user.preferredCurrency) {
@@ -6058,6 +6073,8 @@ export default function App() {
       setActiveAccount(guestAccount);
       setContacts([]);
       setTransactions([]);
+      currentWalletCashRef.current = 0;
+      lastLocalWalletCashMutationRef.current = Date.now();
       setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
     }
 
