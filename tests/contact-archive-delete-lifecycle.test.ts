@@ -5,6 +5,7 @@
 import { storageService } from '../src/services/storageService';
 import { offlineVaultService } from '../src/services/offlineVaultService';
 import { Contact, Transaction, UserAccount } from '../src/types';
+import { isFriendContact, isLocalContact, isTransactionForContact, cleanUsername } from '../src/utils/debtMatching';
 import request from 'supertest';
 import { app } from '../api/index';
 
@@ -595,8 +596,6 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
   });
 
   describe('9. Friends vs Contacts Isolation & Same-Name Coexistence Suite', () => {
-    const { isFriendContact, isLocalContact, isTransactionForContact, cleanUsername } = require('../src/utils/debtMatching');
-
     it('Correctly distinguishes verified online friends from local online contacts', () => {
       const friend: Contact = {
         id: 'c-online-ahmed',

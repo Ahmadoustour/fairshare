@@ -125,11 +125,6 @@ export function isTransactionForContact(
     return false;
   }
 
-  // A local contact must never match bilateral online transactions created between registered peer users unless explicitly linked by contactId
-  if (isLocalContact(contact) && (tx.senderUsername || tx.targetUsername) && !tx.contactId) {
-    return false;
-  }
-
   // Extract contact peer handle from ID (e.g. 'c-online-alice' or 'cnt_peer_alice')
   let peerFromContactId = '';
   if (cId.startsWith('c-online-')) {
