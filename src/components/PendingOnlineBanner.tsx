@@ -500,8 +500,8 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                         <>
                           <BellRing className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                           {tx.flowType === 'EXPENSE'
-                            ? (isArabic ? '🧾 طلب اعتماد تسجيل مصروف (أونلاين - لا يعتبر ديناً)' : '🧾 Expense Request (Online - Not a debt)')
-                            : (isArabic ? '💰 طلب اعتماد تسجيل عوائد (أونلاين - لا يعتبر ديناً)' : '💰 Income Request (Online - Not a debt)')}
+                            ? (isArabic ? '🧾 طلب اعتماد تسجيل مصروف (أونلاين)' : '🧾 Expense Request (Online)')
+                            : (isArabic ? '💰 طلب اعتماد تسجيل عوائد (أونلاين)' : '💰 Income Request (Online)')}
                         </>
                       ) : (
                         <>
@@ -663,8 +663,8 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                             : '🤝 Debt Repayment Claim Sent (Awaiting Creditor Approval)')
                         : tx.isRequestCashflow
                         ? (isArabic
-                            ? `⏳ طلب ${tx.flowType === 'EXPENSE' ? 'مصروف' : 'عوائد'} أرسلته (بانتظار موافقة الطرف الآخر - لا يعتبر ديناً)`
-                            : `⏳ Outgoing ${tx.flowType === 'EXPENSE' ? 'Expense' : 'Income'} Request (Awaiting Approval - Not a debt)`)
+                            ? `⏳ طلب ${tx.flowType === 'EXPENSE' ? 'مصروف' : 'عوائد'} أرسلته (بانتظار موافقة الطرف الآخر)`
+                            : `⏳ Outgoing ${tx.flowType === 'EXPENSE' ? 'Expense' : 'Income'} Request (Awaiting Approval)`)
                         : (isArabic
                             ? '⏳ معاملة دين أرسلتها (بانتظار موافقة الطرف الآخر)'
                             : '⏳ Outgoing Request (Awaiting Approval)')}

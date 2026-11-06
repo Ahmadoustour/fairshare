@@ -788,11 +788,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <span className={`text-[10px] font-mono font-bold ${onlineCashflowType === 'REQUEST' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                   {onlineCashflowType === 'REQUEST'
                     ? (amountSign === '+'
-                        ? (isArabic ? '📩 طلب عائد متبادل' : '📩 Revenue Request')
-                        : (isArabic ? '📩 طلب مصروف متبادل' : '📩 Expense Request'))
+                        ? (isArabic ? '📩 طلب عائد من صديق' : '📩 Revenue Request from Friend')
+                        : (isArabic ? '📩 طلب مصروف لصديق' : '📩 Expense Request to Friend'))
                     : (amountSign === '+'
-                        ? (isArabic ? '👤 عائد محلي بأونلاين' : '👤 Local Revenue')
-                        : (isArabic ? '👤 مصروف محلي بأونلاين' : '👤 Local Expense'))}
+                        ? (isArabic ? '👤 عائد شخصي مباشر' : '👤 Direct Personal Revenue')
+                        : (isArabic ? '👤 مصروف شخصي مباشر' : '👤 Direct Personal Expense'))}
                 </span>
               </div>
 
@@ -812,8 +812,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <span>📩</span>
                   <span>
                     {amountSign === '+'
-                      ? (isArabic ? 'إرسال طلب عائد' : 'Revenue Request')
-                      : (isArabic ? 'إرسال طلب مصروف' : 'Expense Request')}
+                      ? (isArabic ? 'طلب عائد من صديق' : 'Request from Friend')
+                      : (isArabic ? 'إرسال طلب مصروف' : 'Send Expense Request')}
                   </span>
                 </button>
 
@@ -832,8 +832,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <span>👤</span>
                   <span>
                     {amountSign === '+'
-                      ? (isArabic ? 'عائد محلي (مثل الأوفلاين)' : 'Local Online Revenue')
-                      : (isArabic ? 'مصروف محلي (مثل الأوفلاين)' : 'Local Online Expense')}
+                      ? (isArabic ? 'عائد شخصي مباشر' : 'Direct Personal Revenue')
+                      : (isArabic ? 'مصروف شخصي مباشر' : 'Direct Personal Expense')}
                   </span>
                 </button>
               </div>
@@ -844,17 +844,21 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <p className="text-blue-800 dark:text-blue-300 font-medium">
                     {amountSign === '+'
                       ? (isArabic
-                          ? '💡 إرسال طلب عائد لصديق: تتطلب موافقة الطرف الآخر • قابلة للتعديل والإلغاء قبل القبول فقط • لا يمكن حذفها نهائياً بعد موافقة الصديق حتى بعد السداد • لا تعتبر ديناً (لا تؤثر على صافي ديون الشخصين).'
-                          : '💡 Revenue Request: Requires friend approval. Editable/cancellable before approval only. Cannot be deleted once approved even after settlement. Not a debt (does not affect net balance).')
+                          ? '💡 طلب عائد من صديق: يُرسل كطلب للطرف الآخر (@username) ويتطلب موافقته • قابل للتعديل والإلغاء قبل القبول فقط.'
+                          : '💡 Revenue Request: Sent to friend (@username) requiring approval. Editable/cancellable before approval only.')
                       : (isArabic
-                          ? '💡 إرسال طلب مصروف لصديق: تتطلب موافقة الطرف الآخر • قابلة للتعديل والإلغاء قبل القبول فقط • لا يمكن حذفها نهائياً بعد موافقة الصديق حتى بعد السداد • لا تعتبر ديناً (لا تؤثر على صافي ديون الشخصين).'
-                          : '💡 Expense Request: Requires friend approval. Editable/cancellable before approval only. Cannot be deleted once approved even after settlement. Not a debt (does not affect net balance).')}
+                          ? '💡 إرسال طلب مصروف: يُرسل كطلب للطرف الآخر (@username) ويتطلب موافقته • قابل للتعديل والإلغاء قبل القبول فقط.'
+                          : '💡 Expense Request: Sent to friend (@username) requiring approval. Editable/cancellable before approval only.')}
                   </p>
                 ) : (
                   <p className="text-emerald-800 dark:text-emerald-300 font-medium">
-                    {isArabic
-                      ? '💡 تسجيل محلي أونلاين: تبقى المعاملة في سجلات الأونلاين وتضاف جهة الاتصال إلى خانة الأصدقاء • غير مرتبطة بحساب أو أوفلاين • قابلة لتعديل الاسم والمعاملة وحذفها بحرية تامة مثل الأوفلاين.'
-                      : '💡 Local Online: Lives in Online ledger & contacts list. Not bound to registered account. Name & entry can be edited and deleted freely like offline.'}
+                    {amountSign === '+'
+                      ? (isArabic
+                          ? '💡 عائد شخصي مباشر: يُضاف لمحفظتك النقدية مباشرة لحسابك الخاص دون إرسال طلب لأي صديق • لا يتطلب موافقة أحد • يمكنك تعديله أو حذفه بحرية تامة.'
+                          : '💡 Direct Personal Revenue: Added directly to your wallet for yourself without sending requests. Editable/deletable freely.')
+                      : (isArabic
+                          ? '💡 مصروف شخصي مباشر: يُخصم من محفظتك النقدية مباشرة لحسابك الخاص دون إرسال طلب لأي صديق • لا يتطلب موافقة أحد • يمكنك تعديله أو حذفه بحرية تامة.'
+                          : '💡 Direct Personal Expense: Deducted directly from your wallet for yourself without sending requests. Editable/deletable freely.')}
                   </p>
                 )}
               </div>
@@ -873,7 +877,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     {isFriendTargetRequired
                       ? (isArabic ? 'اسم المعرف (@username)' : 'Username (@username)')
                       : isLocalOnline
-                      ? (isArabic ? 'اسم جهة الاتصال أو المصدر (يبقى في قائمة الأصدقاء)' : 'Contact Name or Source (Stays in Friends list)')
+                      ? (isArabic ? 'اسم المصدر أو الجهة (مثل: متجر، مطعم، عمل)' : 'Source or Place Name (e.g. Store, Restaurant, Work)')
                       : entryMode === 'DIRECT'
                       ? t.sourceOrPlace
                       : (isArabic ? 'اسم الشخص أو جهة الاتصال' : 'Person or Contact Name')}

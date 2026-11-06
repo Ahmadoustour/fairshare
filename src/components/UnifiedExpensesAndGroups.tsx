@@ -111,11 +111,27 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const t = TRANSLATIONS[lang];
   const effectiveWalletCurr = walletCurrency || currencyCode;
 
-  type FilterMode = 'ALL' | 'EXPENSE' | 'INCOME' | 'CREDIT' | 'DEBIT' | 'DATED_LENT' | 'DATED_BORROWED' | 'OVERDUE';
+  type FilterMode =
+    | 'ALL'
+    | 'EXPENSE'
+    | 'INCOME'
+    | 'EXPENSE_REQUEST'
+    | 'EXPENSE_LOCAL'
+    | 'INCOME_REQUEST'
+    | 'INCOME_LOCAL'
+    | 'CREDIT'
+    | 'DEBIT'
+    | 'DATED_LENT'
+    | 'DATED_BORROWED'
+    | 'OVERDUE';
   const [filterType, setFilterType] = useState<FilterMode>('ALL');
   const [selectedCurrencyFilter, setSelectedCurrencyFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedTxId, setCopiedTxId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFilterType('ALL');
+  }, [activeSyncMode]);
 
   // Track expanded transaction card
   const [expandedTxId, setExpandedTxId] = useState<string | null>(null);
@@ -257,8 +273,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     () => activeTransactions.filter((t) => t.flowType === 'EXPENSE').length,
     [activeTransactions]
   );
+  const expenseRequestCount = useMemo(
+    () => activeTransactions.filter((t) => t.isRequestCashflow && t.flowType === 'EXPENSE').length,
+    [activeTransactions]
+  );
+  const expenseLocalCount = useMemo(
+    () => activeTransactions.filter((t) => !t.isRequestCashflow && t.flowType === 'EXPENSE').length,
+    [activeTransactions]
+  );
   const incomeCount = useMemo(
     () => activeTransactions.filter((t) => t.flowType === 'INCOME').length,
+    [activeTransactions]
+  );
+  const incomeRequestCount = useMemo(
+    () => activeTransactions.filter((t) => t.isRequestCashflow && t.flowType === 'INCOME').length,
+    [activeTransactions]
+  );
+  const incomeLocalCount = useMemo(
+    () => activeTransactions.filter((t) => !t.isRequestCashflow && t.flowType === 'INCOME').length,
     [activeTransactions]
   );
   // Received (+) - only transactions without a due date (التي ليس لها وقت)
@@ -307,6 +339,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return activeTransactions.filter((tx) => {
       if (filterType === 'EXPENSE' && tx.flowType !== 'EXPENSE') return false;
       if (filterType === 'INCOME' && tx.flowType !== 'INCOME') return false;
+      if (filterType === 'EXPENSE_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
+      if (filterType === 'EXPENSE_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
+      if (filterType === 'INCOME_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
+      if (filterType === 'INCOME_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
       // Received (+) - only without due date
       if (filterType === 'CREDIT' && (tx.signedAmount <= 0 || hasDueDate(tx))) return false;
       // Paid (-) - only without due date
@@ -573,35 +609,101 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           </span>
         </button>
 
-        <button
-          onClick={() => setFilterType('EXPENSE')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-            filterType === 'EXPENSE'
-              ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs'
-              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-          }`}
-        >
-          <Receipt className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
-          <span>{t.expensesPill}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
-            ({expenseCount})
-          </span>
-        </button>
+        {activeSyncMode === 'ONLINE' ? (
+          <>
+            <button
+              onClick={() => setFilterType('EXPENSE_REQUEST')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+                filterType === 'EXPENSE_REQUEST'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
+                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+              }`}
+            >
+              <span>📩</span>
+              <span>{isArabic ? 'طلبات المصاريف' : 'Expense Requests'}</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
+                ({expenseRequestCount})
+              </span>
+            </button>
 
-        <button
-          onClick={() => setFilterType('INCOME')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-            filterType === 'INCOME'
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs'
-              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-          }`}
-        >
-          <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-          <span>{t.incomesPill}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
-            ({incomeCount})
-          </span>
-        </button>
+            <button
+              onClick={() => setFilterType('EXPENSE_LOCAL')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+                filterType === 'EXPENSE_LOCAL'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
+                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+              }`}
+            >
+              <span>👤</span>
+              <span>{isArabic ? 'مصروف شخصي مباشر' : 'Direct Personal Expense'}</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
+                ({expenseLocalCount})
+              </span>
+            </button>
+
+            <button
+              onClick={() => setFilterType('INCOME_REQUEST')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+                filterType === 'INCOME_REQUEST'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
+                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+              }`}
+            >
+              <span>📩</span>
+              <span>{isArabic ? 'طلبات العوائد' : 'Revenue Requests'}</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
+                ({incomeRequestCount})
+              </span>
+            </button>
+
+            <button
+              onClick={() => setFilterType('INCOME_LOCAL')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+                filterType === 'INCOME_LOCAL'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
+                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+              }`}
+            >
+              <span>👤</span>
+              <span>{isArabic ? 'عائد شخصي مباشر' : 'Direct Personal Revenue'}</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
+                ({incomeLocalCount})
+              </span>
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              onClick={() => setFilterType('EXPENSE')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+                filterType === 'EXPENSE'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs'
+                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+              }`}
+            >
+              <Receipt className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
+              <span>{t.expensesPill}</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
+                ({expenseCount})
+              </span>
+            </button>
+
+            <button
+              onClick={() => setFilterType('INCOME')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+                filterType === 'INCOME'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs'
+                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+              }`}
+            >
+              <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+              <span>{t.incomesPill}</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
+                ({incomeCount})
+              </span>
+            </button>
+          </>
+        )}
 
         <button
           onClick={() => setFilterType('CREDIT')}
