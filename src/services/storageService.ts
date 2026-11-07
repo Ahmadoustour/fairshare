@@ -551,8 +551,9 @@ export const storageService = {
     const effectiveMode: AppSyncMode = mode || acc?.mode || 'OFFLINE';
     const primaryKey = `fairshare_contacts_${activeId}_${effectiveMode}`;
     let raw = safeLocalStorageGet(primaryKey);
-    if (!raw) {
-      const fallbackIds = Array.from(new Set([activeId, 'acc_current', 'acc_main'].filter(Boolean)));
+    const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
+    if (!raw && isAlias) {
+      const fallbackIds = ['acc_current', 'acc_main'];
       for (const fbId of fallbackIds) {
         const fbKey = `fairshare_contacts_${fbId}_${effectiveMode}`;
         const cand = safeLocalStorageGet(fbKey);
@@ -666,8 +667,11 @@ export const storageService = {
     }
     const jsonStr = JSON.stringify(toSave);
     safeLocalStorageSet(primaryKey, jsonStr);
-    safeLocalStorageSet(`fairshare_contacts_acc_current_${effectiveMode}`, jsonStr);
-    safeLocalStorageSet(`fairshare_contacts_acc_main_${effectiveMode}`, jsonStr);
+    const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
+    if (isAlias) {
+      safeLocalStorageSet(`fairshare_contacts_acc_current_${effectiveMode}`, jsonStr);
+      safeLocalStorageSet(`fairshare_contacts_acc_main_${effectiveMode}`, jsonStr);
+    }
     if (!effectiveMode || effectiveMode === 'OFFLINE' || primaryKey.includes('OFFLINE')) {
       this.notifyOfflineChange();
     }
@@ -747,13 +751,27 @@ export const storageService = {
     const effectiveMode: AppSyncMode = mode || acc?.mode || 'OFFLINE';
     const primaryKey = `fairshare_txs_${activeId}_${effectiveMode}`;
     let raw = safeLocalStorageGet(primaryKey);
-    if (!raw) {
-      const fallbackIds = Array.from(new Set([activeId, 'acc_current', 'acc_main'].filter(Boolean)));
+    const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
+    if (!raw && isAlias) {
+      const fallbackIds = ['acc_current', 'acc_main'];
       for (const fbId of fallbackIds) {
         const fbKey = `fairshare_txs_${fbId}_${effectiveMode}`;
         const cand = safeLocalStorageGet(fbKey);
         if (cand) {
           raw = cand;
+          break;
+        }
+      }
+    }
+    let loadedMode = effectiveMode;
+    if (!raw && !mode) {
+      const altMode: AppSyncMode = effectiveMode === 'OFFLINE' ? 'ONLINE' : 'OFFLINE';
+      const altIds = isAlias ? ['acc_current', 'acc_main', activeId] : [activeId];
+      for (const fbId of altIds) {
+        const fbCand = safeLocalStorageGet(`fairshare_txs_${fbId}_${altMode}`);
+        if (fbCand) {
+          raw = fbCand;
+          loadedMode = altMode;
           break;
         }
       }
@@ -796,7 +814,7 @@ export const storageService = {
           const shouldBeArchived = Boolean(tx.isArchived) || isArchivedByKey;
           return {
             ...tx,
-            mode: tx.mode || effectiveMode,
+            mode: tx.mode || loadedMode,
             settled: Boolean(tx.settled),
             isArchived: shouldBeArchived ? true : tx.isArchived,
             originalAmount: tx.originalAmount ?? Math.abs(tx.signedAmount),
@@ -805,9 +823,15 @@ export const storageService = {
         });
 
       let modeFiltered = processed;
-      if (effectiveMode === 'ONLINE') {
+      if (mode) {
+        if (mode === 'ONLINE') {
+          modeFiltered = processed.filter(isTransactionOnline);
+        } else if (mode === 'OFFLINE') {
+          modeFiltered = processed.filter(isTransactionOffline);
+        }
+      } else if (loadedMode === 'ONLINE') {
         modeFiltered = processed.filter(isTransactionOnline);
-      } else if (effectiveMode === 'OFFLINE') {
+      } else if (loadedMode === 'OFFLINE') {
         modeFiltered = processed.filter(isTransactionOffline);
       }
 
@@ -822,7 +846,8 @@ export const storageService = {
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const accounts = this.getAccounts();
     const acc = accounts.find((a) => a.id === activeId);
-    const effectiveMode: AppSyncMode = mode || acc?.mode || 'OFFLINE';
+    const inferredMode = (!mode && transactions && transactions.length > 0 && transactions.every((t) => t.mode === 'ONLINE')) ? 'ONLINE' : undefined;
+    const effectiveMode: AppSyncMode = mode || inferredMode || acc?.mode || 'OFFLINE';
     const primaryKey = `fairshare_txs_${activeId}_${effectiveMode}`;
     const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
     const filtered = (transactions || [])
@@ -852,8 +877,11 @@ export const storageService = {
 
     const jsonStr = JSON.stringify(toSave);
     safeLocalStorageSet(primaryKey, jsonStr);
-    safeLocalStorageSet(`fairshare_txs_acc_current_${effectiveMode}`, jsonStr);
-    safeLocalStorageSet(`fairshare_txs_acc_main_${effectiveMode}`, jsonStr);
+    const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
+    if (isAlias) {
+      safeLocalStorageSet(`fairshare_txs_acc_current_${effectiveMode}`, jsonStr);
+      safeLocalStorageSet(`fairshare_txs_acc_main_${effectiveMode}`, jsonStr);
+    }
     if (!effectiveMode || effectiveMode === 'OFFLINE' || primaryKey.includes('OFFLINE')) {
       this.notifyOfflineChange();
     }
@@ -1269,7 +1297,11 @@ export const storageService = {
           k === 'fairshare_draft_ONLINE' ||
           k === `fairshare_draft_${accountId}` ||
           k === 'fairshare_wallet_cash_acc_current_ONLINE' ||
-          k === 'fairshare_wallet_cash_acc_main_ONLINE'
+          k === 'fairshare_wallet_cash_acc_main_ONLINE' ||
+          k === 'fairshare_contacts_acc_current_ONLINE' ||
+          k === 'fairshare_contacts_acc_main_ONLINE' ||
+          k === 'fairshare_txs_acc_current_ONLINE' ||
+          k === 'fairshare_txs_acc_main_ONLINE'
         ) {
           keysToRemove.push(k);
         }
@@ -1278,6 +1310,10 @@ export const storageService = {
       localStorage.removeItem('fairshare_draft_ONLINE');
       localStorage.removeItem('fairshare_wallet_cash_acc_current_ONLINE');
       localStorage.removeItem('fairshare_wallet_cash_acc_main_ONLINE');
+      localStorage.removeItem('fairshare_contacts_acc_current_ONLINE');
+      localStorage.removeItem('fairshare_contacts_acc_main_ONLINE');
+      localStorage.removeItem('fairshare_txs_acc_current_ONLINE');
+      localStorage.removeItem('fairshare_txs_acc_main_ONLINE');
     } catch {}
   },
 };
