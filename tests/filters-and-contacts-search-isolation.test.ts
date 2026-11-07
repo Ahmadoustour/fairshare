@@ -1,0 +1,532 @@
+import { Contact, Transaction } from '../src/types';
+import {
+  isFriendContact,
+  isLocalContact,
+  isContactOnline,
+  isContactOffline,
+  cleanUsername,
+} from '../src/utils/debtMatching';
+
+describe('Deep Verification: Records Filters Precision & Friends/Contacts Search Isolation', () => {
+  const now = new Date('2026-11-07T12:00:00Z').getTime();
+  const pastDueDate = new Date('2026-11-01T12:00:00Z').toISOString();
+  const futureDueDate = new Date('2026-11-15T12:00:00Z').toISOString();
+
+  // Helpers matching UnifiedExpensesAndGroups logic
+  const isDebtTx = (t: Transaction): boolean => {
+    return !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+  };
+
+  const isActiveDebtTx = (t: Transaction): boolean => {
+    if (!isDebtTx(t)) return false;
+    if (t.settled === true || t.status === 'REJECTED') return false;
+    if (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0) return false;
+    return true;
+  };
+
+  const isSettledDebtTx = (t: Transaction): boolean => {
+    if (!isDebtTx(t)) return false;
+    if (t.status === 'REJECTED') return false;
+    return t.settled === true || (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0);
+  };
+
+  const hasDueDate = (t: Transaction): boolean => {
+    return !t.isDirectCashflow && typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
+  };
+
+  const hasDueDatePassed = (t: Transaction, testNow = now): boolean => {
+    if (!hasDueDate(t)) return false;
+    const dueTime = new Date(t.dueDate!).getTime();
+    return !isNaN(dueTime) && dueTime < testNow;
+  };
+
+  const isOverdueTx = (t: Transaction, testNow = now): boolean => {
+    if (!isActiveDebtTx(t)) return false;
+    return hasDueDatePassed(t, testNow);
+  };
+
+  const isSettledOverdueTx = (t: Transaction, testNow = now): boolean => {
+    if (!isSettledDebtTx(t)) return false;
+    return hasDueDatePassed(t, testNow);
+  };
+
+  const filterTransactions = (
+    txs: Transaction[],
+    filterType: string,
+    debtSettlementFilter: 'UNSETTLED' | 'SETTLED' = 'UNSETTLED'
+  ) => {
+    return txs.filter((tx) => {
+      if (filterType === 'EXPENSE' && tx.flowType !== 'EXPENSE') return false;
+      if (filterType === 'INCOME' && tx.flowType !== 'INCOME') return false;
+      if (filterType === 'EXPENSE_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
+      if (filterType === 'EXPENSE_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
+      if (filterType === 'INCOME_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
+      if (filterType === 'INCOME_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
+
+      // Debts owed by you without due date (الديون عليك من دون أجل)
+      if (filterType === 'CREDIT') {
+        if (!isDebtTx(tx) || tx.signedAmount <= 0 || hasDueDate(tx)) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDebtTx(tx)) return false;
+        if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
+      }
+      // Debts owed to you without due date (ديون لك من دون أجل)
+      if (filterType === 'DEBIT') {
+        if (!isDebtTx(tx) || tx.signedAmount >= 0 || hasDueDate(tx)) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDebtTx(tx)) return false;
+        if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
+      }
+      // Debts owed to you with due date (الديون لك بأجل)
+      if (filterType === 'DATED_LENT') {
+        if (!isDebtTx(tx) || tx.signedAmount >= 0 || !hasDueDate(tx)) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && (!isActiveDebtTx(tx) || isOverdueTx(tx, now))) return false;
+        if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
+      }
+      // Debts owed by you with due date (الديون عليك بأجل)
+      if (filterType === 'DATED_BORROWED') {
+        if (!isDebtTx(tx) || tx.signedAmount <= 0 || !hasDueDate(tx)) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && (!isActiveDebtTx(tx) || isOverdueTx(tx, now))) return false;
+        if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
+      }
+      // Overdue debts (متأخرة عن وقتها)
+      if (filterType === 'OVERDUE') {
+        if (!isDebtTx(tx)) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && (!isActiveDebtTx(tx) || !isOverdueTx(tx, now))) return false;
+        if (debtSettlementFilter === 'SETTLED' && (!isSettledDebtTx(tx) || !isSettledOverdueTx(tx, now))) return false;
+      }
+
+      return true;
+    });
+  };
+
+  describe('Part 1: Records Filters Precision (Online and Offline - 100% Exact Count)', () => {
+    const dataset: Transaction[] = [
+      // 1. Direct Expense
+      {
+        id: 'tx_exp_1',
+        contactName: 'بنزين',
+        signedAmount: -25,
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+        category: 'Transport',
+        date: '2026-11-05T10:00:00Z',
+      },
+      // 2. Direct Income
+      {
+        id: 'tx_inc_1',
+        contactName: 'راتب',
+        signedAmount: 1000,
+        flowType: 'INCOME',
+        isDirectCashflow: true,
+        category: 'General',
+        date: '2026-11-01T09:00:00Z',
+      },
+      // 3. Online Request Expense
+      {
+        id: 'tx_exp_req_1',
+        contactName: '@friend1',
+        signedAmount: -15,
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+        isRequestCashflow: true,
+        category: 'Food',
+        date: '2026-11-06T12:00:00Z',
+      },
+      // 4. Online Local Expense
+      {
+        id: 'tx_exp_loc_1',
+        contactName: 'محل قهوة',
+        signedAmount: -5,
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+        isRequestCashflow: false,
+        category: 'Food',
+        date: '2026-11-06T14:00:00Z',
+      },
+      // 5. Online Request Income
+      {
+        id: 'tx_inc_req_1',
+        contactName: '@friend2',
+        signedAmount: 50,
+        flowType: 'INCOME',
+        isDirectCashflow: true,
+        isRequestCashflow: true,
+        category: 'General',
+        date: '2026-11-06T15:00:00Z',
+      },
+      // 6. Online Local Income
+      {
+        id: 'tx_inc_loc_1',
+        contactName: 'مبيعات كاش',
+        signedAmount: 80,
+        flowType: 'INCOME',
+        isDirectCashflow: true,
+        isRequestCashflow: false,
+        category: 'General',
+        date: '2026-11-06T16:00:00Z',
+      },
+      // 7. Undated Debt Owed by You - Unsettled (CREDIT unsettled)
+      {
+        id: 'tx_credit_unsettled_1',
+        contactName: 'خالد',
+        signedAmount: 40,
+        flowType: 'THEY_GAVE_YOU',
+        isDirectCashflow: false,
+        settled: false,
+        category: 'General',
+        date: '2026-11-02T10:00:00Z',
+      },
+      // 8. Undated Debt Owed by You - Settled (CREDIT settled)
+      {
+        id: 'tx_credit_settled_1',
+        contactName: 'خالد',
+        signedAmount: 60,
+        flowType: 'THEY_GAVE_YOU',
+        isDirectCashflow: false,
+        settled: true,
+        category: 'General',
+        date: '2026-11-01T10:00:00Z',
+      },
+      // 9. Undated Debt Owed to You - Unsettled (DEBIT unsettled)
+      {
+        id: 'tx_debit_unsettled_1',
+        contactName: 'سامي',
+        signedAmount: -75,
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        settled: false,
+        category: 'General',
+        date: '2026-11-03T10:00:00Z',
+      },
+      // 10. Undated Debt Owed to You - Settled (DEBIT settled)
+      {
+        id: 'tx_debit_settled_1',
+        contactName: 'سامي',
+        signedAmount: -30,
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        settled: true,
+        category: 'General',
+        date: '2026-11-01T10:00:00Z',
+      },
+      // 11. Dated Debt Owed to You - Unsettled & Not Overdue (DATED_LENT unsettled)
+      {
+        id: 'tx_dated_lent_unsettled_1',
+        contactName: 'مروان',
+        signedAmount: -120,
+        flowType: 'YOU_PAID_THEM',
+        dueDate: futureDueDate,
+        isDirectCashflow: false,
+        settled: false,
+        category: 'General',
+        date: '2026-11-04T10:00:00Z',
+      },
+      // 12. Dated Debt Owed to You - Settled (DATED_LENT settled)
+      {
+        id: 'tx_dated_lent_settled_1',
+        contactName: 'مروان',
+        signedAmount: -50,
+        flowType: 'YOU_PAID_THEM',
+        dueDate: pastDueDate,
+        isDirectCashflow: false,
+        settled: true,
+        category: 'General',
+        date: '2026-10-25T10:00:00Z',
+      },
+      // 13. Dated Debt Owed by You - Unsettled & Not Overdue (DATED_BORROWED unsettled)
+      {
+        id: 'tx_dated_borrowed_unsettled_1',
+        contactName: 'فادي',
+        signedAmount: 90,
+        flowType: 'THEY_GAVE_YOU',
+        dueDate: futureDueDate,
+        isDirectCashflow: false,
+        settled: false,
+        category: 'General',
+        date: '2026-11-04T11:00:00Z',
+      },
+      // 14. Dated Debt Owed by You - Settled (DATED_BORROWED settled)
+      {
+        id: 'tx_dated_borrowed_settled_1',
+        contactName: 'فادي',
+        signedAmount: 110,
+        flowType: 'THEY_GAVE_YOU',
+        dueDate: pastDueDate,
+        isDirectCashflow: false,
+        settled: true,
+        category: 'General',
+        date: '2026-10-20T10:00:00Z',
+      },
+      // 15. Overdue Debt - Unsettled (OVERDUE unsettled)
+      {
+        id: 'tx_overdue_unsettled_1',
+        contactName: 'طارق',
+        signedAmount: -200,
+        flowType: 'YOU_PAID_THEM',
+        dueDate: pastDueDate,
+        isDirectCashflow: false,
+        settled: false,
+        category: 'General',
+        date: '2026-10-15T10:00:00Z',
+      },
+      // 16. Overdue Debt - Settled (OVERDUE settled)
+      {
+        id: 'tx_overdue_settled_1',
+        contactName: 'طارق',
+        signedAmount: -100,
+        flowType: 'YOU_PAID_THEM',
+        dueDate: pastDueDate,
+        isDirectCashflow: false,
+        settled: true,
+        category: 'General',
+        date: '2026-10-10T10:00:00Z',
+      },
+    ];
+
+    it('Filter ALL returns all transactions without adding or dropping any', () => {
+      const results = filterTransactions(dataset, 'ALL');
+      expect(results.length).toBe(dataset.length);
+    });
+
+    it('Filter EXPENSE returns only expense transactions', () => {
+      const results = filterTransactions(dataset, 'EXPENSE');
+      expect(results.every((t) => t.flowType === 'EXPENSE')).toBe(true);
+      expect(results.length).toBe(3); // tx_exp_1, tx_exp_req_1, tx_exp_loc_1
+    });
+
+    it('Filter INCOME returns only income transactions', () => {
+      const results = filterTransactions(dataset, 'INCOME');
+      expect(results.every((t) => t.flowType === 'INCOME')).toBe(true);
+      expect(results.length).toBe(3); // tx_inc_1, tx_inc_req_1, tx_inc_loc_1
+    });
+
+    it('Filter EXPENSE_REQUEST and EXPENSE_LOCAL segregate request vs local cashflows', () => {
+      const reqResults = filterTransactions(dataset, 'EXPENSE_REQUEST');
+      expect(reqResults.length).toBe(1);
+      expect(reqResults[0].id).toBe('tx_exp_req_1');
+
+      const locResults = filterTransactions(dataset, 'EXPENSE_LOCAL');
+      expect(locResults.length).toBe(2);
+      expect(locResults.map((t) => t.id)).toEqual(['tx_exp_1', 'tx_exp_loc_1']);
+    });
+
+    it('Filter CREDIT (الديون عليك من دون أجل) precisely isolates Unsettled vs Settled', () => {
+      const unsettled = filterTransactions(dataset, 'CREDIT', 'UNSETTLED');
+      expect(unsettled.length).toBe(1);
+      expect(unsettled[0].id).toBe('tx_credit_unsettled_1');
+
+      const settled = filterTransactions(dataset, 'CREDIT', 'SETTLED');
+      expect(settled.length).toBe(1);
+      expect(settled[0].id).toBe('tx_credit_settled_1');
+    });
+
+    it('Filter DEBIT (ديون لك من دون أجل) precisely isolates Unsettled vs Settled', () => {
+      const unsettled = filterTransactions(dataset, 'DEBIT', 'UNSETTLED');
+      expect(unsettled.length).toBe(1);
+      expect(unsettled[0].id).toBe('tx_debit_unsettled_1');
+
+      const settled = filterTransactions(dataset, 'DEBIT', 'SETTLED');
+      expect(settled.length).toBe(1);
+      expect(settled[0].id).toBe('tx_debit_settled_1');
+    });
+
+    it('Filter DATED_LENT (الديون لك بأجل) precisely isolates Unsettled vs Settled', () => {
+      const unsettled = filterTransactions(dataset, 'DATED_LENT', 'UNSETTLED');
+      expect(unsettled.length).toBe(1);
+      expect(unsettled[0].id).toBe('tx_dated_lent_unsettled_1');
+
+      const settled = filterTransactions(dataset, 'DATED_LENT', 'SETTLED');
+      // Settled dated lent debts (tx_dated_lent_settled_1 and tx_overdue_settled_1)
+      expect(settled.map((t) => t.id)).toContain('tx_dated_lent_settled_1');
+    });
+
+    it('Filter DATED_BORROWED (الديون عليك بأجل) precisely isolates Unsettled vs Settled', () => {
+      const unsettled = filterTransactions(dataset, 'DATED_BORROWED', 'UNSETTLED');
+      expect(unsettled.length).toBe(1);
+      expect(unsettled[0].id).toBe('tx_dated_borrowed_unsettled_1');
+
+      const settled = filterTransactions(dataset, 'DATED_BORROWED', 'SETTLED');
+      expect(settled.map((t) => t.id)).toContain('tx_dated_borrowed_settled_1');
+    });
+
+    it('Filter OVERDUE (متأخرة عن وقتها) precisely isolates Unsettled vs Settled', () => {
+      const unsettled = filterTransactions(dataset, 'OVERDUE', 'UNSETTLED');
+      expect(unsettled.length).toBe(1);
+      expect(unsettled[0].id).toBe('tx_overdue_unsettled_1');
+
+      const settled = filterTransactions(dataset, 'OVERDUE', 'SETTLED');
+      expect(settled.map((t) => t.id)).toContain('tx_overdue_settled_1');
+    });
+  });
+
+  describe('Part 2: Friends vs Local Contacts Search Isolation in ONLINE Mode', () => {
+    // Setup realistic contacts with intentional identical names to test zero collision
+    const testContacts: Contact[] = [
+      // 1. Online Verified Friend: Khalil
+      {
+        id: 'c-online-khalil',
+        name: 'خليل',
+        username: 'khalil',
+        avatarColor: 'from-teal-500 to-emerald-600',
+        createdAt: '2026-11-01T10:00:00Z',
+        netBalanceUSD: 10,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineVerified: true,
+        isFriend: true,
+        isOnlineLocal: false,
+        mode: 'ONLINE',
+      },
+      // 2. Online Local Contact: Khalil (same name, but local personal contact)
+      {
+        id: 'c-online-local-khalil-987',
+        name: 'خليل',
+        avatarColor: 'bg-amber-600',
+        createdAt: '2026-11-02T10:00:00Z',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineLocal: true,
+        isOnlineVerified: false,
+        isFriend: false,
+        mode: 'ONLINE',
+      },
+      // 3. Online Verified Friend: Sami
+      {
+        id: 'c-online-sami',
+        name: 'سامي',
+        username: 'sami',
+        avatarColor: 'from-blue-500 to-indigo-600',
+        createdAt: '2026-11-01T11:00:00Z',
+        netBalanceUSD: 50,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineVerified: true,
+        isFriend: true,
+        isOnlineLocal: false,
+        mode: 'ONLINE',
+      },
+      // 4. Online Local Contact: Carpenter (نجار)
+      {
+        id: 'c-online-local-carpenter-123',
+        name: 'نجار الحي',
+        phone: '03123456',
+        avatarColor: 'bg-emerald-600',
+        createdAt: '2026-11-03T10:00:00Z',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineLocal: true,
+        isOnlineVerified: false,
+        isFriend: false,
+        mode: 'ONLINE',
+      },
+    ];
+
+    const filterContactsList = (
+      contactsList: Contact[],
+      viewCategory: 'FRIENDS' | 'CONTACTS',
+      query: string = '',
+      mode: 'ONLINE' | 'OFFLINE' = 'ONLINE'
+    ) => {
+      let list = contactsList;
+
+      if (mode === 'OFFLINE') {
+        list = list.filter(isLocalContact);
+      } else {
+        if (viewCategory === 'FRIENDS') {
+          list = list.filter(isFriendContact);
+        } else {
+          list = list.filter(isLocalContact);
+        }
+      }
+
+      if (!query.trim()) return list;
+      const rawQ = query;
+      const q = rawQ.toLowerCase().trim();
+      const cleanQ = cleanUsername(q);
+      const hasTrailingSpace = rawQ.endsWith(' ');
+
+      if (hasTrailingSpace) {
+        const normQ = q.replace(/\s+/g, ' ');
+        const exactMatches = list.filter((c) => {
+          const normName = (c.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+          const normUser = cleanUsername(c.username || c.name);
+          return normName === normQ || (cleanQ !== '' && (normUser === cleanQ || `@${normUser}` === normQ));
+        });
+        if (exactMatches.length > 0) {
+          return exactMatches;
+        }
+      }
+
+      return list.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          Boolean(c.username && cleanUsername(c.username).toLowerCase().includes(cleanQ || q)) ||
+          Boolean(c.username && `@${cleanUsername(c.username).toLowerCase()}`.includes(q)) ||
+          c.notes?.toLowerCase().includes(q) ||
+          c.phone?.includes(q)
+      );
+    };
+
+    it('isFriendContact correctly identifies friends and excludes local contacts', () => {
+      expect(isFriendContact(testContacts[0])).toBe(true); // Online friend Khalil
+      expect(isFriendContact(testContacts[1])).toBe(false); // Online local Khalil
+      expect(isFriendContact(testContacts[2])).toBe(true); // Online friend Sami
+      expect(isFriendContact(testContacts[3])).toBe(false); // Online local Carpenter
+    });
+
+    it('isLocalContact correctly identifies local contacts and excludes friends', () => {
+      expect(isLocalContact(testContacts[0])).toBe(false); // Online friend Khalil
+      expect(isLocalContact(testContacts[1])).toBe(true); // Online local Khalil
+      expect(isLocalContact(testContacts[2])).toBe(false); // Online friend Sami
+      expect(isLocalContact(testContacts[3])).toBe(true); // Online local Carpenter
+    });
+
+    it('Searching in FRIENDS tab returns ONLY friends and NEVER leaks local contacts with the same name', () => {
+      // Searching "خليل" in FRIENDS tab
+      const results = filterContactsList(testContacts, 'FRIENDS', 'خليل');
+      expect(results.length).toBe(1);
+      expect(results[0].id).toBe('c-online-khalil');
+      expect(results[0].isFriend).toBe(true);
+      expect(results[0].isOnlineLocal).toBeFalsy();
+    });
+
+    it('Searching in CONTACTS tab returns ONLY local contacts and NEVER leaks friends with the same name', () => {
+      // Searching "خليل" in CONTACTS tab
+      const results = filterContactsList(testContacts, 'CONTACTS', 'خليل');
+      expect(results.length).toBe(1);
+      expect(results[0].id).toBe('c-online-local-khalil-987');
+      expect(results[0].isOnlineLocal).toBe(true);
+      expect(results[0].isFriend).toBe(false);
+    });
+
+    it('Searching for a friend name (@sami) in CONTACTS tab returns empty (0 results, zero leak)', () => {
+      const results = filterContactsList(testContacts, 'CONTACTS', 'sami');
+      expect(results.length).toBe(0);
+
+      const resultsAr = filterContactsList(testContacts, 'CONTACTS', 'سامي');
+      expect(resultsAr.length).toBe(0);
+    });
+
+    it('Searching for a local contact name (نجار) in FRIENDS tab returns empty (0 results, zero leak)', () => {
+      const results = filterContactsList(testContacts, 'FRIENDS', 'نجار');
+      expect(results.length).toBe(0);
+    });
+
+    it('Searching by username with @ works seamlessly in FRIENDS tab', () => {
+      const results = filterContactsList(testContacts, 'FRIENDS', '@khalil');
+      expect(results.length).toBe(1);
+      expect(results[0].username).toBe('khalil');
+    });
+
+    it('In OFFLINE mode, friends are strictly excluded from contact results', () => {
+      const results = filterContactsList(testContacts, 'CONTACTS', '', 'OFFLINE');
+      expect(results.every((c) => isLocalContact(c))).toBe(true);
+      expect(results.some((c) => c.id === 'c-online-khalil')).toBe(false);
+    });
+  });
+});

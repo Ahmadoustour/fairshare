@@ -210,7 +210,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     } else {
       if (viewCategory === 'FRIENDS') {
         list = list.filter(isFriendContact);
-      } else if (viewCategory === 'CONTACTS') {
+      } else {
+        // Strictly local online contacts (CONTACTS view) - friends NEVER leak here
         list = list.filter(isLocalContact);
       }
     }
@@ -218,11 +219,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     if (!contactSearchQuery.trim()) return list;
     const rawQ = contactSearchQuery;
     const q = rawQ.toLowerCase().trim();
+    const cleanQ = cleanUsername(q);
     const hasTrailingSpace = rawQ.endsWith(' ');
 
     if (hasTrailingSpace) {
       const normQ = q.replace(/\s+/g, ' ');
-      const cleanQ = cleanUsername(q);
       const exactMatches = list.filter((c) => {
         const normName = (c.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
         const normUser = cleanUsername(c.username || c.name);
@@ -236,6 +237,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     return list.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
+        Boolean(c.username && cleanUsername(c.username).toLowerCase().includes(cleanQ || q)) ||
+        Boolean(c.username && `@${cleanUsername(c.username).toLowerCase()}`.includes(q)) ||
         c.notes?.toLowerCase().includes(q) ||
         c.phone?.includes(q)
     );
