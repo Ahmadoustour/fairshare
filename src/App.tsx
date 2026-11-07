@@ -2685,7 +2685,12 @@ export default function App() {
     );
   };
 
-  const handleQuickSettle = (contact: Contact, netBalance: NetBalance, customAmount?: number) => {
+  const handleQuickSettle = (
+    contact: Contact,
+    netBalance: NetBalance,
+    customAmount?: number,
+    paymentMeta?: RepaymentPaymentMeta
+  ) => {
     const absNetUSD = Math.abs(netBalance.netAmount);
     if (absNetUSD <= 0.01) return;
 
@@ -2726,6 +2731,15 @@ export default function App() {
     const isCreditor = netBalance.status === 'OWES_YOU';
     const isDebtor = netBalance.status === 'YOU_OWE';
 
+    const isCrossCurrency = Boolean(
+      paymentMeta &&
+      paymentMeta.paidAmount > 0 &&
+      paymentMeta.paymentCurrency &&
+      paymentMeta.paymentCurrency !== displayCurr
+    );
+    const payAmtVal = isCrossCurrency ? paymentMeta!.paidAmount : settleAmountInDisplay;
+    const payCurrVal = isCrossCurrency ? paymentMeta!.paymentCurrency : displayCurr;
+
     if (isOnline && isDebtor) {
       const hasPendingSettlement = transactions.some(
         (t) =>
@@ -2763,12 +2777,24 @@ export default function App() {
         contactId: contact.id,
         contactName: contact.name,
         signedAmount: balancingSignedAmount,
-        originalAmount: settleAmountInDisplay,
-        originalCurrency: displayCurr,
+        originalAmount: payAmtVal,
+        originalCurrency: payCurrVal,
         category: 'Loan & Repayment',
         note: isArabic
-          ? (isPartial ? `طلب تأكيد سداد دفعة جزئية (${settleAmountInDisplay} ${displayCurr})` : 'طلب تأكيد سداد وتصفية كامل الدين')
-          : (isPartial ? `Partial debt settlement claim (${settleAmountInDisplay} ${displayCurr})` : 'Full debt settlement claim'),
+          ? (isPartial
+              ? (isCrossCurrency
+                  ? `طلب تأكيد سداد دفعة جزئية بقيمة ${payAmtVal} ${payCurrVal} (يعادل ${settleAmountInDisplay} ${displayCurr})`
+                  : `طلب تأكيد سداد دفعة جزئية (${settleAmountInDisplay} ${displayCurr})`)
+              : (isCrossCurrency
+                  ? `طلب تأكيد سداد وتصفية كامل الدين (${payAmtVal} ${payCurrVal} = ${settleAmountInDisplay} ${displayCurr})`
+                  : 'طلب تأكيد سداد وتصفية كامل الدين'))
+          : (isPartial
+              ? (isCrossCurrency
+                  ? `Partial debt settlement claim (${payAmtVal} ${payCurrVal})`
+                  : `Partial debt settlement claim (${settleAmountInDisplay} ${displayCurr})`)
+              : (isCrossCurrency
+                  ? `Full debt settlement claim (${payAmtVal} ${payCurrVal})`
+                  : 'Full debt settlement claim')),
         date: new Date().toISOString(),
         settled: false, // NOT settled until creditor approves!
         flowType: 'YOU_PAID_THEM',
@@ -2789,8 +2815,9 @@ export default function App() {
             pendingSettlement: {
               requestedBy: authUser?.username || activeAccount.name,
               requestedAmount: settleAmountInDisplay,
-              paymentCurrency: displayCurr,
-              paidAmount: settleAmountInDisplay,
+              paymentCurrency: payCurrVal,
+              paidAmount: payAmtVal,
+              exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : 1,
               status: 'PENDING' as const,
               requestedAt: new Date().toISOString(),
               settlementTxId: settlementTx.id,
@@ -2900,17 +2927,33 @@ export default function App() {
         settledDebtIds.push(t.id);
         const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
         const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
+        const isTxCross = Boolean(
+          paymentMeta &&
+          paymentMeta.paidAmount > 0 &&
+          paymentMeta.paymentCurrency &&
+          paymentMeta.paymentCurrency !== (t.originalCurrency || displayCurr)
+        );
+        const actualPaidAmt = isTxCross ? paymentMeta!.paidAmount : curRem;
+        const actualPayCurr = isTxCross ? paymentMeta!.paymentCurrency : (t.originalCurrency || displayCurr);
+        const actualDebtCurr = t.originalCurrency || displayCurr;
+
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         history.push({
           repaymentId: `rep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           payerUsername: t.signedAmount > 0 ? activeAccount.name : contact.name,
           amount: curRem,
-          paidAmount: curRem,
-          paymentCurrency: t.originalCurrency || displayCurr,
-          debtCurrency: t.originalCurrency || displayCurr,
-          exchangeRate: 1,
+          paidAmount: actualPaidAmt,
+          paymentCurrency: actualPayCurr,
+          debtCurrency: actualDebtCurr,
+          exchangeRate: isTxCross ? (paymentMeta!.exchangeRate || (curRem / actualPaidAmt)) : 1,
           date: nowIso,
-          note: isArabic ? 'سداد وتصفية كامل الدين ✓' : 'Settled up in full ✓',
+          note: isArabic
+            ? (isTxCross
+                ? `سداد وتصفية كامل الدين (${actualPaidAmt} ${actualPayCurr} = ${curRem} ${actualDebtCurr}) ✓`
+                : 'سداد وتصفية كامل الدين ✓')
+            : (isTxCross
+                ? `Settled up in full (${actualPaidAmt} ${actualPayCurr}) ✓`
+                : 'Settled up in full ✓'),
         });
 
         const updatedT: Transaction = {
@@ -2971,19 +3014,41 @@ export default function App() {
           ? Math.round(convertFromBase(payThisUSD, t.originalCurrency || 'USD'))
           : Math.round(convertFromBase(payThisUSD, t.originalCurrency || 'USD') * 100) / 100;
 
+        const isTxCross = Boolean(
+          paymentMeta &&
+          paymentMeta.paidAmount > 0 &&
+          paymentMeta.paymentCurrency &&
+          paymentMeta.paymentCurrency !== (t.originalCurrency || displayCurr)
+        );
+        const actualPaidAmt = isTxCross ? paymentMeta!.paidAmount : payThisOrig;
+        const actualPayCurr = isTxCross ? paymentMeta!.paymentCurrency : (t.originalCurrency || displayCurr);
+        const actualDebtCurr = t.originalCurrency || displayCurr;
+
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         history.push({
           repaymentId: `rep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           payerUsername: isDebtor ? activeAccount.name : contact.name,
           amount: payThisOrig,
-          paidAmount: payThisOrig,
-          paymentCurrency: t.originalCurrency || displayCurr,
-          debtCurrency: t.originalCurrency || displayCurr,
-          exchangeRate: 1,
+          paidAmount: actualPaidAmt,
+          paymentCurrency: actualPayCurr,
+          debtCurrency: actualDebtCurr,
+          exchangeRate: isTxCross ? (paymentMeta!.exchangeRate || (payThisOrig / actualPaidAmt)) : 1,
           date: nowIso,
           note: isDone
-            ? (isArabic ? 'سداد وتصفية كامل الدين ✓' : 'Settled up in full ✓')
-            : (isArabic ? `سداد دفعة جزئية بقيمة ${payThisOrig} ${t.originalCurrency || displayCurr}` : `Partial payment of ${payThisOrig} ${t.originalCurrency || displayCurr}`),
+            ? (isArabic
+                ? (isTxCross
+                    ? `سداد وتصفية كامل الدين (${actualPaidAmt} ${actualPayCurr} = ${payThisOrig} ${actualDebtCurr}) ✓`
+                    : 'سداد وتصفية كامل الدين ✓')
+                : (isTxCross
+                    ? `Settled up in full (${actualPaidAmt} ${actualPayCurr}) ✓`
+                    : 'Settled up in full ✓'))
+            : (isArabic
+                ? (isTxCross
+                    ? `سداد دفعة جزئية بقيمة ${actualPaidAmt} ${actualPayCurr} (يعادل ${payThisOrig} ${actualDebtCurr})`
+                    : `سداد دفعة جزئية بقيمة ${payThisOrig} ${actualDebtCurr}`)
+                : (isTxCross
+                    ? `Partial payment of ${actualPaidAmt} ${actualPayCurr} (equiv. ${payThisOrig} ${actualDebtCurr})`
+                    : `Partial payment of ${payThisOrig} ${actualDebtCurr}`)),
         });
 
         const updatedT: Transaction = {

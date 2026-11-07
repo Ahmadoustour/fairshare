@@ -1657,10 +1657,22 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 {tx.repaymentHistory.map((rep, rIdx) => {
                                   const debtCurr = (rep.debtCurrency || tx.originalCurrency || currencyCode) as CurrencyCode;
                                   const payCurr = (rep.paymentCurrency || debtCurr) as CurrencyCode;
-                                  const hasCrossCurr =
-                                    rep.paidAmount !== undefined &&
-                                    rep.paymentCurrency !== undefined &&
-                                    payCurr !== debtCurr;
+                                  const displayPaidAmount = (rep.paidAmount !== undefined && rep.paidAmount > 0)
+                                    ? rep.paidAmount
+                                    : rep.amount;
+                                  const displayPaidCurrency = (rep.paymentCurrency as CurrencyCode) || debtCurr;
+                                  const hasCrossCurr = displayPaidCurrency !== debtCurr && rep.amount > 0;
+
+                                  const cleanNote = (() => {
+                                    if (!rep.note) return '';
+                                    if (hasCrossCurr && /سداد دفعة جزئية|Partial payment/i.test(rep.note) && !rep.note.includes(displayPaidCurrency)) {
+                                      return isArabic
+                                        ? `سداد دفعة جزئية بقيمة ${formatRawInCurrency(displayPaidAmount, displayPaidCurrency, isArabic)} (يعادل ${formatRawInCurrency(rep.amount, debtCurr, isArabic)})`
+                                        : `Partial payment of ${formatRawInCurrency(displayPaidAmount, displayPaidCurrency, false)} (equiv. ${formatRawInCurrency(rep.amount, debtCurr, false)})`;
+                                    }
+                                    return rep.note;
+                                  })();
+
                                   return (
                                     <div
                                       key={rep.repaymentId || rIdx}
@@ -1670,16 +1682,16 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         <span className="font-bold font-mono text-emerald-700 dark:text-emerald-400">
                                           {hideBalances
                                             ? '••••'
-                                            : formatRawInCurrency(rep.amount, debtCurr, isArabic)}
+                                            : formatRawInCurrency(displayPaidAmount, displayPaidCurrency, isArabic)}
                                           {hasCrossCurr && !hideBalances && (
                                             <span className="text-slate-500 dark:text-zinc-400 font-normal mx-1">
-                                              ({isArabic ? 'دُفع ' : 'paid '}
-                                              {formatRawInCurrency(rep.paidAmount!, payCurr, isArabic)})
+                                              ({isArabic ? 'يعادل ' : 'equiv. '}
+                                              {formatRawInCurrency(rep.amount, debtCurr, isArabic)})
                                             </span>
                                           )}
                                         </span>
-                                        {rep.note && (
-                                          <span className="text-slate-600 dark:text-zinc-400">{rep.note}</span>
+                                        {cleanNote && (
+                                          <span className="text-slate-600 dark:text-zinc-400">{cleanNote}</span>
                                         )}
                                       </div>
                                       <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 flex-shrink-0" title={isArabic ? 'تاريخ ووقت هذه الدفعة بالتحديد' : 'Exact repayment date & time'}>

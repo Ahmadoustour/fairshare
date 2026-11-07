@@ -21,7 +21,7 @@ import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency, getPaymentMethodPhrase, convertToBase } from '../utils/currencyRates';
 import { getRemainingTimeText } from '../services/notificationService';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
-import { SettleConfirmModal } from './SettleConfirmModal';
+import { SettleConfirmModal, RepaymentPaymentMeta } from './SettleConfirmModal';
 import { EditContactModal } from './EditContactModal';
 import { AddContactModal } from './AddContactModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
@@ -35,7 +35,7 @@ interface ContactCardListProps {
   transactions: Transaction[];
   currencyCode: CurrencyCode;
   lang: Language;
-  onQuickSettle: (contact: Contact, netBalance: NetBalance, customAmount?: number) => void;
+  onQuickSettle: (contact: Contact, netBalance: NetBalance, customAmount?: number, paymentMeta?: RepaymentPaymentMeta) => void;
   onShareWhatsApp: (contact: Contact, netBalance: NetBalance) => void;
   onOpenQuickInputForContact: (contactName: string, defaultSign: '+' | '-') => void;
   onUpdateContact: (updatedContact: Contact) => void;
@@ -1019,9 +1019,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         walletCash={walletCash}
         walletCurrency={walletCurrency}
         onClose={() => setSettleTarget(null)}
-        onConfirm={(customAmount) => {
+        onConfirm={(customAmount, paymentMeta) => {
           if (settleTarget) {
-            onQuickSettle(settleTarget.contact, settleTarget.netBalance, customAmount);
+            onQuickSettle(settleTarget.contact, settleTarget.netBalance, customAmount, paymentMeta);
             setSettleTarget(null);
           }
         }}

@@ -80,24 +80,53 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
     setIsSubmitting(false);
   }, [rawAmount, debtCurrency, isOpen]);
 
+  const handlePaymentCurrencyChange = (newCurrency: CurrencyCode) => {
+    const prevCurrency = paymentCurrency;
+    setPaymentCurrency(newCurrency);
+    if (prevCurrency === newCurrency) return;
+
+    const parsed = parseSignedAmount(paymentAmountInput);
+    const prevAmt = parsed.isValid && parsed.amount > 0 ? parsed.amount : rawAmount;
+    
+    // Check if the previous entered amount was equal to the full debt in the previous currency
+    const fullDebtInPrev = convertBetweenCurrencies(rawAmount, debtCurrency, prevCurrency);
+    const epsilonPrev = ['LBP', 'IQD'].includes(prevCurrency) ? 2 : 0.01;
+    const wasFullDebt = Math.abs(prevAmt - fullDebtInPrev) <= epsilonPrev;
+
+    const converted = wasFullDebt
+      ? convertBetweenCurrencies(rawAmount, debtCurrency, newCurrency)
+      : convertBetweenCurrencies(prevAmt, prevCurrency, newCurrency);
+
+    const formatted = ['LBP', 'IQD'].includes(newCurrency)
+      ? String(Math.round(converted))
+      : String(Math.round(converted * 100) / 100);
+
+    setPaymentAmountInput(formatted);
+  };
+
   const parsedPay = parseSignedAmount(paymentAmountInput);
   const validPayAmt = parsedPay.isValid && parsedPay.amount > 0 ? parsedPay.amount : 0;
 
   // Real-time currency conversion from payment currency into debt currency equivalent
-  const enteredInDebtCurrency = paymentCurrency === debtCurrency
+  const rawConvertedInDebt = paymentCurrency === debtCurrency
     ? validPayAmt
-    : ['LBP', 'IQD'].includes(debtCurrency)
-      ? Math.round(convertBetweenCurrencies(validPayAmt, paymentCurrency, debtCurrency))
-      : Math.round(convertBetweenCurrencies(validPayAmt, paymentCurrency, debtCurrency) * 100) / 100;
+    : convertBetweenCurrencies(validPayAmt, paymentCurrency, debtCurrency);
+
+  const enteredInDebtCurrency = ['LBP', 'IQD'].includes(debtCurrency)
+    ? Math.round(rawConvertedInDebt)
+    : Math.round(rawConvertedInDebt * 100) / 100;
 
   const EPSILON = ['LBP', 'IQD'].includes(debtCurrency) ? 1 : 0.005;
-  const isOver = enteredInDebtCurrency - rawAmount > EPSILON;
-  const isPartial = enteredInDebtCurrency > 0 && rawAmount - enteredInDebtCurrency > EPSILON;
-  const isExact = validPayAmt > 0 && !isOver && !isPartial;
+  const isExact = validPayAmt > 0 && Math.abs(rawConvertedInDebt - rawAmount) <= EPSILON;
+  const isOver = rawConvertedInDebt - rawAmount > EPSILON;
+  const isPartial = validPayAmt > 0 && !isExact && !isOver && rawConvertedInDebt > 0;
 
-  const remainingInDebt = isPartial ? Math.max(0, Math.round((rawAmount - enteredInDebtCurrency) * 100) / 100) : 0;
+  // Strict minimum amount guard: Both payment currency and debt currency equivalent must be >= 0.05
+  const isBelowMin = validPayAmt > 0 && (validPayAmt < 0.05 || rawConvertedInDebt < 0.05);
+
+  const remainingInDebt = isPartial ? Math.max(0, Math.round((rawAmount - rawConvertedInDebt) * 100) / 100) : 0;
   const isRemainingBelowMin = isPartial && remainingInDebt > 0 && remainingInDebt < 0.05;
-  const excessInDebt = isOver ? Math.round((enteredInDebtCurrency - rawAmount) * 100) / 100 : 0;
+  const excessInDebt = isOver ? Math.round((rawConvertedInDebt - rawAmount) * 100) / 100 : 0;
   const excessInPay = isOver
     ? Math.round(convertBetweenCurrencies(excessInDebt, debtCurrency, paymentCurrency) * 100) / 100
     : 0;
@@ -188,7 +217,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               />
               <select
                 value={paymentCurrency}
-                onChange={(e) => setPaymentCurrency(e.target.value as CurrencyCode)}
+                onChange={(e) => handlePaymentCurrencyChange(e.target.value as CurrencyCode)}
                 className="font-mono font-bold text-xs text-slate-800 dark:text-zinc-200 px-2.5 py-2.5 bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 border border-slate-300 dark:border-zinc-700 rounded-xl cursor-pointer focus:outline-none transition-colors"
                 title={isArabic ? 'اختر عملة السداد' : 'Choose payment currency'}
               >
@@ -201,9 +230,18 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
             </div>
 
             {/* Below Minimum 0.05 Alert */}
-            {validPayAmt > 0 && validPayAmt < 0.05 && (
-              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-center">
-                <span>⛔ {isArabic ? 'الحد الأدنى للسداد هو 0.05 بأي عملة' : 'Minimum settlement amount is 0.05 in any currency'}</span>
+            {isBelowMin && (
+              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-center leading-relaxed">
+                <span>
+                  ⛔{' '}
+                  {isArabic
+                    ? (rawConvertedInDebt < 0.05 && validPayAmt >= 0.05
+                        ? `قيمة الدفعة (${formattedEnteredPay}) تعادل أقل من 0.05 ${debtCurrency}، الحد الأدنى للسداد هو 0.05`
+                        : 'الحد الأدنى للسداد هو 0.05 بأي عملة')
+                    : (rawConvertedInDebt < 0.05 && validPayAmt >= 0.05
+                        ? `Payment amount (${formattedEnteredPay}) is less than 0.05 ${debtCurrency}. Min payment is 0.05.`
+                        : 'Minimum settlement amount is 0.05 in any currency')}
+                </span>
               </div>
             )}
 
@@ -310,9 +348,9 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={isSubmitting || validPayAmt < 0.05 || isOver || isRemainingBelowMin || isInsufficientWallet}
+            disabled={isSubmitting || validPayAmt <= 0 || isBelowMin || isOver || isRemainingBelowMin || isInsufficientWallet}
             onClick={() => {
-              if (isSubmitting || validPayAmt < 0.05 || isOver || isRemainingBelowMin || isInsufficientWallet) return;
+              if (isSubmitting || validPayAmt <= 0 || isBelowMin || isOver || isRemainingBelowMin || isInsufficientWallet) return;
               setIsSubmitting(true);
               try {
                 const settledInDebt = isExact ? rawAmount : enteredInDebtCurrency;
@@ -343,7 +381,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   ? 'رصيد المحفظة غير كافٍ للسداد'
                   : isOver
                   ? 'المبلغ يتجاوز الدين (مرفوض)'
-                  : validPayAmt < 0.05
+                  : isBelowMin
                   ? 'الحد الأدنى للسداد 0.05'
                   : isRemainingBelowMin
                   ? 'المتبقي أقل من 0.05 (سدد كاملاً)'

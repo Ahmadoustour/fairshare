@@ -11297,6 +11297,15 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                     const origDebtAmt = debtTx.originalAmount || Math.abs(debtTx.signedAmount || 0);
                     debtTx.remainingAmount = 0;
                     debtTx.settled = true;
+                    const payCurrency = (tx.originalCurrency || tx.paymentCurrency || debtTx.pendingSettlement?.paymentCurrency || debtTx.originalCurrency || 'USD') as string;
+                    const debtCurrency = (debtTx.originalCurrency || 'USD') as string;
+                    const isCross = payCurrency !== debtCurrency;
+                    const paidAmt = (tx.originalAmount !== undefined && tx.originalAmount > 0)
+                      ? tx.originalAmount
+                      : (debtTx.pendingSettlement?.paidAmount !== undefined && debtTx.pendingSettlement?.paidAmount > 0
+                          ? debtTx.pendingSettlement.paidAmount
+                          : (tx.paidAmount !== undefined && tx.paidAmount > 0 ? tx.paidAmount : origDebtAmt));
+
                     delete debtTx.pendingExtension;
                     delete debtTx.pendingSettlement;
                     if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
@@ -11304,8 +11313,12 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                       payerUsername: cleanSender,
                       amount: origDebtAmt,
+                      paidAmount: paidAmt,
+                      paymentCurrency: payCurrency,
+                      debtCurrency: debtCurrency,
+                      exchangeRate: isCross && paidAmt > 0 ? (origDebtAmt / paidAmt) : 1,
                       date: new Date().toISOString(),
-                      note: `تم تأكيد استلام سداد وتصفية كامل الدين بواسطة @${cleanResponder} ✓`,
+                      note: `تم تأكيد استلام سداد وتصفية كامل الدين${isCross ? ` (${paidAmt} ${payCurrency} = ${origDebtAmt} ${debtCurrency})` : ''} بواسطة @${cleanResponder} ✓`,
                     });
                     debtTx.updatedAt = new Date().toISOString();
                     if (debtTx.signedAmount < 0) {
@@ -11336,14 +11349,28 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       debtTx.settled = true;
                       delete debtTx.pendingExtension;
                     }
+
+                    const payCurrency = (tx.originalCurrency || tx.paymentCurrency || debtTx.pendingSettlement?.paymentCurrency || debtTx.originalCurrency || 'USD') as string;
+                    const debtCurrency = (debtTx.originalCurrency || 'USD') as string;
+                    const isCross = payCurrency !== debtCurrency;
+                    const paidAmt = (tx.originalAmount !== undefined && tx.originalAmount > 0)
+                      ? tx.originalAmount
+                      : (debtTx.pendingSettlement?.paidAmount !== undefined && debtTx.pendingSettlement?.paidAmount > 0
+                          ? debtTx.pendingSettlement.paidAmount
+                          : (tx.paidAmount !== undefined && tx.paidAmount > 0 ? tx.paidAmount : settleAmt));
+
                     delete debtTx.pendingSettlement;
                     if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
                     debtTx.repaymentHistory.push({
                       repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                       payerUsername: cleanSender,
                       amount: settleAmt,
+                      paidAmount: paidAmt,
+                      paymentCurrency: payCurrency,
+                      debtCurrency: debtCurrency,
+                      exchangeRate: isCross && paidAmt > 0 ? (settleAmt / paidAmt) : 1,
                       date: new Date().toISOString(),
-                      note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة @${cleanResponder} ✓`,
+                      note: `تم تأكيد استلام سداد بقيمة ${paidAmt} ${payCurrency}${isCross ? ` (يعادل ${settleAmt} ${debtCurrency})` : ''} بواسطة @${cleanResponder} ✓`,
                     });
                     debtTx.updatedAt = new Date().toISOString();
 
