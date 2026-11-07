@@ -441,6 +441,9 @@ export const offlineVaultService = {
             mergedContacts[idx] = {
               ...mergedContacts[idx],
               ...incC,
+              avatarImage: incC.avatarImage || mergedContacts[idx].avatarImage,
+              avatarColor: incC.avatarColor || mergedContacts[idx].avatarColor,
+              customColorSet: Boolean(incC.customColorSet || mergedContacts[idx].customColorSet),
               phone: incC.phone || mergedContacts[idx].phone,
               notes: incC.notes || incC.note || mergedContacts[idx].notes,
               note: incC.note || incC.notes || mergedContacts[idx].note,

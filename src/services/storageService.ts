@@ -608,6 +608,20 @@ export const storageService = {
         return c;
       });
     }
+    // Ensure avatarImage and custom styling are enriched from profile cache if missing
+    contacts = contacts.map((c) => {
+      if (!c) return c;
+      const prof = c.username || c.name ? this.getUserProfile(c.username || c.name) : null;
+      if (prof) {
+        return {
+          ...c,
+          avatarImage: c.avatarImage || prof.avatarImage,
+          avatarColor: (c.customColorSet ? c.avatarColor : undefined) || prof.avatarColor || c.avatarColor,
+        };
+      }
+      return c;
+    });
+
     if (effectiveMode === 'OFFLINE') {
       return contacts.filter(isContactOffline);
     }
@@ -632,6 +646,22 @@ export const storageService = {
       const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
       return !deletedSet.has(cId) && !deletedSet.has(cName);
     });
+
+    // Record contacts avatar and styling in user profile cache for instant retrieval without flickering
+    for (const c of filtered) {
+      if (c && (c.avatarImage || c.avatarColor)) {
+        const u = c.username || c.name;
+        if (u) {
+          this.saveUserProfile({
+            username: u,
+            name: c.name,
+            avatarColor: c.avatarColor,
+            avatarImage: c.avatarImage,
+            phone: c.phone,
+          });
+        }
+      }
+    }
 
     for (const c of filtered) {
       const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);

@@ -8514,11 +8514,20 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         const scId = String(sc.id || '').trim().toLowerCase();
         const scName = String(sc.name || '').trim().toLowerCase().replace(/^@+/, '');
         if (deletedContactSet.has(scId) || deletedContactSet.has(scName)) continue;
-        const existsInClient = mergedContacts.some(
-          (c: any) => String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName
+        const clientMatch = mergedContacts.find(
+          (c: any) => String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName ||
+                      (c?.id && sc?.id && String(c.id).toLowerCase() === String(sc.id).toLowerCase())
         );
-        if (!existsInClient) {
+        if (!clientMatch) {
           mergedContacts.push(sc);
+        } else {
+          if (!clientMatch.avatarImage && sc.avatarImage) {
+            clientMatch.avatarImage = sc.avatarImage;
+          }
+          if (sc.customColorSet && !clientMatch.customColorSet && sc.avatarColor) {
+            clientMatch.avatarColor = sc.avatarColor;
+            clientMatch.customColorSet = true;
+          }
         }
       }
     }
@@ -8915,15 +8924,24 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               const isArch = Boolean(c.isArchived || userArchivedContactKeys.has(cKey) || (cId && userArchivedContactKeys.has(cId)));
               const contactObj = isArch ? { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() } : c;
               const existingIdx = mergedContactsList.findIndex(
-                (x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey
+                (x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey ||
+                       (x.id && c.id && String(x.id).toLowerCase() === String(c.id).toLowerCase())
               );
               if (existingIdx === -1) {
                 mergedContactsList.push(contactObj);
-              } else if (isArch) {
+              } else {
+                const prev = mergedContactsList[existingIdx];
                 mergedContactsList[existingIdx] = {
-                  ...mergedContactsList[existingIdx],
-                  isArchived: true,
-                  archivedAt: c.archivedAt || mergedContactsList[existingIdx].archivedAt || new Date().toISOString(),
+                  ...prev,
+                  ...contactObj,
+                  avatarImage: contactObj.avatarImage || prev.avatarImage,
+                  avatarColor: (contactObj.customColorSet ? contactObj.avatarColor : undefined) || contactObj.avatarColor || prev.avatarColor,
+                  customColorSet: Boolean(contactObj.customColorSet || prev.customColorSet),
+                  phone: contactObj.phone || prev.phone,
+                  notes: contactObj.notes || prev.notes,
+                  customCategory: contactObj.customCategory || prev.customCategory,
+                  isArchived: Boolean(prev.isArchived || contactObj.isArchived || isArch),
+                  archivedAt: contactObj.archivedAt || prev.archivedAt,
                 };
               }
             }

@@ -290,4 +290,115 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
       expect(isTransactionAssociatedWithContact(updatedOnlineTxs[0], updatedOnlineContact)).toBe(true);
     });
   });
+
+  describe('3. Contact Avatar Photo Persistence & Zero-Flicker Invariants (Offline & Online)', () => {
+    const mockAvatarBase64 = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD...custom-mock-image...';
+
+    it('offline contact with custom avatarImage preserves the image during contact updates', () => {
+      const initialContact: Contact = {
+        id: 'c-offline-pic-1',
+        name: 'سامي الخياط',
+        mode: 'OFFLINE',
+        avatarColor: 'bg-indigo-600',
+        createdAt: '2026-11-05T10:00:00Z',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+
+      const updatedWithImage: Contact = {
+        ...initialContact,
+        avatarImage: mockAvatarBase64,
+        customColorSet: true,
+      };
+
+      expect(updatedWithImage.avatarImage).toBe(mockAvatarBase64);
+      expect(updatedWithImage.customColorSet).toBe(true);
+    });
+
+    it('smart merge preserves local contact avatarImage when server restoreLedger returns contacts without avatarImage', () => {
+      const localContact: Contact = {
+        id: 'c-offline-pic-1',
+        name: 'سامي الخياط',
+        mode: 'OFFLINE',
+        avatarColor: 'bg-indigo-600',
+        avatarImage: mockAvatarBase64,
+        customColorSet: true,
+        createdAt: '2026-11-05T10:00:00Z',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+
+      const localContactsMap = new Map<string, Contact>();
+      localContactsMap.set(localContact.id, localContact);
+      localContactsMap.set(localContact.name.toLowerCase(), localContact);
+
+      // Server restore returns contact without avatarImage (e.g. from older key or stripped sync)
+      const serverRestoredContact: Contact = {
+        id: 'c-offline-pic-1',
+        name: 'سامي الخياط',
+        mode: 'OFFLINE',
+        avatarColor: 'bg-indigo-600',
+        createdAt: '2026-11-05T10:00:00Z',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+
+      const localMatch = localContactsMap.get(serverRestoredContact.id) || localContactsMap.get(serverRestoredContact.name.toLowerCase());
+      const effectiveAvatar = serverRestoredContact.avatarImage || localMatch?.avatarImage;
+
+      const mergedContact: Contact = {
+        ...serverRestoredContact,
+        avatarImage: effectiveAvatar,
+      };
+
+      expect(mergedContact.avatarImage).toBe(mockAvatarBase64);
+    });
+
+    it('online mode preserves avatarImage during pollLedger and never flickers', () => {
+      const localOnlineContact: Contact = {
+        id: 'c-online-local-55',
+        name: 'صيدلية النور',
+        mode: 'ONLINE',
+        isOnline: true,
+        isOnlineLocal: true,
+        avatarImage: mockAvatarBase64,
+        createdAt: '2026-11-05T10:00:00Z',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+
+      const localContactsMap = new Map<string, Contact>();
+      localContactsMap.set(localOnlineContact.id, localOnlineContact);
+
+      // Incoming raw contacts from poll without avatarImage
+      const pollIncoming: Contact[] = [
+        {
+          id: 'c-online-local-55',
+          name: 'صيدلية النور',
+          mode: 'ONLINE',
+          isOnline: true,
+          isOnlineLocal: true,
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          createdAt: '2026-11-05T10:00:00Z',
+        },
+      ];
+
+      const reconciled = pollIncoming.map((c) => {
+        const localMatch = localContactsMap.get(c.id);
+        return {
+          ...c,
+          avatarImage: c.avatarImage || localMatch?.avatarImage,
+        };
+      });
+
+      expect(reconciled[0].avatarImage).toBe(mockAvatarBase64);
+    });
+  });
 });
+

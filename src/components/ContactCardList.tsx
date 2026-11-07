@@ -40,7 +40,7 @@ interface ContactCardListProps {
   onShareWhatsApp: (contact: Contact, netBalance: NetBalance) => void;
   onOpenQuickInputForContact: (contactName: string, defaultSign: '+' | '-') => void;
   onUpdateContact: (updatedContact: Contact) => void;
-  onAddContact?: (newContact: { name: string; phone?: string; notes?: string; avatarColor?: string }) => void;
+  onAddContact?: (newContact: { name: string; phone?: string; notes?: string; avatarColor?: string; avatarImage?: string }) => void;
   onOpenAddContactModal?: () => void;
   onArchiveContact?: (id: string) => void;
   onRestoreContact?: (id: string) => void;

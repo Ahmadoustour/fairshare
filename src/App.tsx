@@ -786,11 +786,13 @@ export default function App() {
         );
 
         if (!hasContact) {
+          const prof = storageService.getUserProfile(peerClean);
           mergedContacts.push({
             id: `c-online-${peerClean}`,
             name: peerName.startsWith('@') ? peerName : `@${peerName}`,
             username: peerClean,
-            avatarColor: 'from-emerald-500 to-teal-600',
+            avatarColor: prof?.avatarColor || 'from-emerald-500 to-teal-600',
+            avatarImage: prof?.avatarImage,
             createdAt: tx.date || new Date().toISOString(),
             netBalanceUSD: 0,
             totalGivenUSD: 0,
@@ -1294,7 +1296,19 @@ export default function App() {
             const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
             const archivedKeys = new Set(storageService.getArchivedContactKeys(currentAcc.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
             const isOnlineMode = currentAcc.mode === 'ONLINE';
-            let nextContacts = (res.contacts && res.contacts.length > 0 ? res.contacts : contactsRef.current)
+            const localContactsMap = new Map<string, Contact>();
+            const existingLocalContacts = (contactsRef.current && contactsRef.current.length > 0)
+              ? contactsRef.current
+              : storageService.getContacts(currentAcc.id, currentAcc.mode);
+            for (const lc of existingLocalContacts) {
+              if (lc) {
+                if (lc.id) localContactsMap.set(String(lc.id).toLowerCase(), lc);
+                const lcClean = (lc.username || lc.name || '').trim().toLowerCase().replace(/^@+/, '');
+                if (lcClean) localContactsMap.set(lcClean, lc);
+              }
+            }
+
+            let nextContacts = (res.contacts && res.contacts.length > 0 ? res.contacts : existingLocalContacts)
               .filter((c) => {
                 if (!c) return false;
                 const cId = (c.id || '').toLowerCase();
@@ -1309,10 +1323,27 @@ export default function App() {
               .map((c) => {
                 const cId = (c.id || '').toLowerCase();
                 const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
+                const cUser = (c.username || '').toLowerCase().replace(/^@+/, '');
+                const localMatch = localContactsMap.get(cId) || (cUser && localContactsMap.get(cUser)) || (cName && localContactsMap.get(cName));
+
+                const effectiveAvatarImage = c.avatarImage || localMatch?.avatarImage;
+                const effectiveAvatarColor = (c.customColorSet ? c.avatarColor : undefined) || localMatch?.avatarColor || c.avatarColor;
+                const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
+
+                let updatedC: Contact = {
+                  ...c,
+                  avatarImage: effectiveAvatarImage,
+                  avatarColor: effectiveAvatarColor,
+                  customColorSet: effectiveCustomColorSet,
+                  phone: c.phone || localMatch?.phone,
+                  notes: c.notes || localMatch?.notes,
+                  note: c.note || localMatch?.note,
+                };
+
                 if (c.isArchived || archivedKeys.has(cId) || (cName && archivedKeys.has(cName))) {
-                  return { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
+                  updatedC = { ...updatedC, isArchived: true, archivedAt: c.archivedAt || localMatch?.archivedAt || new Date().toISOString() };
                 }
-                return c;
+                return updatedC;
               });
             if (res.transactions && Array.isArray(res.transactions)) {
               const currentLocal = storageService.getTransactions(currentAcc.id, currentAcc.mode);
@@ -1517,6 +1548,16 @@ export default function App() {
           if (res.contacts && res.contacts.length > 0) {
             const deletedKeys = storageService.getDeletedContactKeys(acc.id, acc.mode);
             const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
+            const localContacts = storageService.getContacts(acc.id, acc.mode);
+            const localContactsMap = new Map<string, Contact>();
+            for (const lc of localContacts) {
+              if (!lc) continue;
+              if (lc.id) localContactsMap.set(lc.id, lc);
+              const cName = (lc.name || '').toLowerCase().trim();
+              if (cName) localContactsMap.set(`name:${cName}`, lc);
+              const uName = (lc.username || '').toLowerCase().trim();
+              if (uName) localContactsMap.set(`user:${uName}`, lc);
+            }
             const filteredContacts = res.contacts
               .filter((c) => {
                 if (!c) return false;
@@ -1528,10 +1569,23 @@ export default function App() {
               .map((c) => {
                 const cId = (c.id || '').toLowerCase();
                 const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
-                if (archivedSet.has(cId) || (cName && archivedSet.has(cName))) {
-                  return { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
-                }
-                return c;
+                const isArchived = Boolean(c.isArchived) || (archivedSet.size > 0 && (archivedSet.has(cId) || (cName && archivedSet.has(cName))));
+                const localMatch = (c.id && localContactsMap.get(c.id)) ||
+                  localContactsMap.get(`name:${(c.name || '').toLowerCase().trim()}`) ||
+                  (c.username && localContactsMap.get(`user:${c.username.toLowerCase().trim()}`));
+                const userProf = c.username || c.name ? storageService.getUserProfile(c.username || c.name) : null;
+                const avatarImg = c.avatarImage || localMatch?.avatarImage || userProf?.avatarImage;
+                const avatarCol = c.avatarColor || localMatch?.avatarColor || userProf?.avatarColor || 'from-emerald-500 to-teal-600';
+                return {
+                  ...c,
+                  avatarImage: avatarImg,
+                  avatarColor: avatarCol,
+                  customColorSet: c.customColorSet || localMatch?.customColorSet,
+                  phone: c.phone || localMatch?.phone,
+                  notes: c.notes || localMatch?.notes,
+                  note: c.note || localMatch?.note,
+                  ...(isArchived ? { isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() } : {}),
+                };
               });
             setContacts(filteredContacts);
             contactsRef.current = filteredContacts;
@@ -1953,16 +2007,45 @@ export default function App() {
             setTransactions(newTxs);
             transactionsRef.current = newTxs;
             storageService.saveTransactions(newTxs, activeAccount.id, 'ONLINE');
+            const localContactsMap = new Map<string, Contact>();
+            const existingLocalContacts = (contactsRef.current && contactsRef.current.length > 0)
+              ? contactsRef.current
+              : storageService.getContacts(activeAccount.id, 'ONLINE');
+            for (const lc of existingLocalContacts) {
+              if (lc) {
+                if (lc.id) localContactsMap.set(String(lc.id).toLowerCase(), lc);
+                const lcClean = (lc.username || lc.name || '').trim().toLowerCase().replace(/^@+/, '');
+                if (lcClean) localContactsMap.set(lcClean, lc);
+              }
+            }
+
             const rawContacts = Array.isArray(res.contacts) && res.contacts.length > 0 ? res.contacts : (contactsRef.current || []);
             const baseContacts = rawContacts.filter((c) => isContactOnline(c));
             const archivedKeys = new Set(storageService.getArchivedContactKeys(activeAccount.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
             const preservedContacts = baseContacts.map((c) => {
               const cId = (c.id || '').toLowerCase();
               const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
+              const cUser = (c.username || '').toLowerCase().replace(/^@+/, '');
+              const localMatch = localContactsMap.get(cId) || (cUser && localContactsMap.get(cUser)) || (cName && localContactsMap.get(cName));
+
+              const effectiveAvatarImage = c.avatarImage || localMatch?.avatarImage;
+              const effectiveAvatarColor = (c.customColorSet ? c.avatarColor : undefined) || localMatch?.avatarColor || c.avatarColor;
+              const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
+
+              let updatedC: Contact = {
+                ...c,
+                avatarImage: effectiveAvatarImage,
+                avatarColor: effectiveAvatarColor,
+                customColorSet: effectiveCustomColorSet,
+                phone: c.phone || localMatch?.phone,
+                notes: c.notes || localMatch?.notes,
+                note: c.note || localMatch?.note,
+              };
+
               if (c.isArchived || archivedKeys.has(cId) || (cName && archivedKeys.has(cName))) {
-                return { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
+                updatedC = { ...updatedC, isArchived: true, archivedAt: c.archivedAt || localMatch?.archivedAt || new Date().toISOString() };
               }
-              return c;
+              return updatedC;
             });
             const updatedContacts = recalculateContactBalances(preservedContacts, newTxs);
             contactsRef.current = updatedContacts;
@@ -3635,11 +3718,35 @@ export default function App() {
     contactsRef.current = recalculatedContacts;
     storageService.saveContacts(recalculatedContacts, activeAccount.id, activeAccount.mode);
 
+    // Save profile cache immediately so contact card and avatar rendering never drops or flickers
+    if (updatedContact.avatarImage || updatedContact.avatarColor) {
+      const uName = updatedContact.username || updatedContact.name;
+      if (uName) {
+        storageService.saveUserProfile({
+          username: uName,
+          name: updatedContact.name,
+          avatarColor: updatedContact.avatarColor,
+          avatarImage: updatedContact.avatarImage,
+          phone: updatedContact.phone,
+        });
+      }
+      if (oldName && oldName !== updatedContact.name) {
+        storageService.saveUserProfile({
+          username: oldName,
+          name: updatedContact.name,
+          avatarColor: updatedContact.avatarColor,
+          avatarImage: updatedContact.avatarImage,
+          phone: updatedContact.phone,
+        });
+      }
+    }
+
     setTransactions(updatedTxs);
     transactionsRef.current = updatedTxs;
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
     syncCurrentLedger(recalculatedContacts, updatedTxs);
+    offlineVaultService.syncToVault().catch(() => {});
 
     showToast(t.contactUpdated);
   };
@@ -3649,6 +3756,7 @@ export default function App() {
     phone?: string;
     notes?: string;
     avatarColor?: string;
+    avatarImage?: string;
   }) => {
     const cleanName = newContactData.name.trim();
     if (!cleanName) return;
@@ -3681,6 +3789,8 @@ export default function App() {
       phone: newContactData.phone?.trim() || undefined,
       notes: newContactData.notes?.trim() || undefined,
       avatarColor: newContactData.avatarColor || 'bg-emerald-600',
+      avatarImage: newContactData.avatarImage,
+      customColorSet: Boolean(newContactData.avatarImage || newContactData.avatarColor),
       createdAt: new Date().toISOString(),
       netBalanceUSD: 0,
       totalGivenUSD: 0,
@@ -6265,8 +6375,37 @@ export default function App() {
     if (restored.success && (restored.hasData || (restored.contacts && restored.contacts.length > 0) || (restored.transactions && restored.transactions.length > 0) || typeof restored.walletCash === 'number')) {
       const isTargetOnline = targetAcc.mode === 'ONLINE';
       if (restored.contacts && restored.contacts.length > 0) {
-        const filteredContacts = restored.contacts.filter(isTargetOnline ? isContactOnline : isContactOffline);
+        const localContacts = storageService.getContacts(targetAcc.id, targetAcc.mode);
+        const localContactsMap = new Map<string, Contact>();
+        for (const lc of localContacts) {
+          if (!lc) continue;
+          if (lc.id) localContactsMap.set(lc.id, lc);
+          const cName = (lc.name || '').toLowerCase().trim();
+          if (cName) localContactsMap.set(`name:${cName}`, lc);
+          const uName = (lc.username || '').toLowerCase().trim();
+          if (uName) localContactsMap.set(`user:${uName}`, lc);
+        }
+        const filteredContacts = restored.contacts
+          .filter(isTargetOnline ? isContactOnline : isContactOffline)
+          .map((c) => {
+            const localMatch = (c.id && localContactsMap.get(c.id)) ||
+              localContactsMap.get(`name:${(c.name || '').toLowerCase().trim()}`) ||
+              (c.username && localContactsMap.get(`user:${c.username.toLowerCase().trim()}`));
+            const userProf = c.username || c.name ? storageService.getUserProfile(c.username || c.name) : null;
+            const avatarImg = c.avatarImage || localMatch?.avatarImage || userProf?.avatarImage;
+            const avatarCol = c.avatarColor || localMatch?.avatarColor || userProf?.avatarColor || 'from-emerald-500 to-teal-600';
+            return {
+              ...c,
+              avatarImage: avatarImg,
+              avatarColor: avatarCol,
+              customColorSet: c.customColorSet || localMatch?.customColorSet,
+              phone: c.phone || localMatch?.phone,
+              notes: c.notes || localMatch?.notes,
+              note: c.note || localMatch?.note,
+            };
+          });
         setContacts(filteredContacts);
+        contactsRef.current = filteredContacts;
         storageService.saveContacts(filteredContacts, targetAcc.id, targetAcc.mode);
       }
       if (restored.transactions && restored.transactions.length > 0) {

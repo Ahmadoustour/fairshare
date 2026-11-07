@@ -148,11 +148,15 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div
-                      className={`w-11 h-11 rounded-2xl flex items-center justify-center text-white font-black text-base shadow-xs flex-shrink-0 ${
+                      className={`w-11 h-11 rounded-2xl flex items-center justify-center text-white font-black text-base shadow-xs flex-shrink-0 overflow-hidden ${
                         contact.avatarColor || 'bg-slate-500'
                       }`}
                     >
-                      {contact.name.charAt(0).toUpperCase()}
+                      {contact.avatarImage ? (
+                        <img src={contact.avatarImage} alt={contact.name} className="w-full h-full object-cover rounded-2xl" />
+                      ) : (
+                        contact.name.charAt(0).toUpperCase()
+                      )}
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">

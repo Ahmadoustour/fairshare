@@ -3,6 +3,7 @@ import { X, User, Phone, FileText, Check, Palette } from 'lucide-react';
 import { Contact } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { isFriendContact } from '../utils/debtMatching';
+import { storageService } from '../services/storageService';
 
 interface EditContactModalProps {
   isOpen: boolean;
@@ -49,14 +50,15 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   const isOnline = activeSyncMode === 'ONLINE';
 
   useEffect(() => {
-    if (contact) {
+    if (isOpen && contact) {
       setName(contact.name);
       setPhone(contact.phone || '');
       setNotes(contact.notes || '');
       setSelectedColor(contact.avatarColor || 'from-emerald-500 to-teal-600');
-      setAvatarImage(contact.avatarImage);
+      const prof = contact.username || contact.name ? storageService.getUserProfile(contact.username || contact.name) : null;
+      setAvatarImage(contact.avatarImage || prof?.avatarImage);
     }
-  }, [contact]);
+  }, [isOpen, contact?.id]);
 
   if (!isOpen || !contact) return null;
 
@@ -101,7 +103,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 {t.editContact}
               </h3>
-              {avatarImage && !isOnline && !isOnlineContact && (
+              {avatarImage && !isOnlineContact && (
                 <button
                   type="button"
                   onClick={() => setAvatarImage(undefined)}
@@ -181,7 +183,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                 <Palette className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-400" />
                 <span>{t.chooseColor}</span>
               </label>
-              {!isOnline && !isOnlineContact && (
+              {!isOnlineContact && (
                 <label className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer flex items-center gap-1">
                   <span>{avatarImage ? (isArabic ? 'تغيير الصورة' : 'Change Photo') : (isArabic ? 'إضافة صورة' : 'Add Photo')}</span>
                   <input
@@ -220,6 +222,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                         img.src = String(loadEvent.target?.result || '');
                       };
                       reader.readAsDataURL(file);
+                      e.target.value = '';
                     }}
                   />
                 </label>
