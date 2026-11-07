@@ -33,6 +33,7 @@ import {
   formatRawInCurrency,
   getPaymentMethodPhrase,
   formatTransactionInCurrency,
+  convertToBase,
   convertFromBase,
   convertBetweenCurrencies,
   CURRENCY_CONFIG,
@@ -123,7 +124,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     | 'DEBIT'
     | 'DATED_LENT'
     | 'DATED_BORROWED'
-    | 'OVERDUE';
+    | 'OVERDUE'
+    | 'SETTLED';
   const [filterType, setFilterType] = useState<FilterMode>('ALL');
   const [selectedCurrencyFilter, setSelectedCurrencyFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -233,9 +235,22 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return !t.isDirectCashflow && typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
   };
 
-  // Helper: Determine if an unsettled transaction with a due date is overdue (خارجة عن وقتها)
+  // Helper: Determine if a transaction is a genuine debt (not direct personal cashflow or direct income/expense)
+  const isDebtTx = (t: Transaction): boolean => {
+    return !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+  };
+
+  // Helper: Determine if a debt transaction is currently active and unsettled
+  const isActiveDebtTx = (t: Transaction): boolean => {
+    if (!isDebtTx(t)) return false;
+    if (t.settled === true || t.status === 'REJECTED') return false;
+    if (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0) return false;
+    return true;
+  };
+
+  // Helper: Determine if an active unsettled transaction with a due date is overdue (خارجة عن وقتها)
   const isOverdueTx = (t: Transaction, now = Date.now()): boolean => {
-    if (t.settled || t.status === 'REJECTED' || !hasDueDate(t)) return false;
+    if (!isActiveDebtTx(t) || !hasDueDate(t)) return false;
     const dueTime = new Date(t.dueDate!).getTime();
     return !isNaN(dueTime) && dueTime < now;
   };
@@ -293,34 +308,39 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     () => activeTransactions.filter((t) => !t.isRequestCashflow && t.flowType === 'INCOME').length,
     [activeTransactions]
   );
-  // Received (+) - only transactions without a due date (التي ليس لها وقت)
+  // Active Debts Owed by You (Undated) - ديون عليك من دون أجل (أنت مدين له وغير مسدد وليس له تاريخ استحقاق)
   const creditCount = useMemo(
-    () => activeTransactions.filter((t) => t.signedAmount > 0 && !hasDueDate(t)).length,
+    () => activeTransactions.filter((t) => isActiveDebtTx(t) && t.signedAmount > 0 && !hasDueDate(t)).length,
     [activeTransactions]
   );
-  // Paid (-) - only transactions without a due date (التي ليس لها وقت)
+  // Active Debts Owed to You (Undated) - ديون لك من دون أجل (هو مدين لك وغير مسدد وليس له تاريخ استحقاق)
   const debitCount = useMemo(
-    () => activeTransactions.filter((t) => t.signedAmount < 0 && !hasDueDate(t)).length,
+    () => activeTransactions.filter((t) => isActiveDebtTx(t) && t.signedAmount < 0 && !hasDueDate(t)).length,
     [activeTransactions]
   );
-  // Debts owed to you with deadline (ديون لك بأجل) - فقط التي ما زالت ضمن وقتها وليست متأخرة
+  // Active Debts owed to you with deadline (ديون لك بأجل) - فقط الديون غير المسددة التي ما زالت ضمن وقتها وليست متأخرة
   const datedLentCount = useMemo(() => {
     const now = Date.now();
     return activeTransactions.filter(
-      (t) => t.signedAmount < 0 && hasDueDate(t) && !isOverdueTx(t, now)
+      (t) => isActiveDebtTx(t) && t.signedAmount < 0 && hasDueDate(t) && !isOverdueTx(t, now)
     ).length;
   }, [activeTransactions]);
-  // Debts owed by you with deadline (ديون عليك بأجل) - فقط التي ما زالت ضمن وقتها وليست متأخرة
+  // Active Debts owed by you with deadline (ديون عليك بأجل) - فقط الديون غير المسددة التي ما زالت ضمن وقتها وليست متأخرة
   const datedBorrowedCount = useMemo(() => {
     const now = Date.now();
     return activeTransactions.filter(
-      (t) => t.signedAmount > 0 && hasDueDate(t) && !isOverdueTx(t, now)
+      (t) => isActiveDebtTx(t) && t.signedAmount > 0 && hasDueDate(t) && !isOverdueTx(t, now)
     ).length;
   }, [activeTransactions]);
   const overdueCount = useMemo(() => {
     const now = Date.now();
     return activeTransactions.filter((t) => isOverdueTx(t, now)).length;
   }, [activeTransactions]);
+  // Settled debts count (معاملات مسددة بالكامل)
+  const settledCount = useMemo(
+    () => activeTransactions.filter((t) => isDebtTx(t) && (t.settled === true || (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0))).length,
+    [activeTransactions]
+  );
 
   // Unique currencies present in transactions
   const availableCurrencies = useMemo(() => {
@@ -343,16 +363,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       if (filterType === 'EXPENSE_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
       if (filterType === 'INCOME_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
       if (filterType === 'INCOME_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
-      // Received (+) - only without due date
-      if (filterType === 'CREDIT' && (tx.signedAmount <= 0 || hasDueDate(tx))) return false;
-      // Paid (-) - only without due date
-      if (filterType === 'DEBIT' && (tx.signedAmount >= 0 || hasDueDate(tx))) return false;
-      // Debts owed to you with due date (ديون لك بأجل - فقط التي ضمن وقتها وليست متأخرة)
-      if (filterType === 'DATED_LENT' && (tx.signedAmount >= 0 || !hasDueDate(tx) || isOverdueTx(tx, now))) return false;
-      // Debts owed by you with due date (ديون عليك بأجل - فقط التي ضمن وقتها وليست متأخرة)
-      if (filterType === 'DATED_BORROWED' && (tx.signedAmount <= 0 || !hasDueDate(tx) || isOverdueTx(tx, now))) return false;
-      // Overdue debts (فائتة الأجل / متأخرة)
-      if (filterType === 'OVERDUE' && !isOverdueTx(tx, now)) return false;
+      // Active Debts owed by you without due date (ديون عليك من دون أجل)
+      if (filterType === 'CREDIT' && (!isActiveDebtTx(tx) || tx.signedAmount <= 0 || hasDueDate(tx))) return false;
+      // Active Debts owed to you without due date (ديون لك من دون أجل)
+      if (filterType === 'DEBIT' && (!isActiveDebtTx(tx) || tx.signedAmount >= 0 || hasDueDate(tx))) return false;
+      // Active Debts owed to you with due date (ديون لك بأجل - فقط غير المسددة والتي ضمن وقتها وليست متأخرة)
+      if (filterType === 'DATED_LENT' && (!isActiveDebtTx(tx) || tx.signedAmount >= 0 || !hasDueDate(tx) || isOverdueTx(tx, now))) return false;
+      // Active Debts owed by you with due date (ديون عليك بأجل - فقط غير المسددة والتي ضمن وقتها وليست متأخرة)
+      if (filterType === 'DATED_BORROWED' && (!isActiveDebtTx(tx) || tx.signedAmount <= 0 || !hasDueDate(tx) || isOverdueTx(tx, now))) return false;
+      // Overdue active debts (فائتة الأجل / متأخرة - فقط الديون غير المسددة)
+      if (filterType === 'OVERDUE' && (!isActiveDebtTx(tx) || !isOverdueTx(tx, now))) return false;
+      // Settled debts (معاملات مسددة بالكامل)
+      if (filterType === 'SETTLED' && (!isDebtTx(tx) || (!tx.settled && (tx.remainingAmount === undefined || tx.remainingAmount > 0)))) return false;
 
       if (selectedCurrencyFilter !== 'ALL') {
         const txCurr = tx.originalCurrency || currencyCode;
@@ -423,7 +445,15 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   // Dynamic net balance for filtered results
   const filteredNetBalance = useMemo(() => {
-    return filteredTransactions.reduce((acc, tx) => acc + (tx.signedAmount || 0), 0);
+    return filteredTransactions.reduce((acc, tx) => {
+      if (isDebtTx(tx)) {
+        if (tx.settled) return acc;
+        const rem = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount || 0));
+        const remUSD = convertToBase(rem, tx.originalCurrency || 'USD');
+        return acc + (tx.signedAmount >= 0 ? remUSD : -remUSD);
+      }
+      return acc + (tx.signedAmount || 0);
+    }, 0);
   }, [filteredTransactions]);
 
   const handleStartEditPending = (tx: Transaction) => {
@@ -782,6 +812,22 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           <span>{t.overdueOnly || (isArabic ? 'متأخرة عن موعدها' : 'Overdue Only')}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-800 dark:text-amber-300">
             ({overdueCount})
+          </span>
+        </button>
+
+        {/* Settled Only Filter Pill */}
+        <button
+          onClick={() => setFilterType('SETTLED')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+            filterType === 'SETTLED'
+              ? 'bg-emerald-600 text-white border-emerald-700 dark:bg-emerald-600 dark:text-white shadow-xs'
+              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+          }`}
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.2]" />
+          <span>{isArabic ? 'مسددة بالكامل' : 'Settled in Full'}</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-800 dark:text-emerald-300">
+            ({settledCount})
           </span>
         </button>
       </div>
