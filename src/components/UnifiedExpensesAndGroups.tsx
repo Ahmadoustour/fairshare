@@ -843,7 +843,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           <ArrowUpRight className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 stroke-[2.2]" />
           <span>{t.debtsOwedToYouUndated}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-teal-100/70 dark:bg-zinc-850 font-bold text-teal-700 dark:text-teal-300">
-            ({filterType === 'DEBIT' && debtSettlementFilter === 'SETTLED' ? debitSettledCount : debitCount})
+            ({debitCount + debitSettledCount})
           </span>
         </button>
 
@@ -859,7 +859,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           <ArrowDownLeft className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 stroke-[2.2]" />
           <span>{t.debtsOwedByYouUndated}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-700 dark:text-amber-300">
-            ({filterType === 'CREDIT' && debtSettlementFilter === 'SETTLED' ? creditSettledCount : creditCount})
+            ({creditCount + creditSettledCount})
           </span>
         </button>
 
@@ -875,7 +875,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           <Clock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 stroke-[2.2]" />
           <span>{t.debtsOwedToYouDated}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-teal-100/70 dark:bg-zinc-850 font-bold text-teal-700 dark:text-teal-300">
-            ({filterType === 'DATED_LENT' && debtSettlementFilter === 'SETTLED' ? datedLentSettledCount : datedLentCount})
+            ({datedLentCount + datedLentSettledCount})
           </span>
         </button>
 
@@ -891,7 +891,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 stroke-[2.2]" />
           <span>{t.debtsOwedByYouDated}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-700 dark:text-amber-300">
-            ({filterType === 'DATED_BORROWED' && debtSettlementFilter === 'SETTLED' ? datedBorrowedSettledCount : datedBorrowedCount})
+            ({datedBorrowedCount + datedBorrowedSettledCount})
           </span>
         </button>
 
@@ -907,7 +907,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           <Clock className="w-3.5 h-3.5 stroke-[2.2]" />
           <span>{t.overdueOnly || (isArabic ? 'متأخرة عن وقتها' : 'Overdue')}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-800 dark:text-amber-300">
-            ({filterType === 'OVERDUE' && debtSettlementFilter === 'SETTLED' ? overdueSettledCount : overdueCount})
+            ({overdueCount + overdueSettledCount})
           </span>
         </button>
       </div>

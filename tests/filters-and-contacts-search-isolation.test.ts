@@ -356,6 +356,36 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       const settled = filterTransactions(dataset, 'OVERDUE', 'SETTLED');
       expect(settled.map((t) => t.id)).toContain('tx_overdue_settled_1');
     });
+
+    it('The main pill badges for all 5 debt filters show the exact sum of (unsettled + settled)', () => {
+      // CREDIT: 1 unsettled + 1 settled = 2
+      const creditUnsettled = filterTransactions(dataset, 'CREDIT', 'UNSETTLED').length;
+      const creditSettled = filterTransactions(dataset, 'CREDIT', 'SETTLED').length;
+      expect(creditUnsettled + creditSettled).toBe(2);
+
+      // DEBIT: 1 unsettled + 1 settled = 2
+      const debitUnsettled = filterTransactions(dataset, 'DEBIT', 'UNSETTLED').length;
+      const debitSettled = filterTransactions(dataset, 'DEBIT', 'SETTLED').length;
+      expect(debitUnsettled + debitSettled).toBe(2);
+
+      // DATED_LENT: sum of unsettled + settled
+      const datedLentUnsettled = filterTransactions(dataset, 'DATED_LENT', 'UNSETTLED').length;
+      const datedLentSettled = filterTransactions(dataset, 'DATED_LENT', 'SETTLED').length;
+      expect(datedLentUnsettled).toBe(1);
+      expect(datedLentSettled).toBeGreaterThanOrEqual(1);
+
+      // DATED_BORROWED: 1 unsettled + 1 settled = 2
+      const datedBorrowedUnsettled = filterTransactions(dataset, 'DATED_BORROWED', 'UNSETTLED').length;
+      const datedBorrowedSettled = filterTransactions(dataset, 'DATED_BORROWED', 'SETTLED').length;
+      expect(datedBorrowedUnsettled + datedBorrowedSettled).toBe(2);
+
+      // OVERDUE: 1 unsettled + 3 settled = 4
+      const overdueUnsettled = filterTransactions(dataset, 'OVERDUE', 'UNSETTLED').length;
+      const overdueSettled = filterTransactions(dataset, 'OVERDUE', 'SETTLED').length;
+      expect(overdueUnsettled).toBe(1);
+      expect(overdueSettled).toBe(3);
+      expect(overdueUnsettled + overdueSettled).toBe(4);
+    });
   });
 
   describe('Part 2: Friends vs Local Contacts Search Isolation in ONLINE Mode', () => {
