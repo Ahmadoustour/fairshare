@@ -16,7 +16,8 @@ import {
   AlertTriangle,
   Clock,
 } from 'lucide-react';
-import { CurrencyCode, Transaction, Contact, UserAccount } from '../types';
+import { CurrencyCode, Transaction, Contact, UserAccount, Language } from '../types';
+import { TRANSLATIONS } from '../utils/translations';
 import {
   CURRENCY_CONFIG,
   formatCurrencyValue,
@@ -27,8 +28,7 @@ import {
   isRateStale,
   getStaleRatesWarning,
 } from '../utils/currencyRates';
-import { Language, TRANSLATIONS } from '../utils/translations';
-import { getNormalizedSignedAmount, cleanUsername } from '../utils/debtMatching';
+import { getNormalizedSignedAmount, cleanUsername, isContactOnline, isContactOffline, isTransactionOnline, isTransactionOffline } from '../utils/debtMatching';
 
 interface HeaderProps {
   currentCurrency: CurrencyCode;
@@ -103,10 +103,14 @@ export const Header: React.FC<HeaderProps> = ({
   const myUsername = rawMyUser;
   const myId = (activeAccount?.id || '').toLowerCase().trim();
 
+  const isOnlineMode = activeAccount?.mode === 'ONLINE';
+  const effectiveContacts = (contacts || []).filter(isOnlineMode ? isContactOnline : isContactOffline);
+  const effectiveTransactions = (transactions || []).filter(isOnlineMode ? isTransactionOnline : isTransactionOffline);
+
   // 1. Calculate persistent Net Debt Position from contacts (debts only!)
   let netDebtPositionUSD = 0; // Positive = you owe people; Negative = people owe you
   const seenContactNames = new Set<string>();
-  contacts.forEach((c) => {
+  effectiveContacts.forEach((c) => {
     const cClean = cleanUsername(c.name || c.username);
     if (cClean && seenContactNames.has(cClean)) return;
     if (cClean) seenContactNames.add(cClean);
@@ -118,7 +122,7 @@ export const Header: React.FC<HeaderProps> = ({
   let totalDebtYouOweUSD = 0;
   let totalDebtOwedToYouUSD = 0;
   const seenDirectConfirmed = new Set<string>();
-  (transactions || []).forEach((tx) => {
+  effectiveTransactions.forEach((tx) => {
     if (tx.status !== 'CONFIRMED' || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return;
     const cKey = tx.originalTxId || tx.id;
     if (!cKey || seenDirectConfirmed.has(cKey)) return;
@@ -141,7 +145,6 @@ export const Header: React.FC<HeaderProps> = ({
     netDebtPositionUSD = Math.round(directConfirmedNetUSD * 100) / 100;
   }
 
-
   // Calculate pending net debts waiting for confirmation/approval (strictly deduplicated so multiple revisions never accumulate)
   let pendingNetDebtUSD = 0;
   const seenPendingTxKeys = new Set<string>();
@@ -151,7 +154,7 @@ export const Header: React.FC<HeaderProps> = ({
   const confirmedTxKeys = new Set<string>();
   const confirmedPeerKeys = new Set<string>();
 
-  transactions.forEach((tx) => {
+  effectiveTransactions.forEach((tx) => {
     if (tx.status === 'CONFIRMED' && !tx.settled && !tx.isDirectCashflow) {
       if (tx.id) confirmedTxKeys.add(tx.id);
       if (tx.originalTxId) confirmedTxKeys.add(tx.originalTxId);
@@ -164,7 +167,7 @@ export const Header: React.FC<HeaderProps> = ({
       if (tx.contactId) confirmedPeerKeys.add(tx.contactId.toLowerCase().trim());
 
       // Map through contacts so contact name and contact id are in confirmedPeerKeys
-      const matchedC = contacts.find((c) => {
+      const matchedC = effectiveContacts.find((c) => {
         const cName = String(c.name || '').toLowerCase().trim().replace(/^@+/, '');
         const cId = String(c.id || '').toLowerCase().trim();
         return (
@@ -181,7 +184,7 @@ export const Header: React.FC<HeaderProps> = ({
     }
   });
 
-  transactions.forEach((tx) => {
+  effectiveTransactions.forEach((tx) => {
     if (tx.status === 'PENDING_APPROVAL' && !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE') {
       const canonicalKey = tx.originalTxId || tx.id;
       if (!canonicalKey || seenPendingTxKeys.has(canonicalKey)) return;

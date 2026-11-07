@@ -6,6 +6,10 @@ import {
   getNormalizedSignedAmount,
   calculateContactDebtMetrics,
   reconcilePendingAmountModification,
+  isContactOnline,
+  isContactOffline,
+  isTransactionOnline,
+  isTransactionOffline,
 } from '../src/utils/debtMatching';
 import { Contact, Transaction } from '../src/types';
 import { storageService } from '../src/services/storageService';
@@ -1208,6 +1212,166 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       const offlineTxs = restoreOffline.body?.transactions || [];
       expect(offlineContacts.some((c: any) => c.name === '@friendx')).toBe(false);
       expect(offlineTxs.some((t: any) => t.id === txOnline.id)).toBe(false);
+    });
+
+    test('6.4 Strict Isolation of Wallet Cash: Offline and Online cash balances never overwrite or leak to each other', async () => {
+      const walletUserId = `user_cash_iso_${Date.now()}`;
+
+      // 1. Client-side storage isolation
+      storageService.saveWalletCash(250, walletUserId, 'OFFLINE');
+      storageService.saveWalletCash(800, walletUserId, 'ONLINE');
+
+      expect(storageService.getWalletCash(walletUserId, 'OFFLINE')).toBe(250);
+      expect(storageService.getWalletCash(walletUserId, 'ONLINE')).toBe(800);
+
+      // 2. Server backup isolation: sync OFFLINE with 250 USD
+      const offSyncRes = await request(app).post('/api/sync/backup').send({
+        userId: walletUserId,
+        accountId: walletUserId,
+        mode: 'OFFLINE',
+        walletCash: 250,
+      });
+      expect(offSyncRes.status).toBe(200);
+      expect(offSyncRes.body.walletCash).toBe(250);
+
+      // 3. Server backup isolation: sync ONLINE with 800 USD
+      const onSyncRes = await request(app).post('/api/sync/backup').send({
+        userId: walletUserId,
+        accountId: walletUserId,
+        mode: 'ONLINE',
+        walletCash: 800,
+      });
+      expect(onSyncRes.status).toBe(200);
+      expect(onSyncRes.body.walletCash).toBe(800);
+
+      // 4. Server restore isolation: OFFLINE restore returns exactly 250, ONLINE returns exactly 800
+      const offRestore = await request(app).post('/api/sync/restore').send({
+        userId: walletUserId,
+        accountId: walletUserId,
+        mode: 'OFFLINE',
+      });
+      expect(offRestore.status).toBe(200);
+      expect(offRestore.body.walletCash).toBe(250);
+
+      const onRestore = await request(app).post('/api/sync/restore').send({
+        userId: walletUserId,
+        accountId: walletUserId,
+        mode: 'ONLINE',
+      });
+      expect(onRestore.status).toBe(200);
+      expect(onRestore.body.walletCash).toBe(800);
+    });
+
+    test('6.5 Strict Isolation of Debts (دين لك / دين عليك): Offline and Online debt transactions never bleed into opposite debt calculations', () => {
+      const debtUserId = `debt_iso_user_${Date.now()}`;
+
+      // Offline contact & offline debt: You owe offline contact 150 USD (دين عليك)
+      const offlineContact: Contact = {
+        id: `c-off-debt-${Date.now()}`,
+        name: 'أحمد تجاري أوفلاين',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 150,
+        totalGivenUSD: 150,
+        totalPaidUSD: 0,
+        isOnline: false,
+      };
+
+      const offlineTxDebt: Transaction = {
+        id: `tx-off-owed-${Date.now()}`,
+        contactId: offlineContact.id,
+        contactName: offlineContact.name,
+        signedAmount: 150, // positive = you owe them
+        originalAmount: 150,
+        originalCurrency: 'USD',
+        flowType: 'THEY_GAVE_YOU',
+        status: 'CONFIRMED',
+        category: 'General',
+        mode: 'OFFLINE',
+        date: new Date().toISOString(),
+      };
+
+      // Online friend & online debt: Online friend owes you 300 USD (دين لك)
+      const onlineFriend: Contact = {
+        id: `c-online-friend-sam`,
+        name: '@sam_trader',
+        username: 'sam_trader',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: -300,
+        totalGivenUSD: 0,
+        totalPaidUSD: 300,
+        isOnline: true,
+        isOnlineVerified: true,
+      };
+
+      const onlineTxDebt: Transaction = {
+        id: `tx-online-owed-to-me-${Date.now()}`,
+        contactId: onlineFriend.id,
+        contactName: onlineFriend.name,
+        senderUsername: 'debt_iso_user',
+        targetUsername: 'sam_trader',
+        signedAmount: -300, // negative = they owe you
+        originalAmount: 300,
+        originalCurrency: 'USD',
+        flowType: 'YOU_PAID_THEM',
+        status: 'CONFIRMED',
+        category: 'General',
+        mode: 'ONLINE',
+        date: new Date().toISOString(),
+      };
+
+      const allContacts = [offlineContact, onlineFriend];
+      const allTransactions = [offlineTxDebt, onlineTxDebt];
+
+      // In OFFLINE mode: effective contacts and txs must contain only offline entities
+      const offlineEffectiveContacts = allContacts.filter(isContactOffline);
+      const offlineEffectiveTxs = allTransactions.filter(isTransactionOffline);
+      expect(offlineEffectiveContacts).toHaveLength(1);
+      expect(offlineEffectiveContacts[0].name).toBe('أحمد تجاري أوفلاين');
+      expect(offlineEffectiveTxs).toHaveLength(1);
+      expect(offlineEffectiveTxs[0].id).toBe(offlineTxDebt.id);
+
+      // In ONLINE mode: effective contacts and txs must contain only online entities
+      const onlineEffectiveContacts = allContacts.filter(isContactOnline);
+      const onlineEffectiveTxs = allTransactions.filter(isTransactionOnline);
+      expect(onlineEffectiveContacts).toHaveLength(1);
+      expect(onlineEffectiveContacts[0].name).toBe('@sam_trader');
+      expect(onlineEffectiveTxs).toHaveLength(1);
+      expect(onlineEffectiveTxs[0].id).toBe(onlineTxDebt.id);
+    });
+
+    test('6.6 Online Local Contacts (isOnlineLocal === true) are strictly ONLINE and never classified as OFFLINE', async () => {
+      const localOnlineContact: Contact = {
+        id: `c-online-local-${Date.now()}`,
+        name: 'مورد محلي في الأونلاين',
+        isOnlineLocal: true,
+        isOnline: true,
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+
+      expect(isContactOnline(localOnlineContact)).toBe(true);
+      expect(isContactOffline(localOnlineContact)).toBe(false);
+
+      const userId = `iso_online_local_${Date.now()}`;
+      // Backup to server in ONLINE mode
+      const backupRes = await request(app).post('/api/sync/backup').send({
+        userId,
+        accountId: userId,
+        mode: 'ONLINE',
+        contacts: [localOnlineContact],
+      });
+      expect(backupRes.status).toBe(200);
+
+      // Restore in OFFLINE mode must NOT return this contact
+      const restoreOff = await request(app).post('/api/sync/restore').send({
+        userId,
+        accountId: userId,
+        mode: 'OFFLINE',
+      });
+      expect(restoreOff.status).toBe(200);
+      expect(restoreOff.body?.contacts || []).toHaveLength(0);
     });
   });
 });

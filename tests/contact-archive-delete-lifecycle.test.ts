@@ -757,6 +757,45 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(isTransactionForContact(localTx, localContact, 'me', 'my-id')).toBe(true);
       expect(isTransactionForContact(localTx, friend, 'me', 'my-id')).toBe(false);
     });
+
+    it('10. Contacts view categorization invariant: No ALL/FRIENDS in offline, and No ALL in online', () => {
+      // In OFFLINE mode: only local contacts are visible, no friends or combined all
+      const offlineContacts: Contact[] = [
+        makeTestContact('c-1', 'طارق', 0),
+        makeTestContact('c-2', 'سامر', 10),
+      ];
+      // In offline mode, all contacts are local contacts
+      expect(offlineContacts.every(isLocalContact)).toBe(true);
+      expect(offlineContacts.some(isFriendContact)).toBe(false);
+
+      // In ONLINE mode: segregated into FRIENDS and CONTACTS, zero ALL
+      const onlineFriend: Contact = {
+        id: 'c-online-karim',
+        name: '@karim',
+        username: 'karim',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+        isOnline: true,
+        isOnlineVerified: true,
+      };
+      const onlineLocalContact: Contact = {
+        id: 'c-online-local-55555',
+        name: 'نجار الحي',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+        isOnline: true,
+        isOnlineLocal: true,
+      };
+      expect(isFriendContact(onlineFriend)).toBe(true);
+      expect(isLocalContact(onlineFriend)).toBe(false);
+
+      expect(isLocalContact(onlineLocalContact)).toBe(true);
+      expect(isFriendContact(onlineLocalContact)).toBe(false);
+    });
   });
 });
 

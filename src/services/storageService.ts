@@ -840,13 +840,16 @@ export const storageService = {
       }
     }
 
-    // 3. Fallback to settings if matches mode
+    // 3. Fallback to settings only if active account mode strictly matches effectiveMode
     try {
-      const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
-      if (rawSettings) {
-        const parsed = JSON.parse(rawSettings);
-        if (typeof parsed.currentWalletCashUSD === 'number') {
-          return parsed.currentWalletCashUSD;
+      const activeAccount = this.getActiveAccount();
+      if (activeAccount?.mode === effectiveMode) {
+        const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
+        if (rawSettings) {
+          const parsed = JSON.parse(rawSettings);
+          if (typeof parsed.currentWalletCashUSD === 'number') {
+            return parsed.currentWalletCashUSD;
+          }
         }
       }
     } catch {}

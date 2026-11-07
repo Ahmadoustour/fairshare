@@ -8110,6 +8110,7 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
 
 function isContactOnlineServer(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
+  if (c.isOnlineLocal === true) return true;
   if (c.isOnline === true || c.isOnlineVerified === true) return true;
   if (c.mode === 'ONLINE') return true;
   if (c.isOnline === false) return false;
@@ -8121,6 +8122,7 @@ function isContactOnlineServer(c: any): boolean {
 
 function isContactOfflineServer(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
+  if (c.isOnlineLocal === true) return false;
   if (c.isOnline === true || c.isOnlineVerified === true) return false;
   if (c.mode === 'ONLINE') return false;
   const id = String(c.id || '');
@@ -8260,16 +8262,15 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     const uIdx = users.findIndex((u) => u.id === userId);
     const user = uIdx !== -1 ? users[uIdx] : undefined;
 
-    const finalCurrency = currency || existingAnyMode?.currency || user?.preferredCurrency || 'USD';
-    const finalWalletCurrency = walletCurrency || existingAnyMode?.walletCurrency || user?.walletCurrency || finalCurrency;
-    const finalSecondaryCurrency = secondaryCurrency || existingAnyMode?.secondaryCurrency || user?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
+    const isOnlineSync = currentMode === 'ONLINE';
+    const finalCurrency = currency || existingSameMode?.currency || (isOnlineSync ? user?.preferredCurrency : undefined) || 'USD';
+    const finalWalletCurrency = walletCurrency || existingSameMode?.walletCurrency || (isOnlineSync ? user?.walletCurrency : undefined) || finalCurrency;
+    const finalSecondaryCurrency = secondaryCurrency || existingSameMode?.secondaryCurrency || (isOnlineSync ? user?.secondaryCurrency : undefined) || (finalCurrency === 'USD' ? 'LBP' : 'USD');
     const finalWalletCash = typeof walletCash === 'number'
       ? walletCash
-      : (typeof existingAnyMode?.walletCash === 'number' ? existingAnyMode.walletCash : (typeof user?.walletCash === 'number' ? user.walletCash : 0));
+      : (typeof existingSameMode?.walletCash === 'number' ? existingSameMode.walletCash : (isOnlineSync && typeof user?.walletCash === 'number' ? user.walletCash : 0));
 
     const nowIso = new Date().toISOString();
-
-    const isOnlineSync = currentMode === 'ONLINE';
 
     // Sanitize transactions: accept valid numeric amounts including zero and negative values and filter strictly by mode
     const sanitizedTransactions = (Array.isArray(transactions) ? transactions : [])
