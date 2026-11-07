@@ -60,13 +60,17 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
 
   if (!isOpen || !contact) return null;
 
+  const isOnlineContact = Boolean(
+    isOnline && contact && isFriendContact(contact)
+  );
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
 
     const updated: Contact = {
       ...contact,
-      name: name.trim(),
+      name: isOnlineContact ? contact.name : name.trim(),
       phone: phone.trim() || undefined,
       notes: notes.trim() || undefined,
       avatarColor: selectedColor,
@@ -77,10 +81,6 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
     onSaveContact(updated);
     onClose();
   };
-
-  const isOnlineContact = Boolean(
-    isOnline && isFriendContact(contact)
-  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in-50 duration-150">

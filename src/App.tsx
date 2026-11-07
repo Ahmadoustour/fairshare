@@ -3584,9 +3584,12 @@ export default function App() {
         (oldCleanName && cClean === oldCleanName) ||
         (oldCleanUser && cClean === oldCleanUser)
       ) {
+        const isFriend = isFriendContact(c);
         return {
           ...c,
           ...updatedContact,
+          name: isFriend ? c.name : updatedContact.name,
+          username: isFriend ? c.username : updatedContact.username,
           customColorSet: true,
         };
       }
