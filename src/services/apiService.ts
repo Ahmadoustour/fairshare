@@ -1774,6 +1774,7 @@ export const apiService = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
+        keepalive: true,
       });
       return await res.json();
     } catch (err: any) {
@@ -1797,6 +1798,7 @@ export const apiService = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
+        keepalive: true,
       });
       const data = await res.json();
       return Boolean(data?.success);
@@ -2014,6 +2016,7 @@ export const apiService = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
+        keepalive: true,
       });
       return await res.json();
     } catch (err: any) {

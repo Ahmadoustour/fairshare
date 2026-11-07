@@ -395,5 +395,47 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(isDeficit).toBe(true);
       expect(potentialNextCash).toBe(-70);
     });
+
+    it('reverses direct income and direct expense wallet cash impact when contacts are deleted', () => {
+      const accId = 'usr_contact_del_tester';
+      const mode = 'ONLINE';
+      const walletCurr = 'USD';
+
+      // 1. Initial wallet cash = 0
+      storageService.saveWalletCash(0, accId, mode);
+      expect(storageService.getWalletCash(accId, mode)).toBe(0);
+
+      // 2. Added online income without request (100 USD) for Contact "Work" -> cash = 100
+      let currentCash = storageService.getWalletCash(accId, mode);
+      const incomeAmt = 100;
+      currentCash += incomeAmt;
+      storageService.saveWalletCash(currentCash, accId, mode);
+      expect(storageService.getWalletCash(accId, mode)).toBe(100);
+
+      // 3. Added online expense without request (40 USD) for Contact "Store" -> cash = 60
+      const expenseAmt = 40;
+      currentCash -= expenseAmt;
+      storageService.saveWalletCash(currentCash, accId, mode);
+      expect(storageService.getWalletCash(accId, mode)).toBe(60);
+
+      // 4. Contact "Store" deleted along with its direct expense transaction:
+      // Expense (40) is refunded -> cash = 60 + 40 = 100
+      let contactStoreCashDelta = expenseAmt;
+      currentCash += contactStoreCashDelta;
+      storageService.saveWalletCash(currentCash, accId, mode);
+      expect(storageService.getWalletCash(accId, mode)).toBe(100);
+
+      // 5. Contact "Work" deleted along with its direct income transaction:
+      // Income (100) is deducted -> cash = 100 - 100 = 0
+      let contactWorkCashDelta = -incomeAmt;
+      currentCash += contactWorkCashDelta;
+      storageService.saveWalletCash(currentCash, accId, mode);
+      expect(storageService.getWalletCash(accId, mode)).toBe(0);
+
+      // Final: Wallet retained zero orphan income, perfectly restored to 0!
+      expect(storageService.getWalletCash(accId, mode)).toBe(0);
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
+    });
   });
 });

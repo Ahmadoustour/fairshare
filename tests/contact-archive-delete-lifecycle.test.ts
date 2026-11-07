@@ -453,6 +453,131 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(settings.currentWalletCashUSD).toBe(0);
     });
 
+    it('Rapid reload after deleting direct income, direct expense, and 2 contacts: wallet cash stays 0 and never resurrects income', async () => {
+      const testUserId = `user_rapid_reload_${Date.now()}`;
+      const contact1Id = `c1_${Date.now()}`;
+      const contact2Id = `c2_${Date.now()}`;
+      const txIncomeId = `tx_inc_${Date.now()}`;
+      const txExpenseId = `tx_exp_${Date.now()}`;
+
+      const contact1: Contact = {
+        id: contact1Id,
+        name: 'عميل العوائد',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+        isOnline: true,
+      };
+
+      const contact2: Contact = {
+        id: contact2Id,
+        name: 'جهة المصاريف',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+        isOnline: true,
+      };
+
+      const incomeTx: Transaction = {
+        id: txIncomeId,
+        contactId: contact1Id,
+        contactName: 'عميل العوائد',
+        signedAmount: 200,
+        originalAmount: 200,
+        originalCurrency: 'USD',
+        date: new Date().toISOString(),
+        category: 'Income',
+        flowType: 'INCOME',
+        isDirectCashflow: true,
+      };
+
+      const expenseTx: Transaction = {
+        id: txExpenseId,
+        contactId: contact2Id,
+        contactName: 'جهة المصاريف',
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        date: new Date().toISOString(),
+        category: 'Expense',
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+      };
+
+      // 1. Initial state on server with initial income of 200 and expense of 50 -> net cash = 150
+      const initialBackup = await request(app)
+        .post('/api/sync/backup')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+          contacts: [contact1, contact2],
+          transactions: [incomeTx, expenseTx],
+          walletCash: 150,
+        });
+      expect(initialBackup.status).toBe(200);
+
+      // 2. User deletes expense transaction
+      await request(app)
+        .post('/api/transactions/delete-direct')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          transactionId: txExpenseId,
+          mode: 'ONLINE',
+          walletCash: 200,
+        });
+
+      // Rapid reload simulation: restore immediately
+      const restoreAfterTx1 = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: testUserId, accountId: 'acc_current', mode: 'ONLINE' });
+      expect(restoreAfterTx1.status).toBe(200);
+
+      // 3. User deletes income transaction
+      await request(app)
+        .post('/api/transactions/delete-direct')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          transactionId: txIncomeId,
+          mode: 'ONLINE',
+          walletCash: 0,
+        });
+
+      // Rapid reload simulation
+      const restoreAfterTx2 = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: testUserId, accountId: 'acc_current', mode: 'ONLINE' });
+      expect(restoreAfterTx2.status).toBe(200);
+      expect(restoreAfterTx2.body.walletCash).toBe(0);
+
+      // 4. User deletes contact 1 and contact 2, clearing the ledger
+      await request(app)
+        .post('/api/sync/backup')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+          contacts: [],
+          transactions: [],
+          walletCash: 0,
+          deletedContactIds: [contact1Id, contact2Id, 'عميل العوائد', 'جهة المصاريف'],
+          deletedTransactionIds: [txIncomeId, txExpenseId],
+        });
+
+      // Rapid reload simulation: restore immediately
+      const finalRestore = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: testUserId, accountId: 'acc_current', mode: 'ONLINE' });
+      expect(finalRestore.status).toBe(200);
+      expect(finalRestore.body.walletCash).toBe(0);
+      expect(finalRestore.body.contacts || []).toHaveLength(0);
+      expect(finalRestore.body.transactions || []).toHaveLength(0);
+    });
+
     it('Offline contact creation & rapid switch to Online: offline contact is strictly isolated and never leaks into online friends or storage', async () => {
       const testAccId = 'acc_rapid_switch_user';
       const offlineContact: Contact = {

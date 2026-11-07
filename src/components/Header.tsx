@@ -312,6 +312,7 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
+
   const secondaryRate = getExchangeRateFromUSD(secondaryCurrency);
 
   return (

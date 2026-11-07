@@ -50,6 +50,7 @@ export interface AppSettings {
   secondaryCurrency?: CurrencyCode; // Smart secondary currency to compare in wallet card!
   language: Language;
   currentWalletCashUSD: number; // Exact current physical cash in hand (defaults to 0)
+  hasManualBaseCash?: boolean; // Set to true when user explicitly sets base cash manually
   hapticsEnabled: boolean;
   theme: 'dark' | 'light';
   security?: SecurityConfig;

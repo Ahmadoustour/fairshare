@@ -8762,6 +8762,30 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       ledgers[`${userUsername}_${safeAccountId}_${currentMode}`];
 
     let primarySameModeKeys: string[] = [];
+    const userDeletedTxIds = new Set<string>();
+    const userDeletedContactKeys = new Set<string>();
+    const userArchivedContactKeys = new Set<string>();
+
+    for (const [k, lEntry] of Object.entries(ledgers)) {
+      if (!k.startsWith(`${userId}_`) && !userCandidatePrefixes.some((p) => k.startsWith(`${p}_`))) continue;
+      if (Array.isArray(lEntry?.deletedTransactionIds)) {
+        lEntry.deletedTransactionIds.forEach((id: string) => userDeletedTxIds.add(String(id).trim()));
+      }
+      if (Array.isArray(lEntry?.deletedContactIds)) {
+        lEntry.deletedContactIds.forEach((id: string) => userDeletedContactKeys.add(String(id).trim().toLowerCase().replace(/^@+/, '')));
+      }
+      if (Array.isArray(lEntry?.contacts)) {
+        lEntry.contacts.forEach((c: any) => {
+          if (c?.isArchived && c?.name) {
+            userArchivedContactKeys.add(String(c.name).toLowerCase().replace(/^@+/, ''));
+          }
+          if (c?.isArchived && c?.id) {
+            userArchivedContactKeys.add(String(c.id).toLowerCase());
+          }
+        });
+      }
+    }
+
     if (!isSpecificSubAccount) {
       // Deterministically merge across all primary same-mode keys so polling NEVER flickers between acc_current and userId keys
       primarySameModeKeys = Array.from(new Set([
@@ -8780,30 +8804,6 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       if (primarySameModeKeys.length > 0) {
         const curUser = matchedUser || usersList.find((u) => u.id === userId);
         const myUserClean = (curUser?.username || userUsername || '').trim().toLowerCase().replace(/^@+/, '');
-
-        const userDeletedTxIds = new Set<string>();
-        const userDeletedContactKeys = new Set<string>();
-        const userArchivedContactKeys = new Set<string>();
-
-        for (const [k, lEntry] of Object.entries(ledgers)) {
-          if (!k.startsWith(`${userId}_`) && !userCandidatePrefixes.some((p) => k.startsWith(`${p}_`))) continue;
-          if (Array.isArray(lEntry?.deletedTransactionIds)) {
-            lEntry.deletedTransactionIds.forEach((id: string) => userDeletedTxIds.add(String(id).trim()));
-          }
-          if (Array.isArray(lEntry?.deletedContactIds)) {
-            lEntry.deletedContactIds.forEach((id: string) => userDeletedContactKeys.add(String(id).trim().toLowerCase().replace(/^@+/, '')));
-          }
-          if (Array.isArray(lEntry?.contacts)) {
-            lEntry.contacts.forEach((c: any) => {
-              if (c?.isArchived && c?.name) {
-                userArchivedContactKeys.add(String(c.name).toLowerCase().replace(/^@+/, ''));
-              }
-              if (c?.isArchived && c?.id) {
-                userArchivedContactKeys.add(String(c.id).toLowerCase());
-              }
-            });
-          }
-        }
 
         const mergedTxMap = new Map<string, any>();
         const mergedContactsList: any[] = [];
@@ -9058,11 +9058,24 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       const entryCash = typeof entry?.walletCash === 'number' ? entry.walletCash : undefined;
       // In ONLINE mode, user profile cash is authoritative ground truth across all devices and sessions
       finalWalletCash = userCash !== undefined ? userCash : (entryCash !== undefined ? entryCash : 0);
+
+      // Self-healing: if all contacts and transactions are deleted, orphan cash from deleted direct transactions is reconciled to 0!
+      const activeContactsCount = Array.isArray(entry?.contacts) ? entry.contacts.length : 0;
+      const activeTxsCount = Array.isArray(entry?.transactions) ? entry.transactions.length : 0;
+      if (activeContactsCount === 0 && activeTxsCount === 0 && (userDeletedTxIds.size > 0 || userDeletedContactKeys.size > 0)) {
+        finalWalletCash = 0;
+      }
+
       if (entry) {
         entry.walletCash = finalWalletCash;
       }
       if (user && user.walletCash !== finalWalletCash) {
         user.walletCash = finalWalletCash;
+        const uIdx = usersList.findIndex((u) => u.id === user.id);
+        if (uIdx !== -1) {
+          usersList[uIdx].walletCash = finalWalletCash;
+          saveUsers(usersList);
+        }
       }
       // Ensure all primary same-mode keys share the exact same walletCash so no stale key can ever cause flickering
       if (primarySameModeKeys && primarySameModeKeys.length > 0) {

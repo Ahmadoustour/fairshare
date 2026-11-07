@@ -1218,10 +1218,25 @@ export default function App() {
           return nextAccounts;
         });
         if (typeof fresh.walletCash === 'number') {
-          storageService.saveWalletCash(fresh.walletCash, fresh.id, 'ONLINE');
-          if (currentAcc.mode === 'ONLINE') {
-            currentWalletCashRef.current = fresh.walletCash ?? 0;
-            setSettings((prev) => ({ ...prev, currentWalletCashUSD: fresh.walletCash ?? 0 }));
+          const localDelTxs = storageService.getDeletedTransactionKeys(fresh.id, 'ONLINE');
+          const localDelContacts = storageService.getDeletedContactKeys(fresh.id, 'ONLINE');
+          const localTxs = storageService.getTransactions(fresh.id, 'ONLINE');
+          const localContacts = storageService.getContacts(fresh.id, 'ONLINE');
+          const isClearedState = localTxs.length === 0 && localContacts.length === 0 && (localDelTxs.length > 0 || localDelContacts.length > 0);
+
+          if (isClearedState) {
+            storageService.saveWalletCash(0, fresh.id, 'ONLINE');
+            if (currentAcc.mode === 'ONLINE') {
+              currentWalletCashRef.current = 0;
+              setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
+            }
+            apiService.syncWalletCash({ userId: fresh.id, walletCash: 0, mode: 'ONLINE' }).catch(() => {});
+          } else if (Date.now() >= mutationCooldownUntilRef.current) {
+            storageService.saveWalletCash(fresh.walletCash, fresh.id, 'ONLINE');
+            if (currentAcc.mode === 'ONLINE') {
+              currentWalletCashRef.current = fresh.walletCash ?? 0;
+              setSettings((prev) => ({ ...prev, currentWalletCashUSD: fresh.walletCash ?? 0 }));
+            }
           }
         }
         if (fresh.preferredCurrency) {
@@ -1254,9 +1269,22 @@ export default function App() {
         }
         if (res.success) {
           if (typeof res.walletCash === 'number' && currentAcc.mode === 'ONLINE') {
-            storageService.saveWalletCash(res.walletCash, currentAcc.id, 'ONLINE');
-            currentWalletCashRef.current = res.walletCash ?? 0;
-            setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash ?? 0 }));
+            const localDelTxs = storageService.getDeletedTransactionKeys(currentAcc.id, 'ONLINE');
+            const localDelContacts = storageService.getDeletedContactKeys(currentAcc.id, 'ONLINE');
+            const localTxs = storageService.getTransactions(currentAcc.id, 'ONLINE');
+            const localContacts = storageService.getContacts(currentAcc.id, 'ONLINE');
+            const isClearedState = localTxs.length === 0 && localContacts.length === 0 && (localDelTxs.length > 0 || localDelContacts.length > 0);
+
+            if (isClearedState) {
+              storageService.saveWalletCash(0, currentAcc.id, 'ONLINE');
+              currentWalletCashRef.current = 0;
+              setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
+              apiService.syncWalletCash({ userId: authUser.id, walletCash: 0, mode: 'ONLINE' }).catch(() => {});
+            } else if (Date.now() >= mutationCooldownUntilRef.current) {
+              storageService.saveWalletCash(res.walletCash, currentAcc.id, 'ONLINE');
+              currentWalletCashRef.current = res.walletCash ?? 0;
+              setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash ?? 0 }));
+            }
           }
           if (res.hasData) {
             const deletedKeys = storageService.getDeletedContactKeys(currentAcc.id, currentAcc.mode);
@@ -1341,6 +1369,42 @@ export default function App() {
       }).catch(() => {});
     }
   }, []);
+
+  // Self-Healing Invariant: If all transactions and contacts have been deleted,
+  // reconcile any orphan cash balance left over from deleted direct transactions back to 0!
+  useEffect(() => {
+    const isOnline = activeAccount.mode === 'ONLINE';
+    const effectiveTxs = transactions.filter(isOnline ? isTransactionOnline : isTransactionOffline);
+    const effectiveContacts = contacts.filter(isOnline ? isContactOnline : isContactOffline);
+    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
+
+    if (effectiveTxs.length === 0 && effectiveContacts.length === 0 && currentCash > 0 && !settings.hasManualBaseCash) {
+      const deletedTxKeys = storageService.getDeletedTransactionKeys(activeAccount.id, activeAccount.mode);
+      const deletedContactKeys = storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode);
+      if (deletedTxKeys.length > 0 || deletedContactKeys.length > 0) {
+        currentWalletCashRef.current = 0;
+        lastLocalWalletCashMutationRef.current = Date.now();
+        mutationCooldownUntilRef.current = Date.now() + 4000;
+        storageService.saveWalletCash(0, activeAccount.id, activeAccount.mode);
+        const nextSettings = { ...settings, currentWalletCashUSD: 0 };
+        setSettings(nextSettings);
+        storageService.saveSettings(nextSettings, activeAccount.id, activeAccount.mode);
+        if (authUser && activeAccount.mode === 'ONLINE') {
+          apiService.updateSessionUser({ walletCash: 0 });
+          saveRegisteredUser({ ...authUser, walletCash: 0 });
+          apiService.syncWalletCash({
+            userId: authUser.id,
+            walletCash: 0,
+            currency: settings.currency,
+            walletCurrency: settings.walletCurrency,
+            secondaryCurrency: settings.secondaryCurrency,
+            mode: activeAccount.mode,
+          }).catch(() => {});
+        }
+        syncCurrentLedger([], [], 0, nextSettings);
+      }
+    }
+  }, [contacts.length, transactions.length, settings.currentWalletCashUSD, activeAccount.id, activeAccount.mode]);
 
   // Enforce: Prevent using ONLINE mode if active account or user email is not verified
   useEffect(() => {
@@ -1526,9 +1590,22 @@ export default function App() {
             !isRecentCashMutation &&
             Math.abs(res.walletCash - currentWalletCashRef.current) > 0.001
           ) {
-            currentWalletCashRef.current = res.walletCash;
-            storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
-            setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash! }));
+            const localDelTxs = storageService.getDeletedTransactionKeys(activeAccount.id, activeAccount.mode);
+            const localDelContacts = storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode);
+            const localTxs = storageService.getTransactions(activeAccount.id, activeAccount.mode);
+            const localContacts = storageService.getContacts(activeAccount.id, activeAccount.mode);
+            const isClearedState = localTxs.length === 0 && localContacts.length === 0 && (localDelTxs.length > 0 || localDelContacts.length > 0);
+
+            if (isClearedState) {
+              currentWalletCashRef.current = 0;
+              storageService.saveWalletCash(0, activeAccount.id, activeAccount.mode);
+              setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
+              apiService.syncWalletCash({ userId: authUser.id, walletCash: 0, mode: activeAccount.mode }).catch(() => {});
+            } else {
+              currentWalletCashRef.current = res.walletCash;
+              storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
+              setSettings((prev) => ({ ...prev, currentWalletCashUSD: res.walletCash! }));
+            }
           }
 
           if (res.hasData && Array.isArray(res.transactions)) {
@@ -2421,10 +2498,12 @@ export default function App() {
     const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
 
     if (isDirect) {
-      const oldCashDelta =
-        tx.originalCurrency === walletCurr && tx.originalAmount !== undefined
-          ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
-          : convertFromBase(tx.signedAmount, walletCurr);
+      const txCashAmt = convertBetweenCurrencies(
+        tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount),
+        tx.originalCurrency || 'USD',
+        walletCurr
+      );
+      const oldCashDelta = (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) ? -txCashAmt : txCashAmt;
       if (oldCashDelta > 0) {
         const potentialNextCash = currentCash - oldCashDelta;
         if (potentialNextCash < -0.001) {
@@ -2525,14 +2604,16 @@ export default function App() {
 
     // Direct Cashflow (Income / Expense): Deletable in BOTH Online & Offline modes
     // Reverse the exact Wallet Cash impact of this Income / Expense
-    const oldCashDelta =
-      tx.originalCurrency === walletCurr && tx.originalAmount !== undefined
-        ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
-        : convertFromBase(tx.signedAmount, walletCurr);
+    const txCashAmt = convertBetweenCurrencies(
+      tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount),
+      tx.originalCurrency || 'USD',
+      walletCurr
+    );
+    const oldCashDelta = (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) ? -txCashAmt : txCashAmt;
     const rawNextCash = currentCash - oldCashDelta;
     const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
-      ? Math.round(rawNextCash)
-      : Math.round(rawNextCash * 100) / 100;
+      ? Math.max(0, Math.round(rawNextCash))
+      : Math.max(0, Math.round(rawNextCash * 100) / 100);
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     currentWalletCashRef.current = updatedWalletCash;
     lastLocalWalletCashMutationRef.current = Date.now();
@@ -3674,6 +3755,11 @@ export default function App() {
 
     // Collect all associated transaction IDs to purge them completely
     const txIdsToDelete: string[] = [];
+    const directTxsToDelete: Transaction[] = [];
+    const walletCurr = settings.walletCurrency || 'USD';
+    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
+    let contactCashDelta = 0;
+
     const updatedTxs = transactions.filter((t) => {
       const match =
         t.contactId === contactId ||
@@ -3681,16 +3767,58 @@ export default function App() {
       if (match) {
         if (t.id) txIdsToDelete.push(t.id);
         if (t.originalTxId) txIdsToDelete.push(t.originalTxId);
+
+        // Track in deleted keys immediately so it never resurrects
+        deletedTxIdsRef.current.add(t.id);
+        storageService.trackDeletedTransactionKey(t.id, activeAccount.id);
+        if (t.originalTxId) {
+          deletedTxIdsRef.current.add(t.originalTxId);
+          storageService.trackDeletedTransactionKey(t.originalTxId, activeAccount.id);
+        }
+
+        const isDirect = !t.isRequestCashflow && Boolean(
+          t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE'
+        );
+        if (isDirect) {
+          directTxsToDelete.push(t);
+          const txCashAmt = convertBetweenCurrencies(
+            t.originalAmount !== undefined ? t.originalAmount : Math.abs(t.signedAmount),
+            t.originalCurrency || 'USD',
+            walletCurr
+          );
+          if (t.flowType === 'INCOME' || (!t.flowType && t.signedAmount > 0)) {
+            // Income transaction deleted: deduct from wallet cash!
+            contactCashDelta -= txCashAmt;
+          } else if (t.flowType === 'EXPENSE' || (!t.flowType && t.signedAmount < 0)) {
+            // Expense transaction deleted: refund back to wallet cash!
+            contactCashDelta += txCashAmt;
+          }
+        }
         return false;
       }
       return true;
     });
+
+    const rawNextCash = currentCash + contactCashDelta;
+    const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
+      ? Math.max(0, Math.round(rawNextCash))
+      : Math.max(0, Math.round(rawNextCash * 100) / 100);
+
+    const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+    currentWalletCashRef.current = updatedWalletCash;
+    if (contactCashDelta !== 0) {
+      lastLocalWalletCashMutationRef.current = Date.now();
+      mutationCooldownUntilRef.current = Date.now() + 4000;
+    }
 
     const updatedContacts = contacts.filter((c) => c.id !== contactId);
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    setSettings(updatedSettings);
+    storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+    storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
 
     // Record deleted contact key so it is NEVER restored upon page reload or cloud pull
     storageService.addDeletedContact(contactId, targetContact.name, activeAccount.id, activeAccount.mode);
@@ -3698,17 +3826,44 @@ export default function App() {
     // Immediately persist clean state to offline vault
     offlineVaultService.syncToVault().catch(() => {});
 
-    // Sync deletion to server with both deletedTransactionIds and deletedContactIds
+    // Sync deletion to server with both deletedTransactionIds and deletedContactIds and updatedWalletCash
     syncCurrentLedger(
       updatedContacts,
       updatedTxs,
-      undefined,
-      undefined,
+      updatedWalletCash,
+      updatedSettings,
       txIdsToDelete,
       [contactId, targetContact.name]
     );
 
-    showToast(isArabic ? 'تم حذف جهة الاتصال بنجاح' : 'Contact deleted successfully');
+    if (authUser) {
+      if (activeAccount.mode === 'ONLINE') {
+        apiService.updateSessionUser({ walletCash: updatedWalletCash });
+        saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
+      }
+      runTrackedMutation(async () => {
+        for (const dtx of directTxsToDelete) {
+          await apiService.deleteDirectTransaction({
+            userId: authUser.id,
+            accountId: activeAccount.id,
+            username: authUser.username,
+            transactionId: dtx.id,
+            mode: activeAccount.mode,
+            walletCash: updatedWalletCash,
+          });
+        }
+        await apiService.syncWalletCash({
+          userId: authUser.id,
+          walletCash: updatedWalletCash,
+          currency: updatedSettings.currency,
+          walletCurrency: updatedSettings.walletCurrency,
+          secondaryCurrency: updatedSettings.secondaryCurrency,
+          mode: activeAccount.mode,
+        });
+      }).catch(() => {});
+    }
+
+    showToast(isArabic ? 'تم حذف جهة الاتصال وتحديث المحفظة بنجاح' : 'Contact deleted and wallet updated successfully');
   };
 
   const handleEditPendingTransaction = async (
