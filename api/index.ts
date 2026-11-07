@@ -8136,7 +8136,15 @@ function isTransactionOnlineServer(tx: any): boolean {
   if (!tx || typeof tx !== 'object') return false;
   if (tx.mode === 'OFFLINE') return false;
   if (tx.mode === 'ONLINE') return true;
-  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return false;
+
+  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') {
+    if (tx.mode === 'ONLINE') return true;
+    if (tx.mode === 'OFFLINE') return false;
+    const cid = String(tx.contactId || '');
+    if (cid.startsWith('c-online-')) return true;
+    if (String(tx.id || '').includes('online')) return true;
+    return false;
+  }
 
   const contactId = String(tx.contactId || '');
   if (contactId.startsWith('c-') && !contactId.startsWith('c-online-')) return false;
@@ -8416,10 +8424,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       // 1. OFFLINE mode: client is 100% authoritative! If client omitted oldTx, it was deleted by user! Never resurrect!
       if (currentMode === 'OFFLINE') continue;
 
-      // 2. Direct cashflow (Income / Expense): strictly private to user! If client omitted it, it was deleted! Never resurrect!
-      if (oldTx.isDirectCashflow || oldTx.flowType === 'INCOME' || oldTx.flowType === 'EXPENSE') continue;
-
-      // 3. User explicitly deleted this transaction ID: never resurrect!
+      // Direct cashflow and debts are preserved unless explicitly in deletedTxSet
       if (deletedTxSet.has(oldTx.id) || (oldTx.originalTxId && deletedTxSet.has(oldTx.originalTxId))) continue;
 
       // 4. Rejected / Cancelled transactions that client omitted: user cleared them from history! Never resurrect!
@@ -8818,8 +8823,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (Array.isArray(cand.transactions)) {
             for (const tx of cand.transactions) {
               if (!tx || !tx.id) continue;
-              if (currentMode === 'ONLINE' && !isTransactionOnlineServer(tx)) continue;
-              if (currentMode === 'OFFLINE' && !isTransactionOfflineServer(tx)) continue;
+              const isTxOnline = tx.mode === 'ONLINE' || (tx.mode !== 'OFFLINE' && (k.endsWith('_ONLINE') || isTransactionOnlineServer(tx)));
+              if (currentMode === 'ONLINE' && !isTxOnline) continue;
+              if (currentMode === 'OFFLINE' && isTxOnline) continue;
               if (userDeletedTxIds.has(tx.id) || (tx.originalTxId && userDeletedTxIds.has(tx.originalTxId))) continue;
               const cNameClean = String(tx.contactName || '').toLowerCase().replace(/^@+/, '');
               const cIdClean = String(tx.contactId || '').toLowerCase();

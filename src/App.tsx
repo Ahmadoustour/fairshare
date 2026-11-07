@@ -1158,8 +1158,11 @@ export default function App() {
     const loadedTransactions = storageService.getTransactions(currentAcc.id, currentAcc.mode);
     const loadedWalletCash = storageService.getWalletCash(currentAcc.id, currentAcc.mode);
 
-    setContacts(loadedContacts);
+    const initialRecalculatedContacts = recalculateContactBalances(loadedContacts, loadedTransactions);
+    setContacts(initialRecalculatedContacts);
+    contactsRef.current = initialRecalculatedContacts;
     setTransactions(loadedTransactions);
+    transactionsRef.current = loadedTransactions;
     currentWalletCashRef.current = loadedWalletCash;
     setSettings({
       ...loadedSettings,
@@ -1311,11 +1314,11 @@ export default function App() {
                 }
                 return c;
               });
-            if (res.transactions && res.transactions.length > 0) {
+            if (res.transactions && Array.isArray(res.transactions)) {
               const currentLocal = storageService.getTransactions(currentAcc.id, currentAcc.mode);
               const modeFilteredServerTxs = res.transactions.filter(isOnlineMode ? isTransactionOnline : isTransactionOffline);
-              let combinedTxs = modeFilteredServerTxs;
-              if (currentAcc.mode === 'OFFLINE' && currentLocal.length > 0) {
+              let combinedTxs = [...modeFilteredServerTxs];
+              if (currentLocal.length > 0) {
                 const localMap = new Map(currentLocal.map((t) => [t.id, t]));
                 combinedTxs = modeFilteredServerTxs.map((st) => {
                   const local = localMap.get(st.id);
@@ -1339,8 +1342,13 @@ export default function App() {
                   return st;
                 });
                 for (const lt of currentLocal) {
-                  if (!combinedTxs.some((t) => t.id === lt.id)) {
-                    combinedTxs.push(lt);
+                  const isDeleted = storageService.isTransactionDeleted(lt.id, currentAcc.id, currentAcc.mode) ||
+                                    deletedTxIdsRef.current.has(lt.id) ||
+                                    (lt.originalTxId && (storageService.isTransactionDeleted(lt.originalTxId, currentAcc.id, currentAcc.mode) || deletedTxIdsRef.current.has(lt.originalTxId)));
+                  if (!isDeleted) {
+                    if (!combinedTxs.some((t) => t.id === lt.id || (lt.originalTxId && t.originalTxId === lt.originalTxId))) {
+                      combinedTxs.push(lt);
+                    }
                   }
                 }
               }
@@ -1349,6 +1357,9 @@ export default function App() {
               transactionsRef.current = cleanRestoredTxs;
               storageService.saveTransactions(cleanRestoredTxs, currentAcc.id, currentAcc.mode);
               nextContacts = recalculateContactBalances(nextContacts, cleanRestoredTxs);
+              if (combinedTxs.length > modeFilteredServerTxs.length && authUser) {
+                syncCurrentLedger(nextContacts, cleanRestoredTxs);
+              }
             }
             if (nextContacts) {
               setContacts(nextContacts);
@@ -1610,9 +1621,20 @@ export default function App() {
 
           if (res.hasData && Array.isArray(res.transactions)) {
             const rawNewTxs = deduplicateLedgerTransactions(res.transactions).filter(isTransactionOnline);
-            const newTxs = rawNewTxs.filter(
+            const serverTxs = rawNewTxs.filter(
               (t) => !deletedTxIdsRef.current.has(t.id) && (!t.originalTxId || !deletedTxIdsRef.current.has(t.originalTxId))
             );
+            const newTxs = [...serverTxs];
+            for (const ctx of currentTxs) {
+              const isDeleted = storageService.isTransactionDeleted(ctx.id, activeAccount.id, activeAccount.mode) ||
+                                deletedTxIdsRef.current.has(ctx.id) ||
+                                (ctx.originalTxId && (storageService.isTransactionDeleted(ctx.originalTxId, activeAccount.id, activeAccount.mode) || deletedTxIdsRef.current.has(ctx.originalTxId)));
+              if (!isDeleted) {
+                if (!newTxs.some((t) => t.id === ctx.id || (ctx.originalTxId && t.originalTxId === ctx.originalTxId))) {
+                  newTxs.push(ctx);
+                }
+              }
+            }
             const findMatch = (target: Transaction) =>
               currentTxs.find((otx) =>
                 otx.id === target.id ||
@@ -1929,6 +1951,8 @@ export default function App() {
             });
 
             setTransactions(newTxs);
+            transactionsRef.current = newTxs;
+            storageService.saveTransactions(newTxs, activeAccount.id, 'ONLINE');
             const rawContacts = Array.isArray(res.contacts) && res.contacts.length > 0 ? res.contacts : (contactsRef.current || []);
             const baseContacts = rawContacts.filter((c) => isContactOnline(c));
             const archivedKeys = new Set(storageService.getArchivedContactKeys(activeAccount.id).map((k) => k.toLowerCase().replace(/^@+/, '')));

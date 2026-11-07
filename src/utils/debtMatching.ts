@@ -66,7 +66,15 @@ export function isTransactionOnline(tx: any): boolean {
   if (!tx || typeof tx !== 'object') return false;
   if (tx.mode === 'OFFLINE') return false;
   if (tx.mode === 'ONLINE') return true;
-  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return false;
+
+  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') {
+    if (tx.mode === 'ONLINE') return true;
+    if (tx.mode === 'OFFLINE') return false;
+    const cid = String(tx.contactId || '');
+    if (cid.startsWith('c-online-')) return true;
+    if (String(tx.id || '').includes('online')) return true;
+    return false;
+  }
 
   const contactId = String(tx.contactId || '');
   if (contactId.startsWith('c-') && !contactId.startsWith('c-online-')) return false;
