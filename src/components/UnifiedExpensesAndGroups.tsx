@@ -41,6 +41,7 @@ import {
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime, toLocalDatetimeInputString } from '../utils/dateUtils';
 import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, isTransactionOffline } from '../utils/debtMatching';
+import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 
 interface UnifiedExpensesAndGroupsProps {
@@ -478,59 +479,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       }
 
       if (searchQuery.trim()) {
-        const rawQ = searchQuery;
-        const q = rawQ.toLowerCase().trim();
-        const hasTrailingSpace = rawQ.endsWith(' ');
-        const normQ = q.replace(/\s+/g, ' ');
-        const cleanQ = cleanUsername(q);
-
-        let matchName = false;
-        if (hasTrailingSpace) {
-          const normContact = (tx.contactName || '').trim().replace(/\s+/g, ' ').toLowerCase();
-          const cleanContact = cleanUsername(tx.contactName);
-          const cleanTarget = cleanUsername(tx.targetUsername);
-          const cleanSender = cleanUsername(tx.senderUsername);
-          const hasExactInActive = activeTransactions.some((t) => {
-            const nc = (t.contactName || '').trim().replace(/\s+/g, ' ').toLowerCase();
-            const cu = cleanUsername(t.contactName);
-            const tg = cleanUsername(t.targetUsername);
-            const sn = cleanUsername(t.senderUsername);
-            return (
-              nc === normQ ||
-              (cleanQ !== '' && (cu === cleanQ || `@${cu}` === normQ || tg === cleanQ || sn === cleanQ))
-            );
-          });
-
-          if (hasExactInActive) {
-            matchName =
-              normContact === normQ ||
-              (cleanQ !== '' &&
-                (cleanContact === cleanQ ||
-                  `@${cleanContact}` === normQ ||
-                  cleanTarget === cleanQ ||
-                  cleanSender === cleanQ));
-            if (!matchName) return false;
-          } else {
-            matchName =
-              normContact.includes(normQ) ||
-              Boolean(cleanQ && cleanTarget && cleanTarget.includes(cleanQ)) ||
-              Boolean(cleanQ && cleanSender && cleanSender.includes(cleanQ));
-          }
-        } else {
-          matchName =
-            (tx.contactName || '').toLowerCase().includes(q) ||
-            Boolean(cleanQ && cleanUsername(tx.targetUsername).includes(cleanQ)) ||
-            Boolean(cleanQ && cleanUsername(tx.senderUsername).includes(cleanQ));
-        }
-
-        const matchNote = !hasTrailingSpace && Boolean(tx.note?.toLowerCase().includes(q));
-        const matchCategory = !hasTrailingSpace && (tx.category || '').toLowerCase().includes(q);
-        const translatedCat = !hasTrailingSpace ? translateCategory(tx.category, lang).toLowerCase() : '';
-        const matchTranslatedCat = !hasTrailingSpace && translatedCat.includes(q);
-        const matchAmount = !hasTrailingSpace && ((tx.signedAmount ?? '').toString().includes(q) || (tx.originalAmount ?? '').toString().includes(q));
-        const matchCurrency = !hasTrailingSpace && (tx.originalCurrency || '').toLowerCase().includes(q);
-
-        if (!matchName && !matchNote && !matchCategory && !matchTranslatedCat && !matchAmount && !matchCurrency) {
+        if (!matchesTransaction(tx, searchQuery, lang)) {
           return false;
         }
       }

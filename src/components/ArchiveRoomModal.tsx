@@ -13,6 +13,7 @@ import { Contact, Transaction, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates';
 import { formatLocalDate } from '../utils/dateUtils';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
+import { matchesContact } from '../utils/searchUtils';
 
 interface ArchiveRoomModalProps {
   isOpen: boolean;
@@ -43,24 +44,7 @@ export const ArchiveRoomModal: React.FC<ArchiveRoomModalProps> = ({
 
   const filteredContacts = useMemo(() => {
     if (!searchQuery.trim()) return archivedContacts;
-    const rawQ = searchQuery;
-    const q = rawQ.toLowerCase().trim();
-    const hasTrailingSpace = rawQ.endsWith(' ');
-
-    if (hasTrailingSpace) {
-      const normQ = q.replace(/\s+/g, ' ');
-      const exactMatches = archivedContacts.filter(
-        (c) => (c.name || '').trim().replace(/\s+/g, ' ').toLowerCase() === normQ
-      );
-      if (exactMatches.length > 0) return exactMatches;
-    }
-
-    return archivedContacts.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.notes?.toLowerCase().includes(q) ||
-        c.phone?.includes(q)
-    );
+    return archivedContacts.filter((c) => matchesContact(c, searchQuery));
   }, [archivedContacts, searchQuery]);
 
   if (!isOpen) return null;

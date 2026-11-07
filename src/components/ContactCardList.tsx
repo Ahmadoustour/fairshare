@@ -28,6 +28,7 @@ import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
 import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isContactOffline, isTransactionOnline, isFriendContact, isLocalContact } from '../utils/debtMatching';
+import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
 
 interface ContactCardListProps {
@@ -217,31 +218,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     }
 
     if (!contactSearchQuery.trim()) return list;
-    const rawQ = contactSearchQuery;
-    const q = rawQ.toLowerCase().trim();
-    const cleanQ = cleanUsername(q);
-    const hasTrailingSpace = rawQ.endsWith(' ');
-
-    if (hasTrailingSpace) {
-      const normQ = q.replace(/\s+/g, ' ');
-      const exactMatches = list.filter((c) => {
-        const normName = (c.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
-        const normUser = cleanUsername(c.username || c.name);
-        return normName === normQ || (cleanQ !== '' && (normUser === cleanQ || `@${normUser}` === normQ));
-      });
-      if (exactMatches.length > 0) {
-        return exactMatches;
-      }
-    }
-
-    return list.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        Boolean(c.username && cleanUsername(c.username).toLowerCase().includes(cleanQ || q)) ||
-        Boolean(c.username && `@${cleanUsername(c.username).toLowerCase()}`.includes(q)) ||
-        c.notes?.toLowerCase().includes(q) ||
-        c.phone?.includes(q)
-    );
+    return list.filter((c) => matchesContact(c, contactSearchQuery));
   }, [activeContacts, viewCategory, contactSearchQuery, activeSyncMode]);
 
   const contactsWithBalances = useMemo(() => {

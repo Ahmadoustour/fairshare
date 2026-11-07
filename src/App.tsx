@@ -3562,10 +3562,28 @@ export default function App() {
   };
 
   const handleUpdateContact = (updatedContact: Contact) => {
-    const upClean = cleanUsername(updatedContact.username || updatedContact.name);
+    // 1. Identify previous contact to capture all historical identifiers
+    const oldContact = contacts.find((c) => c.id === updatedContact.id);
+    const oldId = oldContact?.id || updatedContact.id;
+    const oldName = (oldContact?.name || '').trim();
+    const oldUsername = (oldContact?.username || '').trim();
+    const oldCleanName = cleanUsername(oldName);
+    const oldCleanUser = cleanUsername(oldUsername);
+
+    const newName = (updatedContact.name || '').trim();
+    const newUsername = (updatedContact.username || '').trim();
+    const newCleanName = cleanUsername(newName);
+    const newCleanUser = cleanUsername(newUsername);
+
+    // 2. Update contacts list with merged fields and custom color flag
     const updatedContacts = contacts.map((c) => {
       const cClean = cleanUsername(c.username || c.name);
-      if (c.id === updatedContact.id || (upClean && cClean === upClean)) {
+      if (
+        c.id === updatedContact.id ||
+        (oldId && c.id === oldId) ||
+        (oldCleanName && cClean === oldCleanName) ||
+        (oldCleanUser && cClean === oldCleanUser)
+      ) {
         return {
           ...c,
           ...updatedContact,
@@ -3574,17 +3592,51 @@ export default function App() {
       }
       return c;
     });
-    setContacts(updatedContacts);
-    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
-    const updatedTxs = transactions.map((tx) =>
-      tx.contactId === updatedContact.id || (upClean && cleanUsername(tx.contactName) === upClean)
-        ? { ...tx, contactName: updatedContact.name }
-        : tx
-    );
+    // 3. Update all associated transactions:
+    // Any transaction associated with oldContact (by contactId, old name, old username, or association function)
+    // must now have contactName: updatedContact.name AND contactId: updatedContact.id!
+    const updatedTxs = transactions.map((tx) => {
+      const txCId = String(tx.contactId || '').trim().toLowerCase();
+      const txCName = cleanUsername(tx.contactName);
+      const txSender = cleanUsername(tx.senderUsername);
+      const txTarget = cleanUsername(tx.targetUsername);
+
+      const isMatch =
+        (oldId && txCId === String(oldId).trim().toLowerCase()) ||
+        (updatedContact.id && txCId === String(updatedContact.id).trim().toLowerCase()) ||
+        (oldCleanName && txCName === oldCleanName) ||
+        (oldCleanUser && (txCName === oldCleanUser || txSender === oldCleanUser || txTarget === oldCleanUser)) ||
+        (newCleanName && txCName === newCleanName) ||
+        (newCleanUser && (txCName === newCleanUser || txSender === newCleanUser || txTarget === newCleanUser)) ||
+        (oldContact && isTransactionAssociatedWithContact(tx, oldContact, authUser?.username, authUser?.id)) ||
+        isTransactionAssociatedWithContact(tx, updatedContact, authUser?.username, authUser?.id);
+
+      if (isMatch) {
+        return {
+          ...tx,
+          contactName: updatedContact.name,
+          contactId: updatedContact.id,
+          ...(updatedContact.username && txTarget === oldCleanUser ? { targetUsername: updatedContact.username } : {}),
+          ...(updatedContact.username && txSender === oldCleanUser ? { senderUsername: updatedContact.username } : {}),
+        };
+      }
+      return tx;
+    });
+
+    // 4. Recalculate contact debt balances authoritatively from updated transactions
+    const recalculatedContacts = recalculateContactBalances(updatedContacts, updatedTxs);
+
+    // 5. Update state and storage
+    setContacts(recalculatedContacts);
+    contactsRef.current = recalculatedContacts;
+    storageService.saveContacts(recalculatedContacts, activeAccount.id, activeAccount.mode);
+
     setTransactions(updatedTxs);
+    transactionsRef.current = updatedTxs;
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContacts, updatedTxs);
+
+    syncCurrentLedger(recalculatedContacts, updatedTxs);
 
     showToast(t.contactUpdated);
   };
