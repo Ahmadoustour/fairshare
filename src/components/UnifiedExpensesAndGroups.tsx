@@ -2224,33 +2224,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                   <>
                     <div>
                       <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1.5">
-                        {isArabic ? 'نوع المعاملة النقدية:' : 'Cashflow Type:'}
+                        {isArabic ? 'نوع المعاملة النقدية (ثابت لا يمكن عكسه):' : 'Cashflow Type (Fixed):'}
                       </label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditFlowType('INCOME')}
-                          className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                            editFlowType === 'INCOME'
-                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                              : 'bg-slate-50 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-800'
-                          }`}
-                        >
-                          <ArrowDownLeft className="w-3.5 h-3.5" />
-                          <span>{isArabic ? 'عوائد (+)' : 'Income (+)'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditFlowType('EXPENSE')}
-                          className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                            editFlowType === 'EXPENSE'
-                              ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                              : 'bg-slate-50 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-800'
-                          }`}
-                        >
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                          <span>{isArabic ? 'مصاريف (-)' : 'Expense (-)'}</span>
-                        </button>
+                      <div className={`py-2 px-3 rounded-xl text-xs font-bold border flex items-center justify-center gap-2 select-none ${
+                        editFlowType === 'INCOME'
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                          : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                      }`}>
+                        {editFlowType === 'INCOME' ? (
+                          <>
+                            <ArrowDownLeft className="w-4 h-4 text-emerald-500 stroke-[2.5]" />
+                            <span>{isArabic ? 'عوائد نقدية (+) (دخل ثابت)' : 'Cash Income (+) (Fixed Inflow)'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <ArrowUpRight className="w-4 h-4 text-rose-500 stroke-[2.5]" />
+                            <span>{isArabic ? 'مصاريف نقدية (-) (خرج ثابت)' : 'Cash Expense (-) (Fixed Outflow)'}</span>
+                          </>
+                        )}
                       </div>
                     </div>
 

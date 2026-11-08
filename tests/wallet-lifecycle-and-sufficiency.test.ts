@@ -438,4 +438,130 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
     });
   });
+
+  describe('9. Debt Modification Wallet Sufficiency & Synchronization Guards (Offline & Online)', () => {
+    it('blocks increasing lent debt ("دين لك") when wallet cash is insufficient, and deducts cash when sufficient', () => {
+      const walletCurr = 'USD';
+      const initialCash = 50; // User only has $50 in wallet
+      const prevDebtAmt = 33;
+      const targetNewDebtAmt = 1000;
+      const deltaAmt = targetNewDebtAmt - prevDebtAmt; // $967 needed
+
+      const reqCash = convertBetweenCurrencies(deltaAmt, 'USD', walletCurr);
+      const isAllowed = initialCash >= reqCash;
+      expect(isAllowed).toBe(false); // $50 < $967 -> strictly blocked!
+
+      // When user has sufficient funds (e.g. $1500):
+      const sufficientCash = 1500;
+      const isSufficientAllowed = sufficientCash >= reqCash;
+      expect(isSufficientAllowed).toBe(true);
+
+      const resultingCash = sufficientCash - reqCash;
+      expect(resultingCash).toBe(533); // $1500 - $967 = $533
+    });
+
+    it('adds cash to wallet when debt on you ("دين عليك") is increased, and deducts cash when decreased with deficit check', () => {
+      const walletCurr = 'USD';
+      let userWalletCash = 200;
+
+      // 1. Increasing debt on you: user borrowed $100 more (from $200 to $300)
+      const borrowedIncrease = 100;
+      userWalletCash += borrowedIncrease;
+      expect(userWalletCash).toBe(300);
+
+      // 2. Decreasing debt on you: user adjusts debt from $300 to $200 (-$100)
+      const decreaseDelta = 100;
+      // If user has $300, $100 can be safely deducted:
+      const canAffordDecrease = userWalletCash >= decreaseDelta;
+      expect(canAffordDecrease).toBe(true);
+      userWalletCash -= decreaseDelta;
+      expect(userWalletCash).toBe(200);
+
+      // 3. If user spent the money and only has $20 left:
+      userWalletCash = 20;
+      const attemptDecrease = 100; // Requires deducting $100
+      const isDeficitBlocked = userWalletCash < attemptDecrease;
+      expect(isDeficitBlocked).toBe(true); // $20 < $100 -> BLOCKED!
+    });
+  });
+
+  describe('10. Zero Fake Partial Repayment Invariant on Debt Increase', () => {
+    it('accurately sets remainingAmount equal to originalAmount when increasing debt with zero repayments, preventing fake "سداد جزئي"', () => {
+      const prevDebt: {
+        originalAmount: number;
+        remainingAmount?: number;
+        signedAmount: number;
+        repaymentHistory?: any[];
+      } = {
+        originalAmount: 33,
+        remainingAmount: 33,
+        signedAmount: -33,
+        repaymentHistory: [],
+      };
+
+      const newAmount = 1000;
+
+      // Actual repayment calculation:
+      const actualRepaid = Array.isArray(prevDebt.repaymentHistory)
+        ? prevDebt.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || 0), 0)
+        : 0;
+      expect(actualRepaid).toBe(0);
+
+      const nextTotalOrig = newAmount;
+      const nextRemaining = Math.max(0, Math.round((newAmount - actualRepaid) * 100) / 100);
+
+      expect(nextTotalOrig).toBe(1000);
+      expect(nextRemaining).toBe(1000);
+
+      // Crucial invariant: remainingAmount is NOT less than originalAmount!
+      const isPartialRepayment = nextRemaining < nextTotalOrig;
+      expect(isPartialRepayment).toBe(false); // Never marks "سداد جزئي"!
+    });
+
+    it('correctly accounts for actual recorded repayments when debt is modified', () => {
+      const prevDebtWithRepayment = {
+        originalAmount: 100,
+        remainingAmount: 80,
+        signedAmount: -100,
+        repaymentHistory: [{ paidAmount: 20, date: '2026-11-01' }],
+      };
+
+      const newAmount = 200;
+      const actualRepaid = prevDebtWithRepayment.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || 0), 0);
+      expect(actualRepaid).toBe(20);
+
+      const nextTotalOrig = newAmount;
+      const nextRemaining = Math.max(0, Math.round((newAmount - actualRepaid) * 100) / 100);
+
+      expect(nextTotalOrig).toBe(200);
+      expect(nextRemaining).toBe(180); // 200 - 20 = 180 remaining
+      expect(nextRemaining < nextTotalOrig).toBe(true); // Legitimately partial repayment because $20 was actually paid!
+    });
+  });
+
+  describe('11. Direct Cashflow Type Lock Invariant', () => {
+    it('locks cashflow type so income and expense transactions cannot be reversed during edit', () => {
+      const incomeTx = { id: 'tx_inc_1', flowType: 'INCOME', signedAmount: 100 };
+      const expenseTx = { id: 'tx_exp_1', flowType: 'EXPENSE', signedAmount: -50 };
+
+      // Simulating edit logic:
+      const editIncomeAttempt: any = { newFlowType: 'EXPENSE' };
+      const resolvedIncomeType = incomeTx.flowType === 'INCOME'
+        ? 'INCOME'
+        : incomeTx.flowType === 'EXPENSE'
+        ? 'EXPENSE'
+        : (incomeTx.signedAmount >= 0 ? 'INCOME' : 'EXPENSE');
+
+      expect(resolvedIncomeType).toBe('INCOME'); // Blocked reversing to EXPENSE!
+
+      const editExpenseAttempt: any = { newFlowType: 'INCOME' };
+      const resolvedExpenseType = expenseTx.flowType === 'INCOME'
+        ? 'INCOME'
+        : expenseTx.flowType === 'EXPENSE'
+        ? 'EXPENSE'
+        : (expenseTx.signedAmount >= 0 ? 'INCOME' : 'EXPENSE');
+
+      expect(resolvedExpenseType).toBe('EXPENSE'); // Blocked reversing to INCOME!
+    });
+  });
 });

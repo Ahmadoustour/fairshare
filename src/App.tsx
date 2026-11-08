@@ -511,7 +511,8 @@ export default function App() {
         const dCleanTarget = cleanUsername(debt.targetUsername);
         const dCleanContact = cleanUsername(debt.contactName);
 
-        const isPeer = !isDirect && !debt.settled && !debt.isDirectCashflow && (
+        const hasExplicitDebtTarget = Boolean(debtId);
+        const isPeer = !hasExplicitDebtTarget && !isDirect && !debt.settled && !debt.isDirectCashflow && (
           (tClean && (dCleanTarget === tClean || dCleanSender === tClean || dCleanContact === tClean)) ||
           (sClean && (dCleanTarget === sClean || dCleanSender === sClean || dCleanContact === sClean)) ||
           (cClean && (dCleanContact === cClean || dCleanTarget === cClean || dCleanSender === cClean))
@@ -4160,15 +4161,15 @@ export default function App() {
         return;
       }
 
+      // Flow type (INCOME / EXPENSE) is strictly locked and cannot be reversed or flipped during edit
       const nextFlowType: 'INCOME' | 'EXPENSE' =
-        updates.newFlowType ||
-        (tx.flowType === 'INCOME'
+        tx.flowType === 'INCOME'
           ? 'INCOME'
           : tx.flowType === 'EXPENSE'
           ? 'EXPENSE'
           : (tx.signedAmount || 0) >= 0
           ? 'INCOME'
-          : 'EXPENSE');
+          : 'EXPENSE';
 
       const targetCurrency = (updates.newCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
       const newAmt = updates.newAmount !== undefined ? updates.newAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
@@ -4354,13 +4355,73 @@ export default function App() {
       // 1. Offline mode (local single-party ledger), OR
       // 2. Online mode AND Creditor is DECREASING the debt (or updating note/tags on same amount) -> No debtor approval needed!
       if (isOfflineMode || (isCreditor && (isDecrease || metadataOnly))) {
-        const alreadyRepaid = Math.max(0, currentOrig - currentEffective);
-        const nextTotalOrig = Math.round((normalizedNew + alreadyRepaid) * 100) / 100;
-        const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
-        const deltaBaseUsdSigned = convertToBase(Math.abs(deltaAmt), txCurr) * (deltaAmt >= 0 ? 1 : -1);
         const walletCurr = settings.walletCurrency || 'USD';
-        // Adjust wallet cash if amount changed:
-        // Creditor lent more (deltaAmt > 0) => cash decreases (-delta); Creditor reduced debt => forgiveness/adjustment on debt
+        const currentCash = typeof currentWalletCashRef.current === 'number'
+          ? currentWalletCashRef.current
+          : (settings.currentWalletCashUSD ?? 0);
+        const deltaCashInWallet = convertBetweenCurrencies(Math.abs(deltaAmt), txCurr, walletCurr);
+
+        let rawNextCash = currentCash;
+
+        if (isOfflineMode) {
+          if (isCreditor) {
+            // YOU_PAID_THEM: Lending money to contact ("دين لك")
+            if (deltaAmt > 0.001) {
+              // Increasing lent debt: extra cash leaves wallet!
+              if (currentCash < deltaCashInWallet - 0.001) {
+                const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+                const formattedRequired = formatRawInCurrency(deltaCashInWallet, walletCurr, isArabic);
+                showToast(
+                  isArabic
+                    ? `⛔ لا يمكنك زيادة مبلغ الدين الذي أقرضته لأن رصيد محفظتك الحالي (${formattedCurrent}) غير كافٍ لتغطية الزيادة المطلوبة (${formattedRequired}). يرجى إضافة عوائد للمحفظة أولاً.`
+                    : `⛔ Cannot increase lent debt: wallet cash (${formattedCurrent}) is insufficient for extra (${formattedRequired}). Please add income first.`
+                );
+                return;
+              }
+              rawNextCash = currentCash - deltaCashInWallet;
+            } else if (deltaAmt < -0.001) {
+              // Decreasing lent debt (correction): refund excess cash back to wallet
+              rawNextCash = currentCash + deltaCashInWallet;
+            }
+          } else {
+            // THEY_PAID_YOU: Debt you owe to contact ("دين عليك")
+            if (deltaAmt > 0.001) {
+              // Increasing debt on you: you borrowed more money, cash enters wallet!
+              rawNextCash = currentCash + deltaCashInWallet;
+            } else if (deltaAmt < -0.001) {
+              // Decreasing debt on you: reducing borrowed money means cash leaves wallet!
+              if (currentCash < deltaCashInWallet - 0.001) {
+                const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+                const formattedDiff = formatRawInCurrency(deltaCashInWallet, walletCurr, isArabic);
+                const formattedDeficit = formatRawInCurrency(Math.abs(currentCash - deltaCashInWallet), walletCurr, isArabic);
+                showToast(
+                  isArabic
+                    ? `⛔ لا يمكن تخفيض مبلغ الدين عليك بهذا المقدار لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ لخصم الفارق (${formattedDiff}) وسيؤدي لعجز نقدي قدره (${formattedDeficit}).`
+                    : `⛔ Cannot decrease debt on you: remaining wallet cash (${formattedCurrent}) is insufficient to deduct (${formattedDiff}), causing deficit (${formattedDeficit}).`
+                );
+                return;
+              }
+              rawNextCash = currentCash - deltaCashInWallet;
+            }
+          }
+        }
+
+        const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
+          ? Math.round(rawNextCash)
+          : Math.round(rawNextCash * 100) / 100;
+        const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+        currentWalletCashRef.current = updatedWalletCash;
+        lastLocalWalletCashMutationRef.current = Date.now();
+        mutationCooldownUntilRef.current = Date.now() + 4000;
+
+        // Accurate remaining amount calculation strictly based on actual recorded repayments (never fake partial settlement)
+        const actualRepaid = Array.isArray(tx.repaymentHistory)
+          ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
+          : 0;
+        const nextTotalOrig = normalizedNew;
+        const nextRemaining = Math.max(0, Math.round((normalizedNew - actualRepaid) * 100) / 100);
+        const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
+
         const updatedReasons =
           Array.isArray(updates.newReasons) && updates.newReasons.length > 0
             ? updates.newReasons
@@ -4384,9 +4445,9 @@ export default function App() {
           }
           const nextT: Transaction = {
             ...t,
-            originalAmount: isDecrease && alreadyRepaid === 0 ? normalizedNew : nextTotalOrig,
-            remainingAmount: normalizedNew,
-            settled: normalizedNew <= 0,
+            originalAmount: nextTotalOrig,
+            remainingAmount: nextRemaining,
+            settled: nextRemaining <= 0,
             signedAmount: isCreditor ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
             note: updates.newNote !== undefined ? updates.newNote : t.note,
             dueDate: updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate,
@@ -4405,8 +4466,11 @@ export default function App() {
         storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
         setTransactions(updatedTxs);
+        setSettings(updatedSettings);
         storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-        syncCurrentLedger(updatedContacts, updatedTxs);
+        storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+        storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+        syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
 
         if (activeAccount.mode === 'ONLINE' && authUser) {
           const counterparty = (tx.targetUsername || tx.senderUsername || tx.contactName || '').replace(/^@/, '');
@@ -4440,6 +4504,37 @@ export default function App() {
 
       // ONLINE BILATERAL REQUEST:
       // Triggered when Debt is INCREASED (newAmount > previous) OR when DEBTOR proposes a decrease!
+      const onlineWalletCurr = settings.walletCurrency || 'USD';
+      const onlineCash = typeof currentWalletCashRef.current === 'number'
+        ? currentWalletCashRef.current
+        : (settings.currentWalletCashUSD ?? 0);
+      const onlineDeltaCash = convertBetweenCurrencies(Math.abs(deltaAmt), txCurr, onlineWalletCurr);
+
+      if (isCreditor && deltaAmt > 0.001) {
+        if (onlineCash < onlineDeltaCash - 0.001) {
+          const formattedCurrent = formatRawInCurrency(onlineCash, onlineWalletCurr, isArabic);
+          const formattedRequired = formatRawInCurrency(onlineDeltaCash, onlineWalletCurr, isArabic);
+          showToast(
+            isArabic
+              ? `⛔ لا يمكنك طلب زيادة مبلغ الدين لأن رصيد محفظتك الحالي (${formattedCurrent}) غير كافٍ لإقراض هذا المبلغ الإضافي (${formattedRequired}).`
+              : `⛔ Cannot propose debt increase: wallet cash (${formattedCurrent}) is insufficient for extra (${formattedRequired}).`
+          );
+          return;
+        }
+      }
+
+      if (!isCreditor && deltaAmt < -0.001) {
+        if (onlineCash < onlineDeltaCash - 0.001) {
+          const formattedCurrent = formatRawInCurrency(onlineCash, onlineWalletCurr, isArabic);
+          const formattedDiff = formatRawInCurrency(onlineDeltaCash, onlineWalletCurr, isArabic);
+          showToast(
+            isArabic
+              ? `⛔ لا يمكنك طلب تخفيض مبلغ الدين عليك بهذا المقدار لأن رصيد محفظتك المتبقي (${formattedCurrent}) غير كافٍ لخصم الفارق (${formattedDiff}).`
+              : `⛔ Cannot propose decreasing debt on you: wallet cash (${formattedCurrent}) is insufficient for (${formattedDiff}).`
+          );
+          return;
+        }
+      }
       if (metadataOnly && !isCreditor) {
         showToast(
           isArabic
@@ -4613,13 +4708,41 @@ export default function App() {
       const approvedNewAmt = Number(pendingMod.newAmount);
       const prevAmt = Number(pendingMod.previousAmount);
       const modDelta = Number(pendingMod.deltaAmount);
-      const currentOrig = Number(tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
-      const currentEffective =
-        tx.remainingAmount !== undefined ? Number(tx.remainingAmount) : currentOrig;
-      const alreadyRepaid = Math.max(0, currentOrig - currentEffective);
-      const nextTotalOrig = Math.round((approvedNewAmt + alreadyRepaid) * 100) / 100;
+
+      // Reconcile wallet cash for creditor and debtor when debt modification is accepted:
+      const walletCurr = settings.walletCurrency || 'USD';
+      const currentCash = typeof currentWalletCashRef.current === 'number'
+        ? currentWalletCashRef.current
+        : (settings.currentWalletCashUSD ?? 0);
+      const deltaCashInWallet = convertBetweenCurrencies(Math.abs(modDelta), txCurr, walletCurr);
+
+      let rawNextCash = currentCash;
+      if (isCreditor) {
+        if (modDelta > 0.001) {
+          rawNextCash = currentCash - deltaCashInWallet;
+        }
+      } else {
+        if (modDelta > 0.001) {
+          rawNextCash = currentCash + deltaCashInWallet;
+        } else if (modDelta < -0.001) {
+          rawNextCash = currentCash - deltaCashInWallet;
+        }
+      }
+
+      const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
+        ? Math.round(rawNextCash)
+        : Math.round(rawNextCash * 100) / 100;
+      const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+      currentWalletCashRef.current = updatedWalletCash;
+      lastLocalWalletCashMutationRef.current = Date.now();
+      mutationCooldownUntilRef.current = Date.now() + 4000;
+
+      const actualRepaid = Array.isArray(tx.repaymentHistory)
+        ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
+        : 0;
+      const nextTotalOrig = approvedNewAmt;
+      const nextRemaining = Math.max(0, Math.round((approvedNewAmt - actualRepaid) * 100) / 100);
       const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
-      const deltaBaseUsdSigned = convertToBase(Math.abs(modDelta), txCurr) * (modDelta >= 0 ? 1 : -1);
 
       const updatedTxs = transactions.map((t) => {
         const isMatch =
@@ -4646,7 +4769,8 @@ export default function App() {
           isImmutable: t.status === 'PENDING_APPROVAL' ? true : t.isImmutable,
           confirmedBy: t.status === 'PENDING_APPROVAL' ? (authUser?.username || activeAccount.name) : t.confirmedBy,
           originalAmount: nextTotalOrig,
-          remainingAmount: approvedNewAmt,
+          remainingAmount: nextRemaining,
+          settled: nextRemaining <= 0,
           signedAmount: isCreditor ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
           note: pendingMod.newNote !== undefined ? pendingMod.newNote : t.note,
           reasons:
@@ -4670,8 +4794,11 @@ export default function App() {
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
       setTransactions(updatedTxs);
+      setSettings(updatedSettings);
       storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-      syncCurrentLedger(updatedContacts, updatedTxs);
+      storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+      storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+      syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
 
       if (activeAccount.mode === 'ONLINE' && authUser) {
         runTrackedMutation(

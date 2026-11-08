@@ -8371,7 +8371,20 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         const clientSign = (clientTx.signedAmount || 0) < 0 ? -1 : 1;
 
         if (serverFinalized && !clientFinalized) {
-          const finalBaseAmt = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
+          const clientModLen = Array.isArray(clientTx.amountModificationHistory) ? clientTx.amountModificationHistory.length : 0;
+          const serverModLen = Array.isArray(serverMatch.amountModificationHistory) ? serverMatch.amountModificationHistory.length : 0;
+          const preferClientAmounts = clientModLen > serverModLen || (new Date(clientTx.updatedAt || 0).getTime() > new Date(serverMatch.updatedAt || 0).getTime());
+          const finalBaseAmt = Math.abs(preferClientAmounts && clientTx.signedAmount !== undefined ? clientTx.signedAmount : (serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || clientTx.originalAmount || 0)));
+          const effRemaining = preferClientAmounts && clientTx.remainingAmount !== undefined
+            ? clientTx.remainingAmount
+            : (serverMatch.remainingAmount !== undefined ? serverMatch.remainingAmount : clientTx.remainingAmount);
+          const effOriginal = preferClientAmounts && clientTx.originalAmount !== undefined
+            ? clientTx.originalAmount
+            : (serverMatch.originalAmount !== undefined ? serverMatch.originalAmount : clientTx.originalAmount);
+          const effSignedAmt = preferClientAmounts && clientTx.signedAmount !== undefined
+            ? clientTx.signedAmount
+            : (clientSign * finalBaseAmt);
+
           mergedTransactions.push({
             ...clientTx,
             status: serverMatch.status,
@@ -8380,9 +8393,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             rejectedBy: serverMatch.rejectedBy,
             settled: Boolean(clientTx.settled || serverMatch.settled),
             repaymentHistory: serverMatch.repaymentHistory || clientTx.repaymentHistory,
-            remainingAmount: serverMatch.remainingAmount !== undefined ? serverMatch.remainingAmount : clientTx.remainingAmount,
-            signedAmount: clientSign * finalBaseAmt,
-            originalAmount: serverMatch.originalAmount !== undefined ? serverMatch.originalAmount : clientTx.originalAmount,
+            remainingAmount: effRemaining,
+            signedAmount: effSignedAmt,
+            originalAmount: effOriginal,
             originalCurrency: serverMatch.originalCurrency || clientTx.originalCurrency || 'USD',
           });
           continue;
@@ -8399,8 +8412,11 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
         const clientTime = clientTx.updatedAt ? new Date(clientTx.updatedAt).getTime() : 0;
         const serverTime = serverMatch.updatedAt ? new Date(serverMatch.updatedAt).getTime() : 0;
+        const clientModLen = Array.isArray(clientTx.amountModificationHistory) ? clientTx.amountModificationHistory.length : 0;
+        const serverModLen = Array.isArray(serverMatch.amountModificationHistory) ? serverMatch.amountModificationHistory.length : 0;
+        const preferClient = clientModLen > serverModLen || (clientTime >= serverTime);
 
-        if (serverTime > clientTime) {
+        if (serverTime > clientTime && !preferClient) {
           const serverBase = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
           mergedTransactions.push({
             ...serverMatch,
@@ -13115,8 +13131,11 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
                   : Number(tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
 
               if (isDecrease) {
+                const actualRepaid = Array.isArray(tx.repaymentHistory)
+                  ? tx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
+                  : 0;
                 tx.originalAmount = normalizedNew;
-                tx.remainingAmount = normalizedNew;
+                tx.remainingAmount = Math.max(0, Math.round((normalizedNew - actualRepaid) * 100) / 100);
                 tx.originalCurrency = baseCurr;
                 const newBaseUsd = Math.round((normalizedNew / rateFromUsd) * 100) / 100;
                 tx.signedAmount = isEntryCreditor ? -Math.abs(newBaseUsd) : Math.abs(newBaseUsd);
@@ -13204,7 +13223,6 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               : '✓ تم تحديث تفاصيل المعاملة بنجاح',
           });
         }
-
         // CASE B: DEBT INCREASE (by Creditor OR Debtor) OR DEBTOR DECREASE -> REQUIRES COUNTERPARTY APPROVAL!
         if (metadataOnly && actorRole === 'DEBTOR') {
           return res.status(403).json({
@@ -13348,16 +13366,33 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
             const wasPendingApproval = tx.status === 'PENDING_APPROVAL';
             const isEntryCreditor = (tx.signedAmount || 0) < 0;
-            const alreadyRepaid = Math.max(
-              0,
-              Number(tx.originalAmount ?? prevAmt) -
-                Number(tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount ?? prevAmt))
-            );
-            tx.originalAmount = Math.round((approvedNewAmt + alreadyRepaid) * 100) / 100;
-            tx.remainingAmount = approvedNewAmt;
+            const actualRepaid = Array.isArray(tx.repaymentHistory)
+              ? tx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
+              : 0;
+            tx.originalAmount = approvedNewAmt;
+            tx.remainingAmount = Math.max(0, Math.round((approvedNewAmt - actualRepaid) * 100) / 100);
+            tx.settled = tx.remainingAmount <= 0;
             tx.originalCurrency = modCurr;
-            const totalBaseUsd = Math.round(((approvedNewAmt + alreadyRepaid) / modRate) * 100) / 100;
+            const totalBaseUsd = Math.round((approvedNewAmt / modRate) * 100) / 100;
             tx.signedAmount = isEntryCreditor ? -Math.abs(totalBaseUsd) : Math.abs(totalBaseUsd);
+
+            // Reconcile wallet cash on entry for creditor and debtor
+            const entryWalletCurr = String(entry.currency || 'USD').toUpperCase();
+            const entryRate = SERVER_CURRENCY_RATES_FROM_USD[entryWalletCurr] || 1.0;
+            const deltaInEntryCash = Math.round(((Math.abs(modDelta) / modRate) * entryRate) * 100) / 100;
+
+            if (modDelta > 0.001) {
+              if (isEntryCreditor) {
+                entry.walletCash = Math.max(0, Math.round(((entry.walletCash || 0) - deltaInEntryCash) * 100) / 100);
+              } else {
+                entry.walletCash = Math.round(((entry.walletCash || 0) + deltaInEntryCash) * 100) / 100;
+              }
+            } else if (modDelta < -0.001) {
+              if (!isEntryCreditor) {
+                entry.walletCash = Math.max(0, Math.round(((entry.walletCash || 0) - deltaInEntryCash) * 100) / 100);
+              }
+            }
+
             if (wasPendingApproval) {
               tx.status = 'CONFIRMED';
               tx.isImmutable = true;
