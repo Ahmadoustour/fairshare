@@ -13,6 +13,7 @@ import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates
 import { formatLocalDate } from '../utils/dateUtils';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { matchesContact } from '../utils/searchUtils';
+import { isTransactionOnline, isTransactionOffline } from '../utils/debtMatching';
 
 interface ArchiveViewProps {
   archivedContacts: Contact[];
@@ -37,6 +38,10 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedContactId, setExpandedContactId] = useState<string | null>(null);
 
+  const effectiveTransactions = useMemo(() => {
+    return (transactions || []).filter(activeSyncMode === 'ONLINE' ? isTransactionOnline : isTransactionOffline);
+  }, [transactions, activeSyncMode]);
+
   const filteredContacts = useMemo(() => {
     if (!searchQuery.trim()) return archivedContacts;
     return archivedContacts.filter((c) => matchesContact(c, searchQuery));
@@ -46,13 +51,13 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const totalArchivedTxsCount = useMemo(() => {
     const contactNames = new Set(archivedContacts.map((c) => c.name.toLowerCase()));
     const contactIds = new Set(archivedContacts.map((c) => c.id));
-    return transactions.filter(
+    return effectiveTransactions.filter(
       (tx) =>
         Boolean(tx.isArchived) ||
         (tx.contactId && contactIds.has(tx.contactId)) ||
         (tx.contactName && contactNames.has(tx.contactName.toLowerCase()))
     ).length;
-  }, [archivedContacts, transactions]);
+  }, [archivedContacts, effectiveTransactions]);
 
   return (
     <div className="space-y-4 pb-24 animate-in fade-in duration-200">
@@ -134,7 +139,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         ) : (
           filteredContacts.map((contact) => {
             const isExpanded = expandedContactId === contact.id;
-            const contactTxs = transactions.filter(
+            const contactTxs = effectiveTransactions.filter(
               (tx) => tx.contactId === contact.id || tx.contactName.toLowerCase() === contact.name.toLowerCase()
             );
             const netBalance = contact.netBalanceUSD || 0;

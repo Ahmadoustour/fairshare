@@ -1,36 +1,36 @@
 {
   "itemsByUser": {
-    "iso_ua_388306_a8tc": [
+    "iso_ua_911285_ea3b": [
       {
-        "id": "txpend_tx_incoming_notif_388306_a8tc",
+        "id": "txpend_tx_incoming_notif_911285_ea3b",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @sender_388306_a8tc معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-08T13:09:48.347Z",
+        "message": "أرسل لك @sender_911285_ea3b معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-08T13:18:31.313Z",
         "read": false,
-        "transactionId": "tx_incoming_notif_388306_a8tc",
+        "transactionId": "tx_incoming_notif_911285_ea3b",
         "meta": {
           "amount": 75,
           "currency": "USD",
-          "contactName": "@sender_388306_a8tc",
-          "counterUsername": "sender_388306_a8tc"
+          "contactName": "@sender_911285_ea3b",
+          "counterUsername": "sender_911285_ea3b"
         }
       }
     ],
-    "usr_1794143388312_79tp": [
+    "usr_1794143911290_wycg": [
       {
-        "id": "txpend_tx_incoming_notif_388306_a8tc",
+        "id": "txpend_tx_incoming_notif_911285_ea3b",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @sender_388306_a8tc معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-08T13:09:48.347Z",
+        "message": "أرسل لك @sender_911285_ea3b معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-08T13:18:31.313Z",
         "read": false,
-        "transactionId": "tx_incoming_notif_388306_a8tc",
+        "transactionId": "tx_incoming_notif_911285_ea3b",
         "meta": {
           "amount": 75,
           "currency": "USD",
-          "contactName": "@sender_388306_a8tc",
-          "counterUsername": "sender_388306_a8tc"
+          "contactName": "@sender_911285_ea3b",
+          "counterUsername": "sender_911285_ea3b"
         }
       }
     ]

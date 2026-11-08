@@ -8118,7 +8118,9 @@ function isContactOnlineServer(c: any): boolean {
   if (c.mode === 'OFFLINE' || c.isOnline === false) return false;
   if (c.mode === 'ONLINE' || c.isOnline === true || c.isOnlineLocal === true || c.isOnlineVerified === true || c.isFriend === true) return true;
   const id = String(c.id || '');
-  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_') || Boolean(c.username)) return true;
+  if (id.includes('offline')) return false;
+  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_') || id.includes('online') || Boolean(c.username)) return true;
+  if (c.name && String(c.name).startsWith('@')) return true;
   if (id.startsWith('c-') && !id.startsWith('c-online-')) return false;
   return false;
 }
@@ -8128,7 +8130,8 @@ function isContactOfflineServer(c: any): boolean {
   if (c.mode === 'OFFLINE' || c.isOnline === false) return true;
   if (c.mode === 'ONLINE' || c.isOnline === true || c.isOnlineLocal === true || c.isOnlineVerified === true || c.isFriend === true) return false;
   const id = String(c.id || '');
-  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_')) return false;
+  if (id.includes('offline')) return true;
+  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_') || id.includes('online')) return false;
   if (c.username) return false;
   if (c.name && String(c.name).startsWith('@')) return false;
   return true;
@@ -8518,13 +8521,18 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     cleanMergedTransactions.push(...seenPendingCanonicalKeys.values());
 
     const rawClientContacts = Array.isArray(contacts) ? contacts : [];
-    const mergedContacts = rawClientContacts.filter((c: any) => {
-      if (!c) return false;
-      const cId = String(c.id || '').trim().toLowerCase();
-      const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
-      if (deletedContactSet.has(cId) || deletedContactSet.has(cName)) return false;
-      return isOnlineSync ? isContactOnlineServer(c) : isContactOfflineServer(c);
-    });
+    const mergedContacts = rawClientContacts
+      .map((c: any) => ({
+        ...c,
+        mode: c.mode || (isOnlineSync ? 'ONLINE' : 'OFFLINE'),
+      }))
+      .filter((c: any) => {
+        if (!c) return false;
+        const cId = String(c.id || '').trim().toLowerCase();
+        const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
+        if (deletedContactSet.has(cId) || deletedContactSet.has(cName)) return false;
+        return isOnlineSync ? isContactOnlineServer(c) : isContactOfflineServer(c);
+      });
 
     if (currentMode === 'ONLINE') {
       for (const sc of serverExistingContacts) {
@@ -8934,8 +8942,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (Array.isArray(cand.contacts)) {
             for (const c of cand.contacts) {
               if (!c || !c.name) continue;
-              if (currentMode === 'ONLINE' && !isContactOnlineServer(c)) continue;
-              if (currentMode === 'OFFLINE' && !isContactOfflineServer(c)) continue;
+              const isCOnline = c.mode === 'ONLINE' || (c.mode !== 'OFFLINE' && (k.endsWith('_ONLINE') || isContactOnlineServer(c)));
+              if (currentMode === 'ONLINE' && !isCOnline) continue;
+              if (currentMode === 'OFFLINE' && isCOnline) continue;
               const cKey = String(c.name).toLowerCase().replace(/^@+/, '');
               const cId = String(c.id || '').toLowerCase();
               if (userDeletedContactKeys.has(cKey) || (cId && userDeletedContactKeys.has(cId))) continue;
@@ -8967,8 +8976,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         }
 
         const finalContactsList = currentMode === 'ONLINE'
-          ? mergedContactsList.filter(isContactOnlineServer)
-          : mergedContactsList.filter(isContactOfflineServer);
+          ? mergedContactsList.filter((c) => c.mode === 'ONLINE' || isContactOnlineServer(c))
+          : mergedContactsList.filter((c) => c.mode === 'OFFLINE' || isContactOfflineServer(c));
 
         entry = {
           ...latestEntry,
@@ -14505,8 +14514,12 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
     // 1. Smart Merge Contacts
     if (Array.isArray(contacts)) {
       if (!Array.isArray(userLedger.contacts)) userLedger.contacts = [];
-      for (const incContact of contacts) {
-        if (!incContact || (!incContact.id && !incContact.name)) continue;
+      for (const rawInc of contacts) {
+        if (!rawInc || (!rawInc.id && !rawInc.name)) continue;
+        const incContact = {
+          ...rawInc,
+          mode: rawInc.mode || (mode === 'ONLINE' ? 'ONLINE' : (mode === 'OFFLINE' ? 'OFFLINE' : rawInc.mode)),
+        };
         const existingIdx = userLedger.contacts.findIndex((c: any) =>
           (incContact.id && c.id === incContact.id) ||
           (incContact.name && c.name && c.name.toLowerCase() === incContact.name.toLowerCase())

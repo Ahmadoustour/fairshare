@@ -656,9 +656,7 @@ export default function App() {
           } else {
             // Strictly exclude any online friends from offline contacts list
             setContacts((prevContacts) => {
-              const offlineOnly = prevContacts.filter(
-                (c) => !c.isOnline && !c.isOnlineVerified && !c.id?.startsWith('c-online-') && !c.name?.startsWith('@')
-              );
+              const offlineOnly = prevContacts.filter(isContactOffline);
               if (offlineOnly.length !== prevContacts.length) {
                 storageService.saveContacts(offlineOnly, activeAccount.id, activeAccount.mode);
                 return offlineOnly;
@@ -725,8 +723,8 @@ export default function App() {
   }, [activeAccount.mode, authUser?.username, authUser?.id, isFriendRequestsOpen, isArabic, activeAccount.id]);
 
   const archivedContacts = useMemo(
-    () => (contacts || []).filter((c) => Boolean(c.isArchived)),
-    [contacts]
+    () => (contacts || []).filter((c) => Boolean(c.isArchived) && (activeAccount.mode === 'ONLINE' ? isContactOnline(c) : isContactOffline(c))),
+    [contacts, activeAccount.mode]
   );
 
   // Helper: recalculate contacts' net debt balances strictly from confirmed active debt transactions
@@ -804,13 +802,7 @@ export default function App() {
       }
     } else {
       // In OFFLINE mode: Strictly exclude any online friends
-      const offlineOnly = mergedContacts.filter(
-        (c) =>
-          !c.isOnline &&
-          !c.isOnlineVerified &&
-          !c.id?.startsWith('c-online-') &&
-          !c.name?.startsWith('@')
-      );
+      const offlineOnly = mergedContacts.filter(isContactOffline);
       return offlineOnly.map((c) => {
         const metrics = calculateContactDebtMetrics(c, currentTxs, myUsername, myId);
         return {
@@ -820,7 +812,8 @@ export default function App() {
       });
     }
 
-    return mergedContacts.map((c) => {
+    const onlineOnly = mergedContacts.filter(isContactOnline);
+    return onlineOnly.map((c) => {
       const metrics = calculateContactDebtMetrics(c, currentTxs, myUsername, myId);
       return {
         ...c,

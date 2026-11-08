@@ -563,6 +563,13 @@ export const storageService = {
         }
       }
     }
+    if (!raw && !mode && (!acc || acc.mode !== 'OFFLINE')) {
+      const altKey = `fairshare_contacts_${activeId}_ONLINE`;
+      const altRaw = safeLocalStorageGet(altKey);
+      if (altRaw) {
+        raw = altRaw;
+      }
+    }
     const isOffline = effectiveMode === 'OFFLINE';
     let contacts: Contact[] = [];
     if (!raw) {
@@ -636,7 +643,8 @@ export const storageService = {
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const accounts = this.getAccounts();
     const acc = accounts.find((a) => a.id === activeId);
-    const effectiveMode: AppSyncMode = mode || acc?.mode || 'OFFLINE';
+    const inferredMode = (!mode && contacts && contacts.length > 0 && contacts.every((c) => isContactOnline(c)) && !contacts.some((c) => c.mode === 'OFFLINE')) ? 'ONLINE' : undefined;
+    const effectiveMode: AppSyncMode = mode || inferredMode || acc?.mode || 'OFFLINE';
     const primaryKey = `fairshare_contacts_${activeId}_${effectiveMode}`;
     const deletedKeys = this.getDeletedContactKeys(accountId, mode);
     const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
@@ -680,13 +688,14 @@ export const storageService = {
       const cId = (c.id || '').toLowerCase();
       const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
       const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);
+      const enrichedMode = c.mode || (effectiveMode === 'ONLINE' ? 'ONLINE' : c.mode);
       if (c.isArchived === false && !isArchivedInOther) {
-        return { ...c, isArchived: false, archivedAt: undefined };
+        return { ...c, mode: enrichedMode, isArchived: false, archivedAt: undefined };
       }
       if (c.isArchived || activeArchivedKeys.has(cId) || (cName && activeArchivedKeys.has(cName)) || isArchivedInOther) {
-        return { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
+        return { ...c, mode: enrichedMode, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
       }
-      return { ...c, isArchived: false, archivedAt: undefined };
+      return { ...c, mode: enrichedMode, isArchived: false, archivedAt: undefined };
     });
 
     let toSave = processed;
@@ -794,6 +803,14 @@ export const storageService = {
       }
     }
     let loadedMode = effectiveMode;
+    if (!raw && !mode && (!acc || acc.mode !== 'OFFLINE')) {
+      const altKey = `fairshare_txs_${activeId}_ONLINE`;
+      const altRaw = safeLocalStorageGet(altKey);
+      if (altRaw) {
+        raw = altRaw;
+        loadedMode = 'ONLINE';
+      }
+    }
     if (!raw) {
       // Check legacy once for initial migration
       const legacy = safeLocalStorageGet(STORAGE_KEYS.TRANSACTIONS);

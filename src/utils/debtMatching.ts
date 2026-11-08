@@ -14,7 +14,9 @@ export function isContactOnline(c: any): boolean {
   if (c.mode === 'OFFLINE' || c.isOnline === false) return false;
   if (c.mode === 'ONLINE' || c.isOnline === true || c.isOnlineLocal === true || c.isOnlineVerified === true || c.isFriend === true) return true;
   const id = String(c.id || '');
-  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_') || Boolean(c.username)) return true;
+  if (id.includes('offline')) return false;
+  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_') || id.includes('online') || Boolean(c.username)) return true;
+  if (c.name && String(c.name).startsWith('@')) return true;
   if (id.startsWith('c-') && !id.startsWith('c-online-')) return false;
   return false;
 }
@@ -24,7 +26,8 @@ export function isContactOffline(c: any): boolean {
   if (c.mode === 'OFFLINE' || c.isOnline === false) return true;
   if (c.mode === 'ONLINE' || c.isOnline === true || c.isOnlineLocal === true || c.isOnlineVerified === true || c.isFriend === true) return false;
   const id = String(c.id || '');
-  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_')) return false;
+  if (id.includes('offline')) return true;
+  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_') || id.includes('online')) return false;
   if (c.username) return false;
   if (c.name && String(c.name).startsWith('@')) return false;
   return true;
@@ -121,12 +124,12 @@ export function isTransactionForContact(
   }
 
   // An offline transaction must never match an online contact
-  if ((contact.isOnline === true || contact.mode === 'ONLINE') && isTransactionOffline(tx)) {
+  if ((contact.mode === 'ONLINE' || contact.isOnline === true || isContactOnline(contact)) && isTransactionOffline(tx)) {
     return false;
   }
 
   // An offline contact must never match an online transaction
-  if ((contact.isOnline === false || contact.mode === 'OFFLINE') && isTransactionOnline(tx)) {
+  if ((contact.mode === 'OFFLINE' || contact.isOnline === false || String(contact.id || '').includes('offline')) && isTransactionOnline(tx)) {
     return false;
   }
 
@@ -235,12 +238,12 @@ export function isTransactionAssociatedWithContact(
   }
 
   // An offline transaction must never match an online contact
-  if ((contact.isOnline === true || contact.mode === 'ONLINE') && isTransactionOffline(tx)) {
+  if ((contact.mode === 'ONLINE' || contact.isOnline === true || isContactOnline(contact)) && isTransactionOffline(tx)) {
     return false;
   }
 
   // An offline contact must never match an online transaction
-  if ((contact.isOnline === false || contact.mode === 'OFFLINE') && isTransactionOnline(tx)) {
+  if ((contact.mode === 'OFFLINE' || contact.isOnline === false || String(contact.id || '').includes('offline')) && isTransactionOnline(tx)) {
     return false;
   }
 
