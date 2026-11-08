@@ -41,7 +41,7 @@ import { AddContactModal } from './components/AddContactModal';
 
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
-import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isContactOffline, isTransactionOnline, isTransactionOffline, isFriendContact, isLocalContact } from './utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isContactOffline, isTransactionOnline, isTransactionOffline, isFriendContact, isLocalContact, isSelfAccountName } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
 import { areEmailsEqual } from './utils/canonicalEmail';
@@ -829,6 +829,32 @@ export default function App() {
       setNotifications(notificationService.getNotifications(activeAccount.id));
     }
   }, [activeAccount?.id]);
+
+  // Purge any empty ghost local contact with the user's own name that has zero balance and zero transactions
+  useEffect(() => {
+    if (!activeAccount?.id) return;
+    const hasSelfGhost = contacts.some(
+      (c) =>
+        isLocalContact(c) &&
+        isSelfAccountName(c.name, activeAccount, authUser) &&
+        (c.netBalanceUSD === 0 || !c.netBalanceUSD) &&
+        !transactions.some((tx) => isTransactionForContact(tx, c))
+    );
+    if (hasSelfGhost) {
+      const sanitized = contacts.filter(
+        (c) =>
+          !(
+            isLocalContact(c) &&
+            isSelfAccountName(c.name, activeAccount, authUser) &&
+            (c.netBalanceUSD === 0 || !c.netBalanceUSD) &&
+            !transactions.some((tx) => isTransactionForContact(tx, c))
+          )
+      );
+      setContacts(sanitized);
+      contactsRef.current = sanitized;
+      storageService.saveContacts(sanitized, activeAccount.id, activeAccount.mode);
+    }
+  }, [activeAccount?.id, activeAccount?.name, activeAccount?.username, authUser?.username]);
 
   useEffect(() => {
     const handleNotifs = () => {
@@ -2197,8 +2223,7 @@ export default function App() {
       ((myUserClean && targetUserClean === myUserClean) ||
         (myIdClean && targetUserClean === myIdClean) ||
         (myEmailClean && targetUserClean === myEmailClean) ||
-        (myEmailClean && targetUserClean === myEmailClean.split('@')[0]) ||
-        (myAccountNameClean && myAccountNameClean !== 'حسابي' && myAccountNameClean !== 'my account' && targetUserClean === myAccountNameClean))
+        (myEmailClean && targetUserClean === myEmailClean.split('@')[0]))
     ) {
       showToast(isArabic ? '⚠️ لا يمكن إرسال أو تسجيل معاملة مالية لنفسك!' : '⚠️ You cannot send or record a financial transaction to yourself!');
       return;
@@ -3654,6 +3679,15 @@ export default function App() {
     const newCleanName = cleanUsername(newName);
     const newCleanUser = cleanUsername(newUsername);
 
+    if (!oldContact?.isFriend && isSelfAccountName(newName, activeAccount, authUser)) {
+      showToast(
+        isArabic
+          ? '⚠️ لا يمكنك تسمية جهة اتصال بنفس اسم المستخدم الخاص بك'
+          : '⚠️ You cannot name a contact with your own username'
+      );
+      return;
+    }
+
     // 2. Update contacts list with merged fields and custom color flag
     const updatedContacts = contacts.map((c) => {
       const cClean = cleanUsername(c.username || c.name);
@@ -3758,6 +3792,16 @@ export default function App() {
     if (!cleanName) return;
 
     const isOnline = activeAccount.mode === 'ONLINE';
+
+    // Prevent adding a contact with the user's own username, email, or user ID (in both Offline and Online modes)
+    if (isSelfAccountName(cleanName, activeAccount, authUser)) {
+      showToast(
+        isArabic
+          ? '⚠️ لا يمكنك إضافة جهة اتصال بنفس اسم المستخدم الخاص بك'
+          : '⚠️ You cannot add a contact with your own username'
+      );
+      return;
+    }
 
     // Check if contact already exists in active local contacts list (friends do not block local contacts with the same name)
     const exists = contacts.some(
@@ -6949,7 +6993,10 @@ export default function App() {
               friendRequestsCount={activeAccount.mode === 'ONLINE' ? friendRequestsCount : 0}
               activeSyncMode={activeAccount.mode}
               hideBalances={!!settings.security?.hideBalances}
-              currentUsername={authUser?.username || activeAccount?.name}
+              currentUsername={authUser?.username || activeAccount?.username}
+              currentAccountName={activeAccount.name}
+              currentUserEmail={authUser?.email || activeAccount.email}
+              currentUserId={authUser?.id || activeAccount.id}
               walletCash={settings.currentWalletCashUSD ?? 0}
               walletCurrency={settings.walletCurrency || 'USD'}
             />
@@ -7152,6 +7199,10 @@ export default function App() {
             .filter((c) => !c.isArchived && isLocalContact(c) && (activeAccount.mode === 'ONLINE' ? isContactOnline(c) : isContactOffline(c)))
             .map((c) => c.name)}
           initialName={quickInputPrefill.contactName}
+          currentAccountName={activeAccount.name}
+          currentUsername={authUser?.username || activeAccount.username}
+          currentUserEmail={authUser?.email || activeAccount.email}
+          currentUserId={authUser?.id || activeAccount.id}
         />
       )}
 

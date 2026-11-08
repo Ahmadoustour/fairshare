@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, User, Phone, FileText, Check, Palette } from 'lucide-react';
 import { Contact } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
-import { isFriendContact } from '../utils/debtMatching';
+import { isFriendContact, isSelfAccountName, cleanUsername } from '../utils/debtMatching';
 import { storageService } from '../services/storageService';
 
 interface EditContactModalProps {
@@ -12,6 +12,11 @@ interface EditContactModalProps {
   onSaveContact: (updatedContact: Contact) => void;
   lang: Language;
   activeSyncMode?: 'OFFLINE' | 'ONLINE';
+  existingContactNames?: string[];
+  currentAccountName?: string;
+  currentUsername?: string;
+  currentUserEmail?: string;
+  currentUserId?: string;
 }
 
 const AVATAR_COLORS = [
@@ -38,6 +43,11 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   onSaveContact,
   lang,
   activeSyncMode = 'OFFLINE',
+  existingContactNames = [],
+  currentAccountName,
+  currentUsername,
+  currentUserEmail,
+  currentUserId,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -47,6 +57,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   const [notes, setNotes] = useState(contact?.notes || '');
   const [selectedColor, setSelectedColor] = useState(contact?.avatarColor || 'from-emerald-500 to-teal-600');
   const [avatarImage, setAvatarImage] = useState<string | undefined>(contact?.avatarImage);
+  const [error, setError] = useState<string | null>(null);
   const isOnline = activeSyncMode === 'ONLINE';
 
   useEffect(() => {
@@ -57,6 +68,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
       setSelectedColor(contact.avatarColor || 'from-emerald-500 to-teal-600');
       const prof = contact.username || contact.name ? storageService.getUserProfile(contact.username || contact.name) : null;
       setAvatarImage(contact.avatarImage || prof?.avatarImage);
+      setError(null);
     }
   }, [isOpen, contact?.id]);
 
@@ -68,11 +80,40 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    const cleanName = name.trim();
+    if (!cleanName) {
+      setError(isArabic ? 'يرجى إدخال اسم جهة الاتصال' : 'Please enter contact name');
+      return;
+    }
+
+    if (!isOnlineContact && isSelfAccountName(cleanName, {
+      name: currentAccountName,
+      username: currentUsername,
+      email: currentUserEmail,
+      id: currentUserId,
+    })) {
+      setError(
+        isArabic
+          ? 'لا يمكنك تسمية جهة اتصال بنفس اسم المستخدم الخاص بك'
+          : 'You cannot name a contact with your own username'
+      );
+      return;
+    }
+
+    if (!isOnlineContact && existingContactNames && existingContactNames.some(
+      (n) => cleanUsername(n) === cleanUsername(cleanName) && cleanUsername(n) !== cleanUsername(contact.name)
+    )) {
+      setError(
+        isArabic
+          ? `جهة الاتصال "${cleanName}" موجودة بالفعل مسبقاً`
+          : `Contact "${cleanName}" already exists`
+      );
+      return;
+    }
 
     const updated: Contact = {
       ...contact,
-      name: isOnlineContact ? contact.name : name.trim(),
+      name: isOnlineContact ? contact.name : cleanName,
       phone: phone.trim() || undefined,
       notes: notes.trim() || undefined,
       avatarColor: selectedColor,
@@ -81,6 +122,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
     };
 
     onSaveContact(updated);
+    setError(null);
     onClose();
   };
 
@@ -271,6 +313,12 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
               />
             </div>
           </div>
+
+          {error && (
+            <p className="text-xs text-rose-500 font-semibold text-center leading-relaxed animate-in fade-in">
+              {error}
+            </p>
+          )}
 
           {/* Buttons */}
           <div className="grid grid-cols-2 gap-2.5 pt-2">

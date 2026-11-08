@@ -530,8 +530,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         (curSessionId && curSessionId === finalCleanTarget) ||
         (curSessionEmail && curSessionEmail === finalCleanTarget) ||
         (curSessionEmail && curSessionEmail.split('@')[0] === finalCleanTarget) ||
-        (curPropUsername && curPropUsername === finalCleanTarget) ||
-        (curAccName && curAccName !== 'حسابي' && curAccName !== 'my account' && curAccName === finalCleanTarget))
+        (curPropUsername && curPropUsername === finalCleanTarget))
     ) {
       setDuplicateWarning(
         isArabic

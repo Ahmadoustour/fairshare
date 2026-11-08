@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, User, Phone, FileText, Check, Palette, Plus } from 'lucide-react';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { AppSyncMode } from '../types';
+import { isSelfAccountName, cleanUsername } from '../utils/debtMatching';
 
 interface AddContactModalProps {
   isOpen: boolean;
@@ -17,6 +18,10 @@ interface AddContactModalProps {
   existingContactNames?: string[];
   initialName?: string;
   mode?: AppSyncMode;
+  currentAccountName?: string;
+  currentUsername?: string;
+  currentUserEmail?: string;
+  currentUserId?: string;
 }
 
 const AVATAR_COLORS = [
@@ -38,6 +43,10 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
   existingContactNames = [],
   initialName = '',
   mode = 'OFFLINE',
+  currentAccountName,
+  currentUsername,
+  currentUserEmail,
+  currentUserId,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -70,8 +79,24 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
       return;
     }
 
+    if (
+      isSelfAccountName(cleanName, {
+        name: currentAccountName,
+        username: currentUsername,
+        email: currentUserEmail,
+        id: currentUserId,
+      })
+    ) {
+      setError(
+        isArabic
+          ? 'لا يمكنك إضافة جهة اتصال بنفس اسم المستخدم الخاص بك'
+          : 'You cannot add a contact with your own username'
+      );
+      return;
+    }
+
     const isDuplicate = existingContactNames.some(
-      (n) => n.toLowerCase() === cleanName.toLowerCase()
+      (n) => cleanUsername(n) === cleanUsername(cleanName)
     );
     if (isDuplicate) {
       setError(

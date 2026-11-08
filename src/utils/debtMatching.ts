@@ -9,6 +9,49 @@ export function cleanUsername(val?: string | null): string {
     .replace(/@+$/, '');
 }
 
+/**
+ * Checks whether a given target name/username/identifier matches the current user's unique username,
+ * email, email prefix, or user ID (case-insensitive, ignoring leading/trailing '@').
+ * Note: Account display name (name) is intentionally allowed, so a user can have contacts
+ * who happen to share the same first/display name (e.g. Ahmad having a friend named Ahmad).
+ */
+export function isSelfUsername(
+  targetName?: string | null,
+  userOrAccount?: {
+    name?: string | null;
+    username?: string | null;
+    email?: string | null;
+    id?: string | null;
+  } | null,
+  fallbackAccount?: {
+    name?: string | null;
+    username?: string | null;
+    email?: string | null;
+    id?: string | null;
+  } | null
+): boolean {
+  if (!targetName) return false;
+  const cleanTarget = String(targetName).trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+  if (!cleanTarget) return false;
+
+  const candidates = [userOrAccount, fallbackAccount].filter(Boolean);
+  for (const c of candidates) {
+    if (!c) continue;
+    const username = String(c.username || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+    const email = String(c.email || '').trim().toLowerCase();
+    const emailPrefix = email.includes('@') ? email.split('@')[0].trim().toLowerCase() : '';
+    const id = String(c.id || '').trim().toLowerCase();
+
+    if (username && cleanTarget === username) return true;
+    if (email && cleanTarget === email) return true;
+    if (emailPrefix && cleanTarget === emailPrefix) return true;
+    if (id && cleanTarget === id) return true;
+  }
+  return false;
+}
+
+export const isSelfAccountName = isSelfUsername;
+
 export function isContactOnline(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
   if (c.mode === 'OFFLINE' || c.isOnline === false) return false;

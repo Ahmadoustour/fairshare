@@ -253,6 +253,21 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
     const cleanTarget = targetUsernameInput.trim().replace(/^@+/, '');
     if (!cleanTarget) return;
 
+    const myCleanUser = (currentUsername || '').trim().toLowerCase().replace(/^@+/, '');
+    const myCleanId = (currentUserId || '').trim().toLowerCase();
+    if (
+      (myCleanUser && cleanTarget.toLowerCase() === myCleanUser) ||
+      (myCleanId && cleanTarget.toLowerCase() === myCleanId)
+    ) {
+      setSendResult({
+        success: false,
+        message: isArabic
+          ? 'لا يمكنك إرسال طلب صداقة لنفسك'
+          : 'You cannot send a friend request to yourself',
+      });
+      return;
+    }
+
     if (quotaStatus.isBanned) {
       setSendResult({
         success: false,

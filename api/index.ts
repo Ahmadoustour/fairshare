@@ -9885,7 +9885,19 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       });
     }
 
-    if (cleanSender === cleanTarget) {
+    const allUsers = getUsers();
+    const senderObj = allUsers.find(u => (senderUserId && u.id === senderUserId) || (cleanSender && u.username.toLowerCase() === cleanSender));
+    const targetObj = allUsers.find(u => u.username.toLowerCase() === cleanTarget || (u.email && areEmailsEqual(u.email, cleanTarget)) || u.id.toLowerCase() === cleanTarget);
+
+    if (
+      cleanSender === cleanTarget ||
+      (senderUserId && cleanTarget === String(senderUserId).trim().toLowerCase()) ||
+      (senderObj && targetObj && senderObj.id === targetObj.id) ||
+      (senderObj && (
+        (senderObj.id && senderObj.id.toLowerCase() === cleanTarget) ||
+        (senderObj.email && (areEmailsEqual(senderObj.email, cleanTarget) || senderObj.email.split('@')[0].toLowerCase() === cleanTarget))
+      ))
+    ) {
       return res.status(400).json({
         success: false,
         error: isAr ? 'لا يمكنك إرسال طلب صداقة لنفسك' : 'You cannot send a friend request to yourself',

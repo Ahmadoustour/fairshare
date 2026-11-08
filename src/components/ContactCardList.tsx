@@ -50,6 +50,9 @@ interface ContactCardListProps {
   hideBalances?: boolean;
   activeSyncMode?: 'OFFLINE' | 'ONLINE';
   currentUsername?: string;
+  currentAccountName?: string;
+  currentUserEmail?: string;
+  currentUserId?: string;
   walletCash?: number;
   walletCurrency?: CurrencyCode;
 }
@@ -73,6 +76,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   hideBalances = false,
   activeSyncMode = 'OFFLINE',
   currentUsername,
+  currentAccountName,
+  currentUserEmail,
+  currentUserId,
   walletCash,
   walletCurrency,
 }) => {
@@ -1018,6 +1024,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         }}
         lang={lang}
         activeSyncMode={activeSyncMode}
+        existingContactNames={activeContacts.map((c) => c.name)}
+        currentAccountName={currentAccountName}
+        currentUsername={currentUsername}
+        currentUserEmail={currentUserEmail}
+        currentUserId={currentUserId}
       />
 
       {/* Delete Contact Confirmation Modal */}
@@ -1055,6 +1066,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           mode={activeSyncMode}
           existingContactNames={activeContacts.filter(isLocalContact).map((c) => c.name)}
           initialName={contactSearchQuery.trim()}
+          currentAccountName={currentAccountName}
+          currentUsername={currentUsername}
+          currentUserEmail={currentUserEmail}
+          currentUserId={currentUserId}
         />
       )}
     </div>
