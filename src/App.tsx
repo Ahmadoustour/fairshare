@@ -5614,7 +5614,7 @@ export default function App() {
     }
 
     const isOffline = activeAccount.mode === 'OFFLINE' || targetTx?.mode === 'OFFLINE';
-    showToast(isArabic ? (isOffline ? '✓ تم تمديد مهلة الدين بنجاح' : '✓ تم تمديد مهلة الدين مباشرة بنجاح') : 'Debt extended successfully');
+    showToast(isArabic ? (isOffline ? '✓ تم تمديد المهلة بنجاح' : '✓ تم تمديد مهلة الدين مباشرة بنجاح') : 'Debt extended successfully');
   };
 
   const handleRequestDebtExtension = (txId: string, newDueDate: string, reason?: string) => {

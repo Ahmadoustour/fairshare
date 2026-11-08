@@ -169,7 +169,7 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 {isOffline
-                  ? (isArabic ? 'تمديد مهلة الدين' : 'Extend Debt Due Date')
+                  ? (isArabic ? 'تمديد المهلة' : 'Extend Debt Due Date')
                   : isCreditor
                   ? (isArabic ? 'تمديد مهلة الدين (مباشر)' : 'Extend Debt Due Date (Direct)')
                   : (isArabic ? 'طلب تمديد مهلة الدين' : 'Request Debt Extension')}

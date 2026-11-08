@@ -1559,11 +1559,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     >
                                       <Calendar className="w-3.5 h-3.5" />
                                       <span>
-                                        {tx.signedAmount < 0
-                                          ? (activeSyncMode !== 'ONLINE' || tx.mode === 'OFFLINE'
-                                              ? (isArabic ? 'تمديد المهلة' : 'Extend Due Date')
-                                              : (isArabic ? 'تمديد المهلة (مباشر)' : 'Extend Time (Direct)'))
-                                          : (isArabic ? 'طلب تمديد المهلة' : 'Request Extension')}
+                                        {activeSyncMode !== 'ONLINE' || tx.mode === 'OFFLINE'
+                                          ? (isArabic ? 'تمديد المهلة' : 'Extend Due Date')
+                                          : tx.signedAmount < 0
+                                            ? (isArabic ? 'تمديد المهلة (مباشر)' : 'Extend Time (Direct)')
+                                            : (isArabic ? 'طلب تمديد المهلة' : 'Request Extension')}
                                       </span>
                                     </button>
                                   )}
