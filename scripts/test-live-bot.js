@@ -13854,6 +13854,142 @@ export async function runLiveBotSuite(options = {}) {
 
     log('✅ Section 19.O: Zero-Phantom-Debt Settlement Lifecycle & Multi-Debt Target Isolation verified 100% on live bot!');
 
+    // Section 19.P: Zero-Overpayment Debt Modification Invariant (Offline & Online)
+    currentSection = 'Section 19.P: Zero-Overpayment Debt Modification Invariant';
+    log(`\n--- ${currentSection} ---`);
+    const sec19P_userA = `p_cred_${ts.toString().slice(-6)}`;
+    const sec19P_userB = `p_deb_${ts.toString().slice(-6)}`;
+
+    const reg19PA = await api('/api/auth/register-init', 'POST', {
+      username: sec19P_userA,
+      email: `${sec19P_userA}@test.com`,
+      password: 'Password123!',
+      name: 'Creditor 19P',
+    });
+    assert(reg19PA.status === 200 || reg19PA.status === 201, '19.P Check 1: Creditor A registered');
+
+    const reg19PB = await api('/api/auth/register-init', 'POST', {
+      username: sec19P_userB,
+      email: `${sec19P_userB}@test.com`,
+      password: 'Password123!',
+      name: 'Debtor 19P',
+    });
+    assert(reg19PB.status === 200 || reg19PB.status === 201, '19.P Check 2: Debtor B registered');
+
+    // Make them friends
+    await api('/api/friends/send-request', 'POST', {
+      senderUsername: sec19P_userA,
+      targetUsername: sec19P_userB,
+    });
+    const reqs19P = await api(`/api/friends/requests?username=${sec19P_userB}`, 'GET');
+    const fId19P = reqs19P.body?.incoming?.[0]?.id;
+    if (fId19P) {
+      await api('/api/friends/respond', 'POST', {
+        requestId: fId19P,
+        recipientUsername: sec19P_userB,
+        action: 'ACCEPT',
+      });
+    }
+
+    // 1. Create 110 USD debt from A to B
+    const tx19PId = `tx_p_110_${ts}`;
+    const create19PRes = await api('/api/transactions/create-online', 'POST', {
+      senderUsername: sec19P_userA,
+      senderName: 'Creditor 19P',
+      targetUsername: sec19P_userB,
+      transaction: {
+        id: tx19PId,
+        signedAmount: -110,
+        originalAmount: 110,
+        originalCurrency: 'USD',
+        status: 'PENDING_APPROVAL',
+        mode: 'ONLINE',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        date: new Date().toISOString(),
+      },
+    });
+    assert(create19PRes.status === 200, '19.P Check 3: 110 USD debt created');
+
+    // 2. Debtor B confirms the debt
+    const conf19P = await api('/api/transactions/respond-online', 'POST', {
+      responderUsername: sec19P_userB,
+      senderUsername: sec19P_userA,
+      actionType: 'CONFIRM',
+      transactionId: tx19PId,
+    });
+    assert(conf19P.status === 200, '19.P Check 4: 110 USD debt confirmed');
+
+    // 3. Partial repayment: 10 USD
+    const rep19P_1 = await api('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: tx19PId,
+      payerUsername: sec19P_userB,
+      recipientUsername: sec19P_userA,
+      paymentAmount: 10,
+      currency: 'USD',
+      note: 'First installment 10 USD',
+    });
+    assert(rep19P_1.status === 200, '19.P Check 5: 10 USD repayment succeeded');
+
+    // 4. Partial repayment: 50 USD (total repaid = 60 USD, remaining = 50 USD)
+    const rep19P_2 = await api('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: tx19PId,
+      payerUsername: sec19P_userB,
+      recipientUsername: sec19P_userA,
+      paymentAmount: 50,
+      currency: 'USD',
+      note: 'Second installment 50 USD',
+    });
+    assert(rep19P_2.status === 200, '19.P Check 6: 50 USD repayment succeeded (total repaid 60 USD)');
+
+    // 5. User A tries to modify debt from 110 to 30 (< 60 repaid) -> STRICTLY REJECTED!
+    const modUnder60 = await api('/api/transactions/modify-debt', 'POST', {
+      transactionId: tx19PId,
+      actorUsername: sec19P_userA,
+      counterpartyUsername: sec19P_userB,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 30,
+      currency: 'USD',
+    });
+    assert(modUnder60.status === 400, '19.P Check 7: Modifying debt to 30 USD (< 60 USD repaid) strictly rejected with 400');
+    assert(modUnder60.body?.belowRepaidAmount === true, '19.P Check 8: Response confirms belowRepaidAmount: true');
+
+    // 6. User A tries to modify debt to 60.02 USD (remaining 0.02 < 0.05 limit) -> STRICTLY REJECTED!
+    const modSubMin = await api('/api/transactions/modify-debt', 'POST', {
+      transactionId: tx19PId,
+      actorUsername: sec19P_userA,
+      counterpartyUsername: sec19P_userB,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 60.02,
+      currency: 'USD',
+    });
+    assert(modSubMin.status === 400, '19.P Check 9: Modifying debt leaving remaining 0.02 USD (< 0.05) strictly rejected with 400');
+    assert(modSubMin.body?.belowMinimumAmount === true, '19.P Check 10: Response confirms belowMinimumAmount: true');
+
+    // 7. User A modifies debt to 90 USD (valid amount > 60 repaid, remaining = 30) -> SUCCEEDS!
+    const modValid90 = await api('/api/transactions/modify-debt', 'POST', {
+      transactionId: tx19PId,
+      actorUsername: sec19P_userA,
+      counterpartyUsername: sec19P_userB,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 90,
+      currency: 'USD',
+    });
+    assert(modValid90.status === 200, '19.P Check 11: Modifying debt to 90 USD (> 60 USD repaid) accepted successfully');
+
+    // Verify on ledger: originalAmount is 90, remainingAmount is 30, settled is false
+    const credRest19P = await api('/api/sync/restore', 'POST', {
+      userId: sec19P_userA,
+      accountId: sec19P_userA,
+      mode: 'ONLINE',
+    });
+    const txAfter90 = credRest19P.body?.transactions?.find((t) => t.id === tx19PId || t.originalTxId === tx19PId);
+    assert(txAfter90?.originalAmount === 90, '19.P Check 12: Debt originalAmount successfully updated to 90 USD');
+    assert(txAfter90?.remainingAmount === 30, '19.P Check 13: Remaining amount accurately computed as 30 USD (90 - 60)');
+    assert(!txAfter90?.settled, '19.P Check 14: Debt remains active and not settled');
+
+    log('✅ Section 19.P: Zero-Overpayment Debt Modification Invariant verified 100% on live bot!');
+
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
     log(`\n--- ${currentSection} ---`);
@@ -13894,6 +14030,8 @@ export async function runLiveBotSuite(options = {}) {
         zzRebornIdA,
       ].filter(Boolean),
       usernames: [
+        sec19P_userA,
+        sec19P_userB,
         sec19O_userA,
         sec19O_userB,
         ...sec19M_usernames,

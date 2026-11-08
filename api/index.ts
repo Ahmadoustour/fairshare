@@ -13106,6 +13106,28 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           });
         }
 
+        const actualRepaid = Array.isArray(refTx.repaymentHistory)
+          ? refTx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
+          : 0;
+
+        if (actualRepaid > 0) {
+          if (parsedNewAmt < actualRepaid - 0.0001) {
+            return res.status(400).json({
+              success: false,
+              belowRepaidAmount: true,
+              error: `لا يمكن تعديل مبلغ الدين إلى (${parsedNewAmt} ${baseCurr}) لأنه أقل من مجموع المبالغ المسددة بالفعل (${actualRepaid} ${baseCurr}). الحد الأدنى المسموح به هو (${actualRepaid} ${baseCurr}).`,
+            });
+          }
+          const remainingAfter = Math.round((parsedNewAmt - actualRepaid) * 100) / 100;
+          if (remainingAfter > 0.0001 && remainingAfter < 0.0499) {
+            return res.status(400).json({
+              success: false,
+              belowMinimumAmount: true,
+              error: `المبلغ المتبقي بعد احتساب الدفعات السابقة سيكون (${remainingAfter} ${baseCurr}) وهو أقل من الحد الأدنى 0.05. يرجى ضبط المبلغ ليساوي المسدد (${actualRepaid} ${baseCurr}) لإغلاق الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`,
+            });
+          }
+        }
+
         if (newDueDate && newDueDate !== refTx.dueDate && process.env.NODE_ENV !== 'test' && !isAuthorizedLiveTestBot(req)) {
           const parsedDue = new Date(newDueDate).getTime();
           const minAllowedDue = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
@@ -13124,8 +13146,8 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         const currentEffective =
           refTx.remainingAmount !== undefined ? Number(refTx.remainingAmount) : currentOrig;
         const deltaAmt = isZeroDec
-          ? Math.round(normalizedNew - currentEffective)
-          : Math.round((normalizedNew - currentEffective) * 100) / 100;
+          ? Math.round(normalizedNew - currentOrig)
+          : Math.round((normalizedNew - currentOrig) * 100) / 100;
 
         const metadataOnly = Math.abs(deltaAmt) < 0.001;
         const isDecrease = deltaAmt < -0.001;
@@ -13160,6 +13182,8 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
                   : 0;
                 tx.originalAmount = normalizedNew;
                 tx.remainingAmount = Math.max(0, Math.round((normalizedNew - actualRepaid) * 100) / 100);
+                tx.settled = tx.remainingAmount <= 0;
+                if (tx.settled && !tx.settledAt) tx.settledAt = nowIso;
                 tx.originalCurrency = baseCurr;
                 const newBaseUsd = Math.round((normalizedNew / rateFromUsd) * 100) / 100;
                 tx.signedAmount = isEntryCreditor ? -Math.abs(newBaseUsd) : Math.abs(newBaseUsd);
@@ -13369,6 +13393,16 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         }
 
         const approvedNewAmt = Number(pendingMod.newAmount);
+        const actualRepaid = Array.isArray(refTx.repaymentHistory)
+          ? refTx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
+          : 0;
+        if (actualRepaid > 0 && approvedNewAmt < actualRepaid - 0.0001) {
+          return res.status(400).json({
+            success: false,
+            belowRepaidAmount: true,
+            error: `لا يمكن قبول تعديل الدين إلى (${approvedNewAmt}) لأنه أقل من مجموع المبالغ المسددة بالفعل (${actualRepaid})`,
+          });
+        }
         const prevAmt = Number(pendingMod.previousAmount);
         const modDelta = Number(pendingMod.deltaAmount); // >0 = debt increased, <0 = debt decreased
         const modCurr = String(pendingMod.currency || baseCurr).toUpperCase();

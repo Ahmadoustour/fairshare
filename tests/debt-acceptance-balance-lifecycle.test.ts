@@ -1374,6 +1374,93 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       expect(restoreOff.body?.contacts || []).toHaveLength(0);
     });
   });
+
+  describe('Issue 7: Zero-Overpayment Debt Modification Invariant (Offline & Online)', () => {
+    test('Strictly rejects modifying a debt to an amount less than already repaid total (e.g. 110$ debt with 60$ repaid cannot be changed to 30$)', async () => {
+      const uA = `creditor_${Date.now()}`;
+      const uB = `debtor_${Date.now()}`;
+      const txId = `tx_debt_mod_${Date.now()}`;
+
+      // Set up confirmed debt with repayment history on server ledger
+      const initialDebt: Transaction = {
+        id: txId,
+        senderUsername: uA,
+        targetUsername: uB,
+        contactName: `@${uB}`,
+        originalAmount: 110,
+        signedAmount: -110,
+        remainingAmount: 50,
+        originalCurrency: 'USD',
+        category: 'General',
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        isDirectCashflow: false,
+        repaymentHistory: [
+          { repaymentId: 'rep_1', amount: 10, date: new Date().toISOString() },
+          { repaymentId: 'rep_2', amount: 50, date: new Date().toISOString() },
+        ],
+        date: new Date().toISOString(),
+      };
+
+      await request(app).post('/api/sync/backup').send({
+        userId: uA,
+        accountId: uA,
+        mode: 'ONLINE',
+        transactions: [initialDebt],
+      });
+
+      // Attempt 1: Reduce debt to 30$ (less than 60$ repaid) -> MUST BE REJECTED!
+      const resUnder = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uA,
+        counterpartyUsername: uB,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 30,
+        currency: 'USD',
+      });
+      expect(resUnder.status).toBe(400);
+      expect(resUnder.body.success).toBe(false);
+      expect(resUnder.body.belowRepaidAmount).toBe(true);
+
+      // Attempt 2: Reduce debt to 60.02$ (leaving 0.02$ remainder < 0.05) -> MUST BE REJECTED!
+      const resSubMin = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uA,
+        counterpartyUsername: uB,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 60.02,
+        currency: 'USD',
+      });
+      expect(resSubMin.status).toBe(400);
+      expect(resSubMin.body.success).toBe(false);
+      expect(resSubMin.body.belowMinimumAmount).toBe(true);
+
+      // Attempt 3: Reduce debt to exactly 60$ (equal to repaid) -> MUST SUCCEED and settle remaining to 0!
+      const resEqual = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uA,
+        counterpartyUsername: uB,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 60,
+        currency: 'USD',
+      });
+      expect(resEqual.status).toBe(200);
+      expect(resEqual.body.success).toBe(true);
+      expect(resEqual.body.newAmount).toBe(60);
+
+      // Verify on ledger: remainingAmount is 0 and settled is true
+      const checkRes = await request(app).post('/api/sync/restore').send({
+        userId: uA,
+        accountId: uA,
+        mode: 'ONLINE',
+      });
+      const savedTx = checkRes.body.transactions.find((t: any) => t.id === txId);
+      expect(savedTx).toBeDefined();
+      expect(savedTx.originalAmount).toBe(60);
+      expect(savedTx.remainingAmount).toBe(0);
+      expect(savedTx.settled).toBe(true);
+    });
+  });
 });
 
 

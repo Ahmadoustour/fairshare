@@ -515,9 +515,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         : 'EXPENSE'
     );
     const effectiveDebtAmt =
-      !tx.isDirectCashflow && tx.remainingAmount !== undefined
+      !tx.isDirectCashflow && tx.originalAmount !== undefined
+        ? tx.originalAmount
+        : (!tx.isDirectCashflow && tx.remainingAmount !== undefined
         ? tx.remainingAmount
-        : (tx.originalAmount || Math.abs(tx.signedAmount));
+        : Math.abs(tx.signedAmount));
     setEditAmount(String(effectiveDebtAmt));
     setEditCurrency(tx.originalCurrency || currencyCode);
     setEditNote(tx.note || '');
@@ -556,6 +558,31 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       editingPendingTx.flowType === 'EXPENSE'
     );
     const isOffline = activeSyncMode === 'OFFLINE' || editingPendingTx.mode === 'OFFLINE';
+
+    if (!isDirectEdit) {
+      const actualRepaid = Array.isArray(editingPendingTx.repaymentHistory)
+        ? editingPendingTx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
+        : 0;
+      if (actualRepaid > 0) {
+        if (numAmt < actualRepaid - 0.0001) {
+          setEditError(
+            isArabic
+              ? `⛔ خطأ: لا يمكن تعديل مبلغ الدين إلى (${numAmt}) لأنه أقل من مجموع ما تم تسديده بالفعل (${actualRepaid} ${editCurrency}). الحد الأدنى المسموح به هو (${actualRepaid} ${editCurrency}).`
+              : `⛔ Error: Debt amount cannot be less than already repaid total (${actualRepaid} ${editCurrency}). Minimum is (${actualRepaid} ${editCurrency}).`
+          );
+          return;
+        }
+        const remAfter = Math.round((numAmt - actualRepaid) * 100) / 100;
+        if (remAfter > 0.0001 && remAfter < 0.0499) {
+          setEditError(
+            isArabic
+              ? `⛔ خطأ: المبلغ الجديد يترك رصيداً متبقياً (${remAfter} ${editCurrency}) وهو أقل من 0.05. يرجى ضبط المبلغ ليساوي المسدد (${actualRepaid} ${editCurrency}) لإغلاق الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
+              : `⛔ Error: Remaining amount after repayments would be less than 0.05 (${remAfter} ${editCurrency}).`
+          );
+          return;
+        }
+      }
+    }
 
     const originalDueInput = toLocalDatetimeInputString(editingPendingTx.dueDate);
     if (!isOffline && !isDirectEdit && editDueDate && editDueDate !== originalDueInput) {
@@ -2276,6 +2303,26 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     onChange={(e) => setEditAmount(e.target.value)}
                     className="w-full px-3 py-2 text-center text-lg font-bold font-mono bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white"
                   />
+                  {(() => {
+                    const actualRepaidOnEdit = !isEditingDirect && Array.isArray(editingPendingTx.repaymentHistory)
+                      ? editingPendingTx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
+                      : 0;
+                    if (actualRepaidOnEdit <= 0) return null;
+                    return (
+                      <div className="mt-1.5 text-[11px] p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200 space-y-0.5">
+                        <span className="font-semibold block">
+                          {isArabic
+                            ? `ℹ️ تم سداد (${actualRepaidOnEdit} ${editCurrency}) من هذا الدين بالفعل.`
+                            : `ℹ️ (${actualRepaidOnEdit} ${editCurrency}) has already been repaid on this debt.`}
+                        </span>
+                        <span className="text-[10px] text-amber-700 dark:text-amber-300 block">
+                          {isArabic
+                            ? `الحد الأدنى لمبلغ الدين الجديد هو (${actualRepaidOnEdit} ${editCurrency}) لمنع السداد الزائد والتناقضات الحسابية.`
+                            : `Minimum new debt amount is (${actualRepaidOnEdit} ${editCurrency}) to prevent overpayment.`}
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div>

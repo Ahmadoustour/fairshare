@@ -33,9 +33,11 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
   const t = TRANSLATIONS[lang];
 
   const currentAmt = transaction
-    ? (transaction.remainingAmount !== undefined
+    ? (transaction.originalAmount !== undefined
+        ? Number(transaction.originalAmount)
+        : (transaction.remainingAmount !== undefined
         ? Number(transaction.remainingAmount)
-        : Number(transaction.originalAmount ?? Math.abs(transaction.signedAmount || 0)))
+        : Number(Math.abs(transaction.signedAmount || 0))))
     : 0;
   const currentCurr = (transaction?.originalCurrency || currencyCode) as CurrencyCode;
 
@@ -81,6 +83,29 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
           : 'Proposed amount cannot be less than 0.05 in any currency'
       );
       return;
+    }
+
+    const actualRepaid = Array.isArray(transaction.repaymentHistory)
+      ? transaction.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
+      : 0;
+    if (actualRepaid > 0) {
+      if (val < actualRepaid - 0.0001) {
+        setErrorMessage(
+          isArabic
+            ? `لا يمكن أن يكون المبلغ المقترح أقل من مجموع المبالغ المسددة بالفعل (${actualRepaid} ${selectedCurrency}). الحد الأدنى هو (${actualRepaid} ${selectedCurrency}).`
+            : `Proposed amount cannot be less than already repaid total (${actualRepaid} ${selectedCurrency}). Minimum is (${actualRepaid} ${selectedCurrency}).`
+        );
+        return;
+      }
+      const remAfter = Math.round((val - actualRepaid) * 100) / 100;
+      if (remAfter > 0.0001 && remAfter < 0.0499) {
+        setErrorMessage(
+          isArabic
+            ? `المبلغ المقترح يترك رصيداً متبقياً (${remAfter} ${selectedCurrency}) وهو أقل من الحد الأدنى 0.05.`
+            : `Remaining debt after previous repayments would be less than 0.05.`
+        );
+        return;
+      }
     }
 
     if (Math.abs(val - currentAmt) < 0.0001 && selectedCurrency === currentCurr) {
@@ -201,6 +226,21 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
                     {selectedCurrency}
                   </div>
                 </div>
+                {(() => {
+                  const actualRepaid = Array.isArray(transaction.repaymentHistory)
+                    ? transaction.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
+                    : 0;
+                  if (actualRepaid <= 0) return null;
+                  return (
+                    <div className="mt-1 text-[11px] p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200">
+                      <span>
+                        {isArabic
+                          ? `ℹ️ تم سداد (${actualRepaid} ${selectedCurrency}) من هذا الدين بالفعل. الحد الأدنى للمفاوضة هو (${actualRepaid} ${selectedCurrency}).`
+                          : `ℹ️ (${actualRepaid} ${selectedCurrency}) has already been repaid. Minimum negotiated amount is (${actualRepaid} ${selectedCurrency}).`}
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Reason / Note Input */}

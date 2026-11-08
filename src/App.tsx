@@ -4376,15 +4376,41 @@ export default function App() {
       const currentOrig = Number(tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
       const currentEffective =
         tx.remainingAmount !== undefined ? Number(tx.remainingAmount) : currentOrig;
-      const rawTargetAmt = updates.newAmount !== undefined ? Number(updates.newAmount) : currentEffective;
+      const rawTargetAmt = updates.newAmount !== undefined ? Number(updates.newAmount) : currentOrig;
       if (isNaN(rawTargetAmt) || rawTargetAmt < 0.05) {
         showToast(isArabic ? '⛔ خطأ: لا يمكن أن يكون المبلغ الجديد أقل من 0.05 بأي عملة!' : '⛔ Error: New amount cannot be less than 0.05 in any currency!');
         return;
       }
       const normalizedNew = isZeroDec ? Math.round(rawTargetAmt) : Math.round(rawTargetAmt * 100) / 100;
+
+      // Invariant: Zero-Overpayment Debt Modification Invariant (Offline & Online)
+      const actualRepaid = Array.isArray(tx.repaymentHistory)
+        ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
+        : 0;
+
+      if (actualRepaid > 0) {
+        if (normalizedNew < actualRepaid - 0.0001) {
+          showToast(
+            isArabic
+              ? `⛔ لا يمكن تعديل مبلغ الدين إلى (${formatRawInCurrency(normalizedNew, txCurr, true)}) لأنه أقل من مجموع المبالغ المسددة بالفعل (${formatRawInCurrency(actualRepaid, txCurr, true)}). الحد الأدنى المسموح به هو (${formatRawInCurrency(actualRepaid, txCurr, true)}).`
+              : `⛔ Cannot modify debt amount to (${formatRawInCurrency(normalizedNew, txCurr, false)}) because it is less than the already repaid amount (${formatRawInCurrency(actualRepaid, txCurr, false)}). Minimum allowed amount is (${formatRawInCurrency(actualRepaid, txCurr, false)}).`
+          );
+          return;
+        }
+        const remAfter = Math.round((normalizedNew - actualRepaid) * 100) / 100;
+        if (remAfter > 0.0001 && remAfter < 0.0499) {
+          showToast(
+            isArabic
+              ? `⛔ لا يمكن تعديل مبلغ الدين لأن الرصيد المتبقي بعد احتساب الدفعات السابقة سيكون (${remAfter} ${txCurr}) وهو أقل من الحد الأدنى 0.05. يرجى ضبط المبلغ ليكون مساوياً للمسدد (${formatRawInCurrency(actualRepaid, txCurr, true)}) لتسوية الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
+              : `⛔ Cannot modify debt: remaining amount after previous repayments would be (${remAfter} ${txCurr}), which is below 0.05. Either set it to (${formatRawInCurrency(actualRepaid, txCurr, false)}) to settle or increase so remaining is at least 0.05.`
+          );
+          return;
+        }
+      }
+
       const deltaAmt = isZeroDec
-        ? Math.round(normalizedNew - currentEffective)
-        : Math.round((normalizedNew - currentEffective) * 100) / 100;
+        ? Math.round(normalizedNew - currentOrig)
+        : Math.round((normalizedNew - currentOrig) * 100) / 100;
 
       // Role check: signedAmount < 0 means user paid/lent => CREDITOR; signedAmount > 0 => DEBTOR
       const isCreditor = (tx.signedAmount || 0) < 0;
@@ -4748,6 +4774,17 @@ export default function App() {
 
     if (action === 'ACCEPT') {
       const approvedNewAmt = Number(pendingMod.newAmount);
+      const actualRepaid = Array.isArray(tx.repaymentHistory)
+        ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
+        : 0;
+      if (actualRepaid > 0 && approvedNewAmt < actualRepaid - 0.0001) {
+        showToast(
+          isArabic
+            ? `⛔ لا يمكن قبول هذا التعديل لأن المبلغ الجديد (${approvedNewAmt} ${txCurr}) أقل من مجموع ما تم تسديده بالفعل (${actualRepaid} ${txCurr})`
+            : `⛔ Cannot accept: new amount (${approvedNewAmt} ${txCurr}) is below already repaid total (${actualRepaid} ${txCurr})`
+        );
+        return;
+      }
       const prevAmt = Number(pendingMod.previousAmount);
       const modDelta = Number(pendingMod.deltaAmount);
 
@@ -4779,9 +4816,6 @@ export default function App() {
       lastLocalWalletCashMutationRef.current = Date.now();
       mutationCooldownUntilRef.current = Date.now() + 4000;
 
-      const actualRepaid = Array.isArray(tx.repaymentHistory)
-        ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
-        : 0;
       const nextTotalOrig = approvedNewAmt;
       const nextRemaining = Math.max(0, Math.round((approvedNewAmt - actualRepaid) * 100) / 100);
       const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
@@ -5021,6 +5055,29 @@ export default function App() {
           : '⛔ Proposed amount cannot be less than 0.05 in any currency'
       );
       return;
+    }
+
+    const actualRepaid = Array.isArray(tx.repaymentHistory)
+      ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
+      : 0;
+    if (actualRepaid > 0) {
+      if (proposedAmount < actualRepaid - 0.0001) {
+        showToast(
+          isArabic
+            ? `⛔ لا يمكن اقتراح مبلغ (${formatRawInCurrency(proposedAmount, currency, true)}) لأنه أقل من مجموع المبالغ المسددة بالفعل (${formatRawInCurrency(actualRepaid, currency, true)}). الحد الأدنى المسموح به هو (${formatRawInCurrency(actualRepaid, currency, true)}).`
+            : `⛔ Cannot propose amount (${formatRawInCurrency(proposedAmount, currency, false)}) below already repaid total (${formatRawInCurrency(actualRepaid, currency, false)}). Minimum is (${formatRawInCurrency(actualRepaid, currency, false)}).`
+        );
+        return;
+      }
+      const remAfter = Math.round((proposedAmount - actualRepaid) * 100) / 100;
+      if (remAfter > 0.0001 && remAfter < 0.0499) {
+        showToast(
+          isArabic
+            ? `⛔ لا يمكن اقتراح هذا المبلغ لأن الرصيد المتبقي بعد احتساب الدفعات السابقة سيكون أقل من 0.05. يرجى ضبط المبلغ ليكون مساوياً للمسدد (${formatRawInCurrency(actualRepaid, currency, true)}) لتسوية الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
+            : `⛔ Proposed amount leaves remaining debt below 0.05.`
+        );
+        return;
+      }
     }
 
     const newRounds = currentRounds24h + 1;
