@@ -1,36 +1,36 @@
 {
   "itemsByUser": {
-    "iso_ua_137580_wlfe": [
+    "iso_ua_388306_a8tc": [
       {
-        "id": "txpend_tx_incoming_notif_137580_wlfe",
+        "id": "txpend_tx_incoming_notif_388306_a8tc",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @sender_137580_wlfe معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-07T14:18:57.619Z",
+        "message": "أرسل لك @sender_388306_a8tc معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-08T13:09:48.347Z",
         "read": false,
-        "transactionId": "tx_incoming_notif_137580_wlfe",
+        "transactionId": "tx_incoming_notif_388306_a8tc",
         "meta": {
           "amount": 75,
           "currency": "USD",
-          "contactName": "@sender_137580_wlfe",
-          "counterUsername": "sender_137580_wlfe"
+          "contactName": "@sender_388306_a8tc",
+          "counterUsername": "sender_388306_a8tc"
         }
       }
     ],
-    "usr_1794061137585_o22q": [
+    "usr_1794143388312_79tp": [
       {
-        "id": "txpend_tx_incoming_notif_137580_wlfe",
+        "id": "txpend_tx_incoming_notif_388306_a8tc",
         "type": "TRANSACTION_PENDING",
         "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @sender_137580_wlfe معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-07T14:18:57.619Z",
+        "message": "أرسل لك @sender_388306_a8tc معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-08T13:09:48.347Z",
         "read": false,
-        "transactionId": "tx_incoming_notif_137580_wlfe",
+        "transactionId": "tx_incoming_notif_388306_a8tc",
         "meta": {
           "amount": 75,
           "currency": "USD",
-          "contactName": "@sender_137580_wlfe",
-          "counterUsername": "sender_137580_wlfe"
+          "contactName": "@sender_388306_a8tc",
+          "counterUsername": "sender_388306_a8tc"
         }
       }
     ]

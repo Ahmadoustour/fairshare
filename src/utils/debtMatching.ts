@@ -11,21 +11,18 @@ export function cleanUsername(val?: string | null): string {
 
 export function isContactOnline(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
-  if (c.isOnlineLocal === true) return true;
-  if (c.isOnline === true || c.isOnlineVerified === true) return true;
-  if (c.mode === 'ONLINE') return true;
-  if (c.isOnline === false) return false;
-  if (c.mode === 'OFFLINE') return false;
+  if (c.mode === 'OFFLINE' || c.isOnline === false) return false;
+  if (c.mode === 'ONLINE' || c.isOnline === true || c.isOnlineLocal === true || c.isOnlineVerified === true || c.isFriend === true) return true;
   const id = String(c.id || '');
+  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_') || Boolean(c.username)) return true;
   if (id.startsWith('c-') && !id.startsWith('c-online-')) return false;
-  return true;
+  return false;
 }
 
 export function isContactOffline(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
-  if (c.isOnlineLocal === true) return false;
-  if (c.isOnline === true || c.isOnlineVerified === true) return false;
-  if (c.mode === 'ONLINE') return false;
+  if (c.mode === 'OFFLINE' || c.isOnline === false) return true;
+  if (c.mode === 'ONLINE' || c.isOnline === true || c.isOnlineLocal === true || c.isOnlineVerified === true || c.isFriend === true) return false;
   const id = String(c.id || '');
   if (id.startsWith('c-online-') || id.startsWith('cnt_peer_')) return false;
   if (c.username) return false;
@@ -82,7 +79,7 @@ export function isTransactionOnline(tx: any): boolean {
 
   const senderUser = String(tx.senderUsername || '').trim();
   const targetUser = String(tx.targetUsername || '').trim();
-  if ((senderUser || targetUser) && (tx.status === 'PENDING_APPROVAL' || tx.confirmedBy || tx.rejectedBy || tx.pendingExtension || tx.pendingAmountModification)) {
+  if ((senderUser || targetUser) && (tx.status === 'PENDING_APPROVAL' || tx.status === 'CONFIRMED' || tx.confirmedBy || tx.rejectedBy || tx.pendingExtension || tx.pendingAmountModification)) {
     return true;
   }
 
@@ -123,13 +120,13 @@ export function isTransactionForContact(
     return false;
   }
 
-  // An offline transaction must never match a verified online friend
-  if (contact.isOnline === true && isTransactionOffline(tx)) {
+  // An offline transaction must never match an online contact
+  if ((contact.isOnline === true || contact.mode === 'ONLINE') && isTransactionOffline(tx)) {
     return false;
   }
 
   // An offline contact must never match an online transaction
-  if (contact.isOnline === false && isTransactionOnline(tx)) {
+  if ((contact.isOnline === false || contact.mode === 'OFFLINE') && isTransactionOnline(tx)) {
     return false;
   }
 
@@ -237,13 +234,13 @@ export function isTransactionAssociatedWithContact(
     return false;
   }
 
-  // An offline transaction must never match a verified online friend
-  if (contact.isOnline === true && isTransactionOffline(tx)) {
+  // An offline transaction must never match an online contact
+  if ((contact.isOnline === true || contact.mode === 'ONLINE') && isTransactionOffline(tx)) {
     return false;
   }
 
   // An offline contact must never match an online transaction
-  if (contact.isOnline === false && isTransactionOnline(tx)) {
+  if ((contact.isOnline === false || contact.mode === 'OFFLINE') && isTransactionOnline(tx)) {
     return false;
   }
 

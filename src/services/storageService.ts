@@ -794,18 +794,6 @@ export const storageService = {
       }
     }
     let loadedMode = effectiveMode;
-    if (!raw && !mode) {
-      const altMode: AppSyncMode = effectiveMode === 'OFFLINE' ? 'ONLINE' : 'OFFLINE';
-      const altIds = isAlias ? ['acc_current', 'acc_main', activeId] : [activeId];
-      for (const fbId of altIds) {
-        const fbCand = safeLocalStorageGet(`fairshare_txs_${fbId}_${altMode}`);
-        if (fbCand) {
-          raw = fbCand;
-          loadedMode = altMode;
-          break;
-        }
-      }
-    }
     if (!raw) {
       // Check legacy once for initial migration
       const legacy = safeLocalStorageGet(STORAGE_KEYS.TRANSACTIONS);
@@ -925,16 +913,18 @@ export const storageService = {
   getWalletCash(accountId?: string, mode?: AppSyncMode): number {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const effectiveMode: AppSyncMode = mode || 'OFFLINE';
+    const accounts = this.getAccounts();
+    const acc = accounts.find((a) => a.id === activeId);
+    const effectiveMode: AppSyncMode = mode || acc?.mode || 'OFFLINE';
     
-    // 1. Read mode-specific key strictly for this account and mode
+    // 1. Read mode-specific key strictly for this account and mode (OFFLINE or ONLINE)
     const modeKey = `fairshare_wallet_cash_${activeId}_${effectiveMode}`;
     const rawModeVal = safeLocalStorageGet(modeKey);
     if (rawModeVal !== null) {
       return parseFloat(rawModeVal) || 0;
     }
 
-    // 2. Fallback check for alternate ID keys (e.g. acc_current vs acc_main)
+    // 2. Fallback check for alternate guest alias keys for the SAME mode
     const fallbackIds = Array.from(new Set([activeId, 'acc_current', 'acc_main'].filter(Boolean)));
     for (const fbId of fallbackIds) {
       const fbKey = `fairshare_wallet_cash_${fbId}_${effectiveMode}`;
@@ -944,38 +934,27 @@ export const storageService = {
       }
     }
 
-    // 3. Fallback to settings only if active account mode strictly matches effectiveMode
-    try {
-      const activeAccount = this.getActiveAccount();
-      if (activeAccount?.mode === effectiveMode) {
-        const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
-        if (rawSettings) {
-          const parsed = JSON.parse(rawSettings);
-          if (typeof parsed.currentWalletCashUSD === 'number') {
-            return parsed.currentWalletCashUSD;
-          }
-        }
-      }
-    } catch {}
-
+    // Strictly return 0 when no cash has been stored for this mode. Never fall back to shared settings or cross-mode keys!
     return 0;
   },
 
   saveWalletCash(cash: number, accountId?: string, mode?: AppSyncMode): void {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const effectiveMode: AppSyncMode = mode || 'OFFLINE';
+    const accounts = this.getAccounts();
+    const acc = accounts.find((a) => a.id === activeId);
+    const effectiveMode: AppSyncMode = mode || acc?.mode || 'OFFLINE';
     const modeKey = `fairshare_wallet_cash_${activeId}_${effectiveMode}`;
     const cashStr = cash.toString();
 
     // 1. Save strictly to this mode's wallet key (separate wallet for OFFLINE and ONLINE)
     safeLocalStorageSet(modeKey, cashStr);
 
-    // Always keep standard alias keys (acc_current and acc_main) in lockstep with the active account's wallet
+    // Keep standard alias keys in lockstep for the SAME mode
     safeLocalStorageSet(`fairshare_wallet_cash_acc_current_${effectiveMode}`, cashStr);
     safeLocalStorageSet(`fairshare_wallet_cash_acc_main_${effectiveMode}`, cashStr);
 
-    // 2. Mirror into app settings only if this mode matches current active account mode
+    // 2. Mirror into app settings only if this mode strictly matches current active account mode
     try {
       const activeAccount = this.getActiveAccount();
       const currentActiveMode = activeAccount?.mode || 'OFFLINE';

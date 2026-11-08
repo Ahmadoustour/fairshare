@@ -1,4 +1,4 @@
-import { FlowType } from '../src/types';
+import { FlowType, UserAccount } from '../src/types';
 import { storageService } from '../src/services/storageService';
 import { formatRawInCurrency, formatCurrencyValue, convertBetweenCurrencies } from '../src/utils/currencyRates';
 import { TRANSLATIONS } from '../src/utils/translations';
@@ -89,6 +89,36 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       storageService.saveWalletCash(300, accId, 'OFFLINE');
       expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(300);
       expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(1200);
+    });
+
+    it('strictly prevents offline wallet cash from leaking into online mode during mode switch', () => {
+      const guestAccId = 'acc_current';
+      // User is offline and accumulates cash
+      storageService.saveWalletCash(850, guestAccId, 'OFFLINE');
+      expect(storageService.getWalletCash(guestAccId, 'OFFLINE')).toBe(850);
+
+      // Verify that querying ONLINE mode before any online cash is saved returns strictly 0 (no leak from offline)
+      expect(storageService.getWalletCash(guestAccId, 'ONLINE')).toBe(0);
+      expect(storageService.getSettings(guestAccId, 'ONLINE').currentWalletCashUSD).toBe(0);
+
+      // Even if active account mode is set to ONLINE, getWalletCash must return 0 for ONLINE
+      const onlineAcc: UserAccount = {
+        id: guestAccId,
+        name: 'حسابي',
+        avatarColor: 'from-emerald-500 to-teal-600',
+        createdAt: new Date().toISOString(),
+        mode: 'ONLINE',
+        isCurrent: true,
+        emailVerified: true,
+      };
+      storageService.saveAccounts([onlineAcc]);
+      storageService.setActiveAccount(guestAccId);
+
+      expect(storageService.getWalletCash(guestAccId, 'ONLINE')).toBe(0);
+      expect(storageService.getSettings(guestAccId, 'ONLINE').currentWalletCashUSD).toBe(0);
+      // Offline wallet must still preserve its 850
+      expect(storageService.getWalletCash(guestAccId, 'OFFLINE')).toBe(850);
+      expect(storageService.getSettings(guestAccId, 'OFFLINE').currentWalletCashUSD).toBe(850);
     });
   });
 

@@ -2043,6 +2043,7 @@ export const apiService = {
       category?: string;
     };
     walletCash?: number;
+    mode?: AppSyncMode;
   }): Promise<{ success: boolean; updatedCount?: number; message?: string; error?: string }> {
     try {
       const res = await fetch('/api/transactions/edit-direct', {

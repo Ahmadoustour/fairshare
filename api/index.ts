@@ -6229,32 +6229,37 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       const safeUser = { ...matchedUser };
       delete (safeUser as any).passwordHash;
 
-      // Attach saved currency preferences from ledgers if not present on user
+      // Attach saved currency preferences and online wallet cash from ONLINE ledgers strictly
       const ledgers = getLedgers();
-      const userLedgerKeys = Object.keys(ledgers).filter((k) => k.startsWith(`${matchedUser.id}_`));
-      let latestLedger: ServerLedgerEntry | undefined;
-      for (const k of userLedgerKeys) {
+      const userOnlineLedgerKeys = Object.keys(ledgers).filter(
+        (k) => k.startsWith(`${matchedUser.id}_`) && k.endsWith('_ONLINE') && !k.endsWith('_accounts_list')
+      );
+      let latestOnlineLedger: ServerLedgerEntry | undefined;
+      for (const k of userOnlineLedgerKeys) {
         const l = ledgers[k];
-        if (!latestLedger || (l.updatedAt && l.updatedAt > (latestLedger.updatedAt || ''))) {
-          latestLedger = l;
+        if (!latestOnlineLedger || (l.updatedAt && l.updatedAt > (latestOnlineLedger.updatedAt || ''))) {
+          latestOnlineLedger = l;
         }
       }
 
+      // Offline ledger wallet cash must NEVER leak into online user profile!
       if (typeof matchedUser.walletCash === 'number') {
         safeUser.walletCash = matchedUser.walletCash;
-      } else if (latestLedger && typeof latestLedger.walletCash === 'number') {
-        safeUser.walletCash = latestLedger.walletCash;
+      } else if (latestOnlineLedger && typeof latestOnlineLedger.walletCash === 'number') {
+        safeUser.walletCash = latestOnlineLedger.walletCash;
+      } else {
+        safeUser.walletCash = 0;
       }
 
-      if (latestLedger) {
-        if (!safeUser.preferredCurrency && latestLedger.currency) {
-          safeUser.preferredCurrency = latestLedger.currency;
+      if (latestOnlineLedger) {
+        if (!safeUser.preferredCurrency && latestOnlineLedger.currency) {
+          safeUser.preferredCurrency = latestOnlineLedger.currency;
         }
-        if (!safeUser.walletCurrency && (latestLedger.walletCurrency || latestLedger.currency)) {
-          safeUser.walletCurrency = latestLedger.walletCurrency || latestLedger.currency;
+        if (!safeUser.walletCurrency && (latestOnlineLedger.walletCurrency || latestOnlineLedger.currency)) {
+          safeUser.walletCurrency = latestOnlineLedger.walletCurrency || latestOnlineLedger.currency;
         }
-        if (!safeUser.secondaryCurrency && latestLedger.secondaryCurrency) {
-          safeUser.secondaryCurrency = latestLedger.secondaryCurrency;
+        if (!safeUser.secondaryCurrency && latestOnlineLedger.secondaryCurrency) {
+          safeUser.secondaryCurrency = latestOnlineLedger.secondaryCurrency;
         }
       }
 
@@ -8110,21 +8115,18 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
 
 function isContactOnlineServer(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
-  if (c.isOnlineLocal === true) return true;
-  if (c.isOnline === true || c.isOnlineVerified === true) return true;
-  if (c.mode === 'ONLINE') return true;
-  if (c.isOnline === false) return false;
-  if (c.mode === 'OFFLINE') return false;
+  if (c.mode === 'OFFLINE' || c.isOnline === false) return false;
+  if (c.mode === 'ONLINE' || c.isOnline === true || c.isOnlineLocal === true || c.isOnlineVerified === true || c.isFriend === true) return true;
   const id = String(c.id || '');
+  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_') || Boolean(c.username)) return true;
   if (id.startsWith('c-') && !id.startsWith('c-online-')) return false;
-  return true;
+  return false;
 }
 
 function isContactOfflineServer(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
-  if (c.isOnlineLocal === true) return false;
-  if (c.isOnline === true || c.isOnlineVerified === true) return false;
-  if (c.mode === 'ONLINE') return false;
+  if (c.mode === 'OFFLINE' || c.isOnline === false) return true;
+  if (c.mode === 'ONLINE' || c.isOnline === true || c.isOnlineLocal === true || c.isOnlineVerified === true || c.isFriend === true) return false;
   const id = String(c.id || '');
   if (id.startsWith('c-online-') || id.startsWith('cnt_peer_')) return false;
   if (c.username) return false;
@@ -8152,7 +8154,7 @@ function isTransactionOnlineServer(tx: any): boolean {
 
   const senderUser = String(tx.senderUsername || '').trim();
   const targetUser = String(tx.targetUsername || '').trim();
-  if ((senderUser || targetUser) && (tx.status === 'PENDING_APPROVAL' || tx.confirmedBy || tx.rejectedBy || tx.pendingExtension || tx.pendingAmountModification)) {
+  if ((senderUser || targetUser) && (tx.status === 'PENDING_APPROVAL' || tx.status === 'CONFIRMED' || tx.confirmedBy || tx.rejectedBy || tx.pendingExtension || tx.pendingAmountModification)) {
     return true;
   }
 
@@ -12892,7 +12894,8 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
       }
     }
 
-    if (typeof walletCash === 'number' && !isNaN(walletCash) && effectiveUserId) {
+    const callerMode = req.body?.mode || (locatedTx?.mode === 'OFFLINE' ? 'OFFLINE' : 'ONLINE');
+    if (callerMode === 'ONLINE' && typeof walletCash === 'number' && !isNaN(walletCash) && effectiveUserId) {
       const uIdx = users.findIndex((u) => u.id === effectiveUserId);
       if (uIdx !== -1) {
         users[uIdx].walletCash = walletCash;

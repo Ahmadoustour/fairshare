@@ -2751,14 +2751,16 @@ export default function App() {
           mode: activeAccount.mode,
           walletCash: updatedWalletCash,
         });
-        await apiService.syncWalletCash({
-          userId: authUser.id,
-          walletCash: updatedWalletCash,
-          currency: updatedSettings.currency,
-          walletCurrency: updatedSettings.walletCurrency,
-          secondaryCurrency: updatedSettings.secondaryCurrency,
-          mode: activeAccount.mode,
-        });
+        if (activeAccount.mode === 'ONLINE') {
+          await apiService.syncWalletCash({
+            userId: authUser.id,
+            walletCash: updatedWalletCash,
+            currency: updatedSettings.currency,
+            walletCurrency: updatedSettings.walletCurrency,
+            secondaryCurrency: updatedSettings.secondaryCurrency,
+            mode: activeAccount.mode,
+          });
+        }
       }).catch(() => {});
     }
 
@@ -3539,7 +3541,7 @@ export default function App() {
     }
     syncCurrentLedger(contacts, transactions, roundedCash, newSettings);
 
-    if (authUser) {
+    if (authUser && activeAccount.mode === 'ONLINE') {
       apiService.syncWalletCash({
         userId: authUser.id,
         walletCash: roundedCash,
@@ -3579,7 +3581,7 @@ export default function App() {
       saveRegisteredUser({ ...authUser, walletCash: newCash });
     }
     syncCurrentLedger(contacts, transactions, newCash, newSettings);
-    if (authUser) {
+    if (authUser && activeAccount.mode === 'ONLINE') {
       apiService.syncWalletCash({
         userId: authUser.id,
         walletCash: newCash,
@@ -3620,7 +3622,7 @@ export default function App() {
     }
     syncCurrentLedger(contacts, transactions, roundedCash, newSettings);
 
-    if (authUser) {
+    if (authUser && activeAccount.mode === 'ONLINE') {
       apiService.syncWalletCash({
         userId: authUser.id,
         walletCash: roundedCash,
@@ -4107,14 +4109,16 @@ export default function App() {
             walletCash: updatedWalletCash,
           });
         }
-        await apiService.syncWalletCash({
-          userId: authUser.id,
-          walletCash: updatedWalletCash,
-          currency: updatedSettings.currency,
-          walletCurrency: updatedSettings.walletCurrency,
-          secondaryCurrency: updatedSettings.secondaryCurrency,
-          mode: activeAccount.mode,
-        });
+        if (activeAccount.mode === 'ONLINE') {
+          await apiService.syncWalletCash({
+            userId: authUser.id,
+            walletCash: updatedWalletCash,
+            currency: updatedSettings.currency,
+            walletCurrency: updatedSettings.walletCurrency,
+            secondaryCurrency: updatedSettings.secondaryCurrency,
+            mode: activeAccount.mode,
+          });
+        }
       }).catch(() => {});
     }
 
@@ -4278,6 +4282,7 @@ export default function App() {
             accountId: activeAccount.id,
             username: authUser.username,
             transactionId: tx.id,
+            mode: activeAccount.mode,
             updates: {
               contactName: isRequestCashflow ? tx.contactName : nextContactName,
               flowType: nextFlowType,
@@ -6476,13 +6481,24 @@ export default function App() {
 
     setContacts(localContacts);
     setTransactions(localTxs);
-    if (typeof user.walletCash === 'number') {
+    if (isNewRegistration && targetAcc.mode === 'ONLINE') {
+      storageService.saveWalletCash(0, targetAcc.id, 'ONLINE');
+      currentWalletCashRef.current = 0;
+      setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
+    } else if (typeof user.walletCash === 'number') {
       storageService.saveWalletCash(user.walletCash, targetAcc.id, targetAcc.mode);
       currentWalletCashRef.current = user.walletCash ?? 0;
       setSettings((prev) => ({ ...prev, currentWalletCashUSD: user.walletCash ?? 0 }));
+    } else if (targetAcc.mode === 'ONLINE') {
+      storageService.saveWalletCash(0, targetAcc.id, 'ONLINE');
+      currentWalletCashRef.current = 0;
+      setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
     } else if (localCash > 0) {
       currentWalletCashRef.current = localCash;
       setSettings((prev) => ({ ...prev, currentWalletCashUSD: localCash }));
+    } else {
+      currentWalletCashRef.current = 0;
+      setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
     }
 
     const restored = await apiService.restoreLedger({
