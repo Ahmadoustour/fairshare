@@ -899,68 +899,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               </span>
             </button>
           </>
-        {activeSyncMode === 'ONLINE' ? (
-          <>
-            <button
-              onClick={() => handleSelectFilter('EXPENSE_REQUEST')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-                filterType === 'EXPENSE_REQUEST'
-                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
-                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-              }`}
-            >
-              <span>📩</span>
-              <span>{isArabic ? 'طلبات المصاريف' : 'Expense Requests'}</span>
-              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
-                ({expenseRequestCount})
-              </span>
-            </button>
-
-            <button
-              onClick={() => handleSelectFilter('EXPENSE_LOCAL')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-                filterType === 'EXPENSE_LOCAL'
-                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
-                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-              }`}
-            >
-              <span>👤</span>
-              <span>{isArabic ? 'مصروف شخصي مباشر' : 'Direct Personal Expense'}</span>
-              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
-                ({expenseLocalCount})
-              </span>
-            </button>
-
-            <button
-              onClick={() => handleSelectFilter('INCOME_REQUEST')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-                filterType === 'INCOME_REQUEST'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
-                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-              }`}
-            >
-              <span>📩</span>
-              <span>{isArabic ? 'طلبات العوائد' : 'Revenue Requests'}</span>
-              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
-                ({incomeRequestCount})
-              </span>
-            </button>
-
-            <button
-              onClick={() => handleSelectFilter('INCOME_LOCAL')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-                filterType === 'INCOME_LOCAL'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
-                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-              }`}
-            >
-              <span>👤</span>
-              <span>{isArabic ? 'عائد شخصي مباشر' : 'Direct Personal Revenue'}</span>
-              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
-                ({incomeLocalCount})
-              </span>
-            </button>
-          </>
         ) : null}
 
         {/* 1. المصاريف (من دون أجل) */}
