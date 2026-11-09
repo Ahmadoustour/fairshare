@@ -454,10 +454,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const sourceDirect = categoryTransactions.filter((t) => !t.isRequestCashflow).length;
     const sourceRequest = categoryTransactions.filter((t) => Boolean(t.isRequestCashflow)).length;
 
-    // Filtered by current sourceFilter
+    // Filtered by current sourceFilter (Online only; strictly bypassed and excluded in OFFLINE mode)
     const afterSource = categoryTransactions.filter((t) => {
-      if (sourceFilter === 'DIRECT') return !t.isRequestCashflow;
-      if (sourceFilter === 'REQUEST') return Boolean(t.isRequestCashflow);
+      if (activeSyncMode === 'ONLINE') {
+        if (sourceFilter === 'DIRECT') return !t.isRequestCashflow;
+        if (sourceFilter === 'REQUEST') return Boolean(t.isRequestCashflow);
+      }
       return true;
     });
 
@@ -493,7 +495,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       statusSettled,
       overdueCount,
     };
-  }, [categoryTransactions, sourceFilter, timingFilter, debtSettlementFilter]);
+  }, [categoryTransactions, sourceFilter, timingFilter, debtSettlementFilter, activeSyncMode]);
 
   // Unique currencies present in transactions
   const availableCurrencies = useMemo(() => {
@@ -1085,7 +1087,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       </div>
 
       {/* Dynamic Filter Results Summary Bar */}
-      {(filterType !== 'ALL' || sourceFilter !== 'ALL' || timingFilter !== 'ALL' || debtSettlementFilter !== 'ALL' || isOverdueOnly || selectedCurrencyFilter !== 'ALL' || searchQuery.trim()) && (
+      {(filterType !== 'ALL' || (activeSyncMode === 'ONLINE' && sourceFilter !== 'ALL') || timingFilter !== 'ALL' || debtSettlementFilter !== 'ALL' || isOverdueOnly || selectedCurrencyFilter !== 'ALL' || searchQuery.trim()) && (
         <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#161B26] border border-slate-200 dark:border-zinc-800/80 flex items-center justify-between text-xs animate-in fade-in flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <Filter className="w-3.5 h-3.5 text-emerald-500" />

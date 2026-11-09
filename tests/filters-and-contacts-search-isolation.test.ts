@@ -516,6 +516,87 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       expect(creditSettled.length).toBe(2);
       expect(creditUnsettled.length + creditSettled.length).toBe(4);
     });
+
+    it('Offline Mode Filter Invariant: Applies identical category, timing, and settlement logic without any source options', () => {
+      // Offline dataset (all mode === 'OFFLINE' or local contacts)
+      const offlineDataset: Transaction[] = [
+        // 1. Direct Expense
+        { id: 'off_exp_1', contactName: 'سوبرماركت', signedAmount: -50, flowType: 'EXPENSE', isDirectCashflow: true, category: 'Food', date: '2026-11-05T10:00:00Z', mode: 'OFFLINE' },
+        // 2. Direct Income
+        { id: 'off_inc_1', contactName: 'عمل حر', signedAmount: 300, flowType: 'INCOME', isDirectCashflow: true, category: 'General', date: '2026-11-01T09:00:00Z', mode: 'OFFLINE' },
+        // 3. Undated Debt Lent - Unsettled
+        { id: 'off_debt_unsettled', contactName: 'أيمن', signedAmount: -100, flowType: 'YOU_PAID_THEM', isDirectCashflow: false, settled: false, category: 'General', date: '2026-11-03T10:00:00Z', mode: 'OFFLINE' },
+        // 4. Undated Debt Lent - Settled
+        { id: 'off_debt_settled', contactName: 'أيمن', signedAmount: -40, flowType: 'YOU_PAID_THEM', isDirectCashflow: false, settled: true, category: 'General', date: '2026-11-01T10:00:00Z', mode: 'OFFLINE' },
+        // 5. Dated Debt Lent - Unsettled & Overdue
+        { id: 'off_dated_overdue', contactName: 'مازن', signedAmount: -80, flowType: 'YOU_PAID_THEM', dueDate: pastDueDate, isDirectCashflow: false, settled: false, category: 'General', date: '2026-10-15T10:00:00Z', mode: 'OFFLINE' },
+        // 6. Dated Debt Borrowed - Unsettled
+        { id: 'off_cred_unsettled', contactName: 'هادي', signedAmount: 150, flowType: 'THEY_GAVE_YOU', dueDate: futureDueDate, isDirectCashflow: false, settled: false, category: 'General', date: '2026-11-04T11:00:00Z', mode: 'OFFLINE' },
+      ];
+
+      const isTxSettled = (t: Transaction): boolean => {
+        if (!t || t.status === 'REJECTED') return false;
+        if (t.settled === true) return true;
+        if (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0) return true;
+        if (isDebtTx(t)) return false;
+        if (hasDueDate(t)) return false;
+        if (t.settled === false) return false;
+        return true;
+      };
+
+      const isTxUnsettled = (t: Transaction): boolean => !isTxSettled(t);
+
+      // Filtering in Offline: category, timing, settlement (no source options!)
+      const filterOffline = (
+        txs: Transaction[],
+        category: 'ALL' | 'EXPENSE' | 'INCOME' | 'DEBIT' | 'CREDIT',
+        timing: 'ALL' | 'UNDATED' | 'DATED',
+        settlement: 'ALL' | 'UNSETTLED' | 'SETTLED',
+        overdueOnly = false
+      ) => {
+        return txs.filter((tx) => {
+          if (category === 'EXPENSE' && tx.flowType !== 'EXPENSE') return false;
+          if (category === 'INCOME' && tx.flowType !== 'INCOME') return false;
+          if (category === 'DEBIT' && (!isDebtTx(tx) || tx.signedAmount >= 0)) return false;
+          if (category === 'CREDIT' && (!isDebtTx(tx) || tx.signedAmount <= 0)) return false;
+
+          if (timing === 'UNDATED' && hasDueDate(tx)) return false;
+          if (timing === 'DATED' && !hasDueDate(tx)) return false;
+
+          if (settlement === 'UNSETTLED' && !isTxUnsettled(tx)) return false;
+          if (settlement === 'SETTLED' && !isTxSettled(tx)) return false;
+
+          if (overdueOnly) {
+            if (!hasDueDatePassed(tx, now) || !isTxUnsettled(tx)) return false;
+          }
+
+          return true;
+        });
+      };
+
+      // In Offline: ALL category
+      expect(filterOffline(offlineDataset, 'ALL', 'ALL', 'ALL').length).toBe(6);
+      expect(filterOffline(offlineDataset, 'ALL', 'ALL', 'UNSETTLED').length).toBe(3);
+      expect(filterOffline(offlineDataset, 'ALL', 'ALL', 'SETTLED').length).toBe(3);
+
+      // In Offline: EXPENSE category (settled: direct expense is paid immediately)
+      expect(filterOffline(offlineDataset, 'EXPENSE', 'ALL', 'ALL').length).toBe(1);
+      expect(filterOffline(offlineDataset, 'EXPENSE', 'ALL', 'SETTLED').length).toBe(1);
+      expect(filterOffline(offlineDataset, 'EXPENSE', 'ALL', 'UNSETTLED').length).toBe(0);
+
+      // In Offline: DEBIT (ديون لك) with Undated vs Dated and Overdue
+      expect(filterOffline(offlineDataset, 'DEBIT', 'ALL', 'ALL').length).toBe(3);
+      expect(filterOffline(offlineDataset, 'DEBIT', 'UNDATED', 'ALL').length).toBe(2);
+      expect(filterOffline(offlineDataset, 'DEBIT', 'UNDATED', 'UNSETTLED').length).toBe(1);
+      expect(filterOffline(offlineDataset, 'DEBIT', 'UNDATED', 'SETTLED').length).toBe(1);
+      expect(filterOffline(offlineDataset, 'DEBIT', 'DATED', 'ALL').length).toBe(1);
+      expect(filterOffline(offlineDataset, 'DEBIT', 'DATED', 'UNSETTLED', true).length).toBe(1); // overdue
+      expect(filterOffline(offlineDataset, 'DEBIT', 'DATED', 'UNSETTLED', true)[0].id).toBe('off_dated_overdue');
+
+      // In Offline: CREDIT (ديون عليك)
+      expect(filterOffline(offlineDataset, 'CREDIT', 'ALL', 'ALL').length).toBe(1);
+      expect(filterOffline(offlineDataset, 'CREDIT', 'DATED', 'UNSETTLED').length).toBe(1);
+    });
   });
 
   describe('Part 2: Friends vs Local Contacts Search Isolation in ONLINE Mode', () => {
