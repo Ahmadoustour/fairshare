@@ -110,7 +110,7 @@ export function isTransactionOnline(tx: any): boolean {
   if (tx.mode === 'OFFLINE') return false;
   if (tx.mode === 'ONLINE') return true;
 
-  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') {
+  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.isDirectDebt) {
     if (tx.mode === 'ONLINE') return true;
     if (tx.mode === 'OFFLINE') return false;
     const cid = String(tx.contactId || '');

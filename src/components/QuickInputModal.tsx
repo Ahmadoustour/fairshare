@@ -118,6 +118,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   const [entryMode, setEntryMode] = useState<'DEBT' | 'DIRECT'>(initialContactName ? 'DEBT' : 'DEBT');
   // Online Mode Cashflow Type: 'REQUEST' (Bilateral request to friend) vs 'LOCAL' (Local entry in online ledger)
   const [onlineCashflowType, setOnlineCashflowType] = useState<'REQUEST' | 'LOCAL'>('REQUEST');
+  // Online Mode Debt Type: 'DIRECT' (Direct local contact debt) vs 'REQUEST' (Bilateral request to friend)
+  const [onlineDebtType, setOnlineDebtType] = useState<'DIRECT' | 'REQUEST'>('DIRECT');
   const [contactInput, setContactInput] = useState(initialContactName);
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
   const [amountSign, setAmountSign] = useState<'+' | '-'>(initialSign);
@@ -169,6 +171,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           (c) => c.name.toLowerCase() === initialContactName.toLowerCase()
         );
         setSelectedContact(match || null);
+        if (match && (match.isFriend || match.isOnlineVerified || match.name.startsWith('@'))) {
+          setOnlineDebtType('REQUEST');
+        } else {
+          setOnlineDebtType('DIRECT');
+        }
         setAmountSign(initialSign);
         setRawAmountValue('');
         setTxCurrency(currencyCode);
@@ -187,6 +194,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               setEntryMode(parsed.entryMode || 'DEBT');
               if (parsed.onlineCashflowType === 'REQUEST' || parsed.onlineCashflowType === 'LOCAL') {
                 setOnlineCashflowType(parsed.onlineCashflowType);
+              }
+              if (parsed.onlineDebtType === 'REQUEST' || parsed.onlineDebtType === 'DIRECT') {
+                setOnlineDebtType(parsed.onlineDebtType);
               }
               setContactInput(parsed.contactInput || '');
               setAmountSign(parsed.amountSign || initialSign);
@@ -208,6 +218,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           setContactInput('');
           setSelectedContact(null);
           setOnlineCashflowType('REQUEST');
+          setOnlineDebtType('DIRECT');
           setAmountSign(initialSign);
           setRawAmountValue('');
           setTxCurrency(currencyCode);
@@ -236,6 +247,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           JSON.stringify({
             entryMode,
             onlineCashflowType,
+            onlineDebtType,
             contactInput,
             rawAmountValue,
             amountSign,
@@ -254,6 +266,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     isOpen,
     entryMode,
     onlineCashflowType,
+    onlineDebtType,
     contactInput,
     rawAmountValue,
     amountSign,
@@ -423,18 +436,26 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     if (rawAmountValue.trim() === '' || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting) return;
 
     const isRequestCashflow = entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'REQUEST';
-    const isDirect = entryMode === 'DIRECT' && !isRequestCashflow;
+    const isDirectDebt = entryMode === 'DEBT' && (activeSyncMode === 'OFFLINE' || onlineDebtType === 'DIRECT');
+    const isDirectCashflow = entryMode === 'DIRECT' && !isRequestCashflow;
+    const isDirect = isDirectCashflow || isDirectDebt;
     const fallbackDirectName = amountSign === '+'
       ? (isArabic ? 'عوائد نقدية' : 'Cash Income')
       : (isArabic ? 'مصاريف نقدية' : 'Direct Expense');
-    const name = contactInput.trim() || (isDirect ? fallbackDirectName : '');
+    const name = contactInput.trim() || (isDirectCashflow ? fallbackDirectName : '');
 
-    if (!isDirect && !name) {
-      if (isRequestCashflow) {
+    if (!name) {
+      if (isRequestCashflow || (entryMode === 'DEBT' && onlineDebtType === 'REQUEST')) {
         setDuplicateWarning(
           isArabic
             ? 'يرجى اختيار أو كتابة معرف الصديق المقبول (@username) لإرسال الطلب إليه.'
             : 'Please select or enter an accepted friend username (@username).'
+        );
+      } else {
+        setDuplicateWarning(
+          isArabic
+            ? 'يرجى اختيار أو كتابة اسم جهة الاتصال للدين المباشر.'
+            : 'Please enter a contact name for the direct debt.'
         );
       }
       return;
@@ -682,13 +703,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           note: note.trim() || undefined,
           date: new Date().toISOString(),
           flowType: currentFlowType,
-          isDirectCashflow: isDirect,
+          isDirectCashflow: isDirectCashflow,
+          isDirectDebt: isDirectDebt,
           isRequestCashflow: false,
           mode: activeSyncMode,
-          status: activeSyncMode === 'ONLINE' && !isDirect ? 'PENDING_APPROVAL' : 'CONFIRMED',
+          status: isDirectDebt ? 'CONFIRMED' : (activeSyncMode === 'ONLINE' && !isDirect ? 'PENDING_APPROVAL' : 'CONFIRMED'),
           isImmutable: false,
         },
-        newContactName || (entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'LOCAL' && name.trim() ? name.trim() : undefined)
+        newContactName || (entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'LOCAL' && name.trim() ? name.trim() : (isDirectDebt && name.trim() ? name.trim() : undefined))
       );
     }
 
@@ -873,10 +895,79 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
           )}
 
+          {/* Sub-selector for Online Debts: Direct Contact Debt vs Friend Request */}
+          {activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && (
+            <div className="space-y-1.5 p-2.5 rounded-xl bg-slate-100/80 dark:bg-zinc-900/80 border border-slate-200 dark:border-zinc-800 animate-in fade-in-50 duration-150">
+              <div className="flex items-center justify-between text-[11px] px-1 font-semibold text-slate-600 dark:text-zinc-400">
+                <span>
+                  {amountSign === '+'
+                    ? (isArabic ? 'نوع تسجيل الدين (عليك) في الأونلاين:' : 'Online Borrowed Debt Entry Type:')
+                    : (isArabic ? 'نوع تسجيل الدين (لك) في الأونلاين:' : 'Online Lent Debt Entry Type:')}
+                </span>
+                <span className={`text-[10px] font-mono font-bold ${onlineDebtType === 'REQUEST' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                  {onlineDebtType === 'REQUEST'
+                    ? (isArabic ? '📩 طلب دين لصديق موثق' : '📩 Friend Request')
+                    : (isArabic ? '👤 دين شخصي مباشر' : '👤 Direct Personal Debt')}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlineDebtType('DIRECT');
+                    setDuplicateWarning(null);
+                  }}
+                  className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border cursor-pointer ${
+                    onlineDebtType === 'DIRECT'
+                      ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 border-emerald-400 dark:border-emerald-500/50 shadow-xs ring-1 ring-emerald-500/20'
+                      : 'bg-slate-200/50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 border-transparent hover:text-slate-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <span>👤</span>
+                  <span>{isArabic ? 'دين شخصي مباشر' : 'Direct Personal Debt'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlineDebtType('REQUEST');
+                    setDuplicateWarning(null);
+                  }}
+                  className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border cursor-pointer ${
+                    onlineDebtType === 'REQUEST'
+                      ? 'bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300 border-blue-400 dark:border-blue-500/50 shadow-xs ring-1 ring-blue-500/20'
+                      : 'bg-slate-200/50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 border-transparent hover:text-slate-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <span>📩</span>
+                  <span>{isArabic ? 'طلب دين لصديق' : 'Friend Request'}</span>
+                </button>
+              </div>
+
+              {/* Explanatory banner */}
+              <div className="text-[11px] leading-relaxed p-2 rounded-lg bg-white/90 dark:bg-zinc-950/80 border border-slate-200/80 dark:border-zinc-800/80">
+                {onlineDebtType === 'DIRECT' ? (
+                  <p className="text-emerald-800 dark:text-emerald-300 font-medium">
+                    {isArabic
+                      ? '💡 دين شخصي مباشر: يُسجل فوراً لجهة الاتصال بدون انتظار موافقة طرف آخر، ويؤثر على كاش المحفظة لحظياً (غير مقيد بكوتا المعاملات).'
+                      : '💡 Direct Personal Debt: Recorded immediately for contact without peer confirmation, updates wallet cash instantly (unlimited transactions).'}
+                  </p>
+                ) : (
+                  <p className="text-blue-800 dark:text-blue-300 font-medium">
+                    {isArabic
+                      ? '💡 طلب دين لصديق: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ويتطلب موافقته لاعتماده في الدفتر.'
+                      : '💡 Friend Request: Sent to accepted friends only (@username) requiring peer confirmation.'}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Contact or Source / Place Input */}
           {(() => {
-            const isFriendTargetRequired = activeSyncMode === 'ONLINE' && (entryMode === 'DEBT' || (entryMode === 'DIRECT' && onlineCashflowType === 'REQUEST'));
-            const isLocalOnline = activeSyncMode === 'ONLINE' && entryMode === 'DIRECT' && onlineCashflowType === 'LOCAL';
+            const isFriendTargetRequired = activeSyncMode === 'ONLINE' && ((entryMode === 'DEBT' && onlineDebtType === 'REQUEST') || (entryMode === 'DIRECT' && onlineCashflowType === 'REQUEST'));
+            const isLocalOnline = activeSyncMode === 'ONLINE' && ((entryMode === 'DIRECT' && onlineCashflowType === 'LOCAL') || (entryMode === 'DEBT' && onlineDebtType === 'DIRECT'));
 
             return (
               <div className="relative">
@@ -884,6 +975,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
                     {isFriendTargetRequired
                       ? (isArabic ? 'اسم المعرف (@username)' : 'Username (@username)')
+                      : (activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && onlineDebtType === 'DIRECT')
+                      ? (isArabic ? 'اسم جهة الاتصال (دين مباشر)' : 'Contact Name (Direct Debt)')
                       : isLocalOnline
                       ? (isArabic ? 'اسم المصدر أو الجهة (مثل: متجر، مطعم، عمل)' : 'Source or Place Name (e.g. Store, Restaurant, Work)')
                       : entryMode === 'DIRECT'
@@ -933,6 +1026,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     placeholder={
                       isFriendTargetRequired
                         ? (isArabic ? 'اختر من الأصدقاء المقبولين (@username)...' : 'Select accepted friend (@username)...')
+                        : (activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && onlineDebtType === 'DIRECT')
+                        ? (isArabic ? 'اختر أو اكتب اسم جهة الاتصال للدين المباشر...' : 'Select or enter contact name for direct debt...')
                         : isLocalOnline
                         ? (isArabic ? 'اسم جهة الاتصال أو المصدر (محلي أونلاين)...' : 'Contact name, place or source (local online)...')
                         : entryMode === 'DIRECT'

@@ -302,6 +302,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
   };
 
+  // Helper: Determine if a transaction is a direct entry (direct personal cashflow or direct debt)
+  const isOnlineDirectTx = (t: Transaction): boolean => {
+    if (t.isRequestCashflow) return false;
+    if (t.isDirectDebt || t.isDirectCashflow) return true;
+    if (t.targetUsername || t.senderUsername || t.status === 'PENDING_APPROVAL') return false;
+    return true;
+  };
+
+  const isOnlineRequestTx = (t: Transaction): boolean => {
+    return !isOnlineDirectTx(t);
+  };
+
   // Helper: Determine if a transaction is a dated expense (مصروف بأجل)
   const isDatedExpenseTx = (t: Transaction): boolean => {
     return t.flowType === 'EXPENSE' && hasDueDate(t);
@@ -460,14 +472,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       return true;
     });
     const sourceAll = afterTimingAndSettlement.length;
-    const sourceDirect = afterTimingAndSettlement.filter((t) => !t.isRequestCashflow).length;
-    const sourceRequest = afterTimingAndSettlement.filter((t) => Boolean(t.isRequestCashflow)).length;
+    const sourceDirect = afterTimingAndSettlement.filter((t) => isOnlineDirectTx(t)).length;
+    const sourceRequest = afterTimingAndSettlement.filter((t) => isOnlineRequestTx(t)).length;
 
     // Filtered by current sourceFilter (Online only; strictly bypassed and excluded in OFFLINE mode)
     const afterSource = categoryTransactions.filter((t) => {
       if (activeSyncMode === 'ONLINE') {
-        if (sourceFilter === 'DIRECT') return !t.isRequestCashflow;
-        if (sourceFilter === 'REQUEST') return Boolean(t.isRequestCashflow);
+        if (sourceFilter === 'DIRECT') return isOnlineDirectTx(t);
+        if (sourceFilter === 'REQUEST') return isOnlineRequestTx(t);
       }
       return true;
     });
@@ -592,8 +604,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
       // 2. Source Sub-Filter (ONLINE mode: Direct vs Requests)
       if (activeSyncMode === 'ONLINE') {
-        if (sourceFilter === 'DIRECT' && tx.isRequestCashflow) return false;
-        if (sourceFilter === 'REQUEST' && !tx.isRequestCashflow) return false;
+        if (sourceFilter === 'DIRECT' && !isOnlineDirectTx(tx)) return false;
+        if (sourceFilter === 'REQUEST' && !isOnlineRequestTx(tx)) return false;
       }
 
       // 3. Timing Sub-Filter (Undated vs Dated)
@@ -1411,7 +1423,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <span>{isArabic ? 'بانتظار التأكيد' : 'Pending'}</span>
                                 </span>
                               )}
-                              {tx.status === 'CONFIRMED' && (
+                              {tx.isDirectDebt && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-teal-700 dark:text-teal-300 bg-teal-500/15 border border-teal-500/30 px-2 py-0.5 rounded-md">
+                                  <span>🤝</span>
+                                  <span>{isArabic ? 'دين مباشر' : 'Direct Debt'}</span>
+                                </span>
+                              )}
+                              {tx.status === 'CONFIRMED' && !tx.isDirectDebt && !tx.isDirectCashflow && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                                   <ShieldCheck className="w-2.5 h-2.5" />
                                   <span>{isArabic ? 'موثق أونلاين' : 'Verified'}</span>
@@ -2178,7 +2196,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                       if (tx.flowType === 'INCOME' || (isDirect && tx.signedAmount > 0)) {
                                         return isArabic ? '💰 تأكيد القبض' : '💰 Confirm Collection';
                                       }
-                                      const isOffline = activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE';
+                                      const isOffline = activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE' || Boolean(tx.isDirectDebt);
                                       if (isOffline) {
                                         return isArabic ? 'تسديد وتصفية هذه المعاملة' : 'Settle & Clear Transaction';
                                       }
@@ -2275,6 +2293,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const canEditDirectOrOffline = Boolean(
                               (tx.isDirectCashflow && !tx.isRequestCashflow) ||
                               ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow) ||
+                              Boolean(tx.isDirectDebt) ||
                               activeSyncMode === 'OFFLINE' ||
                               tx.mode === 'OFFLINE' ||
                               isSenderOfPending
@@ -2307,7 +2326,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow
                             );
                             const isOnlineMode = activeSyncMode === 'ONLINE' || tx.mode === 'ONLINE';
-                            const isBilateralOnlineDebt = isOnlineMode && !isDirectCashflow && !tx.isRequestCashflow;
+                            const isBilateralOnlineDebt = isOnlineMode && !isDirectCashflow && !tx.isRequestCashflow && !tx.isDirectDebt && Boolean(tx.targetUsername);
                             const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
                             const isDeleteDisabled = isDebtUnsettled || isBilateralOnlineDebt || isConfirmedRequest;
                             const deleteTooltip = isConfirmedRequest
@@ -2466,6 +2485,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         const requiresPeerApprovalPreview =
           isConfirmedDebtEdit &&
           activeSyncMode === 'ONLINE' &&
+          !editingPendingTx.isDirectDebt &&
+          Boolean(editingPendingTx.targetUsername) &&
           (previewDelta > 0.001 || (!isCreditorOnEdit && previewDelta < -0.001));
 
         return (
@@ -2535,7 +2556,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               : `تخفيض من المدين (${baseEffectiveAmt} ← ${parsedPreviewAmt} ${editCurrency}): سيتم إرسال طلب موافقة للدائن أولاً.`
                             : `Requires counterparty approval before updating (${baseEffectiveAmt} -> ${parsedPreviewAmt} ${editCurrency}).`)
                         : (isArabic
-                            ? `تخفيض من الدائن (${baseEffectiveAmt} ← ${parsedPreviewAmt} ${editCurrency}): سيُطبَّق التخفيض فوراً دون الحاجة لطلب موافقة المدين!`
+                            ? editingPendingTx.isDirectDebt
+                              ? `تعديل مباشر للدين (${baseEffectiveAmt} ← ${parsedPreviewAmt} ${editCurrency}): سيُطبَّق التعديل وتُحدَّث المحفظة فوراً دون طلب موافقة!`
+                              : `تخفيض من الدائن (${baseEffectiveAmt} ← ${parsedPreviewAmt} ${editCurrency}): سيُطبَّق التخفيض فوراً دون الحاجة لطلب موافقة المدين!`
+                            : editingPendingTx.isDirectDebt
+                            ? `Direct debt modification (${baseEffectiveAmt} -> ${parsedPreviewAmt} ${editCurrency}): Applies immediately!`
                             : `Creditor reduction (${baseEffectiveAmt} -> ${parsedPreviewAmt} ${editCurrency}): Applies immediately without debtor approval!`)}
                     </span>
                   </div>
