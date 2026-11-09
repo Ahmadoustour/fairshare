@@ -130,8 +130,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     | 'OVERDUE'
     | 'SETTLED';
   const [filterType, setFilterType] = useState<FilterMode>('ALL');
-  type DebtSettlementStatus = 'UNSETTLED' | 'SETTLED';
-  const [debtSettlementFilter, setDebtSettlementFilter] = useState<DebtSettlementStatus>('UNSETTLED');
+  type DebtSettlementStatus = 'ALL' | 'UNSETTLED' | 'SETTLED';
+  const [debtSettlementFilter, setDebtSettlementFilter] = useState<DebtSettlementStatus>('ALL');
+  const [sourceFilter, setSourceFilter] = useState<'ALL' | 'DIRECT' | 'REQUEST'>('ALL');
+  const [timingFilter, setTimingFilter] = useState<'ALL' | 'UNDATED' | 'DATED'>('ALL');
   const [isOverdueOnly, setIsOverdueOnly] = useState<boolean>(false);
   const [selectedCurrencyFilter, setSelectedCurrencyFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -139,6 +141,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   const isSettlementFilterSupported = (mode: FilterMode): boolean => {
     return [
+      'EXPENSE',
+      'INCOME',
       'EXPENSE_DATED',
       'INCOME_DATED',
       'CREDIT',
@@ -154,21 +158,29 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   };
 
   const filterSupportsDueDate = (mode: FilterMode): boolean => {
-    return ['ALL', 'EXPENSE_DATED', 'INCOME_DATED', 'DATED_LENT', 'DATED_BORROWED', 'OVERDUE'].includes(mode);
+    return ['ALL', 'EXPENSE', 'INCOME', 'EXPENSE_DATED', 'INCOME_DATED', 'DATED_LENT', 'DATED_BORROWED', 'OVERDUE'].includes(mode);
   };
 
   const handleSelectFilter = (mode: FilterMode) => {
     setFilterType(mode);
-    setIsOverdueOnly(false);
-    if (isSettlementFilterSupported(mode)) {
-      setDebtSettlementFilter('UNSETTLED');
+    setIsOverdueOnly(mode === 'OVERDUE');
+    if (mode === 'OVERDUE') {
+      setTimingFilter('DATED');
     }
   };
 
-  useEffect(() => {
+  const handleResetFilters = () => {
     setFilterType('ALL');
-    setDebtSettlementFilter('UNSETTLED');
+    setSourceFilter('ALL');
+    setTimingFilter('ALL');
+    setDebtSettlementFilter('ALL');
     setIsOverdueOnly(false);
+    setSelectedCurrencyFilter('ALL');
+    setSearchQuery('');
+  };
+
+  useEffect(() => {
+    handleResetFilters();
   }, [activeSyncMode]);
 
   // Track expanded transaction card
@@ -409,127 +421,104 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     [transactions, activeSyncMode]
   );
   const totalCount = activeTransactions.length;
-  const expenseUndatedCount = useMemo(
-    () => activeTransactions.filter((t) => t.flowType === 'EXPENSE' && !hasDueDate(t)).length,
+  const totalExpensesCount = useMemo(
+    () => activeTransactions.filter((t) => t.flowType === 'EXPENSE').length,
     [activeTransactions]
   );
-  const expenseDatedUnsettledCount = useMemo(
-    () => activeTransactions.filter((t) => isActiveDatedExpenseTx(t)).length,
+  const totalIncomesCount = useMemo(
+    () => activeTransactions.filter((t) => t.flowType === 'INCOME').length,
     [activeTransactions]
   );
-  const expenseDatedSettledCount = useMemo(
-    () => activeTransactions.filter((t) => isSettledDatedExpenseTx(t)).length,
+  const totalDebitsCount = useMemo(
+    () => activeTransactions.filter((t) => isDebtTx(t) && t.signedAmount < 0).length,
     [activeTransactions]
   );
-
-  const incomeUndatedCount = useMemo(
-    () => activeTransactions.filter((t) => t.flowType === 'INCOME' && !hasDueDate(t)).length,
+  const totalCreditsCount = useMemo(
+    () => activeTransactions.filter((t) => isDebtTx(t) && t.signedAmount > 0).length,
     [activeTransactions]
   );
-  const incomeDatedUnsettledCount = useMemo(
-    () => activeTransactions.filter((t) => isActiveDatedIncomeTx(t)).length,
-    [activeTransactions]
-  );
-  const incomeDatedSettledCount = useMemo(
-    () => activeTransactions.filter((t) => isSettledDatedIncomeTx(t)).length,
-    [activeTransactions]
-  );
-
-  const expenseRequestCount = useMemo(
-    () => activeTransactions.filter((t) => t.isRequestCashflow && t.flowType === 'EXPENSE').length,
-    [activeTransactions]
-  );
-  const expenseLocalCount = useMemo(
-    () => activeTransactions.filter((t) => !t.isRequestCashflow && t.flowType === 'EXPENSE').length,
-    [activeTransactions]
-  );
-  const incomeRequestCount = useMemo(
-    () => activeTransactions.filter((t) => t.isRequestCashflow && t.flowType === 'INCOME').length,
-    [activeTransactions]
-  );
-  const incomeLocalCount = useMemo(
-    () => activeTransactions.filter((t) => !t.isRequestCashflow && t.flowType === 'INCOME').length,
-    [activeTransactions]
-  );
-
-  // Active & Settled Debts Owed by You (Undated) - ديون عليك من دون أجل
-  const creditCount = useMemo(
-    () => activeTransactions.filter((t) => isActiveDebtTx(t) && t.signedAmount > 0 && !hasDueDate(t)).length,
-    [activeTransactions]
-  );
-  const creditSettledCount = useMemo(
-    () => activeTransactions.filter((t) => isSettledDebtTx(t) && t.signedAmount > 0 && !hasDueDate(t)).length,
-    [activeTransactions]
-  );
-
-  // Active & Settled Debts Owed to You (Undated) - ديون لك من دون أجل
-  const debitCount = useMemo(
-    () => activeTransactions.filter((t) => isActiveDebtTx(t) && t.signedAmount < 0 && !hasDueDate(t)).length,
-    [activeTransactions]
-  );
-  const debitSettledCount = useMemo(
-    () => activeTransactions.filter((t) => isSettledDebtTx(t) && t.signedAmount < 0 && !hasDueDate(t)).length,
-    [activeTransactions]
-  );
-
-  // Active & Settled Debts owed to you with deadline (الديون لك بأجل)
-  const datedLentCount = useMemo(() => {
-    return activeTransactions.filter(
-      (t) => isActiveDebtTx(t) && t.signedAmount < 0 && hasDueDate(t)
-    ).length;
-  }, [activeTransactions]);
-  const datedLentSettledCount = useMemo(
-    () => activeTransactions.filter((t) => isSettledDebtTx(t) && t.signedAmount < 0 && hasDueDate(t)).length,
-    [activeTransactions]
-  );
-
-  // Active & Settled Debts owed by you with deadline (الديون عليك بأجل)
-  const datedBorrowedCount = useMemo(() => {
-    return activeTransactions.filter(
-      (t) => isActiveDebtTx(t) && t.signedAmount > 0 && hasDueDate(t)
-    ).length;
-  }, [activeTransactions]);
-  const datedBorrowedSettledCount = useMemo(
-    () => activeTransactions.filter((t) => isSettledDebtTx(t) && t.signedAmount > 0 && hasDueDate(t)).length,
-    [activeTransactions]
-  );
-
-  // Active & Settled Overdue Debts & Obligations (متأخرة عن وقتها)
-  const overdueCount = useMemo(() => {
+  const totalOverdueCount = useMemo(() => {
     const now = Date.now();
     return activeTransactions.filter((t) => isOverdueTx(t, now)).length;
   }, [activeTransactions]);
-  const overdueSettledCount = useMemo(() => {
+
+  // Transactions matching the selected primary filter category
+  const categoryTransactions = useMemo(() => {
     const now = Date.now();
-    return activeTransactions.filter((t) => isSettledOverdueTx(t, now)).length;
-  }, [activeTransactions]);
+    return activeTransactions.filter((tx) => {
+      if (filterType === 'EXPENSE') return tx.flowType === 'EXPENSE';
+      if (filterType === 'INCOME') return tx.flowType === 'INCOME';
+      if (filterType === 'DEBIT') return isDebtTx(tx) && tx.signedAmount < 0;
+      if (filterType === 'CREDIT') return isDebtTx(tx) && tx.signedAmount > 0;
+      if (filterType === 'OVERDUE') return isOverdueTx(tx, now) || isSettledOverdueTx(tx, now);
+      return true; // 'ALL' or other
+    });
+  }, [activeTransactions, filterType]);
 
-  // Current sub-option counts for active filter
-  const currentUnsettledCount = useMemo(() => {
-    switch (filterType) {
-      case 'EXPENSE_DATED': return expenseDatedUnsettledCount;
-      case 'INCOME_DATED': return incomeDatedUnsettledCount;
-      case 'DATED_BORROWED': return datedBorrowedCount;
-      case 'DATED_LENT': return datedLentCount;
-      case 'CREDIT': return creditCount;
-      case 'DEBIT': return debitCount;
-      case 'OVERDUE': return overdueCount;
-      default: return 0;
-    }
-  }, [filterType, expenseDatedUnsettledCount, incomeDatedUnsettledCount, datedBorrowedCount, datedLentCount, creditCount, debitCount, overdueCount]);
+  // Dynamic live sub-counts for the current category
+  const subCounts = useMemo(() => {
+    const now = Date.now();
+    const sourceAll = categoryTransactions.length;
+    const sourceDirect = categoryTransactions.filter((t) => !t.isRequestCashflow).length;
+    const sourceRequest = categoryTransactions.filter((t) => Boolean(t.isRequestCashflow)).length;
 
-  const currentSettledCount = useMemo(() => {
-    switch (filterType) {
-      case 'EXPENSE_DATED': return expenseDatedSettledCount;
-      case 'INCOME_DATED': return incomeDatedSettledCount;
-      case 'DATED_BORROWED': return datedBorrowedSettledCount;
-      case 'DATED_LENT': return datedLentSettledCount;
-      case 'CREDIT': return creditSettledCount;
-      case 'DEBIT': return debitSettledCount;
-      case 'OVERDUE': return overdueSettledCount;
-      default: return 0;
-    }
-  }, [filterType, expenseDatedSettledCount, incomeDatedSettledCount, datedBorrowedSettledCount, datedLentSettledCount, creditSettledCount, debitSettledCount, overdueSettledCount]);
+    // Filtered by current sourceFilter
+    const afterSource = categoryTransactions.filter((t) => {
+      if (sourceFilter === 'DIRECT') return !t.isRequestCashflow;
+      if (sourceFilter === 'REQUEST') return Boolean(t.isRequestCashflow);
+      return true;
+    });
+
+    const timingAll = afterSource.length;
+    const timingUndated = afterSource.filter((t) => !hasDueDate(t)).length;
+    const timingDated = afterSource.filter((t) => hasDueDate(t)).length;
+
+    // Filtered by current timingFilter
+    const afterTiming = afterSource.filter((t) => {
+      if (timingFilter === 'UNDATED') return !hasDueDate(t);
+      if (timingFilter === 'DATED') return hasDueDate(t);
+      return true;
+    });
+
+    const statusAll = afterTiming.length;
+    const statusUnsettled = afterTiming.filter((t) => {
+      if (isDebtTx(t)) return isActiveDebtTx(t);
+      if (isDatedExpenseTx(t)) return isActiveDatedExpenseTx(t);
+      if (isDatedIncomeTx(t)) return isActiveDatedIncomeTx(t);
+      return true;
+    }).length;
+    const statusSettled = afterTiming.filter((t) => {
+      if (isDebtTx(t)) return isSettledDebtTx(t);
+      if (isDatedExpenseTx(t)) return isSettledDatedExpenseTx(t);
+      if (isDatedIncomeTx(t)) return isSettledDatedIncomeTx(t);
+      return false;
+    }).length;
+
+    const overdueCount = afterTiming.filter((t) => isOverdueTx(t, now)).length;
+
+    return {
+      sourceAll,
+      sourceDirect,
+      sourceRequest,
+      timingAll,
+      timingUndated,
+      timingDated,
+      statusAll,
+      statusUnsettled,
+      statusSettled,
+      overdueCount,
+    };
+  }, [categoryTransactions, sourceFilter, timingFilter]);
+
+  const isSettlementRelevant = useMemo(() => {
+    if (filterType === 'DEBIT' || filterType === 'CREDIT' || filterType === 'OVERDUE') return true;
+    if (timingFilter === 'DATED') return true;
+    return categoryTransactions.some((t) => hasDueDate(t) || isDebtTx(t));
+  }, [filterType, timingFilter, categoryTransactions]);
+
+  const isOverdueRelevant = useMemo(() => {
+    return subCounts.overdueCount > 0 || isOverdueOnly || filterType === 'OVERDUE' || timingFilter === 'DATED' || filterType === 'DEBIT' || filterType === 'CREDIT';
+  }, [subCounts.overdueCount, isOverdueOnly, filterType, timingFilter]);
 
   // Unique currencies present in transactions
   const availableCurrencies = useMemo(() => {
@@ -546,72 +535,54 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const filteredTransactions = useMemo(() => {
     const now = Date.now();
     return activeTransactions.filter((tx) => {
-      // Smart Overdue toggle check (for filters supporting due dates)
-      if (isOverdueOnly && filterSupportsDueDate(filterType)) {
+      // 1. Primary Category Filter
+      if (filterType === 'EXPENSE' && tx.flowType !== 'EXPENSE') return false;
+      if (filterType === 'INCOME' && tx.flowType !== 'INCOME') return false;
+      if (filterType === 'DEBIT' && (!isDebtTx(tx) || tx.signedAmount >= 0)) return false;
+      if (filterType === 'CREDIT' && (!isDebtTx(tx) || tx.signedAmount <= 0)) return false;
+      if (filterType === 'OVERDUE') {
+        const isOver = debtSettlementFilter === 'SETTLED' ? isSettledOverdueTx(tx, now) : isOverdueTx(tx, now);
+        if (!isOver) return false;
+      }
+
+      // Legacy direct filterType compatibility
+      if (filterType === 'EXPENSE_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
+      if (filterType === 'EXPENSE_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
+      if (filterType === 'INCOME_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
+      if (filterType === 'INCOME_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
+      if (filterType === 'EXPENSE_DATED' && !isDatedExpenseTx(tx)) return false;
+      if (filterType === 'INCOME_DATED' && !isDatedIncomeTx(tx)) return false;
+      if (filterType === 'DATED_LENT' && (!isDebtTx(tx) || tx.signedAmount >= 0 || !hasDueDate(tx))) return false;
+      if (filterType === 'DATED_BORROWED' && (!isDebtTx(tx) || tx.signedAmount <= 0 || !hasDueDate(tx))) return false;
+
+      // 2. Source Sub-Filter (ONLINE mode: Direct vs Requests)
+      if (activeSyncMode === 'ONLINE') {
+        if (sourceFilter === 'DIRECT' && tx.isRequestCashflow) return false;
+        if (sourceFilter === 'REQUEST' && !tx.isRequestCashflow) return false;
+      }
+
+      // 3. Timing Sub-Filter (Undated vs Dated)
+      if (timingFilter === 'UNDATED' && hasDueDate(tx)) return false;
+      if (timingFilter === 'DATED' && !hasDueDate(tx)) return false;
+
+      // 4. Settlement Status Sub-Filter (when UNSETTLED or SETTLED)
+      if (debtSettlementFilter === 'UNSETTLED') {
+        if (isDebtTx(tx) && !isActiveDebtTx(tx)) return false;
+        if (isDatedExpenseTx(tx) && !isActiveDatedExpenseTx(tx)) return false;
+        if (isDatedIncomeTx(tx) && !isActiveDatedIncomeTx(tx)) return false;
+      } else if (debtSettlementFilter === 'SETTLED') {
+        if (isDebtTx(tx) && !isSettledDebtTx(tx)) return false;
+        if (isDatedExpenseTx(tx) && !isSettledDatedExpenseTx(tx)) return false;
+        if (isDatedIncomeTx(tx) && !isSettledDatedIncomeTx(tx)) return false;
+      }
+
+      // 5. Smart Overdue Toggle check (for filters supporting due dates or when enabled)
+      if (isOverdueOnly && filterType !== 'OVERDUE') {
         if (debtSettlementFilter === 'SETTLED') {
           if (!isSettledOverdueTx(tx, now)) return false;
         } else {
           if (!isOverdueTx(tx, now)) return false;
         }
-      }
-
-      // Expenses without due date (مصاريف من دون أجل)
-      if (filterType === 'EXPENSE') {
-        if (tx.flowType !== 'EXPENSE' || hasDueDate(tx)) return false;
-      }
-
-      // Expenses with due date (مصاريف بأجل)
-      if (filterType === 'EXPENSE_DATED') {
-        if (!isDatedExpenseTx(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDatedExpenseTx(tx)) return false;
-        if (debtSettlementFilter === 'SETTLED' && !isSettledDatedExpenseTx(tx)) return false;
-      }
-
-      // Incomes without due date (عوائد من دون أجل)
-      if (filterType === 'INCOME') {
-        if (tx.flowType !== 'INCOME' || hasDueDate(tx)) return false;
-      }
-
-      // Incomes with due date (عوائد بأجل)
-      if (filterType === 'INCOME_DATED') {
-        if (!isDatedIncomeTx(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDatedIncomeTx(tx)) return false;
-        if (debtSettlementFilter === 'SETTLED' && !isSettledDatedIncomeTx(tx)) return false;
-      }
-
-      if (filterType === 'EXPENSE_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
-      if (filterType === 'EXPENSE_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
-      if (filterType === 'INCOME_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
-      if (filterType === 'INCOME_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
-
-      // Debts owed by you without due date (الديون عليك من دون أجل)
-      if (filterType === 'CREDIT') {
-        if (!isDebtTx(tx) || tx.signedAmount <= 0 || hasDueDate(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDebtTx(tx)) return false;
-        if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
-      }
-      // Debts owed to you without due date (ديون لك من دون أجل)
-      if (filterType === 'DEBIT') {
-        if (!isDebtTx(tx) || tx.signedAmount >= 0 || hasDueDate(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDebtTx(tx)) return false;
-        if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
-      }
-      // Debts owed to you with due date (الديون لك بأجل)
-      if (filterType === 'DATED_LENT') {
-        if (!isDebtTx(tx) || tx.signedAmount >= 0 || !hasDueDate(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDebtTx(tx)) return false;
-        if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
-      }
-      // Debts owed by you with due date (الديون عليك بأجل)
-      if (filterType === 'DATED_BORROWED') {
-        if (!isDebtTx(tx) || tx.signedAmount <= 0 || !hasDueDate(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDebtTx(tx)) return false;
-        if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
-      }
-      // Overdue debts and obligations (متأخرة عن وقتها)
-      if (filterType === 'OVERDUE') {
-        if (debtSettlementFilter === 'UNSETTLED' && (!isOverdueTx(tx, now))) return false;
-        if (debtSettlementFilter === 'SETTLED' && (!isSettledOverdueTx(tx, now))) return false;
       }
 
       if (selectedCurrencyFilter !== 'ALL') {
@@ -627,7 +598,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
       return true;
     }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [activeTransactions, filterType, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, searchQuery, lang, currencyCode]);
+  }, [activeTransactions, filterType, sourceFilter, timingFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, searchQuery, lang, currencyCode, activeSyncMode]);
 
   // Dynamic net balance for filtered results
   const filteredNetBalance = useMemo(() => {
@@ -836,11 +807,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         </div>
       </div>
 
-      {/* Direction & Flow Filter Pills with Counts on ALL pills */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+      {/* Direction & Flow Filter Pills with Clean Categories (No duplicates) */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+        {/* الكل */}
         <button
           onClick={() => handleSelectFilter('ALL')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 flex-shrink-0 ${
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 flex-shrink-0 cursor-pointer ${
             filterType === 'ALL'
               ? 'bg-slate-900 text-white dark:bg-zinc-800 dark:text-white shadow-xs border border-slate-900 dark:border-zinc-700/80'
               : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
@@ -852,285 +824,261 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           </span>
         </button>
 
-        {activeSyncMode === 'ONLINE' ? (
-          <>
-            <button
-              onClick={() => handleSelectFilter('EXPENSE_REQUEST')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-                filterType === 'EXPENSE_REQUEST'
-                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
-                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-              }`}
-            >
-              <span>📩</span>
-              <span>{isArabic ? 'طلبات المصاريف' : 'Expense Requests'}</span>
-              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
-                ({expenseRequestCount})
-              </span>
-            </button>
-
-            <button
-              onClick={() => handleSelectFilter('EXPENSE_LOCAL')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-                filterType === 'EXPENSE_LOCAL'
-                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
-                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-              }`}
-            >
-              <span>👤</span>
-              <span>{isArabic ? 'مصروف شخصي مباشر' : 'Direct Personal Expense'}</span>
-              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
-                ({expenseLocalCount})
-              </span>
-            </button>
-
-            <button
-              onClick={() => handleSelectFilter('INCOME_REQUEST')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-                filterType === 'INCOME_REQUEST'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
-                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-              }`}
-            >
-              <span>📩</span>
-              <span>{isArabic ? 'طلبات العوائد' : 'Revenue Requests'}</span>
-              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
-                ({incomeRequestCount})
-              </span>
-            </button>
-
-            <button
-              onClick={() => handleSelectFilter('INCOME_LOCAL')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-                filterType === 'INCOME_LOCAL'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
-                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-              }`}
-            >
-              <span>👤</span>
-              <span>{isArabic ? 'عائد شخصي مباشر' : 'Direct Personal Revenue'}</span>
-              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
-                ({incomeLocalCount})
-              </span>
-            </button>
-          </>
-        ) : null}
-
-        {/* 1. المصاريف (من دون أجل) */}
+        {/* المصاريف */}
         <button
           onClick={() => handleSelectFilter('EXPENSE')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 cursor-pointer ${
             filterType === 'EXPENSE'
               ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
               : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
           }`}
         >
           <Receipt className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
-          <span>{t.expensesUndated || (isArabic ? 'مصاريف (من دون أجل)' : 'Expenses (Undated)')}</span>
+          <span>{isArabic ? 'المصاريف' : 'Expenses'}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
-            ({expenseUndatedCount})
+            ({totalExpensesCount})
           </span>
         </button>
 
-        {/* 2. المصاريف بأجل */}
-        <button
-          onClick={() => handleSelectFilter('EXPENSE_DATED')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-            filterType === 'EXPENSE_DATED'
-              ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
-              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-          }`}
-        >
-          <Clock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
-          <span>{t.expensesDated || (isArabic ? 'مصاريف بأجل' : 'Expenses (Dated)')}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
-            ({expenseDatedUnsettledCount + expenseDatedSettledCount})
-          </span>
-        </button>
-
-        {/* 3. العوائد (من دون أجل) */}
+        {/* العوائد */}
         <button
           onClick={() => handleSelectFilter('INCOME')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 cursor-pointer ${
             filterType === 'INCOME'
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
               : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
           }`}
         >
           <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-          <span>{t.incomesUndated || (isArabic ? 'عوائد (من دون أجل)' : 'Income (Undated)')}</span>
+          <span>{isArabic ? 'العوائد' : 'Income'}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
-            ({incomeUndatedCount})
+            ({totalIncomesCount})
           </span>
         </button>
 
-        {/* 4. العوائد بأجل */}
-        <button
-          onClick={() => handleSelectFilter('INCOME_DATED')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-            filterType === 'INCOME_DATED'
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
-              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-          }`}
-        >
-          <Clock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-          <span>{t.incomesDated || (isArabic ? 'عوائد بأجل' : 'Income (Dated)')}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
-            ({incomeDatedUnsettledCount + incomeDatedSettledCount})
-          </span>
-        </button>
-
-        {/* 5. ديون لك من دون أجل */}
+        {/* ديون لك */}
         <button
           onClick={() => handleSelectFilter('DEBIT')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 cursor-pointer ${
             filterType === 'DEBIT'
               ? 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-zinc-800 dark:text-teal-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-teal-500/20'
               : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
           }`}
         >
           <ArrowUpRight className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 stroke-[2.2]" />
-          <span>{t.debtsOwedToYouUndated}</span>
+          <span>{isArabic ? 'ديون لك' : 'Owed to You'}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-teal-100/70 dark:bg-zinc-850 font-bold text-teal-700 dark:text-teal-300">
-            ({debitCount + debitSettledCount})
+            ({totalDebitsCount})
           </span>
         </button>
 
-        {/* 6. الديون لك بأجل */}
-        <button
-          onClick={() => handleSelectFilter('DATED_LENT')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-            filterType === 'DATED_LENT'
-              ? 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-zinc-800 dark:text-teal-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-teal-500/20'
-              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-          }`}
-        >
-          <Clock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 stroke-[2.2]" />
-          <span>{t.debtsOwedToYouDated}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-teal-100/70 dark:bg-zinc-850 font-bold text-teal-700 dark:text-teal-300">
-            ({datedLentCount + datedLentSettledCount})
-          </span>
-        </button>
-
-        {/* 7. ديون عليك من دون أجل */}
+        {/* ديون عليك */}
         <button
           onClick={() => handleSelectFilter('CREDIT')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 cursor-pointer ${
             filterType === 'CREDIT'
               ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-zinc-800 dark:text-amber-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-amber-500/20'
               : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
           }`}
         >
           <ArrowDownLeft className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 stroke-[2.2]" />
-          <span>{t.debtsOwedByYouUndated}</span>
+          <span>{isArabic ? 'ديون عليك' : 'Owed by You'}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-700 dark:text-amber-300">
-            ({creditCount + creditSettledCount})
+            ({totalCreditsCount})
           </span>
         </button>
 
-        {/* 8. الديون عليك بأجل */}
+        {/* متأخرة عن وقتها */}
         <button
-          onClick={() => handleSelectFilter('DATED_BORROWED')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-            filterType === 'DATED_BORROWED'
-              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-zinc-800 dark:text-amber-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-amber-500/20'
+          onClick={() => handleSelectFilter('OVERDUE')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 cursor-pointer ${
+            filterType === 'OVERDUE'
+              ? 'bg-rose-600 text-white shadow-xs font-bold ring-2 ring-rose-500/50'
               : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
           }`}
         >
-          <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 stroke-[2.2]" />
-          <span>{t.debtsOwedByYouDated}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-700 dark:text-amber-300">
-            ({datedBorrowedCount + datedBorrowedSettledCount})
+          <span>🚨</span>
+          <span>{isArabic ? 'متأخرة عن وقتها' : 'Overdue'}</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
+            ({totalOverdueCount})
           </span>
         </button>
       </div>
 
-      {/* Sub-Filter: Settled vs Unsettled (Appears for filters supporting settlement status) */}
-      {/* Sub-Filter: Settled vs Unsettled (Appears for filters supporting settlement status) & Smart Overdue Toggle */}
-      {(isSettlementFilterSupported(filterType) || filterSupportsDueDate(filterType)) && (
-        <div className="flex items-center gap-2 pt-0.5 animate-in fade-in slide-in-from-top-1 duration-150 flex-wrap">
-          {isSettlementFilterSupported(filterType) && (
-            <>
-              <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium flex-shrink-0">
-                {isArabic ? 'الحالة:' : 'Status:'}
-              </span>
-              <div className="inline-flex p-0.5 rounded-xl bg-slate-100/90 dark:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800">
-                {/* Unsettled Sub-Option */}
-                <button
-                  type="button"
-                  onClick={() => setDebtSettlementFilter('UNSETTLED')}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                    debtSettlementFilter === 'UNSETTLED'
-                      ? 'bg-amber-500 text-white shadow-xs font-bold'
-                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  <Clock className="w-3.5 h-3.5 stroke-[2.2]" />
-                  <span>{t.unsettledFilter || (isArabic ? 'غير مسددة' : 'Unsettled')}</span>
-                  <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
-                    debtSettlementFilter === 'UNSETTLED'
-                      ? 'bg-black/20 text-white'
-                      : 'bg-slate-200/70 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
-                  }`}>
-                    ({currentUnsettledCount})
-                  </span>
-                </button>
-
-                {/* Settled Sub-Option */}
-                <button
-                  type="button"
-                  onClick={() => setDebtSettlementFilter('SETTLED')}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                    debtSettlementFilter === 'SETTLED'
-                      ? 'bg-emerald-600 text-white shadow-xs font-bold'
-                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.2]" />
-                  <span>{t.settledFilter || (isArabic ? 'مسددة' : 'Settled')}</span>
-                  <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
-                    debtSettlementFilter === 'SETTLED'
-                      ? 'bg-black/20 text-white'
-                      : 'bg-slate-200/70 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
-                  }`}>
-                    ({currentSettledCount})
-                  </span>
-                </button>
-              </div>
-            </>
-          )}
-
-          {/* Smart Overdue Toggle Button: ONLY for categories with due dates */}
-          {filterSupportsDueDate(filterType) && (
+      {/* Sub-Filter Toolbar: Comprehensive Combinations (Direct, Requests, Dated, Undated, Settled) */}
+      <div className="flex items-center gap-2 pt-1 pb-0.5 flex-wrap animate-in fade-in slide-in-from-top-1 duration-150">
+        {/* 1. Source Filter (مباشر vs طلبات) - Online Mode */}
+        {activeSyncMode === 'ONLINE' && (
+          <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-zinc-850 p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
+            <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 px-1.5">
+              {isArabic ? 'المصدر:' : 'Source:'}
+            </span>
             <button
               type="button"
-              onClick={() => setIsOverdueOnly((prev) => !prev)}
-              className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 cursor-pointer ${
-                isOverdueOnly
-                  ? 'bg-rose-600 text-white shadow-xs font-bold ring-2 ring-rose-500/50'
-                  : 'bg-slate-100/90 dark:bg-zinc-850 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800 border border-slate-200/90 dark:border-zinc-800'
+              onClick={() => setSourceFilter('ALL')}
+              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+                sourceFilter === 'ALL'
+                  ? 'bg-white dark:bg-zinc-700 text-slate-900 dark:text-white shadow-xs font-bold'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
-              <span>🚨</span>
-              <span>{t.overdueToggle || (isArabic ? 'متأخرة عن موعدها' : 'Overdue')}</span>
-              {isOverdueOnly && (
-                <span className="font-mono text-[10px] px-1 rounded bg-black/20 text-white font-bold">
-                  ✓
-                </span>
-              )}
+              <span>{isArabic ? 'الكل' : 'All'}</span>
+              <span className="font-mono text-[10px] opacity-75">({subCounts.sourceAll})</span>
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => setSourceFilter('DIRECT')}
+              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+                sourceFilter === 'DIRECT'
+                  ? 'bg-rose-500 text-white shadow-xs font-bold'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <span>👤</span>
+              <span>{isArabic ? 'مباشر' : 'Direct'}</span>
+              <span className="font-mono text-[10px] opacity-75">({subCounts.sourceDirect})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSourceFilter('REQUEST')}
+              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+                sourceFilter === 'REQUEST'
+                  ? 'bg-indigo-600 text-white shadow-xs font-bold'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <span>📩</span>
+              <span>{isArabic ? 'طلبات' : 'Requests'}</span>
+              <span className="font-mono text-[10px] opacity-75">({subCounts.sourceRequest})</span>
+            </button>
+          </div>
+        )}
+
+        {/* 2. Timing Filter (من دون أجل vs بأجل) */}
+        <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-zinc-850 p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
+          <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 px-1.5">
+            {isArabic ? 'الأجل:' : 'Due Date:'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setTimingFilter('ALL')}
+            className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              timingFilter === 'ALL'
+                ? 'bg-white dark:bg-zinc-700 text-slate-900 dark:text-white shadow-xs font-bold'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <span>{isArabic ? 'الكل' : 'All'}</span>
+            <span className="font-mono text-[10px] opacity-75">({subCounts.timingAll})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTimingFilter('UNDATED')}
+            className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              timingFilter === 'UNDATED'
+                ? 'bg-slate-800 text-white dark:bg-zinc-600 shadow-xs font-bold'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <span>⚡</span>
+            <span>{isArabic ? 'من دون أجل' : 'Undated'}</span>
+            <span className="font-mono text-[10px] opacity-75">({subCounts.timingUndated})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTimingFilter('DATED')}
+            className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              timingFilter === 'DATED'
+                ? 'bg-amber-600 text-white shadow-xs font-bold'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <span>⏰</span>
+            <span>{isArabic ? 'بأجل' : 'Dated'}</span>
+            <span className="font-mono text-[10px] opacity-75">({subCounts.timingDated})</span>
+          </button>
         </div>
-      )}
+
+        {/* 3. Settlement Status Filter (غير مسددة vs مسددة) */}
+        {isSettlementRelevant && (
+          <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-zinc-850 p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
+            <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 px-1.5">
+              {isArabic ? 'السداد:' : 'Status:'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setDebtSettlementFilter('ALL')}
+              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+                debtSettlementFilter === 'ALL'
+                  ? 'bg-white dark:bg-zinc-700 text-slate-900 dark:text-white shadow-xs font-bold'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <span>{isArabic ? 'الكل' : 'All'}</span>
+              <span className="font-mono text-[10px] opacity-75">({subCounts.statusAll})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDebtSettlementFilter('UNSETTLED')}
+              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+                debtSettlementFilter === 'UNSETTLED'
+                  ? 'bg-amber-500 text-white shadow-xs font-bold'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <Clock className="w-3 h-3" />
+              <span>{isArabic ? 'غير مسددة' : 'Unsettled'}</span>
+              <span className="font-mono text-[10px] opacity-75">({subCounts.statusUnsettled})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDebtSettlementFilter('SETTLED')}
+              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+                debtSettlementFilter === 'SETTLED'
+                  ? 'bg-emerald-600 text-white shadow-xs font-bold'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <CheckCircle2 className="w-3 h-3" />
+              <span>{isArabic ? 'مسددة' : 'Settled'}</span>
+              <span className="font-mono text-[10px] opacity-75">({subCounts.statusSettled})</span>
+            </button>
+          </div>
+        )}
+
+        {/* 4. Overdue Toggle (when relevant) */}
+        {isOverdueRelevant && filterType !== 'OVERDUE' && (
+          <button
+            type="button"
+            onClick={() => setIsOverdueOnly((prev) => !prev)}
+            className={`px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 cursor-pointer ${
+              isOverdueOnly
+                ? 'bg-rose-600 text-white shadow-xs font-bold ring-2 ring-rose-500/50'
+                : 'bg-slate-100/90 dark:bg-zinc-850 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800 border border-slate-200/90 dark:border-zinc-800'
+            }`}
+          >
+            <span>🚨</span>
+            <span>{isArabic ? 'متأخرة عن وقتها' : 'Overdue'}</span>
+            <span className="font-mono text-[10px] opacity-80">({subCounts.overdueCount})</span>
+          </button>
+        )}
+      </div>
 
       {/* Dynamic Filter Results Summary Bar */}
-      {(filterType !== 'ALL' || selectedCurrencyFilter !== 'ALL' || searchQuery.trim()) && (
-        <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#161B26] border border-slate-200 dark:border-zinc-800/80 flex items-center justify-between text-xs animate-in fade-in">
+      {(filterType !== 'ALL' || sourceFilter !== 'ALL' || timingFilter !== 'ALL' || debtSettlementFilter !== 'ALL' || isOverdueOnly || selectedCurrencyFilter !== 'ALL' || searchQuery.trim()) && (
+        <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#161B26] border border-slate-200 dark:border-zinc-800/80 flex items-center justify-between text-xs animate-in fade-in flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <Filter className="w-3.5 h-3.5 text-emerald-500" />
             <span className="text-slate-600 dark:text-zinc-400 font-medium">
               {isArabic ? `نتائج الفلترة (${filteredTransactions.length}):` : `Filtered results (${filteredTransactions.length}):`}
             </span>
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="text-[11px] text-rose-600 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300 font-semibold underline underline-offset-2 ml-1 cursor-pointer"
+            >
+              {isArabic ? 'إلغاء الفلترة' : 'Reset filters'}
+            </button>
           </div>
           <div className="flex items-center gap-2 font-mono">
             <span className="text-slate-500 dark:text-zinc-400 text-[11px]">{isArabic ? 'الصافي المحدد:' : 'Net Total:'}</span>
