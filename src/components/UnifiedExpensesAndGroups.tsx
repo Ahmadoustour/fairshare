@@ -888,178 +888,229 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           </span>
         </button>
 
-        {/* متأخرة عن وقتها */}
-        <button
-          onClick={() => handleSelectFilter('OVERDUE')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 cursor-pointer ${
-            filterType === 'OVERDUE'
-              ? 'bg-rose-600 text-white shadow-xs font-bold ring-2 ring-rose-500/50'
-              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-          }`}
-        >
-          <span>🚨</span>
-          <span>{isArabic ? 'متأخرة عن وقتها' : 'Overdue'}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
-            ({totalOverdueCount})
-          </span>
-        </button>
       </div>
 
       {/* Sub-Filter Toolbar: Comprehensive Combinations (Direct, Requests, Dated, Undated, Settled) */}
       <div className="flex items-center gap-2 pt-1 pb-0.5 flex-wrap animate-in fade-in slide-in-from-top-1 duration-150">
         {/* 1. Source Filter (مباشر vs طلبات) - Online Mode */}
         {activeSyncMode === 'ONLINE' && (
-          <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-zinc-850 p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
+          <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-[#161B26] p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
             <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 px-1.5">
               {isArabic ? 'المصدر:' : 'Source:'}
             </span>
             <button
               type="button"
               onClick={() => setSourceFilter('ALL')}
-              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
                 sourceFilter === 'ALL'
-                  ? 'bg-white dark:bg-zinc-700 text-slate-900 dark:text-white shadow-xs font-bold'
+                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs font-bold border border-slate-200/80 dark:border-zinc-700'
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               <span>{isArabic ? 'الكل' : 'All'}</span>
-              <span className="font-mono text-[10px] opacity-75">({subCounts.sourceAll})</span>
+              <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                sourceFilter === 'ALL'
+                  ? 'bg-slate-100 dark:bg-zinc-700 text-slate-700 dark:text-zinc-200'
+                  : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+              }`}>
+                ({subCounts.sourceAll})
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setSourceFilter('DIRECT')}
-              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
                 sourceFilter === 'DIRECT'
-                  ? 'bg-rose-500 text-white shadow-xs font-bold'
+                  ? 'bg-white dark:bg-zinc-800 text-teal-700 dark:text-teal-300 shadow-xs font-bold border border-teal-200/80 dark:border-teal-800/60 ring-1 ring-teal-500/20'
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               <span>👤</span>
               <span>{isArabic ? 'مباشر' : 'Direct'}</span>
-              <span className="font-mono text-[10px] opacity-75">({subCounts.sourceDirect})</span>
+              <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                sourceFilter === 'DIRECT'
+                  ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300'
+                  : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+              }`}>
+                ({subCounts.sourceDirect})
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setSourceFilter('REQUEST')}
-              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
                 sourceFilter === 'REQUEST'
-                  ? 'bg-indigo-600 text-white shadow-xs font-bold'
+                  ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-300 shadow-xs font-bold border border-indigo-200/80 dark:border-indigo-800/60 ring-1 ring-indigo-500/20'
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               <span>📩</span>
               <span>{isArabic ? 'طلبات' : 'Requests'}</span>
-              <span className="font-mono text-[10px] opacity-75">({subCounts.sourceRequest})</span>
+              <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                sourceFilter === 'REQUEST'
+                  ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
+                  : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+              }`}>
+                ({subCounts.sourceRequest})
+              </span>
             </button>
           </div>
         )}
 
         {/* 2. Timing Filter (من دون أجل vs بأجل) */}
-        <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-zinc-850 p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
+        <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-[#161B26] p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
           <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 px-1.5">
             {isArabic ? 'الأجل:' : 'Due Date:'}
           </span>
           <button
             type="button"
-            onClick={() => setTimingFilter('ALL')}
-            className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+            onClick={() => {
+              setTimingFilter('ALL');
+              setIsOverdueOnly(false);
+            }}
+            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
               timingFilter === 'ALL'
-                ? 'bg-white dark:bg-zinc-700 text-slate-900 dark:text-white shadow-xs font-bold'
+                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs font-bold border border-slate-200/80 dark:border-zinc-700'
                 : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
             }`}
           >
             <span>{isArabic ? 'الكل' : 'All'}</span>
-            <span className="font-mono text-[10px] opacity-75">({subCounts.timingAll})</span>
+            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+              timingFilter === 'ALL'
+                ? 'bg-slate-100 dark:bg-zinc-700 text-slate-700 dark:text-zinc-200'
+                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+            }`}>
+              ({subCounts.timingAll})
+            </span>
           </button>
           <button
             type="button"
-            onClick={() => setTimingFilter('UNDATED')}
-            className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+            onClick={() => {
+              setTimingFilter('UNDATED');
+              setIsOverdueOnly(false);
+            }}
+            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
               timingFilter === 'UNDATED'
-                ? 'bg-slate-800 text-white dark:bg-zinc-600 shadow-xs font-bold'
+                ? 'bg-white dark:bg-zinc-800 text-slate-800 dark:text-zinc-200 shadow-xs font-bold border border-slate-300 dark:border-zinc-700 ring-1 ring-slate-400/20'
                 : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
             }`}
           >
             <span>⚡</span>
             <span>{isArabic ? 'من دون أجل' : 'Undated'}</span>
-            <span className="font-mono text-[10px] opacity-75">({subCounts.timingUndated})</span>
+            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+              timingFilter === 'UNDATED'
+                ? 'bg-slate-100 dark:bg-zinc-700 text-slate-700 dark:text-zinc-200'
+                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+            }`}>
+              ({subCounts.timingUndated})
+            </span>
           </button>
           <button
             type="button"
             onClick={() => setTimingFilter('DATED')}
-            className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
               timingFilter === 'DATED'
-                ? 'bg-amber-600 text-white shadow-xs font-bold'
+                ? 'bg-white dark:bg-zinc-800 text-amber-700 dark:text-amber-300 shadow-xs font-bold border border-amber-200/80 dark:border-amber-800/60 ring-1 ring-amber-500/20'
                 : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
             }`}
           >
             <span>⏰</span>
             <span>{isArabic ? 'بأجل' : 'Dated'}</span>
-            <span className="font-mono text-[10px] opacity-75">({subCounts.timingDated})</span>
+            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+              timingFilter === 'DATED'
+                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+            }`}>
+              ({subCounts.timingDated})
+            </span>
           </button>
         </div>
 
         {/* 3. Settlement Status Filter (غير مسددة vs مسددة) */}
         {isSettlementRelevant && (
-          <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-zinc-850 p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
+          <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-[#161B26] p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
             <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 px-1.5">
               {isArabic ? 'السداد:' : 'Status:'}
             </span>
             <button
               type="button"
               onClick={() => setDebtSettlementFilter('ALL')}
-              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
                 debtSettlementFilter === 'ALL'
-                  ? 'bg-white dark:bg-zinc-700 text-slate-900 dark:text-white shadow-xs font-bold'
+                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs font-bold border border-slate-200/80 dark:border-zinc-700'
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               <span>{isArabic ? 'الكل' : 'All'}</span>
-              <span className="font-mono text-[10px] opacity-75">({subCounts.statusAll})</span>
+              <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                debtSettlementFilter === 'ALL'
+                  ? 'bg-slate-100 dark:bg-zinc-700 text-slate-700 dark:text-zinc-200'
+                  : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+              }`}>
+                ({subCounts.statusAll})
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setDebtSettlementFilter('UNSETTLED')}
-              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
                 debtSettlementFilter === 'UNSETTLED'
-                  ? 'bg-amber-500 text-white shadow-xs font-bold'
+                  ? 'bg-white dark:bg-zinc-800 text-amber-700 dark:text-amber-300 shadow-xs font-bold border border-amber-200/80 dark:border-amber-800/60 ring-1 ring-amber-500/20'
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
-              <Clock className="w-3 h-3" />
+              <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400" />
               <span>{isArabic ? 'غير مسددة' : 'Unsettled'}</span>
-              <span className="font-mono text-[10px] opacity-75">({subCounts.statusUnsettled})</span>
+              <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                debtSettlementFilter === 'UNSETTLED'
+                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                  : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+              }`}>
+                ({subCounts.statusUnsettled})
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setDebtSettlementFilter('SETTLED')}
-              className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
                 debtSettlementFilter === 'SETTLED'
-                  ? 'bg-emerald-600 text-white shadow-xs font-bold'
+                  ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-xs font-bold border border-emerald-200/80 dark:border-emerald-800/60 ring-1 ring-emerald-500/20'
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
-              <CheckCircle2 className="w-3 h-3" />
+              <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
               <span>{isArabic ? 'مسددة' : 'Settled'}</span>
-              <span className="font-mono text-[10px] opacity-75">({subCounts.statusSettled})</span>
+              <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                debtSettlementFilter === 'SETTLED'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+              }`}>
+                ({subCounts.statusSettled})
+              </span>
             </button>
           </div>
         )}
 
-        {/* 4. Overdue Toggle (when relevant) */}
-        {isOverdueRelevant && filterType !== 'OVERDUE' && (
+        {/* 4. Overdue Toggle: Appears below ONLY when 'بأجل' is selected */}
+        {timingFilter === 'DATED' && (
           <button
             type="button"
             onClick={() => setIsOverdueOnly((prev) => !prev)}
             className={`px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 cursor-pointer ${
               isOverdueOnly
-                ? 'bg-rose-600 text-white shadow-xs font-bold ring-2 ring-rose-500/50'
-                : 'bg-slate-100/90 dark:bg-zinc-850 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800 border border-slate-200/90 dark:border-zinc-800'
+                ? 'bg-white dark:bg-zinc-800 text-rose-700 dark:text-rose-300 shadow-xs font-bold border border-rose-300 dark:border-rose-700/60 ring-1 ring-rose-500/25'
+                : 'bg-slate-100/90 dark:bg-[#161B26] text-rose-600 dark:text-rose-400 hover:bg-rose-50/60 dark:hover:bg-rose-950/20 border border-slate-200/90 dark:border-zinc-800'
             }`}
           >
             <span>🚨</span>
             <span>{isArabic ? 'متأخرة عن وقتها' : 'Overdue'}</span>
-            <span className="font-mono text-[10px] opacity-80">({subCounts.overdueCount})</span>
+            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+              isOverdueOnly
+                ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
+                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-rose-600 dark:text-rose-400'
+            }`}>
+              ({subCounts.overdueCount})
+            </span>
           </button>
         )}
       </div>
