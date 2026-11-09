@@ -26,6 +26,18 @@ export interface UserAccount {
   emailVerified?: boolean;
 }
 
+export interface RepaymentRecord {
+  repaymentId: string;
+  payerUsername?: string;
+  amount: number;
+  paidAmount?: number;
+  paymentCurrency?: CurrencyCode | string;
+  debtCurrency?: CurrencyCode | string;
+  exchangeRate?: number;
+  date: string;
+  note?: string;
+}
+
 export interface Transaction {
   id: string;
   originalTxId?: string;
@@ -36,17 +48,8 @@ export interface Transaction {
   originalCurrency?: CurrencyCode; // Currency selected for this specific transaction
   remainingAmount?: number; // Exact remaining debt amount after partial repayments
   parentDebtId?: string; // If this transaction was generated from a parent debt (e.g. partial reduction or waiver)
-  repaymentHistory?: Array<{
-    repaymentId: string;
-    payerUsername?: string;
-    amount: number;
-    paidAmount?: number;
-    paymentCurrency?: CurrencyCode | string;
-    debtCurrency?: CurrencyCode | string;
-    exchangeRate?: number;
-    date: string;
-    note?: string;
-  }>;
+  repaymentHistory?: RepaymentRecord[];
+  repayments?: RepaymentRecord[]; // Alias for repayments record
   category: ExpenseCategory;
   note?: string;
   date: string; // ISO string

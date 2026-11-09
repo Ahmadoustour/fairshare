@@ -649,6 +649,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           originalCurrency: txCurrency,
           category: finalCategory,
           reasons: computedReasons,
+          dueDate: debtDueDate ? new Date(debtDueDate).toISOString() : undefined,
+          settled: debtDueDate ? false : undefined,
+          remainingAmount: debtDueDate ? parsedAmountVal : undefined,
           note: note.trim() || undefined,
           date: new Date().toISOString(),
           flowType: currentFlowType,
@@ -1447,13 +1450,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const d = new Date(Date.now() + 3 * 24 * 3600 * 1000);
+                    const d = new Date(Date.now() + 24 * 3600 * 1000);
                     const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
                     setDebtDueDate(iso);
                   }}
                   className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
                 >
-                  {isArabic ? '+3 أيام' : '+3 Days'}
+                  {isArabic ? '+يوم' : '+1 Day'}
                 </button>
                 <button
                   type="button"

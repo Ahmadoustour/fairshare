@@ -564,8 +564,8 @@ class NotificationService {
                 type: 'DEBT_EXPIRED',
                 title: isArabic ? '🚨 انقضت مهلة سداد المصروف!' : '🚨 Expense Payment Overdue!',
                 message: isArabic
-                  ? `انقضت مهلة المصروف المستحق ${contact ? `لـ ${contact} ` : ''}بمبلغ (${amtStr}). يرجى تأكيد الدفع أو تمديد الأجل.`
-                  : `Expense of (${amtStr}) is overdue. Please settle or request an extension.`,
+                  ? `🚨 انقضت مهلة المصروف المستحق بمبلغ (${amtStr}) دون دفع.`
+                  : `🚨 Expense of (${amtStr}) is overdue without payment.`,
                 transactionId: tx.id,
                 meta: {
                   amount: effectiveAmt,
@@ -581,10 +581,10 @@ class NotificationService {
             this.addNotification(
               {
                 type: 'DEBT_EXPIRED',
-                title: isArabic ? '⏰ انقضت مهلة استلام العائد' : '⏰ Expected Income Due Date Reached',
+                title: isArabic ? '🚨 انقضت مهلة استلام العائد' : '🚨 Expected Income Overdue',
                 message: isArabic
-                  ? `انقضت مهلة العائد المتوقع ${contact ? `من ${contact} ` : ''}بمبلغ (${amtStr}). يمكنك تأكيد الاستلام أو تمديد الأجل.`
-                  : `Expected income of (${amtStr}) has reached its due date. You may confirm receipt or extend.`,
+                  ? `🚨 انقضت مهلة العائد المتوقع بمبلغ (${amtStr}) دون استلام.`
+                  : `🚨 Expected income of (${amtStr}) is overdue without receipt.`,
                 transactionId: tx.id,
                 meta: {
                   amount: effectiveAmt,
@@ -653,10 +653,10 @@ class NotificationService {
             this.addNotification(
               {
                 type: 'DEBT_DUE_SOON',
-                title: isArabic ? '⏳ اقترب موعد استحقاق المصروف' : '⏳ Expense Due Soon',
+                title: isArabic ? '⏰ اقترب موعد استحقاق المصروف' : '⏰ Expense Due Soon',
                 message: isArabic
-                  ? `تذكير: يحل موعد استحقاق مصروف (${amtStr}) ${contact ? `لـ ${contact}` : ''} خلال ${hoursLeft} ساعة تقريباً.`
-                  : `Reminder: Expense of (${amtStr}) is due in approx ${hoursLeft} hours.`,
+                  ? `⏰ تذكير: يحل موعد استحقاق مصروف (${amtStr}) غداً.`
+                  : `⏰ Reminder: Expense of (${amtStr}) is due tomorrow.`,
                 transactionId: tx.id,
                 meta: {
                   amount: effectiveAmt,
@@ -672,10 +672,10 @@ class NotificationService {
             this.addNotification(
               {
                 type: 'DEBT_DUE_SOON',
-                title: isArabic ? '⏳ اقترب موعد استلام العائد' : '⏳ Expected Income Due Soon',
+                title: isArabic ? '⏰ اقترب موعد استلام العائد' : '⏰ Expected Income Due Soon',
                 message: isArabic
-                  ? `تذكير: يحل موعد استلام عائد (${amtStr}) ${contact ? `من ${contact}` : ''} خلال ${hoursLeft} ساعة تقريباً.`
-                  : `Reminder: Expected income of (${amtStr}) due in approx ${hoursLeft} hours.`,
+                  ? `⏰ تذكير: يحل موعد استلام عائد (${amtStr}) غداً.`
+                  : `⏰ Reminder: Expected income of (${amtStr}) is due tomorrow.`,
                 transactionId: tx.id,
                 meta: {
                   amount: effectiveAmt,

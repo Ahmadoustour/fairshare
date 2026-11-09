@@ -2632,9 +2632,23 @@ export default function App() {
     const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
 
     if (isDirect) {
+      let actualPaidOrCollected = 0;
       if (!tx.dueDate || tx.settled) {
+        actualPaidOrCollected = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
+      } else {
+        const orig = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
+        if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
+          actualPaidOrCollected = tx.repaymentHistory.reduce((s, r) => s + (r.amount || 0), 0);
+        } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
+          actualPaidOrCollected = tx.repayments.reduce((s, r) => s + (r.amount || 0), 0);
+        } else if (tx.remainingAmount !== undefined) {
+          actualPaidOrCollected = Math.max(0, orig - tx.remainingAmount);
+        }
+      }
+
+      if (actualPaidOrCollected > 0) {
         const txCashAmt = convertBetweenCurrencies(
-          tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount),
+          actualPaidOrCollected,
           tx.originalCurrency || 'USD',
           walletCurr
         );
@@ -2740,15 +2754,28 @@ export default function App() {
 
     // Direct Cashflow (Income / Expense): Deletable in BOTH Online & Offline modes
     // Reverse the exact Wallet Cash impact of this Income / Expense
-    const hadCashImpact = !tx.dueDate || Boolean(tx.settled);
-    const txCashAmt = hadCashImpact
+    let actualPaidOrCollected = 0;
+    if (!tx.dueDate || tx.settled) {
+      actualPaidOrCollected = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
+    } else {
+      const orig = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
+      if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
+        actualPaidOrCollected = tx.repaymentHistory.reduce((s, r) => s + (r.amount || 0), 0);
+      } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
+        actualPaidOrCollected = tx.repayments.reduce((s, r) => s + (r.amount || 0), 0);
+      } else if (tx.remainingAmount !== undefined) {
+        actualPaidOrCollected = Math.max(0, orig - tx.remainingAmount);
+      }
+    }
+
+    const txCashAmt = actualPaidOrCollected > 0
       ? convertBetweenCurrencies(
-          tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount),
+          actualPaidOrCollected,
           tx.originalCurrency || 'USD',
           walletCurr
         )
       : 0;
-    const oldCashDelta = hadCashImpact
+    const oldCashDelta = actualPaidOrCollected > 0
       ? ((tx.flowType === 'EXPENSE' || tx.signedAmount < 0) ? -txCashAmt : txCashAmt)
       : 0;
     const rawNextCash = currentCash - oldCashDelta;
@@ -3219,7 +3246,7 @@ export default function App() {
   };
 
   const handlePromptSettleSingleTransaction = (tx: Transaction) => {
-    if (tx.isDirectCashflow || tx.settled || tx.signedAmount === 0) return;
+    if ((tx.isDirectCashflow && !tx.dueDate) || tx.settled || tx.signedAmount === 0) return;
     setSingleTxToSettle(tx);
   };
 
@@ -3474,6 +3501,7 @@ export default function App() {
           originalAmount: origAmount,
           remainingAmount: newRemaining,
           repaymentHistory: history,
+          repayments: history,
           settled: newRemaining <= 0,
           settledAt: newRemaining <= 0 ? (t.settledAt || nowIso) : t.settledAt,
           updatedAt: nowIso,
@@ -3889,9 +3917,12 @@ export default function App() {
     const targetNameClean = (targetContact.name || '').trim().toLowerCase().replace(/^@+/, '');
     const targetUserClean = (targetContact.username || '').trim().toLowerCase().replace(/^@+/, '');
 
-    // Strict Guard: No contact with debt (either owing money or owed money, or having unsettled debt transactions) can ever be archived in ONLINE or OFFLINE mode!
-    const hasUnsettledDebt = transactions.some((tx) => {
-      if (tx.settled || tx.isDirectCashflow || tx.signedAmount === 0 || tx.status === 'REJECTED') return false;
+    // Strict Guard: No contact with unsettled debt, unpaid dated expense, or uncollected dated revenue can ever be archived!
+    const hasUnsettledObligation = transactions.some((tx) => {
+      if (tx.settled || tx.status === 'REJECTED') return false;
+      const isUnsettledDated = Boolean(tx.dueDate && !tx.settled);
+      const isUnsettledDebt = !tx.isDirectCashflow && tx.signedAmount !== 0;
+      if (!isUnsettledDated && !isUnsettledDebt) return false;
       return (
         tx.contactId === contactId ||
         isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id) ||
@@ -3899,11 +3930,11 @@ export default function App() {
       );
     });
 
-    if (Math.abs(targetContact.netBalanceUSD || 0) > 0.01 || hasUnsettledDebt) {
+    if (Math.abs(targetContact.netBalanceUSD || 0) > 0.01 || hasUnsettledObligation) {
       showToast(
         isArabic
-          ? `⚠️ لا يمكن أرشفة "${targetContact.name}" لوجود ديون قائمة (له أو عليه). يجب تصفية وسداد الرصيد بالكامل (0.00) أولاً.`
-          : `⚠️ Cannot archive "${targetContact.name}" with active debts. Balance must be fully settled (0.00) first.`
+          ? `⚠️ لا يمكن أرشفة "${targetContact.name}" لوجود ديون أو التزامات مصاريف/عوائد بأجل غير مسددة. يجب سداد وتصفية الرصيد بالكامل أولاً.`
+          : `⚠️ Cannot archive "${targetContact.name}" with active debts or unsettled dated obligations. Settle in full first.`
       );
       return;
     }

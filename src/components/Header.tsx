@@ -123,14 +123,25 @@ export const Header: React.FC<HeaderProps> = ({
   let totalDebtOwedToYouUSD = 0;
   const seenDirectConfirmed = new Set<string>();
   effectiveTransactions.forEach((tx) => {
-    if (tx.status !== 'CONFIRMED' || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return;
+    if (tx.status !== 'CONFIRMED' || tx.settled) return;
+    const isDatedExpense = (tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && tx.signedAmount < 0)) && Boolean(tx.dueDate);
+    const isDatedIncome = (tx.flowType === 'INCOME' || (tx.isDirectCashflow && tx.signedAmount > 0)) && Boolean(tx.dueDate);
+    const isRegularDebt = !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE';
+
+    if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return;
+
     const cKey = tx.originalTxId || tx.id;
     if (!cKey || seenDirectConfirmed.has(cKey)) return;
     seenDirectConfirmed.add(cKey);
 
-    const normSigned = getNormalizedSignedAmount(tx, myUsername);
+    const normSigned = isDatedExpense
+      ? 1 // You owe
+      : isDatedIncome
+      ? -1 // Owed to you
+      : getNormalizedSignedAmount(tx, myUsername);
+
     const curr = tx.originalCurrency || 'USD';
-    const baseAmt = Math.abs(normSigned);
+    const baseAmt = Math.abs(tx.originalAmount !== undefined ? tx.originalAmount : (normSigned !== 0 ? normSigned : tx.signedAmount));
     const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, curr) : convertToBase(baseAmt, curr);
     const effSign = normSigned > 0 ? 1 : -1;
     directConfirmedNetUSD += effSign * effAmt;
@@ -277,12 +288,13 @@ export const Header: React.FC<HeaderProps> = ({
     }
   });
 
-  // Calculate total cash inflows and outflows strictly from physical cash movements (direct income/expenses), ignoring pending/unapproved debts
+  // Calculate total cash inflows and outflows strictly from physical cash movements (direct income/expenses without active due date, or settled ones), ignoring pending/unapproved debts
   let totalCashInflowUSD = 0;
   let totalCashOutflowUSD = 0;
   transactions.forEach((tx) => {
     if (tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL') return;
     if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') {
+      if (tx.dueDate && !tx.settled) return; // Unsettled dated transaction has not impacted wallet cash!
       if (tx.signedAmount > 0) {
         totalCashInflowUSD += tx.signedAmount;
       } else {

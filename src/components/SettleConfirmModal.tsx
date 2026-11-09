@@ -48,10 +48,14 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
 
   const targetName = transaction?.contactName || contact?.name || '';
   const isSingleTx = !!transaction;
+  const isExpense = Boolean(transaction?.flowType === 'EXPENSE' || (transaction?.isDirectCashflow && (transaction?.signedAmount ?? 0) < 0));
+  const isIncome = Boolean(transaction?.flowType === 'INCOME' || (transaction?.isDirectCashflow && (transaction?.signedAmount ?? 0) > 0));
 
   const myClean = (currentUsername || '').replace(/^@+/, '').trim().toLowerCase();
   const isYouOwe = isSingleTx
     ? (() => {
+        if (isExpense) return true;
+        if (isIncome) return false;
         const norm = getNormalizedSignedAmount(transaction, myClean);
         return norm > 0 || (norm === 0 && (transaction.flowType === 'THEY_GAVE_YOU' || (transaction.targetUsername && transaction.targetUsername.toLowerCase() === myClean)));
       })()
@@ -133,7 +137,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
 
   const effWalletCurr = walletCurrency || 'USD';
   const requiredCashInWallet = convertBetweenCurrencies(validPayAmt, paymentCurrency, effWalletCurr);
-  const isDirectOutflow = isYouOwe && (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE');
+  const isDirectOutflow = isExpense || (isYouOwe && (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE'));
   const isInsufficientWallet = isDirectOutflow && typeof walletCash === 'number' && validPayAmt > 0 && (walletCash - requiredCashInWallet < -0.001);
 
   const formattedRawAmount = formatRawInCurrency(rawAmount, debtCurrency, isArabic);

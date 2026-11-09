@@ -400,8 +400,14 @@ export function calculateContactDebtMetrics(
   let paid = 0;
 
   for (const t of transactions) {
-    if (!t || t.settled || t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') continue;
+    if (!t || t.settled) continue;
     if (t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') continue;
+
+    const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+    const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+    const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+
+    if (!isRegularDebt && !isDatedExpense && !isDatedIncome) continue;
 
     // Strict Settlement Exclusion Shield:
     // A settlement transaction is a repayment receipt / cashflow event, NEVER an outstanding active debt!
@@ -420,9 +426,14 @@ export function calculateContactDebtMetrics(
     if (!canonicalKey || seenKeys.has(canonicalKey)) continue;
     seenKeys.add(canonicalKey);
 
-    const normSigned = getNormalizedSignedAmount(t, myUser);
+    const normSigned = isDatedExpense
+      ? 1 // You owe
+      : isDatedIncome
+      ? -1 // They owe you
+      : getNormalizedSignedAmount(t, myUser);
+
     const curr = t.originalCurrency || 'USD';
-    const baseAmt = Math.abs(normSigned);
+    const baseAmt = Math.abs(t.originalAmount !== undefined ? t.originalAmount : (normSigned !== 0 ? normSigned : t.signedAmount));
     const effAmt = t.remainingAmount !== undefined ? convertToBase(Math.max(0, t.remainingAmount), curr) : convertToBase(baseAmt, curr);
 
     if (normSigned > 0) {

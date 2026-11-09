@@ -476,6 +476,44 @@ export function generateWhatsAppSummary(
   text += `• ${isArabic ? 'إجمالي ما دفعته لك:' : 'Total Paid:'} ${formatCurrencyValue(netBalance.totalPaidByYou, currencyCode, isArabic)}\n`;
   text += `• ${isArabic ? 'عدد العمليات:' : 'Entries:'} ${netBalance.transactionCount}\n\n`;
 
+  // Active dated obligations for this contact (dated expenses, dated revenues, and dated debts)
+  const datedItems = transactions.filter(
+    (t) =>
+      (t.contactId === contact.id || (t.contactName && t.contactName.toLowerCase() === contact.name.toLowerCase())) &&
+      Boolean(t.dueDate) &&
+      !t.settled &&
+      t.status !== 'REJECTED'
+  );
+
+  if (datedItems.length > 0) {
+    text += `━━━━━━━━━━━━━━━━━━━━━\n`;
+    text += `⏳ *${isArabic ? 'المعاملات والالتزامات بأجل:' : 'Dated Obligations & Deadlines:'}*\n`;
+    datedItems.forEach((t) => {
+      const isExp = t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0);
+      const isInc = t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0);
+      const cur = t.originalCurrency || currencyCode;
+      const origAmt = t.originalAmount !== undefined ? t.originalAmount : Math.abs(t.signedAmount);
+      const remAmt = t.remainingAmount !== undefined ? t.remainingAmount : origAmt;
+      const formattedOrig = formatRawInCurrency(origAmt, cur, isArabic);
+      const formattedRem = formatRawInCurrency(remAmt, cur, isArabic);
+      const dueFormatted = new Date(t.dueDate!).toLocaleDateString(dateLocale, { month: 'short', day: 'numeric', year: 'numeric' });
+      const itemTitle = isExp
+        ? (isArabic ? 'مصروف بأجل' : 'Dated Expense')
+        : isInc
+        ? (isArabic ? 'عائد بأجل' : 'Dated Revenue')
+        : t.signedAmount < 0
+        ? (isArabic ? 'دين لك بأجل' : 'Dated Debt Owed To You')
+        : (isArabic ? 'دين عليك بأجل' : 'Dated Debt You Owe');
+
+      text += `• ${itemTitle}: ${formattedOrig}`;
+      if (remAmt < origAmt) {
+        text += ` (${isArabic ? 'المتبقي:' : 'Remaining:'} ${formattedRem})`;
+      }
+      text += ` — ${isArabic ? 'الاستحقاق:' : 'Due:'} ${dueFormatted}\n`;
+    });
+    text += `\n`;
+  }
+
   // Single Clean Net Balance Summary (No bulk transaction dump)
   text += `━━━━━━━━━━━━━━━━━━━━━\n`;
   text += `_${isArabic ? 'تم الإنشاء بواسطة FairShare' : 'Sent via FairShare Expense Tracker'}_`;
@@ -501,21 +539,35 @@ export function generateTransactionWhatsAppMessage(
   const amount = Number(tx.originalAmount ?? Math.abs(tx.signedAmount ?? 0));
   const formattedVal = formatRawInCurrency(amount, cur, isArabic);
 
+  const isExpense = tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && (tx.signedAmount ?? 0) < 0);
+  const isIncome = tx.flowType === 'INCOME' || (tx.isDirectCashflow && (tx.signedAmount ?? 0) > 0);
   const isGive = (tx as any).type === 'GIVE' || tx.flowType === 'YOU_PAID_THEM' || ((tx as any).type !== 'TAKE' && (tx.signedAmount ?? 0) < 0);
   const isDirectCash = Boolean(tx.isDirectCashflow);
 
   let typePhrase = '';
   let emoji = '📄';
 
-  if (isDirectCash) {
+  if (isExpense && tx.dueDate) {
+    emoji = '⏳';
+    typePhrase = isArabic ? 'مصروف بأجل ⏳' : 'Dated Expense ⏳';
+  } else if (isIncome && tx.dueDate) {
+    emoji = '⏳';
+    typePhrase = isArabic ? 'عائد بأجل ⏳' : 'Dated Revenue ⏳';
+  } else if (isDirectCash) {
     emoji = '💵';
-    typePhrase = isArabic ? 'دفعة نقدية مسجلة' : 'Recorded Cashflow';
+    typePhrase = isExpense
+      ? (isArabic ? 'مصروف نقدي مباشر' : 'Direct Cash Expense')
+      : (isArabic ? 'عائد نقدي مباشر' : 'Direct Cash Income');
   } else if (isGive) {
     emoji = '🟢';
-    typePhrase = isArabic ? `دين لك (مستحق على ${safeContact})` : `Credit to you (Owed by ${safeContact})`;
+    typePhrase = tx.dueDate
+      ? (isArabic ? `دين لك بأجل (مستحق على ${safeContact}) ⏳` : `Dated Credit (Owed by ${safeContact}) ⏳`)
+      : (isArabic ? `دين لك (مستحق على ${safeContact})` : `Credit to you (Owed by ${safeContact})`);
   } else {
     emoji = '🔴';
-    typePhrase = isArabic ? `دين عليك (مستحق لـ ${safeContact})` : `Debit owed by you (To ${safeContact})`;
+    typePhrase = tx.dueDate
+      ? (isArabic ? `دين عليك بأجل (مستحق لـ ${safeContact}) ⏳` : `Dated Debit (Owed to ${safeContact}) ⏳`)
+      : (isArabic ? `دين عليك (مستحق لـ ${safeContact})` : `Debit owed by you (To ${safeContact})`);
   }
 
   const dateLocale = isArabic ? 'ar-SA' : 'en-US';
