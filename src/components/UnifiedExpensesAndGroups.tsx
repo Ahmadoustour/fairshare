@@ -220,11 +220,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         }
       }
       return false;
-    } else if (isOffline && !txToDelete.settled) {
+    } else if ((isOffline || txToDelete.isDirectDebt) && !txToDelete.settled) {
       if (txToDelete.signedAmount > 0 || txToDelete.flowType === 'THEY_GAVE_YOU') {
-        const txCashAmt = txToDelete.originalCurrency && txToDelete.originalAmount
-          ? convertBetweenCurrencies(txToDelete.originalAmount, txToDelete.originalCurrency, effectiveWalletCurr)
-          : convertFromBase(Math.abs(txToDelete.signedAmount), effectiveWalletCurr);
+        const unrepaidAmt = txToDelete.remainingAmount !== undefined ? txToDelete.remainingAmount : (txToDelete.originalAmount || Math.abs(txToDelete.signedAmount));
+        const txCashAmt = txToDelete.originalCurrency && unrepaidAmt !== undefined
+          ? convertBetweenCurrencies(unrepaidAmt, txToDelete.originalCurrency, effectiveWalletCurr)
+          : convertFromBase(unrepaidAmt, effectiveWalletCurr);
         return (walletCash - txCashAmt) < -0.001;
       }
     }
@@ -236,13 +237,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const isDirect = Boolean(
       txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE'
     );
+    const unrepaidAmt = txToDelete.remainingAmount !== undefined ? txToDelete.remainingAmount : (txToDelete.originalAmount || Math.abs(txToDelete.signedAmount));
     const txCashAmt = isDirect
       ? (txToDelete.originalCurrency === effectiveWalletCurr && txToDelete.originalAmount !== undefined
           ? Math.abs(txToDelete.originalAmount)
           : convertFromBase(Math.abs(txToDelete.signedAmount), effectiveWalletCurr))
-      : (txToDelete.originalCurrency && txToDelete.originalAmount
-          ? convertBetweenCurrencies(txToDelete.originalAmount, txToDelete.originalCurrency, effectiveWalletCurr)
-          : convertFromBase(Math.abs(txToDelete.signedAmount), effectiveWalletCurr));
+      : (txToDelete.originalCurrency && unrepaidAmt !== undefined
+          ? convertBetweenCurrencies(unrepaidAmt, txToDelete.originalCurrency, effectiveWalletCurr)
+          : convertFromBase(unrepaidAmt, effectiveWalletCurr));
     const potentialRemaining = walletCash - txCashAmt;
     const formattedCurrent = formatRawInCurrency(walletCash, effectiveWalletCurr, isArabic);
     const formattedTxAmt = formatRawInCurrency(txCashAmt, effectiveWalletCurr, isArabic);
@@ -2327,7 +2329,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             );
                             const isOnlineMode = activeSyncMode === 'ONLINE' || tx.mode === 'ONLINE';
                             const isBilateralOnlineDebt = isOnlineMode && !isDirectCashflow && !tx.isRequestCashflow && !tx.isDirectDebt && Boolean(tx.targetUsername);
-                            const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
+                            const isDirectOrOfflineDebt = Boolean(tx.isDirectDebt || activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE');
+                            const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !isDirectOrOfflineDebt && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
                             const isDeleteDisabled = isDebtUnsettled || isBilateralOnlineDebt || isConfirmedRequest;
                             const deleteTooltip = isConfirmedRequest
                               ? (isArabic ? 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر' : 'Confirmed request transactions cannot be deleted')
@@ -2335,6 +2338,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               ? (isArabic ? 'لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق' : 'Bilateral online debts cannot be deleted')
                               : isDebtUnsettled
                               ? (isArabic ? 'لا يمكن حذف المعاملة لأنها لم تسدد بعد' : 'Cannot delete transaction because it is not settled yet')
+                              : (!tx.settled && isDirectOrOfflineDebt)
+                              ? (isArabic ? 'إلغاء وحذف الدين وتعديل الكاش والرصيد' : 'Cancel & Delete Debt (Adjusts wallet & balance)')
                               : (isArabic ? 'حذف المعاملة' : 'Delete Entry');
 
                             return (
@@ -2394,7 +2399,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   title={deleteTooltip}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? 'حذف المعاملة' : 'Delete'}</span>
+                                  <span>{isArabic ? (!tx.settled && isDirectOrOfflineDebt ? 'إلغاء وحذف' : 'حذف المعاملة') : (!tx.settled && isDirectOrOfflineDebt ? 'Cancel & Delete' : 'Delete')}</span>
                                 </button>
                               </div>
                             );
@@ -2441,7 +2446,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
             ? (isArabic ? 'تأكيد إلغاء وسحب الطلب' : 'Confirm Cancel Pending Request')
             : (txToDelete?.isDirectCashflow || txToDelete?.flowType === 'INCOME' || txToDelete?.flowType === 'EXPENSE')
             ? (isArabic ? 'تأكيد حذف معاملة العوائد / المصاريف' : 'Confirm Delete Income / Expense')
-            : undefined
+            : !txToDelete?.settled
+            ? (isArabic
+                ? (txToDelete?.signedAmount && txToDelete.signedAmount < 0 ? 'تأكيد إلغاء وحذف دين لك' : 'تأكيد إلغاء وحذف دين عليك')
+                : 'Confirm Cancel & Delete Debt')
+            : (isArabic ? 'تأكيد حذف المعاملة' : 'Confirm Delete Transaction')
         }
         customMessage={
           txToDelete?.status === 'PENDING_APPROVAL'
@@ -2450,11 +2459,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
             ? (isArabic
                 ? 'هل أنت متأكد من حذف هذه المعاملة نهائياً؟ سيتم عكس أثرها تلقائياً على رصيد كاش المحفظة.'
                 : 'Are you sure you want to delete this entry? Its impact on your Wallet Cash will be reversed automatically.')
+            : !txToDelete?.settled
+            ? (isArabic
+                ? (txToDelete?.signedAmount && txToDelete.signedAmount < 0
+                    ? 'هل أنت متأكد من إلغاء وحذف هذا الدين لك؟ سيتم استرداد المبلغ غير المسدد وإضافته إلى كاش محفظتك، وتنقيص ديونك عند جهة الاتصال.'
+                    : 'هل أنت متأكد من إلغاء وحذف هذا الدين عليك؟ سيتم خصم المبلغ غير المسدد من كاش محفظتك، وتنقيص التزاماتك لجهة الاتصال.')
+                : 'Are you sure you want to cancel and delete this unsettled debt? The un-repaid amount will adjust your wallet cash and contact balance automatically.')
             : undefined
         }
         confirmBtnText={
           txToDelete?.status === 'PENDING_APPROVAL'
             ? (isArabic ? 'نعم، إلغاء وسحب الطلب' : 'Yes, Cancel Request')
+            : !txToDelete?.settled
+            ? (isArabic ? 'نعم، إلغاء وحذف الدين' : 'Yes, Cancel & Delete Debt')
             : undefined
         }
         isBlocked={isDeleteBlocked}

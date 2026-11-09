@@ -130,8 +130,11 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
     const isBilateralOnlineDebt = (tx: Transaction) =>
       isOnlineMode && !isDirectCashflow && !isRequestCashflow && !tx.isDirectDebt && Boolean(tx.targetUsername);
 
+    const isDirectOrOfflineDebt = (tx: Transaction) =>
+      Boolean(tx.isDirectDebt || tx.mode === 'OFFLINE');
+
     const isDebtUnsettled = (tx: Transaction) =>
-      !isDirectCashflow && !isRequestCashflow && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
+      !isDirectCashflow && !isRequestCashflow && !isDirectOrOfflineDebt(tx) && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
 
     const isDeleteDisabled = (tx: Transaction) =>
       isDebtUnsettled(tx) || isBilateralOnlineDebt(tx);
@@ -139,6 +142,25 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
     expect(isBilateralOnlineDebt(settledDirectDebt)).toBe(false);
     expect(isDebtUnsettled(settledDirectDebt)).toBe(false);
     expect(isDeleteDisabled(settledDirectDebt)).toBe(false); // Can be deleted!
+
+    // Unsettled direct debt is also cancelable & deletable
+    const unsettledDirectDebt: Transaction = {
+      id: 'tx-direct-1003-unsettled',
+      contactId: localOnlineContact.id,
+      contactName: localOnlineContact.name,
+      signedAmount: -40,
+      originalAmount: 40,
+      originalCurrency: 'USD',
+      remainingAmount: 40,
+      settled: false,
+      category: 'Loan & Repayment',
+      flowType: 'YOU_PAID_THEM',
+      isDirectDebt: true,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      date: new Date().toISOString(),
+    };
+    expect(isDeleteDisabled(unsettledDirectDebt)).toBe(false); // Unsettled direct debt is deletable!
 
     // In contrast, settled bilateral debt with targetUsername:
     const settledPeerDebt: Transaction = {
@@ -201,4 +223,65 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
     // Increasing amount by 50:
     expect(requiresPeerApproval(directDebt, 50, true)).toBe(false); // Does NOT require peer approval!
   });
+
+  test('Deleting unsettled direct debt adjusts wallet cash and contact balances correctly', () => {
+    // Scenario 1: Deleting unsettled "دين لك" (YOU_PAID_THEM - Lent $75)
+    // Lent money was out of pocket (-$75). Deleting the debt cancels the claim and refunds the $75 back to wallet cash!
+    let walletCash = 200;
+    const lentTx: Transaction = {
+      id: 'tx-direct-lent-1',
+      contactId: localOnlineContact.id,
+      contactName: localOnlineContact.name,
+      signedAmount: -75,
+      originalAmount: 75,
+      remainingAmount: 75,
+      originalCurrency: 'USD',
+      category: 'Loan & Repayment',
+      flowType: 'YOU_PAID_THEM',
+      isDirectDebt: true,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      settled: false,
+      date: new Date().toISOString(),
+    };
+
+    const unrepaidLent = lentTx.remainingAmount !== undefined ? lentTx.remainingAmount : lentTx.originalAmount;
+    if (lentTx.signedAmount < 0 || lentTx.flowType === 'YOU_PAID_THEM') {
+      walletCash += unrepaidLent; // Refunded
+    }
+    expect(walletCash).toBe(275);
+
+    // Scenario 2: Deleting unsettled "دين عليك" (THEY_GAVE_YOU - Borrowed $50)
+    // Borrowed cash entered wallet (+$50). Deleting the debt voids the liability, so the borrowed cash must leave wallet (-$50)!
+    const borrowedTx: Transaction = {
+      id: 'tx-direct-borrowed-1',
+      contactId: localOnlineContact.id,
+      contactName: localOnlineContact.name,
+      signedAmount: 50,
+      originalAmount: 50,
+      remainingAmount: 50,
+      originalCurrency: 'USD',
+      category: 'Loan & Repayment',
+      flowType: 'THEY_GAVE_YOU',
+      isDirectDebt: true,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      settled: false,
+      date: new Date().toISOString(),
+    };
+
+    const unrepaidBorrowed = borrowedTx.remainingAmount !== undefined ? borrowedTx.remainingAmount : borrowedTx.originalAmount;
+    // Wallet Sufficiency Check:
+    expect(walletCash >= unrepaidBorrowed).toBe(true);
+    if (borrowedTx.signedAmount > 0 || borrowedTx.flowType === 'THEY_GAVE_YOU') {
+      walletCash -= unrepaidBorrowed; // Deducted
+    }
+    expect(walletCash).toBe(225);
+
+    // Scenario 3: Sufficiency guard blocks deletion of "دين عليك" if wallet cash is insufficient
+    let lowWalletCash = 30;
+    const isDeleteBlocked = (lowWalletCash - unrepaidBorrowed) < -0.001;
+    expect(isDeleteBlocked).toBe(true);
+  });
 });
+

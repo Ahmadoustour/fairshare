@@ -435,8 +435,18 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     e.preventDefault();
     if (rawAmountValue.trim() === '' || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting) return;
 
+    const rawCleanTarget = contactInput.trim().replace(/^@+/, '').toLowerCase();
+    const isTargetFriend = Boolean(
+      (selectedContact && (selectedContact.isFriend || selectedContact.isOnlineVerified || selectedContact.name.startsWith('@'))) ||
+      (contactInput.trim().startsWith('@') && onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '') === rawCleanTarget))
+    );
+    const effectiveOnlineDebtType =
+      entryMode === 'DEBT' && activeSyncMode === 'ONLINE' && !isTargetFriend
+        ? 'DIRECT'
+        : onlineDebtType;
+
     const isRequestCashflow = entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'REQUEST';
-    const isDirectDebt = entryMode === 'DEBT' && (activeSyncMode === 'OFFLINE' || onlineDebtType === 'DIRECT');
+    const isDirectDebt = entryMode === 'DEBT' && (activeSyncMode === 'OFFLINE' || effectiveOnlineDebtType === 'DIRECT');
     const isDirectCashflow = entryMode === 'DIRECT' && !isRequestCashflow;
     const isDirect = isDirectCashflow || isDirectDebt;
     const fallbackDirectName = amountSign === '+'
@@ -445,7 +455,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const name = contactInput.trim() || (isDirectCashflow ? fallbackDirectName : '');
 
     if (!name) {
-      if (isRequestCashflow || (entryMode === 'DEBT' && onlineDebtType === 'REQUEST')) {
+      if (isRequestCashflow || (entryMode === 'DEBT' && effectiveOnlineDebtType === 'REQUEST')) {
         setDuplicateWarning(
           isArabic
             ? 'يرجى اختيار أو كتابة معرف الصديق المقبول (@username) لإرسال الطلب إليه.'
@@ -1073,6 +1083,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                                 setContactInput(`@${friend}`);
                                 setSelectedContact(matchedContact || null);
                                 setShowDropdown(false);
+                                if (activeSyncMode === 'ONLINE' && entryMode === 'DEBT') {
+                                  setOnlineDebtType('REQUEST');
+                                }
                               }}
                               className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
                             >
@@ -1123,6 +1136,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                                 setContactInput(contact.name);
                                 setSelectedContact(contact);
                                 setShowDropdown(false);
+                                if (activeSyncMode === 'ONLINE' && entryMode === 'DEBT') {
+                                  const isFriend = Boolean(contact.isFriend || contact.isOnlineVerified || contact.name.startsWith('@'));
+                                  setOnlineDebtType(isFriend ? 'REQUEST' : 'DIRECT');
+                                }
                               }}
                               className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
                             >

@@ -2637,13 +2637,14 @@ export default function App() {
     );
 
     const isOffline = activeAccount.mode === 'OFFLINE' || tx.mode === 'OFFLINE';
+    const isDirectOrOfflineDebt = Boolean(tx.isDirectDebt || isOffline);
 
-    // Guard 1: Unsettled debts cannot be deleted in ANY mode
-    if (!isDirect && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy) {
+    // Guard 1: Bilateral online debts cannot be deleted unilaterally when unsettled
+    if (!isDirect && !isDirectOrOfflineDebt && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy) {
       showToast(
         isArabic
-          ? '⛔ لا يمكن حذف المعاملة لأنها لم تسدد بعد. يجب سداد وتصفية الدين أولاً.'
-          : '⛔ Cannot delete transaction because it is not settled yet. Settle it first.'
+          ? '⛔ لا يمكن حذف ديون الأصدقاء المتبادلة في الأونلاين قبل تصفيتها وتسويتها أو إلغاء الطلب.'
+          : '⛔ Cannot delete unsettled bilateral online debts. Settle them first or cancel pending request.'
       );
       return;
     }
@@ -2670,7 +2671,7 @@ export default function App() {
     }
 
     // Guard 4: Wallet Sufficiency Invariant (Strict Cash Deficit Prevention)
-    // You cannot delete an income/inflow transaction if that cash was already spent on subsequent expenses or debts!
+    // You cannot delete an income/inflow transaction or a debt on you if that cash was already spent!
     const walletCurr = settings.walletCurrency || 'USD';
     const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
 
@@ -2712,9 +2713,10 @@ export default function App() {
         }
       }
     } else if ((isOffline || tx.isDirectDebt) && !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')) {
-      const txCashAmt = tx.originalCurrency && tx.originalAmount
-        ? convertBetweenCurrencies(tx.originalAmount, tx.originalCurrency, walletCurr)
-        : convertFromBase(Math.abs(tx.signedAmount), walletCurr);
+      const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
+      const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
+        ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
+        : convertFromBase(unrepaidAmt, walletCurr);
       const potentialNextCash = currentCash - txCashAmt;
       if (potentialNextCash < -0.001) {
         const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
@@ -2741,25 +2743,28 @@ export default function App() {
     const altTxs = storageService.getTransactions(activeAccount.id, altMode).filter((t) => t.id !== id && t.originalTxId !== id);
     storageService.saveTransactions(altTxs, activeAccount.id, altMode);
 
-    // Direct / Offline Debt Deletion (Settled/Closed debts or direct online debts): Immediately remove and recalculate contact balances
+    // Direct / Offline Debt Deletion (Settled or Unsettled): Immediately remove and recalculate contact balances
     if (!isDirect && (isOffline || tx.isDirectDebt)) {
-      let nextCash = settings.currentWalletCashUSD ?? 0;
+      let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
       let updatedSettings = settings;
       // Settled debts: The borrowing and repayment already balanced out to 0 net wallet effect upon settlement.
-      // Deleting a settled debt record from the ledger does NOT alter wallet cash!
-      // Only unsettled debts (if ever permitted to be canceled/deleted) would reverse unreconciled principal cash.
+      // Unsettled debts: Reverses the un-repaid principal cash into or out of the wallet!
       if (!tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy) {
-        const txCashAmt = tx.originalCurrency && tx.originalAmount
-          ? convertBetweenCurrencies(tx.originalAmount, tx.originalCurrency, walletCurr)
-          : convertFromBase(Math.abs(tx.signedAmount), walletCurr);
+        const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
+        const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
+          ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
+          : convertFromBase(unrepaidAmt, walletCurr);
 
         if (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU') {
-          // Reverse borrowed cash: subtract it
+          // Reverse borrowed cash: subtract it from wallet
           nextCash = Math.round((nextCash - txCashAmt) * 100) / 100;
         } else if (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM') {
-          // Reverse lent cash that was deducted: refund it back to wallet!
+          // Reverse lent cash that was paid out: refund it back to wallet!
           nextCash = Math.round((nextCash + txCashAmt) * 100) / 100;
         }
+        currentWalletCashRef.current = nextCash;
+        lastLocalWalletCashMutationRef.current = Date.now();
+        mutationCooldownUntilRef.current = Date.now() + 4000;
         storageService.saveWalletCash(nextCash, activeAccount.id, activeAccount.mode);
         updatedSettings = { ...settings, currentWalletCashUSD: nextCash };
         storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
@@ -2803,8 +2808,12 @@ export default function App() {
       syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, [id]);
       showToast(
         isArabic
-          ? '✓ تم حذف المعاملة وتحديث السجل بنجاح'
-          : '✓ Transaction deleted and contact balances updated'
+          ? (!tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
+              ? '✓ تم إلغاء وحذف الدين، واسترداد المبلغ لكاش المحفظة وتحديث رصيد جهة الاتصال'
+              : !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')
+              ? '✓ تم إلغاء وحذف الدين، وخصم المبلغ من كاش المحفظة وتحديث رصيد جهة الاتصال'
+              : '✓ تم حذف المعاملة وتحديث السجل بنجاح')
+          : '✓ Transaction deleted and balances updated'
       );
       return;
     }
