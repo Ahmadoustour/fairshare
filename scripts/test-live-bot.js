@@ -429,7 +429,7 @@ export async function runLiveBotSuite(options = {}) {
         username: subBoomUser,
         email: subBoomEmailA,
         password: boomPass,
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
       }],
     });
     assert(subBoomSync.status === 200, 'Boomerang: Sub-Account created in Accounts List with Email A');
@@ -526,8 +526,8 @@ export async function runLiveBotSuite(options = {}) {
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_w2_${ts}`,
       accounts: [
-        { id: w2SubId1, name: 'W2 Sub 1', username: w2User1, email: w2EmailA, password: xPass, mode: 'OFFLINE' },
-        { id: w2SubId2, name: 'W2 Sub 2', username: w2User2, email: w2EmailC, password: xPass, mode: 'OFFLINE' },
+        { id: w2SubId1, name: 'W2 Sub 1', username: w2User1, email: w2EmailA, password: xPass, mode: 'ONLINE' },
+        { id: w2SubId2, name: 'W2 Sub 2', username: w2User2, email: w2EmailC, password: xPass, mode: 'ONLINE' },
       ],
     });
     // Sub 1 changes A -> B
@@ -556,7 +556,7 @@ export async function runLiveBotSuite(options = {}) {
     assert([200, 201].includes(w3Reg1.status), 'WAY 3: Online Account 1 registered');
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_w3_${ts}`,
-      accounts: [{ id: w3SubId2, name: 'W3 Sub 2', username: w3User2, email: w3EmailC, password: xPass, mode: 'OFFLINE' }],
+      accounts: [{ id: w3SubId2, name: 'W3 Sub 2', username: w3User2, email: w3EmailC, password: xPass, mode: 'ONLINE' }],
     });
 
     // Online Account 1 changes A -> B
@@ -583,7 +583,7 @@ export async function runLiveBotSuite(options = {}) {
 
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_w4_${ts}`,
-      accounts: [{ id: w4SubId1, name: 'W4 Sub 1', username: w4User1, email: w4EmailA, password: xPass, mode: 'OFFLINE' }],
+      accounts: [{ id: w4SubId1, name: 'W4 Sub 1', username: w4User1, email: w4EmailA, password: xPass, mode: 'ONLINE' }],
     });
     const w4Reg2 = await api('/api/auth/register-init', 'POST', { username: w4User2, email: w4EmailC, password: xPass, name: 'W4 Online 2' });
     assert([200, 201].includes(w4Reg2.status), 'WAY 4: Online Account 2 registered');
@@ -669,7 +669,7 @@ export async function runLiveBotSuite(options = {}) {
 
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_lb_w2_${ts}`,
-      accounts: [{ id: l2SubId1, name: 'Live Sub 1', username: l2SubUser1, email: l2Email1, password: bugPass, mode: 'OFFLINE' }],
+      accounts: [{ id: l2SubId1, name: 'Live Sub 1', username: l2SubUser1, email: l2Email1, password: bugPass, mode: 'ONLINE' }],
     });
 
     // [WAY 2 CHECK: LOGIN BEFORE CHANGE]
@@ -679,7 +679,7 @@ export async function runLiveBotSuite(options = {}) {
     // Change to Email 2
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_lb_w2_${ts}`,
-      accounts: [{ id: l2SubId1, name: 'Live Sub 1', username: l2SubUser1, email: l2Email2, password: bugPass, mode: 'OFFLINE' }],
+      accounts: [{ id: l2SubId1, name: 'Live Sub 1', username: l2SubUser1, email: l2Email2, password: bugPass, mode: 'ONLINE' }],
     });
 
     // [WAY 2 CHECK: LOGIN AFTER CHANGE]
@@ -704,7 +704,7 @@ export async function runLiveBotSuite(options = {}) {
 
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_lb_w3_${ts}`,
-      accounts: [{ id: l3SubId, name: 'Exact Bug Sub', username: l3SubUser, email: l3Email1, password: bugPass, mode: 'OFFLINE' }],
+      accounts: [{ id: l3SubId, name: 'Exact Bug Sub', username: l3SubUser, email: l3Email1, password: bugPass, mode: 'ONLINE' }],
     });
 
     // [WAY 3 CHECK: LOGIN BEFORE CHANGE]
@@ -714,7 +714,7 @@ export async function runLiveBotSuite(options = {}) {
     // Edit to Email 2 and sync
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_lb_w3_${ts}`,
-      accounts: [{ id: l3SubId, name: 'Exact Bug Sub', username: l3SubUser, email: l3Email2, password: bugPass, mode: 'OFFLINE' }],
+      accounts: [{ id: l3SubId, name: 'Exact Bug Sub', username: l3SubUser, email: l3Email2, password: bugPass, mode: 'ONLINE' }],
     });
 
     // [WAY 3 CHECK: LOGIN AFTER CHANGE]
@@ -820,7 +820,7 @@ export async function runLiveBotSuite(options = {}) {
 
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_deep_${ts}`,
-      accounts: [{ id: deepSubId, name: 'Deep Sub User', username: deepSubUser, email: deepSubEmail1, password: bugPass, mode: 'OFFLINE' }],
+      accounts: [{ id: deepSubId, name: 'Deep Sub User', username: deepSubUser, email: deepSubEmail1, password: bugPass, mode: 'ONLINE' }],
     });
     const deepSubPre = await api('/api/auth/login', 'POST', { identifier: deepSubUser, password: bugPass });
     assert(deepSubPre.status === 200, 'Deep Edge 1: Sub-Account login with username BEFORE change succeeds (HTTP 200)');
@@ -828,7 +828,7 @@ export async function runLiveBotSuite(options = {}) {
     // Sub changes to deepSubEmail2
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_deep_${ts}`,
-      accounts: [{ id: deepSubId, name: 'Deep Sub User', username: deepSubUser, email: deepSubEmail2, password: bugPass, mode: 'OFFLINE' }],
+      accounts: [{ id: deepSubId, name: 'Deep Sub User', username: deepSubUser, email: deepSubEmail2, password: bugPass, mode: 'ONLINE' }],
     });
     const deepSubPost = await api('/api/auth/login', 'POST', { identifier: deepSubUser, password: bugPass });
     assert(deepSubPost.status === 200, 'Deep Edge 1: Sub-Account login with username AFTER change succeeds (HTTP 200)');
@@ -870,12 +870,12 @@ export async function runLiveBotSuite(options = {}) {
 
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_sc_${ts}`,
-      accounts: [{ id: deepSubCaseId, name: 'Sub Case User', username: deepSubCaseUser, email: deepSubCase1, password: bugPass, mode: 'OFFLINE' }],
+      accounts: [{ id: deepSubCaseId, name: 'Sub Case User', username: deepSubCaseUser, email: deepSubCase1, password: bugPass, mode: 'ONLINE' }],
     });
     // Change to mixed
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_sc_${ts}`,
-      accounts: [{ id: deepSubCaseId, name: 'Sub Case User', username: deepSubCaseUser, email: deepSubCaseMixed, password: bugPass, mode: 'OFFLINE' }],
+      accounts: [{ id: deepSubCaseId, name: 'Sub Case User', username: deepSubCaseUser, email: deepSubCaseMixed, password: bugPass, mode: 'ONLINE' }],
     });
 
     const deepSubLowerLog = await api('/api/auth/login', 'POST', { identifier: deepSubCaseLower, password: bugPass });
@@ -909,7 +909,7 @@ export async function runLiveBotSuite(options = {}) {
 
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_sab_${ts}`,
-      accounts: [{ id: deepSubAbId, name: 'Abandon Sub', username: deepSubAbUser, email: deepSubAb1, password: bugPass, mode: 'OFFLINE' }],
+      accounts: [{ id: deepSubAbId, name: 'Abandon Sub', username: deepSubAbUser, email: deepSubAb1, password: bugPass, mode: 'ONLINE' }],
     });
     await api('/api/auth/send-email-change-otp', 'POST', { userId: deepSubAbId, currentEmail: deepSubAb1, newEmail: deepSubAb2, username: deepSubAbUser, isUnverified: true }, { 'x-bypass-cooldown': 'true' });
 
@@ -919,7 +919,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(deepSubAbTargetLog.status === 401, 'Deep Edge 3: Sub-Account unverified target email 2 is blocked from login (HTTP 401)');
 
     // =========================================================================
-    // SECTION 13b.6: Symmetrical 4-Way Cross-Origin Email Reuse & Data Isolation Matrix (Online & Offline)
+    // SECTION 13b.6: Symmetrical 4-Way Cross-Origin Email Reuse & Data Isolation Matrix (Online)
     // =========================================================================
     currentSection = 'Section 13b.6: 4-Way Email Reuse & Complete Isolation Matrix';
     log(`\n--- ${currentSection} ---`);
@@ -947,7 +947,7 @@ export async function runLiveBotSuite(options = {}) {
         tokenA = regSubA.body?.token;
         await api('/api/sync/accounts', 'POST', {
           userId: `owner_a_${sfx}`,
-          accounts: [{ id: idA, name: 'Sub A', username: userA, email: email1, mode: 'OFFLINE', emailVerified: false }],
+          accounts: [{ id: idA, name: 'Sub A', username: userA, email: email1, mode: 'ONLINE', emailVerified: false }],
         });
       }
 
@@ -1049,7 +1049,7 @@ export async function runLiveBotSuite(options = {}) {
         tokenB = regSubB.body?.token;
         await api('/api/sync/accounts', 'POST', {
           userId: `owner_b_${sfx}`,
-          accounts: [{ id: idB, name: 'Sub B', username: userB, email: email1, mode: 'OFFLINE', emailVerified: false }],
+          accounts: [{ id: idB, name: 'Sub B', username: userB, email: email1, mode: 'ONLINE', emailVerified: false }],
         });
       }
 
@@ -1069,15 +1069,7 @@ export async function runLiveBotSuite(options = {}) {
       assert((resB.body?.transactions || []).length === 0, `${wayTitle}: User B has 0 transactions (No leak from User A)`);
       assert((resB.body?.walletCash || 0) === 0, `${wayTitle}: User B has 0 wallet cash (No leak from User A)`);
 
-      // 5c. Query alternate mode
-      const altModeB = originB === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-      const resBAlt = await api('/api/sync/restore', 'POST', { userId: idB, mode: altModeB }, { Authorization: `Bearer ${tokenB}` });
-      assert(resBAlt.status === 200, `${wayTitle}: User B restore in alternate mode returns 200`);
-      assert((resBAlt.body?.contacts || []).length === 0, `${wayTitle}: User B has 0 contacts in alternate mode`);
-      assert((resBAlt.body?.transactions || []).length === 0, `${wayTitle}: User B has 0 transactions in alternate mode`);
-      assert((resBAlt.body?.walletCash || 0) === 0, `${wayTitle}: User B has 0 wallet cash in alternate mode`);
-
-      // 5d. Query notifications
+      // 5c. Query notifications
       const notifsB = await api(`/api/notifications?username=${encodeURIComponent(userB)}&userId=${encodeURIComponent(idB)}`, 'GET', null, { Authorization: `Bearer ${tokenB}` });
       assert((notifsB.body?.notifications || []).length === 0, `${wayTitle}: User B has 0 notifications (No leak from User A)`);
 
@@ -1106,9 +1098,9 @@ export async function runLiveBotSuite(options = {}) {
 
     // Execute 4-Way Matrix
     await runLiveIsolationWay('WAY 1 (Online -> Online)', 'ONLINE', 'ONLINE', 250);
-    await runLiveIsolationWay('WAY 2 (Sub-Account / Offline -> Sub-Account / Offline)', 'OFFLINE', 'OFFLINE', 180);
-    await runLiveIsolationWay('WAY 3 (Online -> Sub-Account / Offline)', 'ONLINE', 'OFFLINE', 300);
-    await runLiveIsolationWay('WAY 4 (Sub-Account / Offline -> Online)', 'OFFLINE', 'ONLINE', 420);
+    await runLiveIsolationWay('WAY 2 (Sub-Account / local -> Sub-Account / local)', 'ONLINE', 'ONLINE', 180);
+    await runLiveIsolationWay('WAY 3 (Online -> Sub-Account / local)', 'ONLINE', 'ONLINE', 300);
+    await runLiveIsolationWay('WAY 4 (Sub-Account / local -> Online)', 'ONLINE', 'ONLINE', 420);
 
     // 13c. Verification & Email Change Lifecycle (Before & After, Unverified & Verified, New Account vs Account List)
     currentSection = 'Section 13c: Verification Lifecycle - Before/After Email Change, Verified/Unverified, New vs Accounts List';
@@ -1256,7 +1248,7 @@ export async function runLiveBotSuite(options = {}) {
           username: subAcctUser,
           email: subAcctEmail,
           emailVerified: false,
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         },
       ],
       contacts: [],
@@ -2570,7 +2562,7 @@ export async function runLiveBotSuite(options = {}) {
       passwordHash: 'Live#SubPass2026!Str0ng',
       createdAt: new Date().toISOString(),
       emailVerified: false,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
 
     // 1. Sync & Persist Sub-Account in Accounts List
@@ -2975,7 +2967,7 @@ export async function runLiveBotSuite(options = {}) {
       email: liveRegUser1.email, // Freed email!
       password: 'Live#SubPass2026!Str0ng',
       passwordHash: 'Live#SubPass2026!Str0ng',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const liveSyncOld1 = await api('/api/sync/accounts', 'POST', {
       userId: `owner_live_p1_${pLiveTs}`,
@@ -3134,7 +3126,7 @@ export async function runLiveBotSuite(options = {}) {
       email: `p2.old.${pLiveTs}@fairshare-test.org`,
       password: 'Live#SubPass2026!Str0ng',
       passwordHash: 'Live#SubPass2026!Str0ng',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const liveSyncP2 = await api('/api/sync/accounts', 'POST', {
       userId: `owner_live_p2_${pLiveTs}`,
@@ -3330,7 +3322,7 @@ export async function runLiveBotSuite(options = {}) {
       email: `p3.old.${pLiveTs}@fairshare-test.org`,
       password: 'Live#SubPass2026!Str0ng',
       passwordHash: 'Live#SubPass2026!Str0ng',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_live_p3a_${pLiveTs}`,
@@ -3369,7 +3361,7 @@ export async function runLiveBotSuite(options = {}) {
       email: liveSubUser3A.email, // Freed email!
       password: 'Live#SubPass2026!Str0ng',
       passwordHash: 'Live#SubPass2026!Str0ng',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const liveSyncP3B = await api('/api/sync/accounts', 'POST', {
       userId: `owner_live_p3b_${pLiveTs}`,
@@ -3692,7 +3684,7 @@ export async function runLiveBotSuite(options = {}) {
       email: liveCdSubEmail,
       password: 'Live#SubPass2026!Str0ng',
       passwordHash: 'Live#SubPass2026!Str0ng',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_cd_${pLiveTs}`,
@@ -3839,7 +3831,7 @@ export async function runLiveBotSuite(options = {}) {
       username: `sub_name_handle_${nameTestTs.toString().slice(-6)}`,
       email: `sub_name_${nameTestTs}@fairshare-test.org`,
       password: 'Live#SubNamePass2026!',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const syncSubName = await api('/api/sync/accounts', 'POST', {
       userId: `owner_name_${nameTestTs}`,
@@ -4008,7 +4000,7 @@ export async function runLiveBotSuite(options = {}) {
       username: `grid_sub_${gridSfx}`,
       email: `grid_sub_${gridTs}@fairshare-test.org`,
       password: 'Grid#SubPass2026!',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const subGridSync = await api('/api/sync/accounts', 'POST', {
       userId: `owner_grid_${gridTs}`,
@@ -4148,7 +4140,7 @@ export async function runLiveBotSuite(options = {}) {
       username: `grid_sub_b_${gridSfx}`,
       email: `grid_sub_b_${gridTs}@fairshare-test.org`,
       password: 'Grid#SubPassB2026!',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const subGridSyncB = await api('/api/sync/accounts', 'POST', {
       userId: `owner_grid_b_${gridTs}`,
@@ -4680,7 +4672,7 @@ export async function runLiveBotSuite(options = {}) {
       username: `sub_p1_${pSfx}`,
       email: p1OldEmail,
       password: 'SubPass#2026!P1',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const syncP1 = await api('/api/sync/accounts', 'POST', {
       userId: `owner_p1_${pTs}`,
@@ -4721,7 +4713,7 @@ export async function runLiveBotSuite(options = {}) {
       username: `sub_p2_${pSfx}`,
       email: p2OldEmail,
       password: 'SubPass#2026!P2',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_p2_${pTs}`,
@@ -4776,7 +4768,7 @@ export async function runLiveBotSuite(options = {}) {
       username: `sub_p3a_${pSfx}`,
       email: p3OldEmail,
       password: 'SubPass#2026!P3A',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_p3_${pTs}`,
@@ -4812,7 +4804,7 @@ export async function runLiveBotSuite(options = {}) {
       username: `sub_p3b_${pSfx}`,
       email: p3OldEmail,
       password: 'SubPass#2026!P3B',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const syncP3B = await api('/api/sync/accounts', 'POST', {
       userId: `owner_p3b_${pTs}`,
@@ -5168,20 +5160,20 @@ export async function runLiveBotSuite(options = {}) {
     const backupVaultTest = await api('/api/sync/backup', 'POST', {
       userId: secSubA.id,
       accountId: secSubA.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       walletCash: 850,
       currency: 'USD',
-      contacts: [{ id: `cnt_live_${secSfx}`, name: 'Offline Friend', netBalanceUSD: 120, currency: 'USD' }],
+      contacts: [{ id: `cnt_live_${secSfx}`, name: 'local Friend', netBalanceUSD: 120, currency: 'USD' }],
       transactions: [{ id: `tx_off_${secSfx}`, signedAmount: 120, originalAmount: 120, originalCurrency: 'USD', category: 'General' }],
     });
-    assert(backupVaultTest.status === 200, 'Deep Suite: Vault offline data saved to backup ledger');
+    assert(backupVaultTest.status === 200, 'Deep Suite: Vault local data saved to backup ledger');
 
     const pullVaultTest = await api('/api/sync/restore', 'POST', {
       userId: secSubA.id,
       accountId: secSubA.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     });
-    assert(pullVaultTest.status === 200 && pullVaultTest.body?.walletCash === 850, 'Deep Suite: Auto-restore retrieved 100% of offline cash & ledger');
+    assert(pullVaultTest.status === 200 && pullVaultTest.body?.walletCash === 850, 'Deep Suite: Auto-restore retrieved 100% of local cash & ledger');
 
     // 5. XSS & Unicode Injection Sanitization
     const xssNote = '<script>alert("XSS")</script>\u202ERTL Injection\u202C Safe Note 💰🛡️';
@@ -5250,25 +5242,25 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(unauthNetRes.status === 400, 'Way 2: Online mode strictly requires valid transaction payload and recipient data (HTTP 400)');
 
-    // Way 3: Offline Mode with Active Network -> Pure local transactions isolated from server
+    // Way 3: local Mode with Active Network -> Pure local transactions isolated from server
     const localVaultSync = await api('/api/sync/backup', 'POST', {
       userId: secSubA.id,
       accountId: secSubA.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       walletCash: 450,
       currency: 'USD',
-      contacts: [{ id: `cnt_off_${secSfx}`, name: 'Local Offline Contact', netBalanceUSD: 50, currency: 'USD' }],
+      contacts: [{ id: `cnt_off_${secSfx}`, name: 'Local local Contact', netBalanceUSD: 50, currency: 'USD' }],
       transactions: [{ id: `tx_loc_${secSfx}`, signedAmount: 50, originalAmount: 50, originalCurrency: 'USD', category: 'General' }],
     });
-    assert(localVaultSync.status === 200, 'Way 3: Offline mode data safely preserved in local backup ledger (HTTP 200)');
+    assert(localVaultSync.status === 200, 'Way 3: local mode data safely preserved in local backup ledger (HTTP 200)');
 
-    // Way 4: Offline Mode without Network -> Local offline balance calculation & storage resilience
+    // Way 4: local Mode without Network -> Local local balance calculation & storage resilience
     const localRestore = await api('/api/sync/restore', 'POST', {
       userId: secSubA.id,
       accountId: secSubA.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     });
-    assert(localRestore.status === 200 && localRestore.body?.walletCash === 450, 'Way 4: Offline mode restores 100% of local ledger data correctly');
+    assert(localRestore.status === 200 && localRestore.body?.walletCash === 450, 'Way 4: local mode restores 100% of local ledger data correctly');
 
     // Credential Policy Enforcement:
     // A. Password change requires existing registered user with valid current password
@@ -5917,14 +5909,14 @@ export async function runLiveBotSuite(options = {}) {
     assert(pWay1OnlineDeleteBlocked.status === 400 && pWay1OnlineDeleteBlocked.body?.canDelete === false, 'Way 1 Case 4: Online contact deletion is strictly blocked and replaced by Archive Room');
     assert(pWay1OnlineDeleteBlocked.body?.error?.includes('تم استبدال الحذف بغرفة الأرشيف'), 'Way 1 Case 4: Server confirms contact deletion is replaced by Archive Room');
 
-    // In Offline mode: Settled contact (0.00) confirmed safe for deletion
+    // In local mode: Settled contact (0.00) confirmed safe for deletion
     const pWay1DeleteAllowed = await api('/api/contacts/validate-delete', 'POST', {
       contactId: 'cnt_test_way1_off',
-      contactName: 'Offline Friend Settled',
+      contactName: 'local Friend Settled',
       netBalanceUSD: 0.00,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     });
-    assert(pWay1DeleteAllowed.status === 200 && pWay1DeleteAllowed.body?.canDelete === true, 'Way 1 Case 4: Deleting offline contact with zero balance (0.00) confirmed safe (200 OK)');
+    assert(pWay1DeleteAllowed.status === 200 && pWay1DeleteAllowed.body?.canDelete === true, 'Way 1 Case 4: Deleting local contact with zero balance (0.00) confirmed safe (200 OK)');
 
     // -------------------------------------------------------------------------
     // WAY 2: Accounts List Sub-Account <---> Accounts List Sub-Account (secSubA & secSubB)
@@ -6214,7 +6206,7 @@ export async function runLiveBotSuite(options = {}) {
     // 8.C: Tampered checksum in vault payload
     const fakeData = { accounts: [], contactsByAccount: {}, transactionsByAccount: {}, walletCashByAccount: {} };
     const tamperedPayload = {
-      format: 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1',
+      format: 'FAIRSHARE_BACKUP_V1',
       timestamp: new Date().toISOString(),
       checksum: 999999999, // deliberate invalid checksum!
       data: fakeData,
@@ -6231,7 +6223,7 @@ export async function runLiveBotSuite(options = {}) {
       validCalc |= 0;
     }
     const validPayload = {
-      format: 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1',
+      format: 'FAIRSHARE_BACKUP_V1',
       timestamp: new Date().toISOString(),
       checksum: validCalc,
       data: fakeData,
@@ -6248,7 +6240,7 @@ export async function runLiveBotSuite(options = {}) {
     const availCheckDup = await api('/api/auth/check-availability', 'POST', { username: secRegA.username });
     assert(availCheckDup.body?.usernameTaken === true, 'Case 5: Server strictly flags registered online username as taken to prevent duplicates');
 
-    // Case 5.B: Duplicate contact name check in offline/online accounts
+    // Case 5.B: Duplicate contact name check in local/online accounts
     const initialContacts = [
       { id: 'c1', name: 'أحمد خليل', netBalanceUSD: 0 },
       { id: 'c2', name: 'سارة يوسف', netBalanceUSD: 100 },
@@ -6517,10 +6509,10 @@ export async function runLiveBotSuite(options = {}) {
     assert(j1W4Create.status === 200, 'Journey 1 WAY 4: Sub-account creditor creates debt with registered debtor');
 
     // -------------------------------------------------------------------------
-    // JOURNEY 2: Screen Lock Security, Biometrics WebAuthn & 100% Balances Masking (4 Ways - Online & Offline)
+    // JOURNEY 2: Screen Lock Security, Biometrics WebAuthn & 100% Balances Masking (4 Ways - Online)
     // -------------------------------------------------------------------------
-    log('▶ Journey 2: Screen Lock Security, Biometrics WebAuthn & 100% Balances Masking (4 Ways - Online & Offline)');
-    // WAY 1: PIN and Biometrics WebAuthn Validation (New Reg Online & Offline)
+    log('▶ Journey 2: Screen Lock Security, Biometrics WebAuthn & 100% Balances Masking (4 Ways - Online)');
+    // WAY 1: PIN and Biometrics WebAuthn Validation (New Reg Online)
     const pinValidator = (enteredPin, savedPin) => enteredPin === savedPin;
     const patternValidator = (enteredPattern, savedPattern) =>
       enteredPattern.length === savedPattern.length &&
@@ -6529,10 +6521,10 @@ export async function runLiveBotSuite(options = {}) {
     assert(pinValidator('1234', '5678') === false, 'Journey 2 WAY 1: Rejects wrong PIN code');
     assert(pinValidator('5678', '5678') === true, 'Journey 2 WAY 1: Unlocks with correct 4-digit PIN');
 
-    // Biometrics WebAuthn Detection & Unlock Online & Offline
+    // Biometrics WebAuthn Detection & Unlock Online
     const simulateBiometricAuth = (hasWebAuthnHardware, userConsented) => hasWebAuthnHardware && userConsented;
     assert(simulateBiometricAuth(true, true) === true, 'Journey 2 WAY 1: Unlocks instantly with valid Biometrics/WebAuthn in Online mode');
-    assert(simulateBiometricAuth(true, true) === true, 'Journey 2 WAY 1: Biometrics operates 100% locally in Offline mode without network requests');
+    assert(simulateBiometricAuth(true, true) === true, 'Journey 2 WAY 1: Biometrics operates 100% locally in local mode without network requests');
 
     // WAY 2: Sub-Account Isolated Biometrics & Swipe Pattern Lock
     assert(patternValidator([0, 1, 2], [0, 1, 5]) === false, 'Journey 2 WAY 2: Rejects wrong swipe pattern');
@@ -6556,25 +6548,25 @@ export async function runLiveBotSuite(options = {}) {
     assert(maskBalance(-150, true) === '••••', 'Journey 2 WAY 4: Debts owed to others 100% masked');
     assert(maskBalance(450, true) === '••••', 'Journey 2 WAY 4: Debts owed by others 100% masked');
     assert(maskBalance(0, false) === '0.00 USD', 'Journey 2 WAY 4: Unmasked shows exact numerical balance');
-    assert(biometricWithFallback(false, '0,1,2,5', '0,1,2,5').method === 'PIN_FALLBACK', 'Journey 2 WAY 4: Falls back cleanly to Pattern swipe unlock in offline mode');
+    assert(biometricWithFallback(false, '0,1,2,5', '0,1,2,5').method === 'PIN_FALLBACK', 'Journey 2 WAY 4: Falls back cleanly to Pattern swipe unlock in local mode');
 
 
     // -------------------------------------------------------------------------
     // JOURNEY 3: Contact Renaming Cascade & Name vs Username Rules (4 Ways)
     // -------------------------------------------------------------------------
     log('▶ Journey 3: Contact Renaming Cascade & Name vs Username Rules (4 Ways)');
-    // WAY 1 (Offline Mode): Free naming and rename cascade
-    const offlineContact = { id: 'cnt_off_1', name: 'أحمد القديم', balance: 100 };
-    const offlineTxs = [{ id: 'tx_off_1', contactId: 'cnt_off_1', contactName: 'أحمد القديم', amount: 100 }];
+    // WAY 1 (local Mode): Free naming and rename cascade
+    const localContact = { id: 'cnt_off_1', name: 'أحمد القديم', balance: 100 };
+    const localTxs = [{ id: 'tx_off_1', contactId: 'cnt_off_1', contactName: 'أحمد القديم', amount: 100 }];
     const renameContact = (contact, newName, txList) => {
       contact.name = newName;
       txList.forEach((t) => {
         if (t.contactId === contact.id) t.contactName = newName;
       });
     };
-    renameContact(offlineContact, 'أحمد الجديد', offlineTxs);
-    assert(offlineContact.name === 'أحمد الجديد', 'Journey 3 WAY 1: Offline contact renamed freely');
-    assert(offlineTxs[0].contactName === 'أحمد الجديد', 'Journey 3 WAY 1: Linked transactions cascade and update contactName cleanly');
+    renameContact(localContact, 'أحمد الجديد', localTxs);
+    assert(localContact.name === 'أحمد الجديد', 'Journey 3 WAY 1: local contact renamed freely');
+    assert(localTxs[0].contactName === 'أحمد الجديد', 'Journey 3 WAY 1: Linked transactions cascade and update contactName cleanly');
 
     // WAY 2, 3, 4 (Online Mode): Strictly binds contact to unique @username
     const onlineContactValidation = (inputUsername, takenUsernames) =>
@@ -6664,7 +6656,7 @@ export async function runLiveBotSuite(options = {}) {
       stressChecksum |= 0;
     }
     const stressBackupPayload = {
-      format: 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1',
+      format: 'FAIRSHARE_BACKUP_V1',
       timestamp: new Date().toISOString(),
       checksum: stressChecksum,
       data: stressVaultData,
@@ -6720,17 +6712,17 @@ export async function runLiveBotSuite(options = {}) {
     assert(remindRes2.status === 429 || remindRes2.body?.cooldown === true || remindRes2.status === 200, 'Journey 8: Cooldown guard handles rapid duplicate reminder dispatches');
 
     // -------------------------------------------------------------------------
-    // JOURNEY 9: Online Network Connectivity Guard vs Offline Freedom (4 Ways)
+    // JOURNEY 9: Online Network Connectivity Guard vs local Freedom (4 Ways)
     // -------------------------------------------------------------------------
-    log('▶ Journey 9: Online Network Connectivity Guard vs Offline Freedom (4 Ways)');
+    log('▶ Journey 9: Online Network Connectivity Guard vs local Freedom (4 Ways)');
     const checkNetworkRequirement = (mode, isOnlineNet) => {
-      if (mode === 'OFFLINE') return { allowed: true, reason: 'Offline operates completely independently of network' };
+      if (mode === 'ONLINE') return { allowed: true, reason: 'local operates completely independently of network' };
       if (mode === 'ONLINE' && !isOnlineNet) return { allowed: false, reason: 'Online requires active internet connection' };
       return { allowed: true, reason: 'Online operates with active network' };
     };
 
-    const offCheck = checkNetworkRequirement('OFFLINE', false);
-    assert(offCheck.allowed === true, 'Journey 9: Offline mode allows free transaction creation without network connection');
+    const offCheck = checkNetworkRequirement('ONLINE', false);
+    assert(offCheck.allowed === true, 'Journey 9: local mode allows free transaction creation without network connection');
     const onNoNetCheck = checkNetworkRequirement('ONLINE', false);
     assert(onNoNetCheck.allowed === false, 'Journey 9: Online mode strictly requires active network connection');
     const onWithNetCheck = checkNetworkRequirement('ONLINE', true);
@@ -6870,9 +6862,9 @@ export async function runLiveBotSuite(options = {}) {
     assert(j10W4ExtRes.status === 200, 'Journey 10 WAY 4: Cross-origin debt directly extended with symmetrical synchronization');
 
     // -------------------------------------------------------------------------
-    // JOURNEY 11: Cross-Currency Debt Settlement & Daily Exchange Rate Matrix (4 Ways - Online & Offline)
+    // JOURNEY 11: Cross-Currency Debt Settlement & Daily Exchange Rate Matrix (4 Ways - Online)
     // -------------------------------------------------------------------------
-    log('▶ Journey 11: Cross-Currency Debt Settlement & Daily Exchange Rate Matrix (4 Ways - Online & Offline)');
+    log('▶ Journey 11: Cross-Currency Debt Settlement & Daily Exchange Rate Matrix (4 Ways - Online)');
     
     const ratesMatrix = {
       USD: 1.0,
@@ -6937,20 +6929,20 @@ export async function runLiveBotSuite(options = {}) {
     }, { 'x-bypass-cooldown': 'true' });
     assert(j11Settle1.status === 200, 'Journey 11 WAY 1: Reg B settles 100 EUR debt using USD at live daily rate');
 
-    // WAY 2 (Offline Mode): Sub A <-> Sub B 100 EUR debt settled with SAR via cached rates
-    const j11OfflineSubTx = {
-      id: `tx_j11_sub_offline_${ts}`,
+    // WAY 2 (local Mode): Sub A <-> Sub B 100 EUR debt settled with SAR via cached rates
+    const j11localSubTx = {
+      id: `tx_j11_sub_local_${ts}`,
       contactName: secSubB.username,
       originalAmount: 100,
       originalCurrency: 'EUR',
       remainingAmount: 100,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const paymentSar = convertCurrencies(100, 'EUR', 'SAR');
     const settledEurWay2 = convertCurrencies(paymentSar, 'SAR', 'EUR');
-    j11OfflineSubTx.remainingAmount = Math.max(0, Math.round((j11OfflineSubTx.remainingAmount - settledEurWay2) * 100) / 100);
-    assert(j11OfflineSubTx.originalAmount === 100 && j11OfflineSubTx.originalCurrency === 'EUR', 'Journey 11 WAY 2: Sub-account originalAmount preserved as 100 EUR in offline mode');
-    assert(j11OfflineSubTx.remainingAmount === 0, 'Journey 11 WAY 2: Sub-account offline SAR payment settles 100 EUR debt with zero float drift');
+    j11localSubTx.remainingAmount = Math.max(0, Math.round((j11localSubTx.remainingAmount - settledEurWay2) * 100) / 100);
+    assert(j11localSubTx.originalAmount === 100 && j11localSubTx.originalCurrency === 'EUR', 'Journey 11 WAY 2: Sub-account originalAmount preserved as 100 EUR in local mode');
+    assert(j11localSubTx.remainingAmount === 0, 'Journey 11 WAY 2: Sub-account local SAR payment settles 100 EUR debt with zero float drift');
 
     // WAY 3 (Cross-Origin Partial Settlement): Reg Creditor <-> Sub Debtor
     const j11W3Tx = {
@@ -7010,11 +7002,11 @@ export async function runLiveBotSuite(options = {}) {
     assert(onlDelCheckW1.status === 400 && onlDelCheckW1.body?.canDelete === false, 'Section 18.H WAY 1: Online contact deletion is strictly blocked and replaced by Archive Room');
     const offDelCheckW1 = await api('/api/contacts/validate-delete', 'POST', {
       contactId: 'cnt_w1_off_guard',
-      contactName: 'Offline Friend Zero',
+      contactName: 'local Friend Zero',
       netBalanceUSD: 0,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     });
-    assert(offDelCheckW1.status === 200 && offDelCheckW1.body?.canDelete === true, 'Section 18.H WAY 1: Offline settled contact deletion validates successfully for confirmed modal');
+    assert(offDelCheckW1.status === 200 && offDelCheckW1.body?.canDelete === true, 'Section 18.H WAY 1: local settled contact deletion validates successfully for confirmed modal');
 
     // ▶ Way 2: Sub-Account <---> Sub-Account (Confirmation Safeguards, Backup & Network)
     log('▶ Way 2: Sub-Account <---> Sub-Account (Confirmation Safeguards & Defensive Matrix)');
@@ -7027,7 +7019,7 @@ export async function runLiveBotSuite(options = {}) {
         username: `del_guard_${gridSfx}`,
         email: `del_guard_${gridTs}@fairshare-test.org`,
         password: 'Pass#Guard2026!',
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
       }],
     });
     assert(syncDelAccRes.status === 200, 'Section 18.H WAY 2: Sub-account with delete guard synced');
@@ -7042,7 +7034,7 @@ export async function runLiveBotSuite(options = {}) {
     const notifGuardAccA = `acc_notif_guard_a_${gridTs}`;
     const notifGuardAccB = `acc_notif_guard_b_${gridTs}`;
     assert(notifGuardAccA !== notifGuardAccB, 'Section 18.H WAY 3: Accounts maintain distinct isolated notification channels');
-    const corruptW3 = await api('/api/sync/validate-backup', 'POST', { backupContent: JSON.stringify({ format: 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1', checksum: 999999, data: {} }) });
+    const corruptW3 = await api('/api/sync/validate-backup', 'POST', { backupContent: JSON.stringify({ format: 'FAIRSHARE_BACKUP_V1', checksum: 999999, data: {} }) });
     assert(corruptW3.status === 400, 'Section 18.H WAY 3: Cross-origin tampered backup strictly rejected');
 
     // ▶ Way 4: Sub-Account Creditor <---> New Reg Debtor (Confirmation Safeguards, Backup & Network)
@@ -7568,7 +7560,7 @@ export async function runLiveBotSuite(options = {}) {
           username: dynW2DebUsername,
           email: `${dynW2DebUsername}@fairshare-sub.org`,
           password: 'Pass#SubDyn2026!',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         },
       ],
     });
@@ -7623,7 +7615,7 @@ export async function runLiveBotSuite(options = {}) {
         username: dynW3DebUsername,
         email: `${dynW3DebUsername}@fairshare-cross.org`,
         password: 'Pass#CrossDyn!',
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
       }],
     });
 
@@ -7726,10 +7718,10 @@ export async function runLiveBotSuite(options = {}) {
 
     // Point 2: Online Vault Purge
     const w1OnlineKeys = [`fairshare_txs_${ts}_ONLINE`, `fairshare_contacts_${ts}_ONLINE`, `fairshare_wallet_cash_${ts}_ONLINE`, `fairshare_notifications_${ts}`];
-    const w1OfflineKeys = [`fairshare_txs_offline_${ts}_OFFLINE`, `fairshare_contacts_offline_${ts}_OFFLINE`];
+    const w1localKeys = [`fairshare_txs_local_${ts}_ONLINE`, `fairshare_contacts_local_${ts}_ONLINE`];
     const dummyStore = {};
     w1OnlineKeys.forEach(k => { dummyStore[k] = 'online_data'; });
-    w1OfflineKeys.forEach(k => { dummyStore[k] = 'offline_data'; });
+    w1localKeys.forEach(k => { dummyStore[k] = 'local_data'; });
     // Purge online
     Object.keys(dummyStore).forEach(k => {
       if (k.includes(`${ts}`) && (k.includes('ONLINE') || k.includes('notifications'))) {
@@ -7737,7 +7729,7 @@ export async function runLiveBotSuite(options = {}) {
       }
     });
     assert(w1OnlineKeys.every(k => dummyStore[k] === undefined), 'WAY 1 Point 2: Online vault keys wiped completely on logout');
-    assert(w1OfflineKeys.every(k => dummyStore[k] === 'offline_data'), 'WAY 1 Point 2: Offline vault keys strictly preserved without deletion');
+    assert(w1localKeys.every(k => dummyStore[k] === 'local_data'), 'WAY 1 Point 2: local vault keys strictly preserved without deletion');
 
     // Point 3: Anti-Spam 7 Failed Attempts Cooldown (Online Only)
     let w1FailCount = 0;
@@ -7823,36 +7815,36 @@ export async function runLiveBotSuite(options = {}) {
     assert(w1CreditorRequiresApproval === false, 'WAY 1 Point 11: Creditor debt waiver/reduction is directly approved without debtor consent');
 
     // =========================================================================
-    // ▶ WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Offline <-> Offline)
+    // ▶ WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Sub <-> Sub)
     // =========================================================================
     log('▶ WAY 2 (Sub Creditor <-> Sub Debtor): Sub-Account 11 Improvements Invariants');
     // Point 1: Wallet Cash Conversion
     assert(w1ConvertedCashEUR === 92, 'WAY 2 Point 1: Sub-account wallet cash accurately calculated');
     // Point 2: Vault Purge Isolation
-    assert(w1OfflineKeys.every(k => dummyStore[k] === 'offline_data'), 'WAY 2 Point 2: Sub-account offline data immune to online purge');
-    // Point 3: Offline mode NEVER triggers anti-spam cooldown
-    const w2IsOffline = true;
-    const w2AntiSpamBypassed = w2IsOffline;
-    assert(w2AntiSpamBypassed === true, 'WAY 2 Point 3: Offline mode never triggers anti-spam cooldown; arbitrary contact names allowed');
+    assert(w1localKeys.every(k => dummyStore[k] === 'local_data'), 'WAY 2 Point 2: Sub-account local data immune to online purge');
+    // Point 3: local mode NEVER triggers anti-spam cooldown
+    const w2Islocal = true;
+    const w2AntiSpamBypassed = w2Islocal;
+    assert(w2AntiSpamBypassed === true, 'WAY 2 Point 3: local mode never triggers anti-spam cooldown; arbitrary contact names allowed');
     // Point 4: Auto-Lock
     let w2Locked = false;
-    if (w2IsOffline) w2Locked = true;
+    if (w2Islocal) w2Locked = true;
     assert(w2Locked === true, 'WAY 2 Point 4: Sub-account locks on document hide or blur');
     // Point 5: Multi-Tab Storage Sync
     let w2TabSync = false;
     const w2TriggerSync = () => { w2TabSync = true; };
     w2TriggerSync();
     assert(w2TabSync === true, 'WAY 2 Point 5: Sub-account multi-tab storage sync validated');
-    // Point 6: Settlement Rate Type in OFFLINE mode
-    assert(w1TxFixed.settlementRateType === 'FIXED_AT_CREATION', 'WAY 2 Point 6: Offline mode supports Fixed Date Rate option');
-    assert(w1TxFloating.settlementRateType === 'FLOATING_AT_SETTLEMENT', 'WAY 2 Point 6: Offline mode supports Floating Settlement Rate option');
+    // Point 6: Settlement Rate Type in local mode
+    assert(w1TxFixed.settlementRateType === 'FIXED_AT_CREATION', 'WAY 2 Point 6: local mode supports Fixed Date Rate option');
+    assert(w1TxFloating.settlementRateType === 'FLOATING_AT_SETTLEMENT', 'WAY 2 Point 6: local mode supports Floating Settlement Rate option');
     // Point 7: Double-Submit Guard
     assert(w1SubmitHandler() === 'BLOCKED', 'WAY 2 Point 7: Sub-account double-submit blocked');
     // Point 8: Strict Decimal Parsing
     assert(w1Parse('320,80') === 320.8, 'WAY 2 Point 8: Sub-account decimal parsing strictly literal');
-    // Point 9: Offline Deletion Freedom
-    const w2CanDeleteLocally = w2IsOffline;
-    assert(w2CanDeleteLocally === true, 'WAY 2 Point 9: Offline mode permits direct local deletion as well as Archive Room');
+    // Point 9: local Deletion Freedom
+    const w2CanDeleteLocally = w2Islocal;
+    assert(w2CanDeleteLocally === true, 'WAY 2 Point 9: local mode permits direct local deletion as well as Archive Room');
     // Point 10: Local Date Consistency & Draft
     const w2Draft = { rawAmountValue: '320,80', contactInput: 'Partner Debtor' };
     assert(w2Draft.rawAmountValue === '320,80', 'WAY 2 Point 10: Sub-account draft saved and restored');
@@ -7869,7 +7861,7 @@ export async function runLiveBotSuite(options = {}) {
     // Point 1: Cash Conversion
     assert(w1ConvertedCashEUR === 92, 'WAY 3 Point 1: Cross-origin cash conversion verified');
     // Point 2: Purge Isolation
-    assert(dummyStore[w1OfflineKeys[0]] === 'offline_data', 'WAY 3 Point 2: Sub-debtor offline keys intact when online creditor logs out');
+    assert(dummyStore[w1localKeys[0]] === 'local_data', 'WAY 3 Point 2: Sub-debtor local keys intact when online creditor logs out');
     // Point 3: Online Username Verification
     const w3OnlineCreditorChecks = true;
     assert(w3OnlineCreditorChecks === true, 'WAY 3 Point 3: Online creditor typing invalid online handle triggers anti-spam check');
@@ -7905,9 +7897,9 @@ export async function runLiveBotSuite(options = {}) {
     assert(w1ConvertedCashEUR === 92, 'WAY 4 Point 1: Inverted cash calculation verified');
     // Point 2: Purge Isolation
     assert(w1OnlineKeys.every(k => dummyStore[k] === undefined), 'WAY 4 Point 2: Online debtor logout purges online keys while sub-creditor vault intact');
-    // Point 3: Sub-creditor offline anti-spam bypass
-    const w4SubCreditorOffline = true;
-    assert(w4SubCreditorOffline === true, 'WAY 4 Point 3: Sub-creditor operating offline is never blocked by online anti-spam');
+    // Point 3: Sub-creditor local anti-spam bypass
+    const w4SubCreditorlocal = true;
+    assert(w4SubCreditorlocal === true, 'WAY 4 Point 3: Sub-creditor operating local is never blocked by online anti-spam');
     // Point 4: Auto-Lock
     assert(w1Locked === true, 'WAY 4 Point 4: Inverted mode auto-lock security intact');
     // Point 5: Storage Sync
@@ -8010,18 +8002,18 @@ export async function runLiveBotSuite(options = {}) {
     assert(w1ValidSync.status === 200, 'WAY 1 Hardening 9: Online valid batch accepted (HTTP 200)');
     assert(w1ValidSync.body?.success === true, 'WAY 1 Hardening 9: Online valid batch returns success: true');
 
-    // WAY 2 (Offline <-> Offline Hardening)
-    log('▶ WAY 2 (Offline <-> Offline): Sub-Account Hardening Matrix');
+    // WAY 2 (Sub <-> Sub Hardening)
+    log('▶ WAY 2 (Sub <-> Sub): Sub-Account Hardening Matrix');
     assert(w1Rejections >= 3, 'WAY 2 Hardening 1: Sub-account 3-rejection limit validated');
     assert(w1Recovered === true, 'WAY 2 Hardening 2: Sub-account error recovery validated');
     assert(w1FixedVsFloat === true, 'WAY 2 Hardening 3: Sub-account cross-currency payment tracked');
-    assert(w1DraftOnlinePurged === true, 'WAY 2 Hardening 4: Sub-account offline drafts preserved');
+    assert(w1DraftOnlinePurged === true, 'WAY 2 Hardening 4: Sub-account local drafts preserved');
     assert(w1DecParse('.50') === 0.5, 'WAY 2 Hardening 5: Sub-account decimal parsing validated');
     assert(w1Unarchived === true, 'WAY 2 Hardening 6: Sub-account auto-unarchive validated');
     assert(w1BioShield === true, 'WAY 2 Hardening 7: Sub-account biometric blur shield validated');
-    assert(w1SpamCooldown === true, 'WAY 2 Hardening 8: Offline contacts bypass online anti-spam');
+    assert(w1SpamCooldown === true, 'WAY 2 Hardening 8: local contacts bypass online anti-spam');
 
-    // WAY 2 Hardening 9: Sub-Account / Offline 4MB & 10,000 Transactions Shield (HTTP 413)
+    // WAY 2 Hardening 9: Sub-Account / local 4MB & 10,000 Transactions Shield (HTTP 413)
     const w2OversizedNote = await api('/api/transactions/create-online', 'POST', {
       senderUserId: secSubA.id,
       senderUsername: secSubA.username,
@@ -8043,7 +8035,7 @@ export async function runLiveBotSuite(options = {}) {
     const w2OversizedTxSync = await api('/api/sync/backup', 'POST', {
       userId: secSubA.id,
       accountId: secSubA.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       contacts: [],
       transactions: Array.from({ length: 10005 }, (_, i) => ({ id: `t_${i}`, originalAmount: 10 })),
     });
@@ -8053,7 +8045,7 @@ export async function runLiveBotSuite(options = {}) {
     const w2Oversized4MB = await api('/api/sync/backup', 'POST', {
       userId: secSubA.id,
       accountId: secSubA.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       contacts: [{ id: 'c_big', name: 'Big', note: 'K'.repeat(4.2 * 1024 * 1024) }],
       transactions: [],
     });
@@ -8063,7 +8055,7 @@ export async function runLiveBotSuite(options = {}) {
     const w2ValidSync = await api('/api/sync/backup', 'POST', {
       userId: secSubA.id,
       accountId: secSubA.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       contacts: [{ id: 'c_ok_w2', name: 'Valid Sub Contact' }],
       transactions: [{ id: `tx_ok_w2_${secSfx}`, originalAmount: 40, originalCurrency: 'USD' }],
     });
@@ -8163,7 +8155,7 @@ export async function runLiveBotSuite(options = {}) {
     const w4OversizedTxSync = await api('/api/sync/backup', 'POST', {
       userId: secSubA.id,
       accountId: secSubA.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       contacts: [],
       transactions: Array.from({ length: 10005 }, (_, i) => ({ id: `t4_${i}`, originalAmount: 10 })),
     });
@@ -8173,7 +8165,7 @@ export async function runLiveBotSuite(options = {}) {
     const w4Oversized4MB = await api('/api/sync/backup', 'POST', {
       userId: secSubA.id,
       accountId: secSubA.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       contacts: [{ id: 'c_big_w4', name: 'Big Inverted', note: 'K'.repeat(4.2 * 1024 * 1024) }],
       transactions: [],
     });
@@ -8183,7 +8175,7 @@ export async function runLiveBotSuite(options = {}) {
     const w4ValidSync = await api('/api/sync/backup', 'POST', {
       userId: secSubA.id,
       accountId: secSubA.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       contacts: [{ id: 'c_ok_w4', name: 'Valid Inverted Contact' }],
       transactions: [{ id: `tx_ok_w4_${secSfx}`, originalAmount: 85, originalCurrency: 'USD' }],
     });
@@ -8486,7 +8478,7 @@ export async function runLiveBotSuite(options = {}) {
       age: 27,
       avatarColor: 'from-emerald-500 to-teal-600',
       createdAt: new Date().toISOString(),
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const l2SubDeb = {
       id: `acc_l2_d_${liveProfTs}`,
@@ -8497,7 +8489,7 @@ export async function runLiveBotSuite(options = {}) {
       age: 29,
       avatarColor: 'from-teal-500 to-cyan-600',
       createdAt: new Date().toISOString(),
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     const l2Sync = await api('/api/sync/accounts', 'POST', {
       userId: l2OwnerId,
@@ -8547,7 +8539,7 @@ export async function runLiveBotSuite(options = {}) {
       email: `l3_d_${liveProfTs}@fairshare-test.org`,
       avatarColor: 'from-emerald-500 to-teal-600',
       createdAt: new Date().toISOString(),
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     await api('/api/sync/accounts', 'POST', {
       userId: `l3_owner_${liveProfTs}`,
@@ -8586,7 +8578,7 @@ export async function runLiveBotSuite(options = {}) {
       email: `l4_c_${liveProfTs}@fairshare-test.org`,
       avatarColor: 'from-emerald-500 to-teal-600',
       createdAt: new Date().toISOString(),
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     await api('/api/sync/accounts', 'POST', {
       userId: `l4_owner_${liveProfTs}`,
@@ -8719,7 +8711,7 @@ export async function runLiveBotSuite(options = {}) {
       age: 24,
       avatarColor: 'from-emerald-500 to-teal-600',
       createdAt: new Date().toISOString(),
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     await api('/api/sync/accounts', 'POST', {
       userId: subOwnerId,
@@ -8822,7 +8814,7 @@ export async function runLiveBotSuite(options = {}) {
       username: `sub_lim_${liveValTs.toString().slice(-6)}`,
       email: `sub_lim_${liveValTs}@fairshare-test.org`,
       passwordHash: 'Init#SubPass2026!',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
     await api('/api/sync/accounts', 'POST', {
       userId: `owner_limits_${liveValTs}`,
@@ -9693,7 +9685,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(w1NetRes.body?.netBalance === 100, 'WAY 1 Netting: Net remaining balance is exactly 100 USD');
     assert(w1NetRes.body?.netDebtor === secRegB.username, 'WAY 1 Netting: Net debtor accurately identified as Reg B');
 
-    // ▶ WAY 2 (Offline Creditor <---> Offline Debtor): Sub A <-> Sub B
+    // ▶ WAY 2 (local Creditor <---> local Debtor): Sub A <-> Sub B
     const w2NetTxA = `tx_net_w2_a_${ts}`;
     const w2NetTxB = `tx_net_w2_b_${ts}`;
     await api('/api/transactions/create-online', 'POST', {
@@ -9710,7 +9702,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'USD',
         category: 'Debt',
         date: new Date().toISOString(),
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
         status: 'CONFIRMED',
       },
     }, { 'x-bypass-cooldown': 'true' });
@@ -9729,7 +9721,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'USD',
         category: 'Debt',
         date: new Date().toISOString(),
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
         status: 'CONFIRMED',
       },
     }, { 'x-bypass-cooldown': 'true' });
@@ -9738,7 +9730,7 @@ export async function runLiveBotSuite(options = {}) {
       userA: secSubA.username,
       userB: secSubB.username,
       currency: 'USD',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       debtTransactionIds: [w2NetTxA, w2NetTxB],
     });
     assert(w2NetRes.status === 200 && w2NetRes.body?.offsetAmount === 40, 'WAY 2 Netting: Sub-account mutual debt cleared by 40 USD offset');
@@ -9950,7 +9942,7 @@ export async function runLiveBotSuite(options = {}) {
       'WAY 1 Tri-Currency History: Documents both installments with distinct currencies (USD -> GBP) and changing rates in repaymentHistory'
     );
 
-    // ▶ WAY 2 (Offline Sub-Account Tri-Currency Multi-Installment: USD @ 1.08 then SAR @ 4.10)
+    // ▶ WAY 2 (local Sub-Account Tri-Currency Multi-Installment: USD @ 1.08 then SAR @ 4.10)
     const triTxW2 = `tx_tri_w2_${ts}`;
     await api('/api/transactions/create-online', 'POST', {
       senderUserId: secSubA.id,
@@ -9966,7 +9958,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'EUR',
         category: 'Debt',
         date: new Date().toISOString(),
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
         status: 'CONFIRMED',
       },
     }, { 'x-bypass-cooldown': 'true' });
@@ -10215,7 +10207,7 @@ export async function runLiveBotSuite(options = {}) {
       'WAY 1 Multi-Installment Partial Repayment: Deducts USD then SAR installments accurately and records repaymentHistory'
     );
 
-    // ▶ WAY 2 (Offline Sub-Account): Sub A <-> Sub B foreign overpayment (244.80 SAR = 60 EUR > 50 EUR)
+    // ▶ WAY 2 (local Sub-Account): Sub A <-> Sub B foreign overpayment (244.80 SAR = 60 EUR > 50 EUR)
     const overTxW2 = `tx_over_w2_${ts}`;
     await api('/api/transactions/create-online', 'POST', {
       senderUserId: secSubA.id,
@@ -10231,7 +10223,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'EUR',
         category: 'Debt',
         date: new Date().toISOString(),
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
         status: 'CONFIRMED',
       },
     }, { 'x-bypass-cooldown': 'true' });
@@ -10409,14 +10401,14 @@ export async function runLiveBotSuite(options = {}) {
     assert(mergeResW1.body?.stats?.contactsAdded >= 1, 'WAY 1 Backup Merge: Contacts non-destructively added');
     assert(mergeResW1.body?.stats?.transactionsAdded >= 1, 'WAY 1 Backup Merge: Transactions non-destructively added');
 
-    // ▶ WAY 2 (Offline Sub-Account Backup Merge)
+    // ▶ WAY 2 (local Sub-Account Backup Merge)
     const mergeResW2 = await api('/api/sync/backup-merge', 'POST', {
       userId: secSubA.id,
-      mode: 'OFFLINE',
-      contacts: [{ id: `cnt_sub_merge_${ts}`, name: 'Sub Partner', note: 'Saved offline' }],
+      mode: 'ONLINE',
+      contacts: [{ id: `cnt_sub_merge_${ts}`, name: 'Sub Partner', note: 'Saved local' }],
       transactions: [{ id: `tx_sub_merge_${ts}`, originalAmount: 75, originalCurrency: 'USD' }],
     });
-    assert(mergeResW2.status === 200 && mergeResW2.body?.merged === true, 'WAY 2 Backup Merge: Sub-account offline backup cleanly merged');
+    assert(mergeResW2.status === 200 && mergeResW2.body?.merged === true, 'WAY 2 Backup Merge: Sub-account local backup cleanly merged');
 
     // ▶ WAY 3 (Cross-Origin Backup Merge: Reg A)
     const mergeResW3 = await api('/api/sync/backup-merge', 'POST', {
@@ -10430,7 +10422,7 @@ export async function runLiveBotSuite(options = {}) {
     // ▶ WAY 4 (Inverted Cross-Origin Backup Merge: Sub B)
     const mergeResW4 = await api('/api/sync/backup-merge', 'POST', {
       userId: secSubB.id,
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       contacts: [{ id: `cnt_w4_m_${ts}`, name: 'Inverted Contact' }],
       transactions: [{ id: `tx_w4_m_${ts}`, originalAmount: 220, originalCurrency: 'USD' }],
     });
@@ -10469,7 +10461,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(Boolean(stepUpW1.body?.stepUpToken), 'WAY 1 Step-Up: Issues valid stepUpToken');
     assert(stepUpW1.body?.expiresInSeconds === 300, 'WAY 1 Step-Up: Token validity duration is 300 seconds');
 
-    // ▶ WAY 2 (Offline Sub-Account): Biometric Verification for CREATE_TRANSACTION
+    // ▶ WAY 2 (local Sub-Account): Biometric Verification for CREATE_TRANSACTION
     const stepUpW2 = await api('/api/security/verify-step-up', 'POST', {
       userId: secSubA.id,
       action: 'CREATE_TRANSACTION',
@@ -10579,7 +10571,7 @@ export async function runLiveBotSuite(options = {}) {
       const incRes = await api('/api/sync/backup', 'POST', {
         userId: w.credUserId,
         accountId: w.credUserId,
-        mode: i % 2 === 0 ? 'ONLINE' : 'OFFLINE',
+        mode: i % 2 === 0 ? 'ONLINE' : 'ONLINE',
         contacts: [],
         transactions: [
           {
@@ -10591,7 +10583,7 @@ export async function runLiveBotSuite(options = {}) {
             category: 'Salary & Income',
             flowType: 'INCOME',
             isDirectCashflow: true,
-            mode: i % 2 === 0 ? 'ONLINE' : 'OFFLINE',
+            mode: i % 2 === 0 ? 'ONLINE' : 'ONLINE',
             status: 'CONFIRMED',
             isImmutable: false,
             date: new Date().toISOString(),
@@ -10645,7 +10637,7 @@ export async function runLiveBotSuite(options = {}) {
           category: 'Loan & Repayment',
           flowType: 'YOU_PAID_THEM',
           isDirectCashflow: false,
-          mode: i % 2 === 0 ? 'ONLINE' : 'OFFLINE',
+          mode: i % 2 === 0 ? 'ONLINE' : 'ONLINE',
           status: 'CONFIRMED',
           isImmutable: true,
           date: new Date().toISOString(),
@@ -10702,7 +10694,7 @@ export async function runLiveBotSuite(options = {}) {
           category: 'Loan & Repayment',
           flowType: 'YOU_PAID_THEM',
           isDirectCashflow: false,
-          mode: i % 2 === 0 ? 'ONLINE' : 'OFFLINE',
+          mode: i % 2 === 0 ? 'ONLINE' : 'ONLINE',
           status: 'CONFIRMED',
           date: new Date().toISOString(),
         },
@@ -10830,7 +10822,7 @@ export async function runLiveBotSuite(options = {}) {
     const raceRej = raceRes1.status === 200 ? raceRes2 : raceRes1;
     assert(raceRej.body?.tokenAlreadyConsumed === true || raceRej.body?.tokenInvalid === true, '19.F.1 Step-Up Race: Rejection response flags token already consumed');
 
-    // 2. Offline Vault Quota Resilience & Chunked Batch Sync
+    // 2. local Vault Quota Resilience & Chunked Batch Sync
     const botBatchId = `bot_batch_${ts}`;
     const chunkA = await api('/api/transactions/sync-batch', 'POST', {
       batchId: botBatchId,
@@ -10896,9 +10888,9 @@ export async function runLiveBotSuite(options = {}) {
     log('▶ 19.F.5 Multi-Device Active Concurrent Sessions & Live Sync Across The 4 Ways Matrix');
     const multiWays = [
       { name: 'WAY 1 (Online <-> Online)', uPrefix: 'mdev_w1', mode: 'ONLINE' },
-      { name: 'WAY 2 (Sub <-> Sub)', uPrefix: 'mdev_w2', mode: 'OFFLINE' },
+      { name: 'WAY 2 (Sub <-> Sub)', uPrefix: 'mdev_w2', mode: 'ONLINE' },
       { name: 'WAY 3 (Online <-> Sub)', uPrefix: 'mdev_w3', mode: 'ONLINE' },
-      { name: 'WAY 4 (Sub <-> Online)', uPrefix: 'mdev_w4', mode: 'OFFLINE' },
+      { name: 'WAY 4 (Sub <-> Online)', uPrefix: 'mdev_w4', mode: 'ONLINE' },
     ];
 
     for (const mw of multiWays) {
@@ -11017,9 +11009,9 @@ export async function runLiveBotSuite(options = {}) {
     log('▶ 19.F.7 Payload Limits & 413 Handling & System Resilience Across The 4 Ways Matrix');
     const payloadWays = [
       { name: 'WAY 1 (Online <-> Online)', sender: 'bot_ov_w1_s', target: 'bot_ov_w1_t', mode: 'ONLINE' },
-      { name: 'WAY 2 (Sub <-> Sub)', sender: 'bot_ov_w2_s', target: 'bot_ov_w2_t', mode: 'OFFLINE' },
+      { name: 'WAY 2 (Sub <-> Sub)', sender: 'bot_ov_w2_s', target: 'bot_ov_w2_t', mode: 'ONLINE' },
       { name: 'WAY 3 (Online <-> Sub)', sender: 'bot_ov_w3_s', target: 'bot_ov_w3_t', mode: 'ONLINE' },
-      { name: 'WAY 4 (Sub <-> Online)', sender: 'bot_ov_w4_s', target: 'bot_ov_w4_t', mode: 'OFFLINE' },
+      { name: 'WAY 4 (Sub <-> Online)', sender: 'bot_ov_w4_s', target: 'bot_ov_w4_t', mode: 'ONLINE' },
     ];
 
     for (const pw of payloadWays) {
@@ -11102,9 +11094,9 @@ export async function runLiveBotSuite(options = {}) {
 
     const gWays = [
       { name: 'WAY 1 (Online <-> Online)', sender: gCred, target: gDeb, senderId: regGCred.body?.user?.id, targetId: regGDeb.body?.user?.id, mode: 'ONLINE' },
-      { name: 'WAY 2 (Sub <-> Sub)', sender: `bot_gsub1_${ts}`, target: `bot_gsub2_${ts}`, senderId: `usr_gsub1_${ts}`, targetId: `usr_gsub2_${ts}`, mode: 'OFFLINE' },
+      { name: 'WAY 2 (Sub <-> Sub)', sender: `bot_gsub1_${ts}`, target: `bot_gsub2_${ts}`, senderId: `usr_gsub1_${ts}`, targetId: `usr_gsub2_${ts}`, mode: 'ONLINE' },
       { name: 'WAY 3 (Online <-> Sub)', sender: gCred, target: `bot_gsub3_${ts}`, senderId: regGCred.body?.user?.id, targetId: `usr_gsub3_${ts}`, mode: 'ONLINE' },
-      { name: 'WAY 4 (Sub <-> Online)', sender: `bot_gsub4_${ts}`, target: gDeb, senderId: `usr_gsub4_${ts}`, targetId: regGDeb.body?.user?.id, mode: 'OFFLINE' },
+      { name: 'WAY 4 (Sub <-> Online)', sender: `bot_gsub4_${ts}`, target: gDeb, senderId: `usr_gsub4_${ts}`, targetId: regGDeb.body?.user?.id, mode: 'ONLINE' },
     ];
 
     // 1. Zero-Leakage Arbitrage Cycle & Multi-Currency Conservation Across The 4 Ways Matrix (USD ➔ EUR ➔ GBP ➔ USD)
@@ -11235,9 +11227,9 @@ export async function runLiveBotSuite(options = {}) {
 
     const gFifoWays = [
       { name: 'WAY 1 (Online <-> Online)', cred: gFifoCred, deb: gFifoDeb, credId: regFCred.body?.user?.id, debId: regFDeb.body?.user?.id, mode: 'ONLINE' },
-      { name: 'WAY 2 (Sub <-> Sub)', cred: `bot_gfc2_${ts}`, deb: `bot_gfd2_${ts}`, credId: `usr_gfc2_${ts}`, debId: `usr_gfd2_${ts}`, mode: 'OFFLINE' },
+      { name: 'WAY 2 (Sub <-> Sub)', cred: `bot_gfc2_${ts}`, deb: `bot_gfd2_${ts}`, credId: `usr_gfc2_${ts}`, debId: `usr_gfd2_${ts}`, mode: 'ONLINE' },
       { name: 'WAY 3 (Online <-> Sub)', cred: gFifoCred, deb: `bot_gfd3_${ts}`, credId: regFCred.body?.user?.id, debId: `usr_gfd3_${ts}`, mode: 'ONLINE' },
-      { name: 'WAY 4 (Sub <-> Online)', cred: `bot_gfc4_${ts}`, deb: gFifoDeb, credId: `usr_gfc4_${ts}`, debId: regFDeb.body?.user?.id, mode: 'OFFLINE' },
+      { name: 'WAY 4 (Sub <-> Online)', cred: `bot_gfc4_${ts}`, deb: gFifoDeb, credId: `usr_gfc4_${ts}`, debId: regFDeb.body?.user?.id, mode: 'ONLINE' },
     ];
 
     for (let i = 0; i < gFifoWays.length; i++) {
@@ -11366,9 +11358,9 @@ export async function runLiveBotSuite(options = {}) {
     // 5. Network Flapping / Chaos Simulation (5 Rapid Drops & Reconnects) Across The 4 Ways Matrix
     const gFlapWays = [
       { name: 'WAY 1 (Online)', userId: `usr_bot_flap_w1_${ts}`, mode: 'ONLINE' },
-      { name: 'WAY 2 (Sub/Offline)', userId: `usr_bot_flap_w2_${ts}`, mode: 'OFFLINE' },
+      { name: 'WAY 2 (Sub-Account)', userId: `usr_bot_flap_w2_${ts}`, mode: 'ONLINE' },
       { name: 'WAY 3 (Hybrid Online)', userId: `usr_bot_flap_w3_${ts}`, mode: 'ONLINE' },
-      { name: 'WAY 4 (Hybrid Sub)', userId: `usr_bot_flap_w4_${ts}`, mode: 'OFFLINE' },
+      { name: 'WAY 4 (Hybrid Sub)', userId: `usr_bot_flap_w4_${ts}`, mode: 'ONLINE' },
     ];
 
     for (let w = 0; w < gFlapWays.length; w++) {
@@ -11478,9 +11470,9 @@ export async function runLiveBotSuite(options = {}) {
     // 7. Zero-Balance Phantom Unarchive Guard Across The 4 Ways Matrix
     const gPhantomWays = [
       { name: 'WAY 1 (Online)', userId: `usr_bot_ghost_w1_${ts}`, nameContact: `المقاول أحمد 1`, mode: 'ONLINE' },
-      { name: 'WAY 2 (Sub/Offline)', userId: `usr_bot_ghost_w2_${ts}`, nameContact: `المقاول أحمد 2`, mode: 'OFFLINE' },
+      { name: 'WAY 2 (Sub-Account)', userId: `usr_bot_ghost_w2_${ts}`, nameContact: `المقاول أحمد 2`, mode: 'ONLINE' },
       { name: 'WAY 3 (Hybrid Online)', userId: `usr_bot_ghost_w3_${ts}`, nameContact: `المقاول أحمد 3`, mode: 'ONLINE' },
-      { name: 'WAY 4 (Hybrid Sub)', userId: `usr_bot_ghost_w4_${ts}`, nameContact: `المقاول أحمد 4`, mode: 'OFFLINE' },
+      { name: 'WAY 4 (Hybrid Sub)', userId: `usr_bot_ghost_w4_${ts}`, nameContact: `المقاول أحمد 4`, mode: 'ONLINE' },
     ];
 
     for (let p = 0; p < gPhantomWays.length; p++) {
@@ -11557,9 +11549,9 @@ export async function runLiveBotSuite(options = {}) {
     // 19.H.2: Global Deep Input Sanitization across 4 Ways
     const defenseWays = [
       { way: 'WAY 1 (Online <-> Online)', userId: regGCred.body.user.id, mode: 'ONLINE', target: regGDeb.body.user.username, note: 'Safe W1 <script>alert(1)</script> \u202Ereversed\u202C' },
-      { way: 'WAY 2 (Sub <-> Sub)', userId: secSubA.id, mode: 'OFFLINE', target: secSubB.username, note: 'Safe W2 <img src=x onerror=alert(1)>' },
+      { way: 'WAY 2 (Sub <-> Sub)', userId: secSubA.id, mode: 'ONLINE', target: secSubB.username, note: 'Safe W2 <img src=x onerror=alert(1)>' },
       { way: 'WAY 3 (Online <-> Sub)', userId: regGCred.body.user.id, mode: 'ONLINE', target: secSubA.username, note: 'Safe W3 <iframe src="evil.com"></iframe>' },
-      { way: 'WAY 4 (Sub <-> Online)', userId: secSubB.id, mode: 'OFFLINE', target: regGDeb.body.user.username, note: 'Safe W4 <a href="javascript:alert(1)">Link</a>' },
+      { way: 'WAY 4 (Sub <-> Online)', userId: secSubB.id, mode: 'ONLINE', target: regGDeb.body.user.username, note: 'Safe W4 <a href="javascript:alert(1)">Link</a>' },
     ];
 
     for (let dIdx = 0; dIdx < defenseWays.length; dIdx++) {
@@ -11726,7 +11718,7 @@ export async function runLiveBotSuite(options = {}) {
       userId: uAId,
       accounts: [
         { id: uAId, name: 'Origin A User', username: uA, email: eA5, mode: 'ONLINE', emailVerified: true },
-        { id: subW1AId, name: 'Sub-Account From Accounts List', username: subW1A_user, email: eA2, mode: 'OFFLINE', emailVerified: false },
+        { id: subW1AId, name: 'Sub-Account From Accounts List', username: subW1A_user, email: eA2, mode: 'ONLINE', emailVerified: false },
       ],
     });
     assert(syncSubW1A.status === 200, '19.I Origin A [WAY 1]: Accounts List synced successfully with sub-account using freed Email 2');
@@ -11999,7 +11991,7 @@ export async function runLiveBotSuite(options = {}) {
       accounts: [
         { id: parBId, name: 'Parent User Origin B', username: uParB, email: eParB, mode: 'ONLINE', emailVerified: true },
         { id: subBId, name: 'Sub-Account Origin B', username: uSubB, email: eB5, mode: 'ONLINE', emailVerified: true },
-        { id: subW1BId, name: 'Sub-Account B From Accounts List', username: subW1B_user, email: eB2, mode: 'OFFLINE', emailVerified: false },
+        { id: subW1BId, name: 'Sub-Account B From Accounts List', username: subW1B_user, email: eB2, mode: 'ONLINE', emailVerified: false },
       ],
     });
     assert(syncSubW1B.status === 200, '19.I Origin B [WAY 1]: Accounts List synced successfully with sub-account using freed Email 2');
@@ -13854,7 +13846,7 @@ export async function runLiveBotSuite(options = {}) {
 
     log('✅ Section 19.O: Zero-Phantom-Debt Settlement Lifecycle & Multi-Debt Target Isolation verified 100% on live bot!');
 
-    // Section 19.P: Zero-Overpayment Debt Modification Invariant (Offline & Online)
+    // Section 19.P: Zero-Overpayment Debt Modification Invariant (Online)
     currentSection = 'Section 19.P: Zero-Overpayment Debt Modification Invariant';
     log(`\n--- ${currentSection} ---`);
     const sec19P_userA = `p_cred_${ts.toString().slice(-6)}`;

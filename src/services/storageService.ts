@@ -1179,7 +1179,6 @@ export const storageService = {
           k.startsWith(`fairshare_txs_${accountId}`) ||
           k.startsWith(`fairshare_contacts_${accountId}`) ||
           k.startsWith(`fairshare_wallet_cash_${accountId}`) ||
-          k.startsWith(`fairshare_vault_${accountId}`) ||
           k === 'fairshare_draft_ONLINE' ||
           k === `fairshare_draft_${accountId}` ||
           k === 'fairshare_wallet_cash_acc_current_ONLINE' ||
