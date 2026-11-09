@@ -1425,57 +1425,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
             </div>
           </div>
 
-          {/* Clean, Logical Mode Switcher (Online / Offline) with email verification lock */}
-          <div className="flex items-center p-1 rounded-2xl bg-slate-100 dark:bg-[#161B28] border border-slate-200/90 dark:border-slate-800 shadow-inner flex-shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (!authUser?.emailVerified) {
-                  setVerifyError(
-                    isArabic
-                      ? '⚠️ غير مسموح بالانتقال إلى وضع الأونلاين قبل توثيق حسابك في الجيميل. يرجى إدخال رمز التحقق (OTP) أدناه أولاً.'
-                      : '⚠️ Online mode requires Gmail verification. Please enter the verification code below first.'
-                  );
-                  setIsVerifyingEmail(true);
-                  return;
-                }
-                if (activeAccount.mode !== 'ONLINE') {
-                  onUpdateAccount(activeAccount.id, { mode: 'ONLINE' });
-                }
-              }}
-              title={
-                !authUser?.emailVerified
-                  ? (isArabic ? 'يتطلب توثيق بريد الجيميل أولاً' : 'Requires Gmail verification')
-                  : undefined
-              }
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                activeAccount.mode === 'ONLINE'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              <Wifi className="w-3.5 h-3.5" />
-              <span>{isArabic ? 'أونلاين' : 'Online'}</span>
-              {!authUser?.emailVerified && (
-                <Lock className="w-3 h-3 text-amber-500 ms-0.5" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (activeAccount.mode !== 'OFFLINE') {
-                  onUpdateAccount(activeAccount.id, { mode: 'OFFLINE' });
-                }
-              }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                activeAccount.mode === 'OFFLINE'
-                  ? 'bg-slate-700 text-white shadow-xs'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              <WifiOff className="w-3.5 h-3.5" />
-              <span>{isArabic ? 'أوفلاين' : 'Offline'}</span>
-            </button>
+          {/* Static Online Status Badge - Purely Online Mode */}
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shadow-xs flex-shrink-0 select-none">
+            <Wifi className="w-3.5 h-3.5" />
+            <span>{isArabic ? 'أونلاين' : 'Online'}</span>
           </div>
         </div>
 
@@ -2473,14 +2426,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 >
                   <div
                     onClick={() => {
-                      if (acc.mode === 'ONLINE' && !isAccVerified) {
-                        onUpdateAccount(acc.id, { mode: 'OFFLINE' });
-                        onShowToast(
-                          isArabic
-                            ? '⚠️ هذا الحساب غير موثق؛ تم تفعيل وضع الأوفلاين وتقييد الميزات السحابية حتى توثيق الجيميل.'
-                            : '⚠️ Account is unverified; operating in Offline mode until email is verified.'
-                        );
-                      }
                       onSwitchAccount(acc.id);
                     }}
                     className="flex items-center gap-3 cursor-pointer flex-1 min-w-0"
@@ -2517,52 +2462,27 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             @{acc.username.replace(/^@+/, '')}
                           </span>
                         )}
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                          {acc.mode === 'ONLINE'
-                            ? isArabic ? 'أونلاين (سحابي متزامن)' : 'Online'
-                            : isArabic ? 'أوفلاين (محلي منفصل)' : 'Offline'}
+                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
+                          {isArabic ? 'أونلاين (سحابي متزامن)' : 'Online'}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Mode switcher toggle inside current account */}
+                  {/* Static Online Badge */}
                   <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const targetMode = acc.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-                        if (targetMode === 'ONLINE' && !isAccVerified) {
-                          onShowToast(
-                            isArabic
-                              ? '⚠️ غير مسموح بتفعيل وضع الأونلاين لهذا الحساب قبل توثيق بريد الجيميل الخاص به.'
-                              : '⚠️ Online mode is only selectable if this account is fully verified.'
-                          );
-                          return;
-                        }
-                        onUpdateAccount(acc.id, { mode: targetMode });
-                      }}
-                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer flex items-center gap-1 ${
-                        acc.mode === 'ONLINE'
-                          ? 'border-emerald-500 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-                          : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                      }`}
-                      title={isArabic ? 'التحويل بين أوفلاين وأونلاين' : 'Toggle mode'}
+                    <span
+                      className="px-2.5 py-1 rounded-lg text-[10px] font-bold border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 flex items-center gap-1 select-none"
                     >
-                      <span>{acc.mode === 'ONLINE' ? (isArabic ? 'أونلاين' : 'Online') : (isArabic ? 'أوفلاين' : 'Offline')}</span>
-                      {acc.mode === 'OFFLINE' && !isAccVerified && (
-                        <Lock className="w-2.5 h-2.5 text-amber-500" />
-                      )}
-                    </button>
+                      <Wifi className="w-2.5 h-2.5 text-emerald-500" />
+                      <span>{isArabic ? 'أونلاين' : 'Online'}</span>
+                    </span>
 
                     {/* Explicit Switch Button for non-current account */}
                     {!isCurrent && (
                       <button
                         type="button"
                         onClick={() => {
-                          if (acc.mode === 'ONLINE' && !isAccVerified) {
-                            onUpdateAccount(acc.id, { mode: 'OFFLINE' });
-                          }
                           onSwitchAccount(acc.id);
                         }}
                         className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/10 hover:bg-emerald-500 text-emerald-600 dark:text-emerald-400 hover:text-white border border-emerald-500/20 transition-all cursor-pointer flex items-center gap-1 active:scale-95"

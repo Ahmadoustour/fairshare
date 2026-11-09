@@ -452,12 +452,8 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
                 <Wallet className="w-3.5 h-3.5 text-slate-500 dark:text-slate-300" />
                 <span>{t.activeWalletTitle}</span>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold border tracking-normal ${
-                  activeAccount?.mode === 'ONLINE'
-                    ? 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/25'
-                    : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
-                }`}>
-                  {activeAccount?.mode === 'ONLINE' ? t.onlineWalletBadge : t.offlineWalletBadge}
+                <span className="text-[10px] px-1.5 py-0.5 rounded-md font-bold border tracking-normal bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/25">
+                  {t.onlineWalletBadge}
                 </span>
               </span>
 

@@ -521,26 +521,7 @@ export const storageService = {
   },
 
   isContactArchivedInOtherMode(contactId: string, contactName?: string, accountId?: string, currentMode?: AppSyncMode): boolean {
-    const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
-    const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const effectiveCurrent = currentMode || 'OFFLINE';
-    const otherMode: AppSyncMode = effectiveCurrent === 'OFFLINE' ? 'ONLINE' : 'OFFLINE';
-    const otherKey = this.getStorageKey('fairshare_contacts', activeId, otherMode);
-    const raw = safeLocalStorageGet(otherKey);
-    if (!raw) return false;
-    try {
-      const list: Contact[] = JSON.parse(raw);
-      const cleanId = (contactId || '').toLowerCase();
-      const cleanName = (contactName || '').toLowerCase().replace(/^@+/, '');
-      return list.some((c) => {
-        if (!c || !c.isArchived) return false;
-        const cId = (c.id || '').toLowerCase();
-        const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
-        return (cleanId && cId === cleanId) || (cleanName && cName === cleanName);
-      });
-    } catch {
-      return false;
-    }
+    return false;
   },
 
   getContacts(accountId?: string, mode?: AppSyncMode): Contact[] {
@@ -548,7 +529,7 @@ export const storageService = {
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const accounts = this.getAccounts();
     const acc = accounts.find((a) => a.id === activeId);
-    const effectiveMode: AppSyncMode = mode || acc?.mode || 'OFFLINE';
+    const effectiveMode: AppSyncMode = mode || acc?.mode || 'ONLINE';
     const primaryKey = `fairshare_contacts_${activeId}_${effectiveMode}`;
     let raw = safeLocalStorageGet(primaryKey);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
@@ -563,19 +544,19 @@ export const storageService = {
         }
       }
     }
-    if (!raw && !mode && (!acc || acc.mode !== 'OFFLINE')) {
-      const altKey = `fairshare_contacts_${activeId}_ONLINE`;
-      const altRaw = safeLocalStorageGet(altKey);
-      if (altRaw) {
-        raw = altRaw;
+    if (!raw) {
+      // Seamless migration: Check offline storage key to carry over any previous contacts
+      const offlineKey = `fairshare_contacts_${activeId}_OFFLINE`;
+      const offlineRaw = safeLocalStorageGet(offlineKey);
+      if (offlineRaw) {
+        raw = offlineRaw;
       }
     }
-    const isOffline = effectiveMode === 'OFFLINE';
     let contacts: Contact[] = [];
     if (!raw) {
       // Check legacy once for initial migration
       const legacy = safeLocalStorageGet(STORAGE_KEYS.CONTACTS);
-      if (legacy && primaryKey.includes('acc_main_OFFLINE')) {
+      if (legacy) {
         safeLocalStorageSet(primaryKey, legacy);
         try {
           contacts = JSON.parse(legacy);
@@ -629,13 +610,7 @@ export const storageService = {
       return c;
     });
 
-    if (effectiveMode === 'OFFLINE') {
-      return contacts.filter(isContactOffline);
-    }
-    if (effectiveMode === 'ONLINE') {
-      return contacts.filter(isContactOnline);
-    }
-    return isOffline ? contacts.filter(isContactOffline) : contacts;
+    return contacts;
   },
 
   saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
@@ -643,9 +618,8 @@ export const storageService = {
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const accounts = this.getAccounts();
     const acc = accounts.find((a) => a.id === activeId);
-    const inferredMode = (!mode && contacts && contacts.length > 0 && contacts.every((c) => isContactOnline(c)) && !contacts.some((c) => c.mode === 'OFFLINE')) ? 'ONLINE' : undefined;
-    const effectiveMode: AppSyncMode = mode || inferredMode || acc?.mode || 'OFFLINE';
-    const primaryKey = `fairshare_contacts_${activeId}_${effectiveMode}`;
+    const effectiveMode: AppSyncMode = 'ONLINE';
+    const primaryKey = `fairshare_contacts_${activeId}_ONLINE`;
     const deletedKeys = this.getDeletedContactKeys(accountId, mode);
     const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
     const filtered = (contacts || []).filter((c) => {
@@ -672,11 +646,10 @@ export const storageService = {
     }
 
     for (const c of filtered) {
-      const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);
       if (c.isArchived) {
         if (c.id) this.trackArchivedContactKey(c.id, accountId);
         if (c.name) this.trackArchivedContactKey(c.name, accountId);
-      } else if (c.isArchived === false && !isArchivedInOther) {
+      } else if (c.isArchived === false) {
         if (c.id) this.untrackArchivedContactKey(c.id, accountId);
         if (c.name) this.untrackArchivedContactKey(c.name, accountId);
       }
@@ -687,32 +660,21 @@ export const storageService = {
     const processed = filtered.map((c) => {
       const cId = (c.id || '').toLowerCase();
       const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
-      const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);
-      const enrichedMode = c.mode || (effectiveMode === 'ONLINE' ? 'ONLINE' : c.mode);
-      if (c.isArchived === false && !isArchivedInOther) {
-        return { ...c, mode: enrichedMode, isArchived: false, archivedAt: undefined };
+      if (c.isArchived === false) {
+        return { ...c, mode: 'ONLINE' as AppSyncMode, isArchived: false, archivedAt: undefined };
       }
-      if (c.isArchived || activeArchivedKeys.has(cId) || (cName && activeArchivedKeys.has(cName)) || isArchivedInOther) {
-        return { ...c, mode: enrichedMode, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
+      if (c.isArchived || activeArchivedKeys.has(cId) || (cName && activeArchivedKeys.has(cName))) {
+        return { ...c, mode: 'ONLINE' as AppSyncMode, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
       }
-      return { ...c, mode: enrichedMode, isArchived: false, archivedAt: undefined };
+      return { ...c, mode: 'ONLINE' as AppSyncMode, isArchived: false, archivedAt: undefined };
     });
 
-    let toSave = processed;
-    if (effectiveMode === 'OFFLINE') {
-      toSave = processed.filter(isContactOffline);
-    } else if (effectiveMode === 'ONLINE') {
-      toSave = processed.filter(isContactOnline);
-    }
-    const jsonStr = JSON.stringify(toSave);
+    const jsonStr = JSON.stringify(processed);
     safeLocalStorageSet(primaryKey, jsonStr);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
     if (isAlias) {
-      safeLocalStorageSet(`fairshare_contacts_acc_current_${effectiveMode}`, jsonStr);
-      safeLocalStorageSet(`fairshare_contacts_acc_main_${effectiveMode}`, jsonStr);
-    }
-    if (!effectiveMode || effectiveMode === 'OFFLINE' || primaryKey.includes('OFFLINE')) {
-      this.notifyOfflineChange();
+      safeLocalStorageSet(`fairshare_contacts_acc_current_ONLINE`, jsonStr);
+      safeLocalStorageSet(`fairshare_contacts_acc_main_ONLINE`, jsonStr);
     }
   },
 
@@ -787,7 +749,7 @@ export const storageService = {
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const accounts = this.getAccounts();
     const acc = accounts.find((a) => a.id === activeId);
-    const effectiveMode: AppSyncMode = mode || acc?.mode || 'OFFLINE';
+    const effectiveMode: AppSyncMode = mode || acc?.mode || 'ONLINE';
     const primaryKey = `fairshare_txs_${activeId}_${effectiveMode}`;
     let raw = safeLocalStorageGet(primaryKey);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
@@ -802,24 +764,24 @@ export const storageService = {
         }
       }
     }
-    let loadedMode = effectiveMode;
-    if (!raw && !mode && (!acc || acc.mode !== 'OFFLINE')) {
-      const altKey = `fairshare_txs_${activeId}_ONLINE`;
-      const altRaw = safeLocalStorageGet(altKey);
-      if (altRaw) {
-        raw = altRaw;
-        loadedMode = 'ONLINE';
+    if (!raw) {
+      // Seamless migration: Check offline storage key to carry over any previous transactions
+      const offlineKey = `fairshare_txs_${activeId}_OFFLINE`;
+      const offlineRaw = safeLocalStorageGet(offlineKey);
+      if (offlineRaw) {
+        raw = offlineRaw;
       }
     }
     if (!raw) {
       // Check legacy once for initial migration
       const legacy = safeLocalStorageGet(STORAGE_KEYS.TRANSACTIONS);
-      if (legacy && primaryKey.includes('acc_main_OFFLINE')) {
+      if (legacy) {
         safeLocalStorageSet(primaryKey, legacy);
         try {
           const parsed = JSON.parse(legacy);
           return parsed.map((tx: any) => ({
             ...tx,
+            mode: 'ONLINE',
             originalAmount: tx.originalAmount ?? Math.abs(tx.signedAmount),
             originalCurrency: tx.originalCurrency ?? 'USD',
           }));
@@ -831,7 +793,6 @@ export const storageService = {
     }
     try {
       const parsed: Transaction[] = JSON.parse(raw);
-      const isOffline = effectiveMode === 'OFFLINE';
       const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
       const processed = parsed
         .filter((tx) => !this.isTransactionDeleted(tx.id, accountId, mode) && (!tx.originalTxId || !this.isTransactionDeleted(tx.originalTxId, accountId, mode)))
@@ -849,7 +810,7 @@ export const storageService = {
           const shouldBeArchived = Boolean(tx.isArchived) || isArchivedByKey;
           return {
             ...tx,
-            mode: tx.mode || loadedMode,
+            mode: 'ONLINE' as AppSyncMode,
             settled: Boolean(tx.settled),
             isArchived: shouldBeArchived ? true : tx.isArchived,
             originalAmount: tx.originalAmount ?? Math.abs(tx.signedAmount),
@@ -857,20 +818,7 @@ export const storageService = {
           };
         });
 
-      let modeFiltered = processed;
-      if (mode) {
-        if (mode === 'ONLINE') {
-          modeFiltered = processed.filter(isTransactionOnline);
-        } else if (mode === 'OFFLINE') {
-          modeFiltered = processed.filter(isTransactionOffline);
-        }
-      } else if (loadedMode === 'ONLINE') {
-        modeFiltered = processed.filter(isTransactionOnline);
-      } else if (loadedMode === 'OFFLINE') {
-        modeFiltered = processed.filter(isTransactionOffline);
-      }
-
-      return modeFiltered;
+      return processed;
     } catch {
       return [];
     }
@@ -881,9 +829,8 @@ export const storageService = {
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const accounts = this.getAccounts();
     const acc = accounts.find((a) => a.id === activeId);
-    const inferredMode = (!mode && transactions && transactions.length > 0 && transactions.every((t) => t.mode === 'ONLINE')) ? 'ONLINE' : undefined;
-    const effectiveMode: AppSyncMode = mode || inferredMode || acc?.mode || 'OFFLINE';
-    const primaryKey = `fairshare_txs_${activeId}_${effectiveMode}`;
+    const effectiveMode: AppSyncMode = 'ONLINE';
+    const primaryKey = `fairshare_txs_${activeId}_ONLINE`;
     const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
     const filtered = (transactions || [])
       .filter(
@@ -892,7 +839,7 @@ export const storageService = {
       .map((tx) => {
         const enrichedTx = {
           ...tx,
-          mode: tx.mode || effectiveMode,
+          mode: 'ONLINE' as AppSyncMode,
         };
         if (enrichedTx.isArchived === false) {
           return { ...enrichedTx, isArchived: false, archivedAt: undefined };
@@ -903,22 +850,12 @@ export const storageService = {
         return shouldBeArchived ? { ...enrichedTx, isArchived: true } : enrichedTx;
       });
 
-    let toSave = filtered;
-    if (effectiveMode === 'OFFLINE') {
-      toSave = filtered.filter(isTransactionOffline);
-    } else if (effectiveMode === 'ONLINE') {
-      toSave = filtered.filter(isTransactionOnline);
-    }
-
-    const jsonStr = JSON.stringify(toSave);
+    const jsonStr = JSON.stringify(filtered);
     safeLocalStorageSet(primaryKey, jsonStr);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
     if (isAlias) {
-      safeLocalStorageSet(`fairshare_txs_acc_current_${effectiveMode}`, jsonStr);
-      safeLocalStorageSet(`fairshare_txs_acc_main_${effectiveMode}`, jsonStr);
-    }
-    if (!effectiveMode || effectiveMode === 'OFFLINE' || primaryKey.includes('OFFLINE')) {
-      this.notifyOfflineChange();
+      safeLocalStorageSet(`fairshare_txs_acc_current_ONLINE`, jsonStr);
+      safeLocalStorageSet(`fairshare_txs_acc_main_ONLINE`, jsonStr);
     }
   },
 
@@ -932,62 +869,61 @@ export const storageService = {
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const accounts = this.getAccounts();
     const acc = accounts.find((a) => a.id === activeId);
-    const effectiveMode: AppSyncMode = mode || acc?.mode || 'OFFLINE';
+    const effectiveMode: AppSyncMode = 'ONLINE';
     
-    // 1. Read mode-specific key strictly for this account and mode (OFFLINE or ONLINE)
-    const modeKey = `fairshare_wallet_cash_${activeId}_${effectiveMode}`;
+    // 1. Read mode-specific key strictly for this account and mode (ONLINE)
+    const modeKey = `fairshare_wallet_cash_${activeId}_ONLINE`;
     const rawModeVal = safeLocalStorageGet(modeKey);
     if (rawModeVal !== null) {
       return parseFloat(rawModeVal) || 0;
     }
 
-    // 2. Fallback check for alternate guest alias keys for the SAME mode
+    // Fallback: If user had offline cash balance, carry it over to online mode
+    const offlineKey = `fairshare_wallet_cash_${activeId}_OFFLINE`;
+    const offlineVal = safeLocalStorageGet(offlineKey);
+    if (offlineVal !== null) {
+      return parseFloat(offlineVal) || 0;
+    }
+
+    // 2. Fallback check for alternate guest alias keys
     const fallbackIds = Array.from(new Set([activeId, 'acc_current', 'acc_main'].filter(Boolean)));
     for (const fbId of fallbackIds) {
-      const fbKey = `fairshare_wallet_cash_${fbId}_${effectiveMode}`;
+      const fbKey = `fairshare_wallet_cash_${fbId}_ONLINE`;
       const fbVal = safeLocalStorageGet(fbKey);
       if (fbVal !== null) {
         return parseFloat(fbVal) || 0;
       }
+      const fbOfflineVal = safeLocalStorageGet(`fairshare_wallet_cash_${fbId}_OFFLINE`);
+      if (fbOfflineVal !== null) {
+        return parseFloat(fbOfflineVal) || 0;
+      }
     }
 
-    // Strictly return 0 when no cash has been stored for this mode. Never fall back to shared settings or cross-mode keys!
     return 0;
   },
 
   saveWalletCash(cash: number, accountId?: string, mode?: AppSyncMode): void {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const accounts = this.getAccounts();
-    const acc = accounts.find((a) => a.id === activeId);
-    const effectiveMode: AppSyncMode = mode || acc?.mode || 'OFFLINE';
-    const modeKey = `fairshare_wallet_cash_${activeId}_${effectiveMode}`;
+    const modeKey = `fairshare_wallet_cash_${activeId}_ONLINE`;
     const cashStr = cash.toString();
 
-    // 1. Save strictly to this mode's wallet key (separate wallet for OFFLINE and ONLINE)
     safeLocalStorageSet(modeKey, cashStr);
 
-    // Keep standard alias keys in lockstep for the SAME mode
-    safeLocalStorageSet(`fairshare_wallet_cash_acc_current_${effectiveMode}`, cashStr);
-    safeLocalStorageSet(`fairshare_wallet_cash_acc_main_${effectiveMode}`, cashStr);
+    // Keep standard alias keys in lockstep
+    safeLocalStorageSet(`fairshare_wallet_cash_acc_current_ONLINE`, cashStr);
+    safeLocalStorageSet(`fairshare_wallet_cash_acc_main_ONLINE`, cashStr);
 
-    // 2. Mirror into app settings only if this mode strictly matches current active account mode
     try {
-      const activeAccount = this.getActiveAccount();
-      const currentActiveMode = activeAccount?.mode || 'OFFLINE';
-      if (effectiveMode === currentActiveMode) {
-        const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
-        if (rawSettings) {
-          const s = JSON.parse(rawSettings);
-          if (s.currentWalletCashUSD !== cash) {
-            s.currentWalletCashUSD = cash;
-            safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
-          }
+      const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
+      if (rawSettings) {
+        const s = JSON.parse(rawSettings);
+        if (s.currentWalletCashUSD !== cash) {
+          s.currentWalletCashUSD = cash;
+          safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
         }
       }
     } catch {}
-
-    this.notifyOfflineChange();
   },
 
   getGroups(): Group[] {
@@ -1011,17 +947,15 @@ export const storageService = {
     const parsed: AppSettings = raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const effectiveAccId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const effectiveMode: AppSyncMode = mode || this.getActiveAccount()?.mode || 'OFFLINE';
-    parsed.currentWalletCashUSD = this.getWalletCash(effectiveAccId, effectiveMode);
+    parsed.currentWalletCashUSD = this.getWalletCash(effectiveAccId, 'ONLINE');
     return parsed;
   },
 
   saveSettings(settings: AppSettings, accountId?: string, mode?: AppSyncMode): void {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const effectiveAccId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const effectiveMode: AppSyncMode = mode || this.getActiveAccount()?.mode || 'OFFLINE';
     if (typeof settings.currentWalletCashUSD === 'number') {
-      this.saveWalletCash(settings.currentWalletCashUSD, effectiveAccId, effectiveMode);
+      this.saveWalletCash(settings.currentWalletCashUSD, effectiveAccId, 'ONLINE');
     }
     safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
   },
@@ -1109,7 +1043,7 @@ export const storageService = {
       phone: '',
       avatarColor: 'from-emerald-500 to-teal-600',
       createdAt: new Date().toISOString(),
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       isCurrent: true,
     };
   },
@@ -1259,7 +1193,7 @@ export const storageService = {
         phone: updates.phone || '',
         avatarColor: updates.avatarColor || 'from-emerald-500 to-teal-600',
         createdAt: new Date().toISOString(),
-        mode: updates.mode || 'OFFLINE',
+        mode: updates.mode || 'ONLINE',
         isCurrent: true,
         ...updates,
       };

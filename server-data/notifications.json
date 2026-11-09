@@ -1,36 +1,36 @@
 {
   "itemsByUser": {
-    "usera_1794234313185": [
+    "iso_ua_378813_7vr0": [
       {
-        "id": "txresp_tx_real_online_1794234313185_CONFIRMED",
-        "type": "TRANSACTION_CONFIRMED",
-        "title": "✓ تم تأكيد المعاملة!",
-        "message": "قام @userb_1794234313185 بالموافقة على المعاملة (250 USD) وتم اعتمادها في السجل.",
-        "createdAt": "2026-11-09T14:25:15.911Z",
+        "id": "txpend_tx_incoming_notif_378813_7vr0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @sender_378813_7vr0 معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-09T20:32:58.855Z",
         "read": false,
-        "transactionId": "tx_real_online_1794234313185",
+        "transactionId": "tx_incoming_notif_378813_7vr0",
         "meta": {
-          "amount": 250,
+          "amount": 75,
           "currency": "USD",
-          "contactName": "@userb_1794234313185",
-          "counterUsername": "userb_1794234313185"
+          "contactName": "@sender_378813_7vr0",
+          "counterUsername": "sender_378813_7vr0"
         }
       }
     ],
-    "sub_acc_dup_1794234313185": [
+    "usr_1794256378818_4roh": [
       {
-        "id": "txresp_tx_real_online_1794234313185_CONFIRMED",
-        "type": "TRANSACTION_CONFIRMED",
-        "title": "✓ تم تأكيد المعاملة!",
-        "message": "قام @userb_1794234313185 بالموافقة على المعاملة (250 USD) وتم اعتمادها في السجل.",
-        "createdAt": "2026-11-09T14:25:15.911Z",
+        "id": "txpend_tx_incoming_notif_378813_7vr0",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @sender_378813_7vr0 معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-09T20:32:58.855Z",
         "read": false,
-        "transactionId": "tx_real_online_1794234313185",
+        "transactionId": "tx_incoming_notif_378813_7vr0",
         "meta": {
-          "amount": 250,
+          "amount": 75,
           "currency": "USD",
-          "contactName": "@userb_1794234313185",
-          "counterUsername": "userb_1794234313185"
+          "contactName": "@sender_378813_7vr0",
+          "counterUsername": "sender_378813_7vr0"
         }
       }
     ]

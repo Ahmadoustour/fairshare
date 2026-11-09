@@ -72,7 +72,6 @@ export default function App() {
     const session = apiService.getCurrentSession();
     if (session?.user) {
       const isVerified = Boolean(session.user.emailVerified);
-      const effectiveMode: AppSyncMode = saved?.id === session.user.id && saved?.mode ? saved.mode : (isVerified ? 'ONLINE' : 'OFFLINE');
       const acc: UserAccount = {
         id: session.user.id,
         name: session.user.name || session.user.username,
@@ -83,20 +82,20 @@ export default function App() {
         avatarColor: session.user.avatarColor || 'from-emerald-500 to-teal-600',
         avatarImage: session.user.avatarImage,
         createdAt: session.user.createdAt || new Date().toISOString(),
-        mode: effectiveMode,
+        mode: 'ONLINE',
         isCurrent: true,
         emailVerified: isVerified,
       };
-      return { account: acc, accId: acc.id, mode: effectiveMode };
+      return { account: acc, accId: acc.id, mode: 'ONLINE' as AppSyncMode };
     }
     if (saved && saved.id !== 'acc_main') {
       const isVerified = Boolean(saved.emailVerified && saved.email?.trim());
       const acc: UserAccount = {
         ...saved,
-        mode: isVerified ? saved.mode : 'OFFLINE',
+        mode: 'ONLINE',
         emailVerified: isVerified,
       };
-      return { account: acc, accId: acc.id, mode: acc.mode };
+      return { account: acc, accId: acc.id, mode: 'ONLINE' as AppSyncMode };
     }
     const defaultAcc: UserAccount = {
       id: 'acc_current',
@@ -104,11 +103,11 @@ export default function App() {
       phone: '',
       avatarColor: 'from-emerald-500 to-teal-600',
       createdAt: new Date().toISOString(),
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
       isCurrent: true,
       emailVerified: false,
     };
-    return { account: defaultAcc, accId: 'acc_current', mode: 'OFFLINE' as AppSyncMode };
+    return { account: defaultAcc, accId: 'acc_current', mode: 'ONLINE' as AppSyncMode };
   })();
 
   const [activeAccount, setActiveAccount] = useState<UserAccount>(() => initialContext.account);
@@ -1030,10 +1029,10 @@ export default function App() {
               ...a,
               email: curAuth.email,
               emailVerified: Boolean(curAuth.emailVerified),
-              mode: curAuth.emailVerified ? a.mode : ('OFFLINE' as AppSyncMode),
+              mode: 'ONLINE' as AppSyncMode,
             };
           }
-          return a;
+          return { ...a, mode: 'ONLINE' as AppSyncMode };
         });
         storageService.saveAccounts(loadedAccounts);
         const loadedActiveAccount = storageService.getActiveAccount();
@@ -1042,9 +1041,9 @@ export default function App() {
           setActiveAccount(loadedActiveAccount);
 
           const loadedSettings = storageService.getSettings();
-          const loadedContacts = storageService.getContacts(loadedActiveAccount.id, loadedActiveAccount.mode);
-          const loadedTransactions = storageService.getTransactions(loadedActiveAccount.id, loadedActiveAccount.mode);
-          const loadedWalletCash = storageService.getWalletCash(loadedActiveAccount.id, loadedActiveAccount.mode);
+          const loadedContacts = storageService.getContacts(loadedActiveAccount.id, 'ONLINE');
+          const loadedTransactions = storageService.getTransactions(loadedActiveAccount.id, 'ONLINE');
+          const loadedWalletCash = storageService.getWalletCash(loadedActiveAccount.id, 'ONLINE');
 
           setContacts(loadedContacts);
           setTransactions(loadedTransactions);
@@ -1053,12 +1052,6 @@ export default function App() {
             ...loadedSettings,
             currentWalletCashUSD: loadedWalletCash,
           });
-
-          showToast(
-            loadedSettings.language === 'ar'
-              ? `✓ تم استعادة بياناتك الأوفلاين تلقائياً من الملف السري المخفي (${vaultRes.details.transactionsRestored} معاملة، ${vaultRes.details.contactsRestored} صديق)`
-              : `✓ Restored offline data from secret vault (${vaultRes.details.transactionsRestored} transactions, ${vaultRes.details.contactsRestored} contacts)`
-          );
         }
       }
     }).catch(() => {});
@@ -1072,7 +1065,7 @@ export default function App() {
       const isVerified = hasValidEmail && Boolean(a.emailVerified);
       return {
         ...a,
-        mode: isVerified ? a.mode : 'OFFLINE',
+        mode: 'ONLINE' as AppSyncMode,
         emailVerified: isVerified,
       };
     });
@@ -1087,7 +1080,7 @@ export default function App() {
       const isVerified = hasValidEmail && Boolean(loadedActiveAccount.emailVerified);
       loadedActiveAccount = {
         ...loadedActiveAccount,
-        mode: isVerified ? loadedActiveAccount.mode : 'OFFLINE',
+        mode: 'ONLINE' as AppSyncMode,
         emailVerified: isVerified,
       };
     }
@@ -1108,7 +1101,7 @@ export default function App() {
           age: authUser.age,
           avatarColor: authUser.avatarColor || 'from-emerald-500 to-teal-600',
           createdAt: authUser.createdAt || new Date().toISOString(),
-          mode: isAuthVerified ? 'ONLINE' : 'OFFLINE',
+          mode: 'ONLINE' as AppSyncMode,
           isCurrent: true,
           emailVerified: isAuthVerified,
         };
@@ -1124,13 +1117,13 @@ export default function App() {
           phone: authUser.phone || loadedAccounts[userAccIndex].phone,
           age: authUser.age ?? loadedAccounts[userAccIndex].age,
           avatarColor: authUser.avatarColor || loadedAccounts[userAccIndex].avatarColor,
-          mode: isAuthVerified ? loadedAccounts[userAccIndex].mode : 'OFFLINE',
+          mode: 'ONLINE' as AppSyncMode,
           emailVerified: isAuthVerified,
         };
         loadedActiveAccount = loadedAccounts[userAccIndex];
       }
       const activeId = loadedActiveAccount.id;
-      const finalAccounts = loadedAccounts.map((a) => ({ ...a, isCurrent: a.id === activeId }));
+      const finalAccounts = loadedAccounts.map((a) => ({ ...a, isCurrent: a.id === activeId, mode: 'ONLINE' as AppSyncMode }));
       storageService.saveAccounts(finalAccounts);
       storageService.setActiveAccount(activeId);
       loadedAccounts = finalAccounts;
@@ -1170,15 +1163,15 @@ export default function App() {
       phone: authUser?.phone || '',
       avatarColor: authUser?.avatarColor || 'from-emerald-500 to-teal-600',
       createdAt: new Date().toISOString(),
-      mode: authUser?.emailVerified ? 'ONLINE' : 'OFFLINE',
+      mode: 'ONLINE' as AppSyncMode,
       isCurrent: true,
       emailVerified: Boolean(authUser?.emailVerified),
     };
 
-    const loadedSettings = storageService.getSettings(currentAcc.id, currentAcc.mode);
-    const loadedContacts = storageService.getContacts(currentAcc.id, currentAcc.mode);
-    const loadedTransactions = storageService.getTransactions(currentAcc.id, currentAcc.mode);
-    const loadedWalletCash = storageService.getWalletCash(currentAcc.id, currentAcc.mode);
+    const loadedSettings = storageService.getSettings(currentAcc.id, 'ONLINE');
+    const loadedContacts = storageService.getContacts(currentAcc.id, 'ONLINE');
+    const loadedTransactions = storageService.getTransactions(currentAcc.id, 'ONLINE');
+    const loadedWalletCash = storageService.getWalletCash(currentAcc.id, 'ONLINE');
 
     const initialRecalculatedContacts = recalculateContactBalances(loadedContacts, loadedTransactions);
     setContacts(initialRecalculatedContacts);
@@ -1208,14 +1201,13 @@ export default function App() {
         setAuthUser(fresh);
         setActiveAccount((prev) => {
           if (prev.id === fresh.id) {
-            const nextMode = isFreshVerified ? prev.mode : 'OFFLINE';
             const updated = {
               ...prev,
               email: fresh.email,
               name: fresh.name || fresh.username,
               username: fresh.username || prev.username,
               emailVerified: isFreshVerified,
-              mode: nextMode,
+              mode: 'ONLINE' as AppSyncMode,
             };
             storageService.updateAccount(prev.id, updated);
             return updated;
@@ -1231,12 +1223,12 @@ export default function App() {
                 name: fresh.name || fresh.username,
                 username: fresh.username || a.username,
                 emailVerified: isFreshVerified,
-                mode: isFreshVerified ? a.mode : 'OFFLINE',
+                mode: 'ONLINE' as AppSyncMode,
               };
             }
             return {
               ...a,
-              mode: a.emailVerified ? a.mode : 'OFFLINE',
+              mode: 'ONLINE' as AppSyncMode,
             };
           });
           storageService.saveAccounts(nextAccounts);
@@ -1468,23 +1460,7 @@ export default function App() {
     }
   }, [contacts.length, transactions.length, settings.currentWalletCashUSD, activeAccount.id, activeAccount.mode]);
 
-  // Enforce: Prevent using ONLINE mode if active account or user email is not verified
-  useEffect(() => {
-    const isAccountFullyVerified = Boolean(
-      activeAccount?.email &&
-      activeAccount.email.trim() &&
-      activeAccount.emailVerified &&
-      (activeAccount.id === authUser?.id ? authUser?.emailVerified : true)
-    );
-    if (activeAccount?.mode === 'ONLINE' && !isAccountFullyVerified) {
-      const downgraded = storageService.updateAccount(activeAccount.id, { mode: 'OFFLINE', emailVerified: false });
-      if (downgraded) {
-        setActiveAccount(downgraded);
-        setAccounts(storageService.getAccounts());
-        loadAccountLedger(downgraded);
-      }
-    }
-  }, [authUser?.emailVerified, authUser?.id, activeAccount?.id, activeAccount?.mode, activeAccount?.emailVerified, activeAccount?.email]);
+
 
   // Helper to dynamically switch and isolate ledgers per account and per mode
   const loadAccountLedger = (acc: UserAccount | null | undefined) => {
@@ -6340,20 +6316,8 @@ export default function App() {
               : Boolean(target?.emailVerified))
     );
 
-    // Prevent switching to ONLINE if this specific account has not verified its email
-    if (finalUpdates.mode === 'ONLINE' && !isTargetVerified) {
-      showToast(
-        isArabic
-          ? '⚠️ غير مسموح بتفعيل وضع الأونلاين لهذا الحساب قبل توثيق بريد الجيميل الخاص به.'
-          : '⚠️ Online mode is only selectable if this account is fully verified.'
-      );
-      return;
-    }
-
-    if (!isTargetVerified) {
-      finalUpdates.mode = 'OFFLINE';
-      finalUpdates.emailVerified = false;
-    } else if (updates.emailVerified !== undefined) {
+    finalUpdates.mode = 'ONLINE';
+    if (updates.emailVerified !== undefined) {
       finalUpdates.emailVerified = Boolean(updates.emailVerified);
     }
 
@@ -6403,8 +6367,8 @@ export default function App() {
 
     showToast(
       isArabic
-        ? `تم تحديث بروفايل "${updated.name}" (${updated.mode === 'ONLINE' ? 'أونلاين' : 'أوفلاين'}) بنجاح!`
-        : `Profile "${updated.name}" updated!`
+        ? `تم تحديث بروفايل "${updated.name}" بنجاح!`
+        : `Profile "${updated.name}" updated successfully!`
     );
   };
 
@@ -6420,20 +6384,9 @@ export default function App() {
         : (target.emailVerified || matchedUser?.user?.emailVerified)
     );
 
-    if (!isTargetVerified && target.mode === 'ONLINE') {
-      target = storageService.updateAccount(target.id, { mode: 'OFFLINE', emailVerified: false }) || target;
-      showToast(
-        isArabic
-          ? '⚠️ هذا الحساب غير موثق؛ تم تفعيل وضع الأوفلاين وتقييد الميزات السحابية حتى توثيق الجيميل.'
-          : '⚠️ Account is unverified; operating in Offline mode until email is verified.'
-      );
-    }
-
     const switched = storageService.setActiveAccount(id) || target;
-    const safeMode = isTargetVerified ? switched.mode : 'OFFLINE';
-    const finalSwitched = switched.mode !== safeMode
-      ? (storageService.updateAccount(switched.id, { mode: 'OFFLINE', emailVerified: isTargetVerified }) || switched)
-      : switched;
+    const finalSwitched = { ...switched, mode: 'ONLINE' as AppSyncMode };
+    storageService.updateAccount(finalSwitched.id, { mode: 'ONLINE' });
 
     setActiveAccount(finalSwitched);
     setAccounts(storageService.getAccounts());
@@ -6462,7 +6415,7 @@ export default function App() {
         email: serverUser.email,
         username: serverUser.username || finalSwitched.username,
         emailVerified: srvVerified,
-        mode: srvVerified ? finalSwitched.mode : 'OFFLINE',
+        mode: 'ONLINE',
       });
       setActiveAccount((curr) => (curr.id === finalSwitched.id ? reconciledAcc : curr));
       setAccounts(storageService.getAccounts());
@@ -6484,14 +6437,14 @@ export default function App() {
       type: 'ACCOUNT_SWITCHED',
       title: isArabic ? '🔄 تم تبديل الحساب النشط' : '🔄 Account Switched',
       message: isArabic
-        ? `تم التبديل إلى بروفايل "${finalSwitched.name}" (${finalSwitched.mode === 'ONLINE' ? 'أونلاين' : 'أوفلاين'}).`
-        : `Switched active profile to "${finalSwitched.name}" (${finalSwitched.mode === 'ONLINE' ? 'Online' : 'Offline'}).`,
+        ? `تم التبديل إلى بروفايل "${finalSwitched.name}".`
+        : `Switched active profile to "${finalSwitched.name}".`,
     }, finalSwitched.id);
 
     showToast(
       isArabic
-        ? `تم التبديل إلى: ${finalSwitched.name} (${finalSwitched.mode === 'ONLINE' ? 'أونلاين' : 'أوفلاين'})`
-        : `Switched to ${finalSwitched.name} (${finalSwitched.mode === 'ONLINE' ? 'Online' : 'Offline'})`
+        ? `تم التبديل إلى: ${finalSwitched.name}`
+        : `Switched to ${finalSwitched.name}`
     );
   };
 
@@ -6550,7 +6503,7 @@ export default function App() {
       }
     }
 
-    const created = storageService.createAccount({ ...data, mode: 'OFFLINE', emailVerified: false });
+    const created = storageService.createAccount({ ...data, mode: 'ONLINE', emailVerified: false });
     setActiveAccount(created);
     const newAccountsList = storageService.getAccounts();
     setAccounts(newAccountsList);
@@ -6719,7 +6672,7 @@ export default function App() {
       if (cleanE) seenEmails.add(cleanE);
       uniqueAccounts.push({
         ...a,
-        mode: isVerified ? a.mode : 'OFFLINE',
+        mode: 'ONLINE' as AppSyncMode,
         emailVerified: isVerified,
       });
     }
@@ -6940,7 +6893,7 @@ export default function App() {
         phone: '',
         avatarColor: 'from-emerald-500 to-teal-600',
         createdAt: new Date().toISOString(),
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
         isCurrent: true,
         emailVerified: false,
       };
@@ -7133,8 +7086,8 @@ export default function App() {
           </div>
         )}
 
-        {/* 4G / Wi-Fi Network Required Warning for Online Mode */}
-        {activeAccount.mode === 'ONLINE' && !isNetworkOnline && (
+        {/* 4G / Wi-Fi Network Required Warning */}
+        {!isNetworkOnline && (
           <div className="p-3 sm:p-3.5 rounded-2xl bg-rose-500/10 border-2 border-rose-500/30 dark:bg-rose-500/15 text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3 shadow-xs animate-in fade-in">
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="p-2 rounded-xl bg-rose-500/20 text-rose-600 dark:text-rose-400 flex-shrink-0">
@@ -7146,20 +7099,11 @@ export default function App() {
                 </p>
                 <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80">
                   {isArabic
-                    ? 'وضع الأونلاين يتطلب اتصالاً نشطاً. المزامنة متوقفة مؤقتاً، أو يمكنك التبديل للأوفلاين.'
-                    : 'Online mode requires an active connection. Sync paused, or switch to Offline mode.'}
+                    ? 'أنت غير متصل بالإنترنت حالياً. سيتم استئناف المزامنة السحابية فور عودة الاتصال.'
+                    : 'You are currently offline. Cloud sync will resume immediately once connection is restored.'}
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('ACCOUNT_SECURITY');
-              }}
-              className="px-2.5 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 active:scale-95 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-all shadow-xs flex-shrink-0"
-            >
-              {isArabic ? 'التبديل للأوفلاين' : 'Go Offline'}
-            </button>
           </div>
         )}
 

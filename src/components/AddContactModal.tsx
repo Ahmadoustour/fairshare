@@ -153,9 +153,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                 {isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                {isArabic
-                  ? (mode === 'ONLINE' ? 'جهة اتصال محلية (وضع الأونلاين)' : 'جهة اتصال محلية (وضع الأوفلاين)')
-                  : (mode === 'ONLINE' ? 'Local Contact (Online Mode)' : 'Local Contact (Offline Mode)')}
+                {isArabic ? 'جهة اتصال شخصية ومباشرة في حسابك' : 'Personal direct contact in your account'}
               </p>
             </div>
           </div>
