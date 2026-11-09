@@ -85,7 +85,7 @@ export function matchesQueryTokens(
 
 /**
  * Evaluates whether a contact matches a search query.
- * Works uniformly across OFFLINE and ONLINE modes.
+ * Works uniformly across all contacts and transactions.
  */
 export function matchesContact(c: Contact, query: string): boolean {
   if (!query || !query.trim()) return true;
@@ -124,7 +124,7 @@ export function matchesContact(c: Contact, query: string): boolean {
 
 /**
  * Evaluates whether a transaction matches a search query.
- * Works uniformly across OFFLINE and ONLINE modes.
+ * Works uniformly across all contacts and transactions.
  */
 export function matchesTransaction(
   tx: Transaction,

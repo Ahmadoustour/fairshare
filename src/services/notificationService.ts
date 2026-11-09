@@ -629,12 +629,8 @@ class NotificationService {
                 type: 'DEBT_EXPIRED',
                 title: isArabic ? '⏰ انقضت مهلة استحقاق دين لك' : '⏰ Debt Due Date Reached',
                 message: isArabic
-                  ? (tx.mode === 'OFFLINE'
-                      ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amtStr}). يمكنك الآن تمديد الوقت أو تسجيل السداد.`
-                      : `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amtStr}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`)
-                  : (tx.mode === 'OFFLINE'
-                      ? `Debt of (${amtStr}) owed by ${contact} has passed its due date. You may extend the time or settle.`
-                      : `Debt of (${amtStr}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`),
+                  ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amtStr}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`
+                  : `Debt of (${amtStr}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`,
                 transactionId: tx.id,
                 meta: {
                   amount: effectiveAmt,

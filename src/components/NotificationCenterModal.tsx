@@ -28,7 +28,6 @@ interface NotificationCenterModalProps {
   onRefreshNotifications: () => void;
   lang: Language;
   accountId?: string;
-  isOffline?: boolean;
   onOpenReminderModal?: (txId: string) => void;
   onOpenTransactionDetails?: (txId: string) => void;
   onOpenFriendRequests?: () => void;
@@ -41,7 +40,6 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onRefreshNotifications,
   lang,
   accountId,
-  isOffline = false,
   onOpenReminderModal,
   onOpenTransactionDetails,
   onOpenFriendRequests,
@@ -351,12 +349,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         if (contact && amt) {
           if (isOverdueCreditor) {
             msg = arabicMode
-              ? (isOffline
-                  ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amt}). يمكنك الآن تمديد الوقت أو تسجيل السداد.`
-                  : `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amt}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`)
-              : (isOffline
-                  ? `Debt of (${amt}) owed by ${contact} has passed its due date. You may extend the time or settle.`
-                  : `Debt of (${amt}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`);
+              ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amt}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`
+              : `Debt of (${amt}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`;
           } else {
             msg = arabicMode
               ? `انقضت مهلة سداد الدين المستحق عليك لـ ${contact} بمبلغ (${amt}). يرجى المبادرة بالسداد أو طلب تمديد الأجل.`
@@ -703,7 +697,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                         <Clock className="w-3 h-3" />
                         <span>{isArabic ? 'عرض تفاصيل الدين والمهلة 📋' : 'View Debt Details & Due Date 📋'}</span>
                       </button>
-                    ) : !isOffline && onOpenReminderModal ? (
+                    ) : onOpenReminderModal ? (
                       <button
                         type="button"
                         onClick={(e) => {

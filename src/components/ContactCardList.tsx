@@ -27,7 +27,7 @@ import { AddContactModal } from './AddContactModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
-import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isContactOffline, isTransactionOnline, isFriendContact, isLocalContact } from '../utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact } from '../utils/debtMatching';
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
 
@@ -48,7 +48,7 @@ interface ContactCardListProps {
   onOpenFriendRequests?: () => void;
   friendRequestsCount?: number;
   hideBalances?: boolean;
-  activeSyncMode?: 'OFFLINE' | 'ONLINE';
+  activeSyncMode?: 'ONLINE';
   currentUsername?: string;
   currentAccountName?: string;
   currentUserEmail?: string;
@@ -74,7 +74,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   onOpenFriendRequests,
   friendRequestsCount = 0,
   hideBalances = false,
-  activeSyncMode = 'OFFLINE',
+  activeSyncMode = 'ONLINE',
   currentUsername,
   currentAccountName,
   currentUserEmail,
@@ -100,7 +100,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   // Edit contact modal
   const [contactToEdit, setContactToEdit] = useState<Contact | null>(null);
 
-  // Add contact modal (Offline mode)
+  // Add contact modal
   const [isAddContactOpen, setIsAddContactOpen] = useState(false);
 
   // Delete contact confirmation modal
@@ -122,19 +122,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     } catch {}
   };
 
-  React.useEffect(() => {
-    if (activeSyncMode === 'OFFLINE') {
-      setViewCategory('CONTACTS');
-    }
-  }, [activeSyncMode]);
-
   const activeContacts = useMemo(() => {
-    let unarchived = contacts.filter((c) => !c.isArchived);
-    if (activeSyncMode === 'OFFLINE') {
-      unarchived = unarchived.filter(isContactOffline);
-    } else if (activeSyncMode === 'ONLINE') {
-      unarchived = unarchived.filter(isContactOnline);
-    }
+    const unarchived = contacts.filter((c) => !c.isArchived && isContactOnline(c));
     const seen = new Set<string>();
     const deduplicated: Contact[] = [];
     for (const c of unarchived) {
@@ -149,17 +138,16 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
       // Friends key uses username; local contact key uses unique contact ID to guarantee that identical names never collide!
       const key = isFriend
         ? `friend:${cleanName}`
-        : (isOnlineContact ? `online:local:${c.id || cleanName}` : `offline:${c.id || cleanName}`);
+        : `online:local:${c.id || cleanName}`;
       if (seen.has(key)) continue;
       seen.add(key);
       deduplicated.push(c);
     }
 
-    // Ensure counterparties of confirmed active debts are never missing from contact list (ONLINE mode only)
-    if (activeSyncMode === 'ONLINE') {
-      const myClean = cleanUsername(currentUsername);
-      for (const tx of transactions || []) {
-        if (!tx || !isTransactionOnline(tx) || tx.mode === 'OFFLINE' || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
+    // Ensure counterparties of confirmed active debts are never missing from contact list (ONLINE mode)
+    const myClean = cleanUsername(currentUsername);
+    for (const tx of transactions || []) {
+      if (!tx || !isTransactionOnline(tx) || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
         // Never manufacture an online friend from a transaction tied to a local contact ID
         if (tx.contactId && (tx.contactId.startsWith('c-online-local-') || tx.contactId.startsWith('c-local-') || (tx.contactId.startsWith('c-') && !tx.contactId.startsWith('c-online-')))) continue;
         const sClean = cleanUsername(tx.senderUsername);
@@ -190,11 +178,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             isOnlineVerified: true,
           });
         }
-      }
     }
 
     return deduplicated;
-  }, [contacts, transactions, currentUsername, activeSyncMode]);
+  }, [contacts, transactions, currentUsername]);
 
   const friendsCount = useMemo(() => {
     return activeContacts.filter(isFriendContact).length;
@@ -212,20 +199,16 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   const filteredContacts = useMemo(() => {
     let list = activeContacts;
 
-    if (activeSyncMode === 'OFFLINE') {
-      list = list.filter(isLocalContact);
+    if (viewCategory === 'FRIENDS') {
+      list = list.filter(isFriendContact);
     } else {
-      if (viewCategory === 'FRIENDS') {
-        list = list.filter(isFriendContact);
-      } else {
-        // Strictly local online contacts (CONTACTS view) - friends NEVER leak here
-        list = list.filter(isLocalContact);
-      }
+      // Strictly local online contacts (CONTACTS view) - friends NEVER leak here
+      list = list.filter(isLocalContact);
     }
 
     if (!contactSearchQuery.trim()) return list;
     return list.filter((c) => matchesContact(c, contactSearchQuery));
-  }, [activeContacts, viewCategory, contactSearchQuery, activeSyncMode]);
+  }, [activeContacts, viewCategory, contactSearchQuery]);
 
   const contactsWithBalances = useMemo(() => {
     return filteredContacts
@@ -357,8 +340,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         </div>
       </div>
 
-      {/* Category View Filter: Shown ONLY in ONLINE mode (Friends Only vs Contacts Only). Completely hidden in OFFLINE mode */}
-      {activeSyncMode === 'ONLINE' && (
+      {/* Category View Filter: Friends Only vs Contacts Only */}
+      {true && (
         <div className="bg-slate-100/90 dark:bg-[#121721] p-1.5 rounded-2xl border border-slate-200/90 dark:border-zinc-800 grid grid-cols-2 gap-1.5 shadow-xs">
           <button
             type="button"
@@ -475,8 +458,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                   </button>
                 )}
               </>
-            ) : activeSyncMode === 'ONLINE' ? (
-              // Empty State for Local Contacts in ONLINE mode
+            ) : (
+              // Empty State for Local Contacts
               <>
                 <User className="w-8 h-8 text-emerald-500/70 dark:text-emerald-400/70 mx-auto mb-2 stroke-[1.5]" />
                 <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
@@ -500,33 +483,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 >
                   <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
                   <span>{isArabic ? 'إضافة جهة اتصال محلية' : 'Add Local Contact'}</span>
-                </button>
-              </>
-            ) : (
-              // Empty State for OFFLINE mode (only local contacts exist, no Friends, no All)
-              <>
-                <User className="w-8 h-8 text-slate-400 dark:text-zinc-600 mx-auto mb-2 stroke-[1.5]" />
-                <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
-                  {isArabic ? 'لا توجد جهات اتصال بعد' : 'No contacts yet'}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1">
-                  {isArabic
-                    ? 'أضف جهة اتصال جديدة لتسجيل المعاملات والديون المحلية'
-                    : 'Add a new contact to record local debts & transactions'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onOpenAddContactModal) {
-                      onOpenAddContactModal();
-                    } else {
-                      setIsAddContactOpen(true);
-                    }
-                  }}
-                  className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
-                >
-                  <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
-                  <span>{isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}</span>
                 </button>
               </>
             )}

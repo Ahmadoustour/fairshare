@@ -3,7 +3,6 @@
  */
 
 import { storageService } from '../src/services/storageService';
-import { offlineVaultService } from '../src/services/offlineVaultService';
 import { Contact, Transaction, UserAccount } from '../src/types';
 import { isFriendContact, isLocalContact, isTransactionForContact, cleanUsername } from '../src/utils/debtMatching';
 import request from 'supertest';
@@ -22,8 +21,8 @@ if (typeof (global as any).localStorage === 'undefined') {
 }
 
 describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
-  const accountId = 'acc_test_offline_user';
-  const mode = 'OFFLINE';
+  const accountId = 'acc_test_online_user';
+  const mode = 'ONLINE';
 
   const makeTestContact = (id: string, name: string, netBalanceUSD: number = 0): Contact => ({
     id,
@@ -32,6 +31,9 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     totalGivenUSD: netBalanceUSD > 0 ? netBalanceUSD : 0,
     totalPaidUSD: netBalanceUSD < 0 ? Math.abs(netBalanceUSD) : 0,
     createdAt: new Date().toISOString(),
+    isOnline: true,
+    isOnlineLocal: true,
+    mode: 'ONLINE',
   });
 
   beforeEach(() => {
@@ -42,7 +44,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     (global as any).localStorage.clear();
   });
 
-  describe('1. Contact Archiving Invariant (Offline & Online)', () => {
+  describe('1. Contact Archiving Invariant (Online)', () => {
     it('Blocks archiving a contact with active debt balance (> 0 or < 0)', () => {
       const contactWithDebt = makeTestContact('c-debtee-1', 'كريم', 150);
       const contactOwed = makeTestContact('c-debtor-2', 'رامي', -50);
@@ -136,40 +138,6 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(storageService.isContactDeleted(contact1.id, contact1.name, accountId, mode)).toBe(true);
     });
 
-    it('Prevents offlineVaultService.checkAndAutoRestore from resurrecting deleted contact after reload', async () => {
-      const contact = makeTestContact('c-solo', 'وحيد', 0);
-      const testAccount: UserAccount = {
-        id: accountId,
-        name: 'حسابي',
-        avatarColor: 'bg-emerald-600',
-        mode: 'OFFLINE',
-        createdAt: new Date().toISOString(),
-        isCurrent: true,
-      };
-
-      // Initial state: 1 contact
-      storageService.saveAccounts([testAccount]);
-      storageService.setActiveAccount(accountId);
-      storageService.saveContacts([contact], accountId, 'OFFLINE');
-      storageService.saveTransactions([], accountId, 'OFFLINE');
-
-      // Sync to secret vault
-      await offlineVaultService.syncToVault();
-
-      // Now user deletes the only contact
-      storageService.addDeletedContact(contact.id, contact.name, accountId, 'OFFLINE');
-      storageService.saveContacts([], accountId, 'OFFLINE');
-      await offlineVaultService.syncToVault();
-
-      // Simulate Page Reload (App reboots, checkAndAutoRestore is called with empty contacts)
-      const restoreResult = await offlineVaultService.checkAndAutoRestore();
-      expect(restoreResult.restored).toBe(false);
-      expect(restoreResult.reason).toBe('EXISTING_DATA_FOUND');
-
-      const reloadedContacts = storageService.getContacts(accountId, 'OFFLINE');
-      expect(reloadedContacts).toHaveLength(0);
-    });
-
     it('Backend /api/sync/backup with deletedContactIds purges contact permanently and /api/sync/restore never resurrects it', async () => {
       const testUserId = `user_del_test_${Date.now()}`;
       const c1 = makeTestContact('c-alpha', 'Alpha', 0);
@@ -181,7 +149,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         .send({
           userId: testUserId,
           accountId: 'acc_main',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           contacts: [c1, c2],
           transactions: [],
           walletCash: 0,
@@ -194,7 +162,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         .send({
           userId: testUserId,
           accountId: 'acc_main',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           contacts: [c2],
           transactions: [],
           walletCash: 0,
@@ -208,7 +176,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         .send({
           userId: testUserId,
           accountId: 'acc_main',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         });
       expect(restoreRes.status).toBe(200);
       expect(restoreRes.body.success).toBe(true);
@@ -246,7 +214,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       c.archivedAt = new Date().toISOString();
 
       storageService.trackArchivedContactKey(contactId, accountId);
-      storageService.saveContacts([c], accountId, 'OFFLINE');
+      storageService.saveContacts([c], accountId, 'ONLINE');
       storageService.saveContacts([{ ...c, isArchived: false, isOnline: true }], accountId, 'ONLINE');
 
       const onlineContacts = storageService.getContacts(accountId, 'ONLINE');
@@ -254,10 +222,10 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(retrieved?.isArchived).toBe(true);
     });
 
-    it('Transaction Deletion Persistence across modes: Deleted tx never returns in OFFLINE or ONLINE', () => {
+    it('Transaction Deletion Persistence: Deleted tx never returns in ONLINE', () => {
       const txId = 'tx-test-del-cross-99';
       storageService.trackDeletedTransactionKey(txId, accountId);
-      expect(storageService.isTransactionDeleted(txId, accountId, 'OFFLINE')).toBe(true);
+      expect(storageService.isTransactionDeleted(txId, accountId, 'ONLINE')).toBe(true);
       expect(storageService.isTransactionDeleted(txId, accountId, 'ONLINE')).toBe(true);
 
       const tx: Transaction = {
@@ -272,9 +240,9 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         isDirectCashflow: true,
       };
 
-      storageService.saveTransactions([tx], accountId, 'OFFLINE');
-      const offlineTxs = storageService.getTransactions(accountId, 'OFFLINE');
-      expect(offlineTxs.some((t) => t.id === txId)).toBe(false);
+      storageService.saveTransactions([tx], accountId, 'ONLINE');
+      const localTxs = storageService.getTransactions(accountId, 'ONLINE');
+      expect(localTxs.some((t) => t.id === txId)).toBe(false);
 
       storageService.saveTransactions([tx], accountId, 'ONLINE');
       const onlineTxs = storageService.getTransactions(accountId, 'ONLINE');
@@ -312,7 +280,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         .send({
           userId: testUserId,
           accountId: 'acc_main',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           contacts: [],
           transactions: [tx1, tx2],
           walletCash: 0,
@@ -325,7 +293,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         .send({
           userId: testUserId,
           accountId: 'acc_main',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           contacts: [],
           transactions: [tx2],
           walletCash: 0,
@@ -346,18 +314,18 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(onlineRestored.some((t: any) => t.id === 'tx-backup-del-1')).toBe(false);
       expect(onlineRestored.some((t: any) => t.id === 'tx-backup-keep-2')).toBe(false);
 
-      // 4. Restore in OFFLINE mode: deleted transaction must not appear
-      const restoreOffline = await request(app)
+      // 4. Restore in ONLINE mode (second check): deleted transaction must not appear
+      const restoreOnline2 = await request(app)
         .post('/api/sync/restore')
         .send({
           userId: testUserId,
           accountId: 'acc_main',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         });
-      expect(restoreOffline.status).toBe(200);
-      const offlineRestored = restoreOffline.body.transactions || [];
-      expect(offlineRestored.some((t: any) => t.id === 'tx-backup-del-1')).toBe(false);
-      expect(offlineRestored.some((t: any) => t.id === 'tx-backup-keep-2')).toBe(true);
+      expect(restoreOnline2.status).toBe(200);
+      const onlineRestored2 = restoreOnline2.body.transactions || [];
+      expect(onlineRestored2.some((t: any) => t.id === 'tx-backup-del-1')).toBe(false);
+      expect(onlineRestored2.some((t: any) => t.id === 'tx-backup-keep-2')).toBe(true);
     });
 
     it('Zero-lag Instant Archive Persistence: Archiving a contact ensures immediate archived status on fresh retrieval without reverting on reload', () => {
@@ -442,14 +410,14 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       const remainingTxs = restoreRes.body.transactions || [];
       expect(remainingTxs.some((t: any) => t.id === directTxId)).toBe(false);
 
-      // 4. In OFFLINE mode: local storage deletion preserves exact cash
-      storageService.saveWalletCash(250, 'acc_current', 'OFFLINE');
-      expect(storageService.getWalletCash('acc_current', 'OFFLINE')).toBe(250);
+      // 4. Local storage deletion preserves exact cash
+      storageService.saveWalletCash(250, 'acc_current', 'ONLINE');
+      expect(storageService.getWalletCash('acc_current', 'ONLINE')).toBe(250);
 
       // Deleting expense/income brings wallet cash to 0
-      storageService.saveWalletCash(0, 'acc_current', 'OFFLINE');
-      expect(storageService.getWalletCash('acc_current', 'OFFLINE')).toBe(0);
-      const settings = storageService.getSettings('acc_current', 'OFFLINE');
+      storageService.saveWalletCash(0, 'acc_current', 'ONLINE');
+      expect(storageService.getWalletCash('acc_current', 'ONLINE')).toBe(0);
+      const settings = storageService.getSettings('acc_current', 'ONLINE');
       expect(settings.currentWalletCashUSD).toBe(0);
     });
 
@@ -578,58 +546,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(finalRestore.body.transactions || []).toHaveLength(0);
     });
 
-    it('Offline contact creation & rapid switch to Online: offline contact is strictly isolated and never leaks into online friends or storage', async () => {
-      const testAccId = 'acc_rapid_switch_user';
-      const offlineContact: Contact = {
-        id: `c-${Date.now()}`,
-        name: 'سامر الأوفلاين',
-        netBalanceUSD: 0,
-        totalGivenUSD: 0,
-        totalPaidUSD: 0,
-        createdAt: new Date().toISOString(),
-        isOnline: false,
-      };
-
-      // 1. Add contact in OFFLINE mode
-      storageService.saveContacts([offlineContact], testAccId, 'OFFLINE');
-      expect(storageService.getContacts(testAccId, 'OFFLINE')).toHaveLength(1);
-
-      // 2. Switch quickly to ONLINE mode: online contacts must be strictly empty
-      const onlineContacts = storageService.getContacts(testAccId, 'ONLINE');
-      expect(onlineContacts).toHaveLength(0);
-
-      // 3. Attempting to backup ledger with offline contact in ONLINE mode must strictly filter it out
-      const backupRes = await request(app)
-        .post('/api/sync/backup')
-        .send({
-          userId: testAccId,
-          accountId: testAccId,
-          mode: 'ONLINE',
-          contacts: [offlineContact],
-          transactions: [],
-          walletCash: 0,
-        });
-      expect(backupRes.status).toBe(200);
-
-      // 4. On page reload or /api/sync/restore in ONLINE mode: offline contact is never returned
-      const restoreRes = await request(app)
-        .post('/api/sync/restore')
-        .send({
-          userId: testAccId,
-          accountId: testAccId,
-          mode: 'ONLINE',
-        });
-      expect(restoreRes.status).toBe(200);
-      const restoredContacts = restoreRes.body.contacts || [];
-      expect(restoredContacts.some((c: any) => c.name === 'سامر الأوفلاين')).toBe(false);
-
-      // 5. Offline contacts in OFFLINE mode remain 100% intact
-      const preservedOffline = storageService.getContacts(testAccId, 'OFFLINE');
-      expect(preservedOffline).toHaveLength(1);
-      expect(preservedOffline[0].name).toBe('سامر الأوفلاين');
-    });
-
-    it('Settled offline debts deletion lifecycle: deleting settled $55 and $10 debts permanently removes them without touching wallet cash', async () => {
+    it('Settled direct debts deletion lifecycle: deleting settled $55 and $10 debts permanently removes them without touching wallet cash', async () => {
       const accId = `acc_settled_del_${Date.now()}`;
       const contactId = `c_del_${Date.now()}`;
       const contact: Contact = {
@@ -651,7 +568,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         category: 'General',
         date: new Date().toISOString(),
         settled: true,
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
       };
 
       const tx10: Transaction = {
@@ -664,33 +581,33 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         category: 'General',
         date: new Date().toISOString(),
         settled: true,
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
       };
 
       // Initial state: Wallet = 0, Contact has 2 settled transactions
-      storageService.saveWalletCash(0, accId, 'OFFLINE');
-      storageService.saveContacts([contact], accId, 'OFFLINE');
-      storageService.saveTransactions([tx55, tx10], accId, 'OFFLINE');
+      storageService.saveWalletCash(0, accId, 'ONLINE');
+      storageService.saveContacts([contact], accId, 'ONLINE');
+      storageService.saveTransactions([tx55, tx10], accId, 'ONLINE');
 
-      expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(0);
-      expect(storageService.getTransactions(accId, 'OFFLINE')).toHaveLength(2);
+      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
+      expect(storageService.getTransactions(accId, 'ONLINE')).toHaveLength(2);
 
       // Simulate deleting tx10:
       storageService.trackDeletedTransactionKey(tx10.id, accId);
       const remainingAfter10 = [tx55];
-      storageService.saveTransactions(remainingAfter10, accId, 'OFFLINE');
+      storageService.saveTransactions(remainingAfter10, accId, 'ONLINE');
       // Wallet cash must stay 0 (no fake +10 refund!)
-      expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(0);
+      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
       expect(storageService.isTransactionDeleted(tx10.id, accId)).toBe(true);
 
       // Simulate deleting tx55:
       storageService.trackDeletedTransactionKey(tx55.id, accId);
       const remainingAfter55: Transaction[] = [];
-      storageService.saveTransactions(remainingAfter55, accId, 'OFFLINE');
+      storageService.saveTransactions(remainingAfter55, accId, 'ONLINE');
       // Wallet cash must stay 0 (no deficit error, no deduction!)
-      expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(0);
+      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
       expect(storageService.isTransactionDeleted(tx55.id, accId)).toBe(true);
-      expect(storageService.getTransactions(accId, 'OFFLINE')).toHaveLength(0);
+      expect(storageService.getTransactions(accId, 'ONLINE')).toHaveLength(0);
 
       // Verify server backup & restore respects the deleted keys
       const backupRes = await request(app)
@@ -698,7 +615,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         .send({
           userId: accId,
           accountId: accId,
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           contacts: [contact],
           transactions: [],
           walletCash: 0,
@@ -711,7 +628,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         .send({
           userId: accId,
           accountId: accId,
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         });
       expect(restoreRes.status).toBe(200);
       const restored = restoreRes.body.transactions || [];
@@ -747,25 +664,11 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         mode: 'ONLINE',
       };
 
-      const offlineContact: Contact = {
-        id: 'c-67890',
-        name: 'ahmed',
-        createdAt: new Date().toISOString(),
-        netBalanceUSD: 0,
-        totalGivenUSD: 0,
-        totalPaidUSD: 0,
-        isOnline: false,
-        mode: 'OFFLINE',
-      };
-
       expect(isFriendContact(friend)).toBe(true);
       expect(isLocalContact(friend)).toBe(false);
 
       expect(isFriendContact(localContact)).toBe(false);
       expect(isLocalContact(localContact)).toBe(true);
-
-      expect(isFriendContact(offlineContact)).toBe(false);
-      expect(isLocalContact(offlineContact)).toBe(true);
     });
 
     it('Allows a friend and a local contact with the identical name to coexist without deduplication collision', () => {
@@ -808,7 +711,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         const isFriend = isFriendContact(c);
         const key = isFriend
           ? `friend:${cleanName}`
-          : (isOnlineContact ? `online:local:${c.id || cleanName}` : `offline:${c.id || cleanName}`);
+          : `online:local:${c.id || cleanName}`;
         if (seen.has(key)) continue;
         seen.add(key);
         deduplicated.push(c);
@@ -883,16 +786,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(isTransactionForContact(localTx, friend, 'me', 'my-id')).toBe(false);
     });
 
-    it('10. Contacts view categorization invariant: No ALL/FRIENDS in offline, and No ALL in online', () => {
-      // In OFFLINE mode: only local contacts are visible, no friends or combined all
-      const offlineContacts: Contact[] = [
-        makeTestContact('c-1', 'طارق', 0),
-        makeTestContact('c-2', 'سامر', 10),
-      ];
-      // In offline mode, all contacts are local contacts
-      expect(offlineContacts.every(isLocalContact)).toBe(true);
-      expect(offlineContacts.some(isFriendContact)).toBe(false);
-
+    it('10. Contacts view categorization invariant: Segregated into FRIENDS and CONTACTS, zero ALL', () => {
       // In ONLINE mode: segregated into FRIENDS and CONTACTS, zero ALL
       const onlineFriend: Contact = {
         id: 'c-online-karim',

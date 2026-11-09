@@ -904,7 +904,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       onUpdateAccount(activeAccount.id, {
         email: res.user.email,
         emailVerified: Boolean(res.user.emailVerified),
-        mode: res.user.emailVerified ? 'ONLINE' : 'OFFLINE',
+        mode: 'ONLINE',
       });
       notificationService.addNotification({
         type: 'SECURITY_EMAIL_CHANGED',

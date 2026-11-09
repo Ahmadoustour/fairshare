@@ -2,23 +2,27 @@ import { Contact, Transaction } from '../src/types';
 import { matchesContact, matchesTransaction, normalizeSearchString, tokenizeSearchText } from '../src/utils/searchUtils';
 import { calculateContactDebtMetrics, isTransactionAssociatedWithContact } from '../src/utils/debtMatching';
 
-describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & Online)', () => {
+describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Online)', () => {
   describe('1. Search Precision: Space Boundaries & Disambiguation (e.g., أحمد١ vs أحمد١٥)', () => {
     const contactAhmed1: Contact = {
-      id: 'c-offline-ahmed1',
+      id: 'c-online-local-ahmed1',
       name: 'أحمد١',
       createdAt: '2026-11-01T10:00:00Z',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
+      isOnline: true,
+      isOnlineLocal: true,
       netBalanceUSD: 0,
       totalGivenUSD: 0,
       totalPaidUSD: 0,
     };
 
     const contactAhmed15: Contact = {
-      id: 'c-offline-ahmed15',
+      id: 'c-online-local-ahmed15',
       name: 'أحمد١٥',
       createdAt: '2026-11-01T10:00:00Z',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
+      isOnline: true,
+      isOnlineLocal: true,
       netBalanceUSD: 0,
       totalGivenUSD: 0,
       totalPaidUSD: 0,
@@ -59,7 +63,7 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
       flowType: 'INCOME',
       category: 'General',
       date: '2026-11-01T10:00:00Z',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
 
     const txAhmed15: Transaction = {
@@ -69,7 +73,7 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
       flowType: 'INCOME',
       category: 'General',
       date: '2026-11-01T10:00:00Z',
-      mode: 'OFFLINE',
+      mode: 'ONLINE',
     };
 
     const txOnlineAhmed1: Transaction = {
@@ -93,17 +97,17 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
     };
 
     it('typing "أحمد١ " with trailing space matches "أحمد١" and strictly excludes "أحمد١٥" in contacts', () => {
-      // Offline contacts
+      // Local contacts
       expect(matchesContact(contactAhmed1, 'أحمد١ ')).toBe(true);
       expect(matchesContact(contactAhmed15, 'أحمد١ ')).toBe(false);
 
-      // Online contacts
+      // Friend contacts
       expect(matchesContact(contactAhmed1Friend, 'أحمد١ ')).toBe(true);
       expect(matchesContact(contactAhmed15Friend, 'أحمد١ ')).toBe(false);
     });
 
     it('typing "أحمد١ " with trailing space matches "أحمد١" and strictly excludes "أحمد١٥" in transactions', () => {
-      // Offline transactions
+      // Direct transactions
       expect(matchesTransaction(txAhmed1, 'أحمد١ ')).toBe(true);
       expect(matchesTransaction(txAhmed15, 'أحمد١ ')).toBe(false);
 
@@ -146,14 +150,16 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
     });
   });
 
-  describe('2. Contact Edit Lifecycle: Preserving Transactions, Balances & Metrics (Offline & Online)', () => {
-    it('editing contact name in OFFLINE mode preserves all transactions and recalculates exact metrics', () => {
+  describe('2. Contact Edit Lifecycle: Preserving Transactions, Balances & Metrics (Online)', () => {
+    it('editing contact name in ONLINE mode preserves all transactions and recalculates exact metrics', () => {
       // Initial state: contact with name "أحمد القديم"
       const initialContact: Contact = {
-        id: 'c-offline-101',
+        id: 'c-online-local-101',
         name: 'أحمد القديم',
         createdAt: '2026-11-01T10:00:00Z',
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
+        isOnline: true,
+        isOnlineLocal: true,
         netBalanceUSD: 150,
         totalGivenUSD: 150,
         totalPaidUSD: 0,
@@ -163,7 +169,7 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
       const initialTxs: Transaction[] = [
         {
           id: 'tx-debt-1',
-          contactId: 'c-offline-101',
+          contactId: 'c-online-local-101',
           contactName: 'أحمد القديم',
           signedAmount: -100, // Debtor owes you $100
           originalAmount: 100,
@@ -171,7 +177,7 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
           status: 'CONFIRMED',
           settled: false,
           date: '2026-11-01T10:00:00Z',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         },
         {
           id: 'tx-debt-2',
@@ -183,7 +189,7 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
           status: 'CONFIRMED',
           settled: false,
           date: '2026-11-02T10:00:00Z',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         },
       ];
 
@@ -219,7 +225,7 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
 
       // Verify that all transactions are now bound to "أحمد الجديد" and have contactId
       expect(updatedTxs.every((t) => t.contactName === 'أحمد الجديد')).toBe(true);
-      expect(updatedTxs.every((t) => t.contactId === 'c-offline-101')).toBe(true);
+      expect(updatedTxs.every((t) => t.contactId === 'c-online-local-101')).toBe(true);
 
       // Verify metrics calculation on updated contact with updated transactions
       const metrics = calculateContactDebtMetrics(updatedContactPayload, updatedTxs);
@@ -291,14 +297,16 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
     });
   });
 
-  describe('3. Contact Avatar Photo Persistence & Zero-Flicker Invariants (Offline & Online)', () => {
+  describe('3. Contact Avatar Photo Persistence & Zero-Flicker Invariants (Online)', () => {
     const mockAvatarBase64 = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD...custom-mock-image...';
 
-    it('offline contact with custom avatarImage preserves the image during contact updates', () => {
+    it('local contact with custom avatarImage preserves the image during contact updates', () => {
       const initialContact: Contact = {
-        id: 'c-offline-pic-1',
+        id: 'c-online-pic-1',
         name: 'سامي الخياط',
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
+        isOnline: true,
+        isOnlineLocal: true,
         avatarColor: 'bg-indigo-600',
         createdAt: '2026-11-05T10:00:00Z',
         netBalanceUSD: 0,
@@ -318,9 +326,11 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
 
     it('smart merge preserves local contact avatarImage when server restoreLedger returns contacts without avatarImage', () => {
       const localContact: Contact = {
-        id: 'c-offline-pic-1',
+        id: 'c-online-pic-1',
         name: 'سامي الخياط',
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
+        isOnline: true,
+        isOnlineLocal: true,
         avatarColor: 'bg-indigo-600',
         avatarImage: mockAvatarBase64,
         customColorSet: true,
@@ -336,9 +346,11 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Offline & 
 
       // Server restore returns contact without avatarImage (e.g. from older key or stripped sync)
       const serverRestoredContact: Contact = {
-        id: 'c-offline-pic-1',
+        id: 'c-online-pic-1',
         name: 'سامي الخياط',
-        mode: 'OFFLINE',
+        mode: 'ONLINE',
+        isOnline: true,
+        isOnlineLocal: true,
         avatarColor: 'bg-indigo-600',
         createdAt: '2026-11-05T10:00:00Z',
         netBalanceUSD: 0,

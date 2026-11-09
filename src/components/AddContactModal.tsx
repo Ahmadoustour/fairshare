@@ -42,7 +42,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
   lang,
   existingContactNames = [],
   initialName = '',
-  mode = 'OFFLINE',
+  mode = 'ONLINE',
   currentAccountName,
   currentUsername,
   currentUserEmail,

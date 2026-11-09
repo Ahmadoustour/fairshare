@@ -6,7 +6,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Contact, Transaction, Group, CurrencyCode, NetBalance, Language, UserAccount, AppSyncMode } from './types';
 import { storageService, AppSettings, SecurityConfig } from './services/storageService';
-import { offlineVaultService } from './services/offlineVaultService';
 import { generateWhatsAppSummary } from './utils/smartParser';
 import {
   formatCurrencyValue,
@@ -41,7 +40,7 @@ import { AddContactModal } from './components/AddContactModal';
 
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
-import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isContactOffline, isTransactionOnline, isTransactionOffline, isFriendContact, isLocalContact, isSelfAccountName } from './utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, isSelfAccountName } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
 import { areEmailsEqual } from './utils/canonicalEmail';
@@ -652,16 +651,6 @@ export default function App() {
               }
               return onlineOnly.length === prevContacts.length ? prevContacts : onlineOnly;
             });
-          } else {
-            // Strictly exclude any online friends from offline contacts list
-            setContacts((prevContacts) => {
-              const offlineOnly = prevContacts.filter(isContactOffline);
-              if (offlineOnly.length !== prevContacts.length) {
-                storageService.saveContacts(offlineOnly, activeAccount.id, activeAccount.mode);
-                return offlineOnly;
-              }
-              return prevContacts;
-            });
           }
 
           storageService.saveFriends(activeAccount.id, combinedFriends);
@@ -722,8 +711,8 @@ export default function App() {
   }, [activeAccount.mode, authUser?.username, authUser?.id, isFriendRequestsOpen, isArabic, activeAccount.id]);
 
   const archivedContacts = useMemo(
-    () => (contacts || []).filter((c) => Boolean(c.isArchived) && (activeAccount.mode === 'ONLINE' ? isContactOnline(c) : isContactOffline(c))),
-    [contacts, activeAccount.mode]
+    () => (contacts || []).filter((c) => Boolean(c.isArchived) && isContactOnline(c)),
+    [contacts]
   );
 
   // Helper: recalculate contacts' net debt balances strictly from confirmed active debt transactions
@@ -799,16 +788,6 @@ export default function App() {
           });
         }
       }
-    } else {
-      // In OFFLINE mode: Strictly exclude any online friends
-      const offlineOnly = mergedContacts.filter(isContactOffline);
-      return offlineOnly.map((c) => {
-        const metrics = calculateContactDebtMetrics(c, currentTxs, myUsername, myId);
-        return {
-          ...c,
-          ...metrics,
-        };
-      });
     }
 
     const onlineOnly = mergedContacts.filter(isContactOnline);
@@ -865,7 +844,7 @@ export default function App() {
     return () => window.removeEventListener('fairshare_notifications_updated', handleNotifs);
   }, [activeAccount?.id]);
 
-  // Periodic Debt Deadline Scan (Online & Offline) to alert creditors & debtors
+  // Periodic Debt Deadline Scan to alert creditors & debtors
   useEffect(() => {
     if (!activeAccount?.id) return;
     notificationService.checkDebtDeadlines(
@@ -894,14 +873,14 @@ export default function App() {
       setIsNetworkOnline(true);
       showToast(settings.language === 'ar' ? '✓ تم استعادة الاتصال بالإنترنت (4G / Wi-Fi)' : '✓ Internet connection restored');
     };
-    const handleOffline = () => {
+    const handleConnectionLost = () => {
       setIsNetworkOnline(false);
     };
     window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
+    window.addEventListener('offline', handleConnectionLost);
     return () => {
       window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('offline', handleConnectionLost);
     };
   }, [settings.language]);
 
@@ -1010,51 +989,7 @@ export default function App() {
 
   // Load persisted state on mount and sync free real exchange rates
   useEffect(() => {
-    // 1. Request persistent phone storage to prevent OS eviction
-    offlineVaultService.requestPersistentStorage();
-
     reconcileLocalUserRegistries([authUser]);
-
-    // 2. Check and auto-restore from hidden secret vault if reinstalled or wiped
-    offlineVaultService.checkAndAutoRestore().then((vaultRes) => {
-      if (vaultRes.restored && vaultRes.details) {
-        const curSession = apiService.getCurrentSession();
-        const curAuth = curSession?.user || authUser;
-        if (curAuth?.email) {
-          reconcileLocalUserRegistries([curAuth]);
-        }
-        const loadedAccounts = storageService.getAccounts().map((a) => {
-          if (curAuth && a.id === curAuth.id && curAuth.email) {
-            return {
-              ...a,
-              email: curAuth.email,
-              emailVerified: Boolean(curAuth.emailVerified),
-              mode: 'ONLINE' as AppSyncMode,
-            };
-          }
-          return { ...a, mode: 'ONLINE' as AppSyncMode };
-        });
-        storageService.saveAccounts(loadedAccounts);
-        const loadedActiveAccount = storageService.getActiveAccount();
-        setAccounts(loadedAccounts);
-        if (loadedActiveAccount) {
-          setActiveAccount(loadedActiveAccount);
-
-          const loadedSettings = storageService.getSettings();
-          const loadedContacts = storageService.getContacts(loadedActiveAccount.id, 'ONLINE');
-          const loadedTransactions = storageService.getTransactions(loadedActiveAccount.id, 'ONLINE');
-          const loadedWalletCash = storageService.getWalletCash(loadedActiveAccount.id, 'ONLINE');
-
-          setContacts(loadedContacts);
-          setTransactions(loadedTransactions);
-          currentWalletCashRef.current = loadedWalletCash;
-          setSettings({
-            ...loadedSettings,
-            currentWalletCashUSD: loadedWalletCash,
-          });
-        }
-      }
-    }).catch(() => {});
 
     const allStored = storageService.getAccounts();
     const realStored = allStored.filter(
@@ -1188,7 +1123,6 @@ export default function App() {
       setIsLocked(true);
     }
 
-    offlineVaultService.syncToVault().catch(() => {});
     syncRealExchangeRates().catch(() => {});
 
     // Sync fresh user state from Server (emailVerified, currency, walletCash)
@@ -1326,11 +1260,7 @@ export default function App() {
                 const cId = (c.id || '').toLowerCase();
                 const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
                 if (deletedSet.has(cId) || deletedSet.has(cName)) return false;
-                if (isOnlineMode) {
-                  return isContactOnline(c);
-                } else {
-                  return isContactOffline(c);
-                }
+                return isContactOnline(c);
               })
               .map((c) => {
                 const cId = (c.id || '').toLowerCase();
@@ -1359,7 +1289,7 @@ export default function App() {
               });
             if (res.transactions && Array.isArray(res.transactions)) {
               const currentLocal = storageService.getTransactions(currentAcc.id, currentAcc.mode);
-              const modeFilteredServerTxs = res.transactions.filter(isOnlineMode ? isTransactionOnline : isTransactionOffline);
+              const modeFilteredServerTxs = res.transactions.filter(isTransactionOnline);
               let combinedTxs = [...modeFilteredServerTxs];
               if (currentLocal.length > 0) {
                 const localMap = new Map(currentLocal.map((t) => [t.id, t]));
@@ -1395,7 +1325,7 @@ export default function App() {
                   }
                 }
               }
-              const cleanRestoredTxs = deduplicateLedgerTransactions(combinedTxs).filter(isOnlineMode ? isTransactionOnline : isTransactionOffline);
+              const cleanRestoredTxs = deduplicateLedgerTransactions(combinedTxs).filter(isTransactionOnline);
               setTransactions(cleanRestoredTxs);
               transactionsRef.current = cleanRestoredTxs;
               storageService.saveTransactions(cleanRestoredTxs, currentAcc.id, currentAcc.mode);
@@ -1427,9 +1357,8 @@ export default function App() {
   // Self-Healing Invariant: If all transactions and contacts have been deleted,
   // reconcile any orphan cash balance left over from deleted direct transactions back to 0!
   useEffect(() => {
-    const isOnline = activeAccount.mode === 'ONLINE';
-    const effectiveTxs = transactions.filter(isOnline ? isTransactionOnline : isTransactionOffline);
-    const effectiveContacts = contacts.filter(isOnline ? isContactOnline : isContactOffline);
+    const effectiveTxs = transactions.filter(isTransactionOnline);
+    const effectiveContacts = contacts.filter(isContactOnline);
     const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
 
     if (effectiveTxs.length === 0 && effectiveContacts.length === 0 && currentCash > 0 && !settings.hasManualBaseCash) {
@@ -1521,7 +1450,7 @@ export default function App() {
           const isOnlineMode = acc.mode === 'ONLINE';
           if (res.transactions && res.transactions.length > 0) {
             const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions)
-              .filter(isOnlineMode ? isTransactionOnline : isTransactionOffline)
+              .filter(isTransactionOnline)
               .filter(
                 (t) =>
                   !deletedTxIdsRef.current.has(t.id) &&
@@ -1560,7 +1489,7 @@ export default function App() {
                 const cId = (c.id || '').toLowerCase();
                 const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
                 if (deletedSet.has(cId) || deletedSet.has(cName)) return false;
-                return isOnlineMode ? isContactOnline(c) : isContactOffline(c);
+                return isContactOnline(c);
               })
               .map((c) => {
                 const cId = (c.id || '').toLowerCase();
@@ -2121,14 +2050,9 @@ export default function App() {
     deletedContactIds?: string[]
   ) => {
     const rawEffectiveContacts = updatedContacts || contactsRef.current || contacts;
-    const isOnline = activeAccount.mode === 'ONLINE';
-    const effectiveContacts = (rawEffectiveContacts || []).filter((c) => {
-      return isOnline ? isContactOnline(c) : isContactOffline(c);
-    });
+    const effectiveContacts = (rawEffectiveContacts || []).filter((c) => isContactOnline(c));
     const rawEffectiveTransactions = updatedTransactions || transactionsRef.current || transactions;
-    const effectiveTransactions = (rawEffectiveTransactions || []).filter((tx) => {
-      return isOnline ? isTransactionOnline(tx) : isTransactionOffline(tx);
-    });
+    const effectiveTransactions = (rawEffectiveTransactions || []).filter((tx) => isTransactionOnline(tx));
     const effectiveCash = updatedCash !== undefined ? updatedCash : (typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0));
     const effectiveSettings = currentSettings || settings;
 
@@ -2271,7 +2195,7 @@ export default function App() {
     }
 
     // Protection 3: 24-Hour Rule per Person for Debts
-    // Direct debts & Offline mode: UNLIMITED transactions!
+    // Direct debts: UNLIMITED transactions!
     // Online peer requests: Max 4 transactions every 24 hours per person!
     if (!isDirect && !isDirectDebt && isOnline) {
       const nowMs = Date.now();
@@ -2337,15 +2261,15 @@ export default function App() {
           username: isPeerFriend ? (targetUserClean || cleanUsername(newContactName)) : undefined,
           avatarColor: 'bg-emerald-600',
           createdAt: new Date().toISOString(),
-          // For direct expenses/incomes and request cashflows, initial debt balance is 0. For confirmed debts (direct debts or offline), balance starts immediately!
-          netBalanceUSD: !isDirectCashflow && !isRequestCashflow && (isDirectDebt || !isOnline) ? txData.signedAmount : 0,
-          totalGivenUSD: !isDirectCashflow && !isRequestCashflow && (isDirectDebt || !isOnline) ? (txData.signedAmount > 0 ? txData.signedAmount : 0) : 0,
-          totalPaidUSD: !isDirectCashflow && !isRequestCashflow && (isDirectDebt || !isOnline) ? (txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0) : 0,
-          isOnline: isOnline ? true : false,
+          // For direct expenses/incomes and request cashflows, initial debt balance is 0. For confirmed direct debts, balance starts immediately!
+          netBalanceUSD: !isDirectCashflow && !isRequestCashflow && isDirectDebt ? txData.signedAmount : 0,
+          totalGivenUSD: !isDirectCashflow && !isRequestCashflow && isDirectDebt ? (txData.signedAmount > 0 ? txData.signedAmount : 0) : 0,
+          totalPaidUSD: !isDirectCashflow && !isRequestCashflow && isDirectDebt ? (txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0) : 0,
+          isOnline: true,
           isOnlineLocal: isOnlineLocalContact,
-          isOnlineVerified: isOnline && isPeerFriend,
-          isFriend: Boolean(isOnline && isPeerFriend),
-          mode: isOnline ? 'ONLINE' : 'OFFLINE',
+          isOnlineVerified: isPeerFriend,
+          isFriend: Boolean(isPeerFriend),
+          mode: 'ONLINE',
         };
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
         currentContacts.push(newContact);
@@ -2354,8 +2278,8 @@ export default function App() {
       contactsRef.current = currentContacts;
       storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
     } else if (!isDirectCashflow && !isRequestCashflow) {
-      if ((!isOnline || isDirectDebt) && (txData.contactId || targetUserClean || (txData.contactName && txData.contactName.trim()))) {
-        // Direct debts and offline debts are confirmed immediately
+      if (isDirectDebt && (txData.contactId || targetUserClean || (txData.contactName && txData.contactName.trim()))) {
+        // Direct debts are confirmed immediately
         const targetCleanLower = (txData.contactName || '').trim().toLowerCase();
         currentContacts = currentContacts.map((c) => {
           const isMatch = txData.contactId
@@ -2394,11 +2318,11 @@ export default function App() {
       ...txData,
       id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       contactId: txData.contactId || matchedContact?.id,
-      mode: isOnline ? 'ONLINE' : 'OFFLINE',
-      status: (isOnline && (!isDirect || isRequestCashflow) && !isDirectDebt) ? 'PENDING_APPROVAL' : 'CONFIRMED',
+      mode: 'ONLINE',
+      status: ((!isDirect || isRequestCashflow) && !isDirectDebt) ? 'PENDING_APPROVAL' : 'CONFIRMED',
       initiatedBy: activeAccount.name,
-      senderUsername: isOnline ? (authUser ? authUser.username : txData.senderUsername) : undefined,
-      targetUsername: isOnline && !isDirectDebt ? txData.targetUsername : undefined,
+      senderUsername: authUser ? authUser.username : txData.senderUsername,
+      targetUsername: !isDirectDebt ? txData.targetUsername : undefined,
       isImmutable: isDirect ? false : Boolean(txData.isImmutable),
       isRequestCashflow: isRequestCashflow,
       isDirectCashflow: isDirectCashflow,
@@ -2421,8 +2345,8 @@ export default function App() {
 
     // Wallet Cash ("الأموال التي عندك"):
     // Direct income adds cash, direct expense removes cash.
-    // Lending debt ("دين لك" - YOU_PAID_THEM / signedAmount < 0): you gave cash out of pocket -> deducted from wallet in BOTH OFFLINE and ONLINE modes!
-    // Borrowing debt ("دين عليك" - THEY_GAVE_YOU / signedAmount > 0): you received cash -> added to offline wallet (and direct online debt).
+    // Lending debt ("دين لك" - YOU_PAID_THEM / signedAmount < 0): you gave cash out of pocket -> deducted from wallet!
+    // Borrowing debt ("دين عليك" - THEY_GAVE_YOU / signedAmount > 0): you received cash -> added for direct debt.
     const walletCurr = settings.walletCurrency || 'USD';
     const txCashAmt = convertBetweenCurrencies(
       txData.originalAmount !== undefined ? txData.originalAmount : Math.abs(txData.signedAmount),
@@ -2451,13 +2375,8 @@ export default function App() {
       }
     } else {
       if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
-        // Lent cash out to someone: deducted from wallet in BOTH OFFLINE and ONLINE modes!
+        // Lent cash out to someone: deducted from wallet!
         cashDelta = -txCashAmt;
-      } else if (txData.flowType === 'THEY_GAVE_YOU' || txData.signedAmount > 0) {
-        if (!isOnline) {
-          // Received borrowed cash in offline mode: added to wallet!
-          cashDelta = txCashAmt;
-        }
       }
     }
     const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
@@ -2612,11 +2531,10 @@ export default function App() {
       tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
     );
 
-    const isOffline = activeAccount.mode === 'OFFLINE' || tx.mode === 'OFFLINE';
-    const isDirectOrOfflineDebt = Boolean(tx.isDirectDebt || isOffline);
+    const isDirectDebtOnly = Boolean(tx.isDirectDebt);
 
     // Guard 1: Bilateral online debts cannot be deleted unilaterally when unsettled
-    if (!isDirect && !isDirectOrOfflineDebt && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy) {
+    if (!isDirect && !isDirectDebtOnly && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy) {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الأصدقاء المتبادلة في الأونلاين قبل تصفيتها وتسويتها أو إلغاء الطلب.'
@@ -2626,7 +2544,7 @@ export default function App() {
     }
 
     // Guard 2: Online bilateral debts cannot be deleted unilaterally (direct debts can be deleted once settled)
-    const isBilateralDebt = !isDirect && !isOffline && !tx.isDirectDebt && Boolean(tx.targetUsername);
+    const isBilateralDebt = !isDirect && !tx.isDirectDebt && Boolean(tx.targetUsername);
     if (isBilateralDebt) {
       showToast(
         isArabic
@@ -2688,7 +2606,7 @@ export default function App() {
           }
         }
       }
-    } else if ((isOffline || tx.isDirectDebt) && !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')) {
+    } else if (tx.isDirectDebt && !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')) {
       const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
       const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
         ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
@@ -2715,12 +2633,8 @@ export default function App() {
       storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id);
     }
 
-    const altMode: AppSyncMode = activeAccount.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-    const altTxs = storageService.getTransactions(activeAccount.id, altMode).filter((t) => t.id !== id && t.originalTxId !== id);
-    storageService.saveTransactions(altTxs, activeAccount.id, altMode);
-
-    // Direct / Offline Debt Deletion (Settled or Unsettled): Immediately remove and recalculate contact balances
-    if (!isDirect && (isOffline || tx.isDirectDebt)) {
+    // Direct Debt Deletion (Settled or Unsettled): Immediately remove and recalculate contact balances
+    if (!isDirect && tx.isDirectDebt) {
       let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
       let updatedSettings = settings;
       // Settled debts: The borrowing and repayment already balanced out to 0 net wallet effect upon settlement.
@@ -2754,7 +2668,6 @@ export default function App() {
       setContacts(updatedContacts);
       storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
-      offlineVaultService.syncToVault().catch(() => {});
       if (authUser) {
         if (activeAccount.mode === 'ONLINE') {
           apiService.updateSessionUser({ walletCash: nextCash });
@@ -2794,7 +2707,7 @@ export default function App() {
       return;
     }
 
-    // Direct Cashflow (Income / Expense): Deletable in BOTH Online & Offline modes
+    // Direct Cashflow (Income / Expense)
     // Reverse the exact Wallet Cash impact of this Income / Expense
     let actualPaidOrCollected = 0;
     if (!tx.dueDate || tx.settled) {
@@ -2836,7 +2749,6 @@ export default function App() {
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
     storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
-    offlineVaultService.syncToVault().catch(() => {});
     syncCurrentLedger(contacts, updated, updatedWalletCash, updatedSettings, [id]);
 
     if (authUser) {
@@ -3472,9 +3384,9 @@ export default function App() {
     }
 
     // ==========================================
-    // CASE B: CREDITOR SETTLES OR OFFLINE SETTLEMENT
+    // CASE B: CREDITOR SETTLES OR DIRECT SETTLEMENT
     // ==========================================
-    // If debtor settles in offline mode: physical cash leaves debtor's wallet (-payAmt).
+    // If debtor settles a direct debt: physical cash leaves debtor's wallet (-payAmt).
     // If creditor confirms receipt: physical cash entered creditor's wallet (+payAmt).
     const actualRepayDelta = isDebtor ? -payAmt : payAmt;
     const walletCurr = settings.walletCurrency || 'USD';
@@ -3895,7 +3807,6 @@ export default function App() {
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
     syncCurrentLedger(recalculatedContacts, updatedTxs);
-    offlineVaultService.syncToVault().catch(() => {});
 
     showToast(t.contactUpdated);
   };
@@ -3912,7 +3823,7 @@ export default function App() {
 
     const isOnline = activeAccount.mode === 'ONLINE';
 
-    // Prevent adding a contact with the user's own username, email, or user ID (in both Offline and Online modes)
+    // Prevent adding a contact with the user's own username, email, or user ID
     if (isSelfAccountName(cleanName, activeAccount, authUser)) {
       showToast(
         isArabic
@@ -3928,7 +3839,7 @@ export default function App() {
         c &&
         !c.isArchived &&
         isLocalContact(c) &&
-        (isOnline ? isContactOnline(c) : isContactOffline(c)) &&
+        isContactOnline(c) &&
         cleanUsername(c.name) === cleanUsername(cleanName)
     );
     if (exists) {
@@ -3941,9 +3852,7 @@ export default function App() {
     }
 
     const newContact: Contact = {
-      id: isOnline
-        ? `c-online-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-        : `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `c-online-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
       phone: newContactData.phone?.trim() || undefined,
       notes: newContactData.notes?.trim() || undefined,
@@ -3955,11 +3864,11 @@ export default function App() {
       totalGivenUSD: 0,
       totalPaidUSD: 0,
       isArchived: false,
-      isOnline: isOnline,
-      isOnlineLocal: isOnline ? true : false,
+      isOnline: true,
+      isOnlineLocal: true,
       isOnlineVerified: false,
       isFriend: false,
-      mode: isOnline ? 'ONLINE' : 'OFFLINE',
+      mode: 'ONLINE',
     };
 
     storageService.clearDeletedContact(newContact.id, cleanName, activeAccount.id, activeAccount.mode);
@@ -3972,7 +3881,6 @@ export default function App() {
     contactsRef.current = updatedContacts;
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(updatedContacts, transactions, settings.currentWalletCashUSD);
-    offlineVaultService.syncToVault().catch(() => {});
 
     showToast(
       isArabic
@@ -4045,29 +3953,7 @@ export default function App() {
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
-    // Save across alternate mode so switching modes never unarchives it
-    const altMode: AppSyncMode = activeAccount.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-    const altContacts = storageService.getContacts(activeAccount.id, altMode).map((c) => {
-      const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
-      const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
-      const isMatch =
-        c.id === contactId ||
-        (targetNameClean && cNameClean === targetNameClean) ||
-        (targetUserClean && (cUserClean === targetUserClean || cNameClean === targetUserClean));
-      return isMatch ? { ...c, isArchived: true, archivedAt: c.archivedAt || nowIso } : c;
-    });
-    storageService.saveContacts(altContacts, activeAccount.id, altMode);
-    const altTxs = storageService.getTransactions(activeAccount.id, altMode).map((tx) => {
-      const isMatch =
-        tx.contactId === contactId ||
-        isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id) ||
-        (targetNameClean && (tx.contactName || '').trim().toLowerCase().replace(/^@+/, '') === targetNameClean);
-      return isMatch ? { ...tx, isArchived: true, archivedAt: tx.archivedAt || nowIso } : tx;
-    });
-    storageService.saveTransactions(altTxs, activeAccount.id, altMode);
-
     syncCurrentLedger(updatedContacts, updatedTxs);
-    offlineVaultService.syncToVault().catch(() => {});
 
     showToast(
       isArabic
@@ -4115,29 +4001,7 @@ export default function App() {
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
-    // Restore across alternate mode as well
-    const altMode: AppSyncMode = activeAccount.mode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-    const altContacts = storageService.getContacts(activeAccount.id, altMode).map((c) => {
-      const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
-      const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
-      const isMatch =
-        c.id === contactId ||
-        (targetNameClean && cNameClean === targetNameClean) ||
-        (targetUserClean && (cUserClean === targetUserClean || cNameClean === targetUserClean));
-      return isMatch ? { ...c, isArchived: false, archivedAt: undefined } : c;
-    });
-    storageService.saveContacts(altContacts, activeAccount.id, altMode);
-    const altTxs = storageService.getTransactions(activeAccount.id, altMode).map((tx) => {
-      const isMatch =
-        tx.contactId === contactId ||
-        isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id) ||
-        (targetNameClean && (tx.contactName || '').trim().toLowerCase().replace(/^@+/, '') === targetNameClean);
-      return isMatch ? { ...tx, isArchived: false, archivedAt: undefined } : tx;
-    });
-    storageService.saveTransactions(altTxs, activeAccount.id, altMode);
-
     syncCurrentLedger(updatedContacts, updatedTxs);
-    offlineVaultService.syncToVault().catch(() => {});
 
     showToast(
       isArabic
@@ -4238,9 +4102,6 @@ export default function App() {
 
     // Record deleted contact key so it is NEVER restored upon page reload or cloud pull
     storageService.addDeletedContact(contactId, targetContact.name, activeAccount.id, activeAccount.mode);
-
-    // Immediately persist clean state to offline vault
-    offlineVaultService.syncToVault().catch(() => {});
 
     // Sync deletion to server with both deletedTransactionIds and deletedContactIds and updatedWalletCash
     syncCurrentLedger(
@@ -4465,8 +4326,7 @@ export default function App() {
 
     // CASE 2: CONFIRMED DEBT MODIFICATION (Smart Asymmetric Bilateral Rules)
     if (tx.status !== 'PENDING_APPROVAL') {
-      const isOfflineTx = activeAccount.mode === 'OFFLINE' || tx.mode === 'OFFLINE';
-      if (!isOfflineTx && (tx.settled || tx.status === 'REJECTED')) {
+      if (tx.settled || tx.status === 'REJECTED') {
         showToast(
           isArabic
             ? 'لا يمكن تعديل معاملة دين مسددة بالكامل أو مرفوضة'
@@ -4475,7 +4335,7 @@ export default function App() {
         return;
       }
 
-      if (!isOfflineTx && tx.pendingAmountModification?.status === 'PENDING') {
+      if (tx.pendingAmountModification?.status === 'PENDING') {
         showToast(
           isArabic
             ? '⏳ يوجد طلب تعديل مبلغ قيد الانتظار بالفعل لهذه المعاملة، يرجى البت فيه أولاً'
@@ -4505,7 +4365,7 @@ export default function App() {
       }
       const normalizedNew = isZeroDec ? Math.round(rawTargetAmt) : Math.round(rawTargetAmt * 100) / 100;
 
-      // Invariant: Zero-Overpayment Debt Modification Invariant (Offline & Online)
+      // Invariant: Zero-Overpayment Debt Modification Invariant
       const actualRepaid = Array.isArray(tx.repaymentHistory)
         ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
         : 0;
@@ -4538,13 +4398,13 @@ export default function App() {
       const isCreditor = (tx.signedAmount || 0) < 0;
       const metadataOnly = Math.abs(deltaAmt) < 0.001;
       const isDecrease = deltaAmt < -0.001;
-      const isOfflineMode = activeAccount.mode !== 'ONLINE' || tx.mode === 'OFFLINE' || Boolean(tx.isDirectDebt) || !tx.targetUsername;
+      const isSinglePartyDirect = Boolean(tx.isDirectDebt) || !tx.targetUsername;
       const nowIso = new Date().toISOString();
 
       // Immediate Application when:
-      // 1. Offline mode (local single-party ledger), OR
+      // 1. Single-party direct debt, OR
       // 2. Online mode AND Creditor is DECREASING the debt (or updating note/tags on same amount) -> No debtor approval needed!
-      if (isOfflineMode || (isCreditor && (isDecrease || metadataOnly))) {
+      if (isSinglePartyDirect || (isCreditor && (isDecrease || metadataOnly))) {
         const walletCurr = settings.walletCurrency || 'USD';
         const currentCash = typeof currentWalletCashRef.current === 'number'
           ? currentWalletCashRef.current
@@ -4553,7 +4413,7 @@ export default function App() {
 
         let rawNextCash = currentCash;
 
-        if (isOfflineMode) {
+        if (isSinglePartyDirect) {
           if (isCreditor) {
             // YOU_PAID_THEM: Lending money to contact ("دين لك")
             if (deltaAmt > 0.001) {
@@ -4696,7 +4556,7 @@ export default function App() {
         }
 
         showToast(
-          isDecrease && !isOfflineMode
+          isDecrease && !isSinglePartyDirect
             ? isArabic
               ? `✓ تم تخفيض الدين فوراً إلى (${normalizedNew} ${txCurr}) دون الحاجة لموافقة المدين`
               : `✓ Debt immediately reduced to (${normalizedNew} ${txCurr}) without requiring debtor approval`
@@ -5280,7 +5140,7 @@ export default function App() {
       }
     }
 
-    // Offline or fallback flow
+    // Fallback flow
     const updatedTxs = transactions.map((t) => {
       const isTarget =
         t.id === tx.id ||
@@ -5750,8 +5610,7 @@ export default function App() {
       }, counterAccount.id);
     }
 
-    const isOffline = activeAccount.mode === 'OFFLINE' || targetTx?.mode === 'OFFLINE';
-    showToast(isArabic ? (isOffline ? '✓ تم تمديد المهلة بنجاح' : '✓ تم تمديد مهلة الدين مباشرة بنجاح') : 'Debt extended successfully');
+    showToast(isArabic ? '✓ تم تمديد مهلة الدين مباشرة بنجاح' : 'Debt extended successfully');
   };
 
   const handleRequestDebtExtension = (txId: string, newDueDate: string, reason?: string) => {
@@ -5980,10 +5839,6 @@ export default function App() {
 
   const handleDirectSendReminder = async (tx: Transaction) => {
     if (!tx || !tx.id) return;
-    if (activeAccount.mode !== 'ONLINE' || tx.mode === 'OFFLINE') {
-      showToast(isArabic ? 'تذكير السداد متاح فقط في وضع الأونلاين' : 'Payment reminder is only available in online mode');
-      return;
-    }
     if (inFlightReminderTxId === tx.id) return;
 
     // Strict 24-Hour Cooldown Guard (Once every 24 hours)
@@ -6105,11 +5960,7 @@ export default function App() {
     reductionAmount?: number,
     reason?: string
   ) => {
-    if (activeAccount.mode !== 'ONLINE' || tx.mode === 'OFFLINE') {
-      showToast(isArabic ? 'إجراءات الدائن متاحة فقط في وضع الأونلاين' : 'Creditor actions are only available in online mode');
-      return;
-    }
-    const isOnline = activeAccount.mode === 'ONLINE';
+    const isOnline = true;
     const activeCurrency = tx.originalCurrency || settings.currency || 'USD';
     const rawOrig = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
     const waiveAmt = action === 'FULL_WAIVER' ? rawOrig : (reductionAmount || 0);
@@ -6201,7 +6052,7 @@ export default function App() {
       date: new Date().toISOString(),
       settled: true,
       flowType: 'THEY_GAVE_YOU',
-      mode: isOnline ? 'ONLINE' : 'OFFLINE',
+      mode: 'ONLINE',
       status: 'CONFIRMED',
       confirmedBy: activeAccount.name,
       targetUsername: tx.contactName.replace(/^@/, ''),
@@ -6298,9 +6149,6 @@ export default function App() {
         freeEmailFromLocalRegistries(target.email, updates.email, id, target?.username || activeAccount?.username);
       }
       finalUpdates.emailVerified = updates.emailVerified ? true : false;
-      if (!finalUpdates.emailVerified) {
-        finalUpdates.mode = 'OFFLINE';
-      }
     }
 
     const targetEmail = finalUpdates.email || target?.email;
@@ -6624,7 +6472,7 @@ export default function App() {
       avatarColor: user.avatarColor || 'from-emerald-500 to-teal-600',
       avatarImage: user.avatarImage,
       createdAt: user.createdAt || new Date().toISOString(),
-      mode: isAuthVerified ? 'ONLINE' : 'OFFLINE',
+      mode: 'ONLINE',
       isCurrent: true,
       emailVerified: isAuthVerified,
     };
@@ -6737,7 +6585,7 @@ export default function App() {
           if (uName) localContactsMap.set(`user:${uName}`, lc);
         }
         const filteredContacts = restored.contacts
-          .filter(isTargetOnline ? isContactOnline : isContactOffline)
+          .filter(isContactOnline)
           .map((c) => {
             const localMatch = (c.id && localContactsMap.get(c.id)) ||
               localContactsMap.get(`name:${(c.name || '').toLowerCase().trim()}`) ||
@@ -6760,7 +6608,7 @@ export default function App() {
         storageService.saveContacts(filteredContacts, targetAcc.id, targetAcc.mode);
       }
       if (restored.transactions && restored.transactions.length > 0) {
-        const cleanRestoredTxs = deduplicateLedgerTransactions(restored.transactions).filter(isTargetOnline ? isTransactionOnline : isTransactionOffline);
+        const cleanRestoredTxs = deduplicateLedgerTransactions(restored.transactions).filter(isTransactionOnline);
         setTransactions(cleanRestoredTxs);
         storageService.saveTransactions(cleanRestoredTxs, targetAcc.id, targetAcc.mode);
       }
@@ -6872,20 +6720,8 @@ export default function App() {
     apiService.clearSession();
     setAuthUser(null);
 
-    // 3. Keep and preserve all independent OFFLINE accounts
-    const allAccounts = storageService.getAccounts();
-    const remainingOfflineAccounts = allAccounts.filter(
-      (a) => a && a.mode === 'OFFLINE' && a.id !== authUser?.id
-    );
-
-    if (remainingOfflineAccounts.length > 0) {
-      const firstOffline = { ...remainingOfflineAccounts[0], isCurrent: true };
-      const updatedAccounts = remainingOfflineAccounts.map((a, i) => ({ ...a, isCurrent: i === 0 }));
-      storageService.saveAccounts(updatedAccounts);
-      storageService.setActiveAccount(firstOffline.id);
-      setAccounts(updatedAccounts);
-      setActiveAccount(firstOffline);
-      loadAccountLedger(firstOffline);
+    // 3. Reset to guest online account
+    if (false) {
     } else {
       const guestAccount: UserAccount = {
         id: 'acc_current',
@@ -7100,7 +6936,7 @@ export default function App() {
                 <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80">
                   {isArabic
                     ? 'أنت غير متصل بالإنترنت حالياً. سيتم استئناف المزامنة السحابية فور عودة الاتصال.'
-                    : 'You are currently offline. Cloud sync will resume immediately once connection is restored.'}
+                    : 'No internet connection. Cloud sync will resume immediately once connection is restored.'}
                 </p>
               </div>
             </div>
@@ -7218,7 +7054,7 @@ export default function App() {
                 setAuthUser(cleanU);
                 setActiveAccount((prev) => {
                   if (prev.id === cleanU.id) {
-                    const nextMode = isVerified ? prev.mode : 'OFFLINE';
+                    const nextMode = 'ONLINE' as AppSyncMode;
                     const updated: UserAccount = {
                       ...prev,
                       name: cleanU.name || cleanU.username,
@@ -7241,12 +7077,12 @@ export default function App() {
                         username: cleanU.username,
                         email: cleanU.email,
                         emailVerified: isVerified,
-                        mode: isVerified ? a.mode : 'OFFLINE',
+                        mode: 'ONLINE' as AppSyncMode,
                       };
                     } else {
                       return {
                         ...a,
-                        mode: a.emailVerified ? a.mode : 'OFFLINE',
+                        mode: 'ONLINE' as AppSyncMode,
                       };
                     }
                   });
@@ -7358,7 +7194,7 @@ export default function App() {
           lang={lang}
           mode={activeAccount.mode}
           existingContactNames={contacts
-            .filter((c) => !c.isArchived && isLocalContact(c) && (activeAccount.mode === 'ONLINE' ? isContactOnline(c) : isContactOffline(c)))
+            .filter((c) => !c.isArchived && isLocalContact(c) && isContactOnline(c))
             .map((c) => c.name)}
           initialName={quickInputPrefill.contactName}
           currentAccountName={activeAccount.name}
@@ -7483,7 +7319,6 @@ export default function App() {
         }}
         lang={lang}
         accountId={activeAccount.id}
-        isOffline={activeAccount?.mode === 'OFFLINE'}
         onOpenReminderModal={(txId) => {
           const tx = transactions.find((t) => t.id === txId);
           if (tx) {

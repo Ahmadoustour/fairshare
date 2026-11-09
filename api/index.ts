@@ -2846,7 +2846,7 @@ export const consumedStepUpTokens = new Set<string>();
 // Idempotency cache to prevent duplicate transactions on network drops & retries (24-hour cache)
 export const idempotencyCache = new Map<string, { status: number; body: any; createdAt: number }>();
 
-// Chunked batch sync store for offline vault quota degradation & chunked flushes
+// Chunked batch sync store for chunked flushes
 export const batchSyncStore = new Map<string, { totalChunks: number; chunks: Map<number, any[]>; receivedAt: number; accountId?: string; userId?: string }>();
 
 // Exchange rates audit timestamp
@@ -5478,7 +5478,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       });
     }
 
-    // If user is not yet in users.json (e.g. offline account now verifying email), register them
+    // If user is not yet in users.json, register them
     if (!user) {
       const eCheck = isEmailTakenOnServer(targetEmail, effectiveUserId);
       const uCheck = cleanUsername ? isUsernameTakenOnServer(cleanUsername, effectiveUserId) : { taken: false };
@@ -6242,7 +6242,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         }
       }
 
-      // Offline ledger wallet cash must NEVER leak into online user profile!
+      // Use user profile wallet cash or latest online ledger wallet cash
       if (typeof matchedUser.walletCash === 'number') {
         safeUser.walletCash = matchedUser.walletCash;
       } else if (latestOnlineLedger && typeof latestOnlineLedger.walletCash === 'number') {
@@ -7309,7 +7309,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       user = users.find((u) => u.email && areEmailsEqual(u.email, currentEmail));
     }
 
-    // If user is not yet saved in server-data (e.g. offline session, local registration, or server restart),
+    // If user is not yet saved in server-data (e.g. local registration or server restart),
     // automatically sync/register them into server users list so the request NEVER fails with 'المستخدم غير موجود'!
     if (!user) {
       const effectiveId = userId || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
@@ -8115,36 +8115,20 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
 
 function isContactOnlineServer(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
-  if (c.mode === 'OFFLINE' || c.isOnline === false) return false;
+  if (c.isOnline === false) return false;
   if (c.mode === 'ONLINE' || c.isOnline === true || c.isOnlineLocal === true || c.isOnlineVerified === true || c.isFriend === true) return true;
   const id = String(c.id || '');
-  if (id.includes('offline')) return false;
   if (id.startsWith('c-online-') || id.startsWith('cnt_peer_') || id.includes('online') || Boolean(c.username)) return true;
   if (c.name && String(c.name).startsWith('@')) return true;
   if (id.startsWith('c-') && !id.startsWith('c-online-')) return false;
   return false;
 }
 
-function isContactOfflineServer(c: any): boolean {
-  if (!c || typeof c !== 'object') return false;
-  if (c.mode === 'OFFLINE' || c.isOnline === false) return true;
-  if (c.mode === 'ONLINE' || c.isOnline === true || c.isOnlineLocal === true || c.isOnlineVerified === true || c.isFriend === true) return false;
-  const id = String(c.id || '');
-  if (id.includes('offline')) return true;
-  if (id.startsWith('c-online-') || id.startsWith('cnt_peer_') || id.includes('online')) return false;
-  if (c.username) return false;
-  if (c.name && String(c.name).startsWith('@')) return false;
-  return true;
-}
-
 function isTransactionOnlineServer(tx: any): boolean {
   if (!tx || typeof tx !== 'object') return false;
-  if (tx.mode === 'OFFLINE') return false;
   if (tx.mode === 'ONLINE') return true;
 
   if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') {
-    if (tx.mode === 'ONLINE') return true;
-    if (tx.mode === 'OFFLINE') return false;
     const cid = String(tx.contactId || '');
     if (cid.startsWith('c-online-')) return true;
     if (String(tx.id || '').includes('online')) return true;
@@ -8162,10 +8146,6 @@ function isTransactionOnlineServer(tx: any): boolean {
   }
 
   return false;
-}
-
-function isTransactionOfflineServer(tx: any): boolean {
-  return !isTransactionOnlineServer(tx);
 }
 
 // 3. BACKUP / SYNC TO SERVER
@@ -8254,11 +8234,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
     }
 
-    const currentMode = mode || 'OFFLINE';
-    const altMode = currentMode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+    const currentMode = 'ONLINE';
     const safeAccountId = accountId || userId;
     const ledgerKey = `${userId}_${safeAccountId}_${currentMode}`;
-    const altKey = `${userId}_${safeAccountId}_${altMode}`;
 
     const ledgers = getLedgers();
     const isSpecificSubAccount = Boolean(
@@ -8269,23 +8247,21 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     );
 
     const existingSameMode = ledgers[ledgerKey];
-    const existingAnyMode = existingSameMode || ledgers[altKey];
 
     const users = getUsers();
     const uIdx = users.findIndex((u) => u.id === userId);
     const user = uIdx !== -1 ? users[uIdx] : undefined;
 
-    const isOnlineSync = currentMode === 'ONLINE';
-    const finalCurrency = currency || existingSameMode?.currency || (isOnlineSync ? user?.preferredCurrency : undefined) || 'USD';
-    const finalWalletCurrency = walletCurrency || existingSameMode?.walletCurrency || (isOnlineSync ? user?.walletCurrency : undefined) || finalCurrency;
-    const finalSecondaryCurrency = secondaryCurrency || existingSameMode?.secondaryCurrency || (isOnlineSync ? user?.secondaryCurrency : undefined) || (finalCurrency === 'USD' ? 'LBP' : 'USD');
+    const finalCurrency = currency || existingSameMode?.currency || user?.preferredCurrency || 'USD';
+    const finalWalletCurrency = walletCurrency || existingSameMode?.walletCurrency || user?.walletCurrency || finalCurrency;
+    const finalSecondaryCurrency = secondaryCurrency || existingSameMode?.secondaryCurrency || user?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
     const finalWalletCash = typeof walletCash === 'number'
       ? walletCash
-      : (typeof existingSameMode?.walletCash === 'number' ? existingSameMode.walletCash : (isOnlineSync && typeof user?.walletCash === 'number' ? user.walletCash : 0));
+      : (typeof existingSameMode?.walletCash === 'number' ? existingSameMode.walletCash : (typeof user?.walletCash === 'number' ? user.walletCash : 0));
 
     const nowIso = new Date().toISOString();
 
-    // Sanitize transactions: accept valid numeric amounts including zero and negative values and filter strictly by mode
+    // Sanitize transactions: accept valid numeric amounts including zero and negative values
     const sanitizedTransactions = (Array.isArray(transactions) ? transactions : [])
       .filter((tx: any) => {
         if (!tx || typeof tx !== 'object') return false;
@@ -8294,9 +8270,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       })
       .map((tx: any) => ({
         ...tx,
-        mode: isOnlineSync ? 'ONLINE' : 'OFFLINE',
+        mode: 'ONLINE',
       }))
-      .filter(isOnlineSync ? isTransactionOnlineServer : isTransactionOfflineServer);
+      .filter(isTransactionOnlineServer);
 
     // Collect existing server transactions across all primary keys of the SAME mode so multi-key splits never cause flickering
     const sameModeKeys = isSpecificSubAccount
@@ -8314,21 +8290,21 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       const smEntry = ledgers[smKey];
       if (Array.isArray(smEntry?.transactions)) {
         for (const stx of smEntry.transactions) {
-          if (stx && stx.id && (isOnlineSync ? isTransactionOnlineServer(stx) : isTransactionOfflineServer(stx)) && !serverExistingTxs.some((x) => x.id === stx.id || (stx.originalTxId && x.originalTxId === stx.originalTxId))) {
+          if (stx && stx.id && isTransactionOnlineServer(stx) && !serverExistingTxs.some((x) => x.id === stx.id || (stx.originalTxId && x.originalTxId === stx.originalTxId))) {
             serverExistingTxs.push(stx);
           }
         }
       }
       if (Array.isArray(smEntry?.contacts)) {
         for (const sc of smEntry.contacts) {
-          if (sc && sc.name && (isOnlineSync ? isContactOnlineServer(sc) : isContactOfflineServer(sc)) && !serverExistingContacts.some((x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === String(sc.name || '').toLowerCase().replace(/^@+/, ''))) {
+          if (sc && sc.name && isContactOnlineServer(sc) && !serverExistingContacts.some((x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === String(sc.name || '').toLowerCase().replace(/^@+/, ''))) {
             serverExistingContacts.push(sc);
           }
         }
       }
     }
 
-    if (currentMode === 'ONLINE') {
+    {
       const myUsername = (user?.username || '').trim().toLowerCase().replace(/^@+/, '');
       const myId = String(userId || '').trim().toLowerCase();
       for (const [k, lEntry] of Object.entries(ledgers)) {
@@ -8442,8 +8418,6 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     for (const oldTx of serverExistingTxs) {
       if (!oldTx || !oldTx.id) continue;
-      // 1. OFFLINE mode: client is 100% authoritative! If client omitted oldTx, it was deleted by user! Never resurrect!
-      if (currentMode === 'OFFLINE') continue;
 
       // Direct cashflow and debts are preserved unless explicitly in deletedTxSet
       if (deletedTxSet.has(oldTx.id) || (oldTx.originalTxId && deletedTxSet.has(oldTx.originalTxId))) continue;
@@ -8524,17 +8498,17 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     const mergedContacts = rawClientContacts
       .map((c: any) => ({
         ...c,
-        mode: c.mode || (isOnlineSync ? 'ONLINE' : 'OFFLINE'),
+        mode: c.mode || 'ONLINE',
       }))
       .filter((c: any) => {
         if (!c) return false;
         const cId = String(c.id || '').trim().toLowerCase();
         const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
         if (deletedContactSet.has(cId) || deletedContactSet.has(cName)) return false;
-        return isOnlineSync ? isContactOnlineServer(c) : isContactOfflineServer(c);
+        return isContactOnlineServer(c);
       });
 
-    if (currentMode === 'ONLINE') {
+    {
       for (const sc of serverExistingContacts) {
         if (!sc || !sc.name || !isContactOnlineServer(sc)) continue;
         const scId = String(sc.id || '').trim().toLowerCase();
@@ -8562,14 +8536,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       new Set([
         ...deletedTxIds,
         ...(Array.isArray(existingSameMode?.deletedTransactionIds) ? existingSameMode.deletedTransactionIds : []),
-        ...(Array.isArray(existingAnyMode?.deletedTransactionIds) ? existingAnyMode.deletedTransactionIds : []),
       ])
     );
     const combinedDeletedContactIds = Array.from(
       new Set([
         ...deletedContactIds,
         ...(Array.isArray(existingSameMode?.deletedContactIds) ? existingSameMode.deletedContactIds : []),
-        ...(Array.isArray(existingAnyMode?.deletedContactIds) ? existingAnyMode.deletedContactIds : []),
       ])
     );
 
@@ -8587,7 +8559,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     ledgers[ledgerKey] = { ...unifiedPayload };
 
-    // Purge deleted transactions and contacts across ALL ledgers belonging to this user (including opposite mode altKey) so switching modes never resurrects deleted items!
+    // Purge deleted transactions and contacts across ALL ledgers belonging to this user
     if (combinedDeletedTxIds.length > 0 || combinedDeletedContactIds.length > 0) {
       const allDelTxSet = new Set(combinedDeletedTxIds);
       const allDelContactSet = new Set(combinedDeletedContactIds);
@@ -8611,23 +8583,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    // Keep currency unified across both OFFLINE and ONLINE modes on the server, but keep walletCash isolated!
-    if (ledgers[altKey]) {
-      ledgers[altKey].currency = finalCurrency;
-      ledgers[altKey].walletCurrency = finalWalletCurrency;
-      ledgers[altKey].secondaryCurrency = finalSecondaryCurrency;
-    }
-
     // Mirror to all primary user keys when not targeting an isolated sub-account so polling/restoring never flickers
     if (!isSpecificSubAccount) {
       for (const smKey of sameModeKeys) {
         ledgers[smKey] = JSON.parse(JSON.stringify(unifiedPayload));
-      }
-      const canonicalAltKey = `${userId}_${userId}_${altMode}`;
-      if (ledgers[canonicalAltKey]) {
-        ledgers[canonicalAltKey].currency = finalCurrency;
-        ledgers[canonicalAltKey].walletCurrency = finalWalletCurrency;
-        ledgers[canonicalAltKey].secondaryCurrency = finalSecondaryCurrency;
       }
     }
 
@@ -8772,11 +8731,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     const userUsername = matchedUser ? matchedUser.username.toLowerCase().replace(/^@+/, '') : cleanRawLower;
     const accountId = rawAccountId || userId;
 
-    const currentMode = mode || 'OFFLINE';
-    const altMode = currentMode === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
+    const currentMode = 'ONLINE';
     const safeAccountId = accountId || userId;
     const ledgerKey = `${userId}_${safeAccountId}_${currentMode}`;
-    const altKey = `${userId}_${safeAccountId}_${altMode}`;
 
     const userCandidatePrefixes = Array.from(new Set([
       userId,
@@ -8858,9 +8815,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (Array.isArray(cand.transactions)) {
             for (const tx of cand.transactions) {
               if (!tx || !tx.id) continue;
-              const isTxOnline = tx.mode === 'ONLINE' || (tx.mode !== 'OFFLINE' && (k.endsWith('_ONLINE') || isTransactionOnlineServer(tx)));
-              if (currentMode === 'ONLINE' && !isTxOnline) continue;
-              if (currentMode === 'OFFLINE' && isTxOnline) continue;
+              const isTxOnline = tx.mode === 'ONLINE' || k.endsWith('_ONLINE') || isTransactionOnlineServer(tx);
+              if (!isTxOnline) continue;
               if (userDeletedTxIds.has(tx.id) || (tx.originalTxId && userDeletedTxIds.has(tx.originalTxId))) continue;
               const cNameClean = String(tx.contactName || '').toLowerCase().replace(/^@+/, '');
               const cIdClean = String(tx.contactId || '').toLowerCase();
@@ -8942,9 +8898,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           if (Array.isArray(cand.contacts)) {
             for (const c of cand.contacts) {
               if (!c || !c.name) continue;
-              const isCOnline = c.mode === 'ONLINE' || (c.mode !== 'OFFLINE' && (k.endsWith('_ONLINE') || isContactOnlineServer(c)));
-              if (currentMode === 'ONLINE' && !isCOnline) continue;
-              if (currentMode === 'OFFLINE' && isCOnline) continue;
+              const isCOnline = c.mode === 'ONLINE' || k.endsWith('_ONLINE') || isContactOnlineServer(c);
+              if (!isCOnline) continue;
               const cKey = String(c.name).toLowerCase().replace(/^@+/, '');
               const cId = String(c.id || '').toLowerCase();
               if (userDeletedContactKeys.has(cKey) || (cId && userDeletedContactKeys.has(cId))) continue;
@@ -8975,19 +8930,17 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           }
         }
 
-        const finalContactsList = currentMode === 'ONLINE'
-          ? mergedContactsList.filter((c) => c.mode === 'ONLINE' || isContactOnlineServer(c))
-          : mergedContactsList.filter((c) => c.mode === 'OFFLINE' || isContactOfflineServer(c));
+        const finalContactsList = mergedContactsList.filter((c) => c.mode === 'ONLINE' || isContactOnlineServer(c));
 
         entry = {
           ...latestEntry,
           contacts: finalContactsList,
-          transactions: Array.from(mergedTxMap.values()).filter(currentMode === 'ONLINE' ? isTransactionOnlineServer : isTransactionOfflineServer),
+          transactions: Array.from(mergedTxMap.values()).filter(isTransactionOnlineServer),
         };
       }
     }
 
-    if (currentMode === 'ONLINE') {
+    {
       const currentUser = matchedUser || usersList.find((u) => u.id === userId);
       const myUsername = (currentUser?.username || userUsername || '').trim().toLowerCase().replace(/^@+/, '');
       const myId = String(userId || '').trim().toLowerCase();
@@ -9072,8 +9025,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       }
     }
 
-    // Strict Mode Isolation: Only query ledgers belonging strictly to the SAME mode (currentMode)
-    // Never fall back to opposite mode (altMode) — offline transactions/contacts must NEVER leak to online or vice-versa!
+    // Query ledgers belonging strictly to ONLINE mode
     if (!isSpecificSubAccount && !entry) {
       const modeKeys = Object.keys(ledgers).filter(
         (k) => userCandidatePrefixes.some((p) => k.startsWith(`${p}_`)) && k.endsWith(`_${currentMode}`) && !k.endsWith('_accounts_list')
@@ -9090,21 +9042,17 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         const rawPick = ledgers[withData[0]];
         entry = {
           ...rawPick,
-          contacts: (rawPick.contacts || []).filter((c: any) =>
-            currentMode === 'ONLINE' ? isContactOnlineServer(c) : isContactOfflineServer(c)
-          ),
-          transactions: (rawPick.transactions || []).filter((t: any) =>
-            currentMode === 'ONLINE' ? isTransactionOnlineServer(t) : isTransactionOfflineServer(t)
-          ),
+          contacts: (rawPick.contacts || []).filter((c: any) => isContactOnlineServer(c)),
+          transactions: (rawPick.transactions || []).filter((t: any) => isTransactionOnlineServer(t)),
         };
       }
     }
 
     const user = matchedUser || usersList.find((u) => u.id === userId);
 
-    // Determine final wallet cash: isolated strictly per mode (OFFLINE has its own wallet, ONLINE has its own wallet)
+    // Determine final wallet cash from user profile / ONLINE ledger
     let finalWalletCash = 0;
-    if (currentMode === 'ONLINE') {
+    {
       const userCash = typeof user?.walletCash === 'number' ? user.walletCash : undefined;
       const entryCash = typeof entry?.walletCash === 'number' ? entry.walletCash : undefined;
       // In ONLINE mode, user profile cash is authoritative ground truth across all devices and sessions
@@ -9136,9 +9084,6 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           }
         }
       }
-    } else {
-      // OFFLINE mode: strictly isolated to OFFLINE storage; never reads online profile cash!
-      finalWalletCash = typeof entry?.walletCash === 'number' ? entry.walletCash : 0;
     }
 
     const finalCurrency = entry?.currency || user?.preferredCurrency || 'USD';
@@ -9159,7 +9104,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     }
 
     let returnTxs = (Array.isArray(entry.transactions) ? [...entry.transactions] : []).filter((t: any) =>
-      currentMode === 'ONLINE' ? isTransactionOnlineServer(t) : isTransactionOfflineServer(t)
+      isTransactionOnlineServer(t)
     );
     if (returnTxs.length > 0) {
       const confirmedRestoreKeys = new Set<string>();
@@ -9356,35 +9301,19 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       }
     }
 
-    let finalContacts = entry.contacts || [];
-    if (currentMode === 'OFFLINE') {
-      const userFriends = getFriendRequests()
-        .filter((r) => r.status === 'ACCEPTED' && (sanitizeUsername(r.senderUsername) === currentClean || sanitizeUsername(r.targetUsername) === currentClean))
-        .map((r) => sanitizeUsername(r.senderUsername) === currentClean ? sanitizeUsername(r.targetUsername) : sanitizeUsername(r.senderUsername));
-      const friendsSet = new Set(userFriends);
-      finalContacts = finalContacts.filter((c: any) => {
-        if (!c) return false;
-        if (!isContactOfflineServer(c)) return false;
-        const n = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
-        if (friendsSet.has(n)) return false;
-        return true;
+    let finalContacts = (entry.contacts || []).filter((c: any) => isContactOnlineServer(c));
+    // Enrich contacts with latest avatarImage and avatarColor from usersList
+    for (const c of finalContacts) {
+      if (!c) continue;
+      const uClean = String(c.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '') || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+      const friendU = usersList.find((u) => {
+        const targetU = String(u.username || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+        return targetU === uClean || (c.userId && String(u.id).toLowerCase() === String(c.userId).toLowerCase());
       });
-    } else {
-      // In ONLINE mode, strictly filter out any offline contacts
-      finalContacts = finalContacts.filter((c: any) => isContactOnlineServer(c));
-      // In ONLINE mode, enrich contacts with latest avatarImage and avatarColor from usersList
-      for (const c of finalContacts) {
-        if (!c) continue;
-        const uClean = String(c.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '') || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
-        const friendU = usersList.find((u) => {
-          const targetU = String(u.username || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
-          return targetU === uClean || (c.userId && String(u.id).toLowerCase() === String(c.userId).toLowerCase());
-        });
-        if (friendU) {
-          if (friendU.avatarImage !== undefined) c.avatarImage = friendU.avatarImage;
-          if (friendU.avatarColor && !c.customColorSet) c.avatarColor = friendU.avatarColor;
-          if (friendU.phone && !c.phone) c.phone = friendU.phone;
-        }
+      if (friendU) {
+        if (friendU.avatarImage !== undefined) c.avatarImage = friendU.avatarImage;
+        if (friendU.avatarColor && !c.customColorSet) c.avatarColor = friendU.avatarColor;
+        if (friendU.phone && !c.phone) c.phone = friendU.phone;
       }
     }
 
@@ -9800,7 +9729,7 @@ app.post(['/api/sync/get-accounts', '/sync/get-accounts'], (req, res) => {
           ...acc,
           email: authMatch.email,
           emailVerified: Boolean(authMatch.emailVerified),
-          mode: authMatch.emailVerified ? acc.mode : 'OFFLINE',
+          mode: 'ONLINE',
         };
       }
       return acc;
@@ -10890,7 +10819,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const tId = targetUser ? targetUser.id : cleanTargetUser;
     if (tId) {
       const ledgers = getLedgers();
-      const modeSuffix = transaction.mode === 'OFFLINE' ? 'OFFLINE' : 'ONLINE';
+      const modeSuffix = 'ONLINE';
       const targetKeys = new Set<string>([
         `${tId}_${tId}_${modeSuffix}`,
         `${tId}_acc_current_${modeSuffix}`,
@@ -10996,7 +10925,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const sId = sender ? sender.id : (senderUserId || cleanSenderUser);
     if (sId) {
       const ledgers = getLedgers();
-      const modeSuffix = transaction.mode === 'OFFLINE' ? 'OFFLINE' : 'ONLINE';
+      const modeSuffix = 'ONLINE';
       const senderKeys = new Set<string>([
         `${sId}_${sId}_${modeSuffix}`,
         `${sId}_acc_current_${modeSuffix}`,
@@ -12662,7 +12591,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       );
       const isMirroredCleanup = Boolean(
         locatedTx &&
-        (locatedTx.status === 'CANCELLED' || locatedTx.status === 'REJECTED' || (locatedTx.mode === 'OFFLINE' && !locatedTx.targetUsername))
+        (locatedTx.status === 'CANCELLED' || locatedTx.status === 'REJECTED')
       );
       if (!belongsToCaller && !isMirroredCleanup) continue;
 
@@ -12682,7 +12611,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       }
 
       if (belongsToCaller && typeof walletCash === 'number' && !isNaN(walletCash) && !key.endsWith('_accounts_list')) {
-        const callerMode = req.body?.mode || (key.endsWith('_OFFLINE') ? 'OFFLINE' : 'ONLINE');
+        const callerMode = 'ONLINE';
         if (key.endsWith(`_${callerMode}`)) {
           entry.walletCash = walletCash;
           entry.updatedAt = nowIso;
@@ -12726,7 +12655,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
   }
 });
 
-// 10c. EDIT DIRECT CASHFLOW (INCOME / EXPENSE) IN ONLINE & OFFLINE LEDGERS (STRICTLY BLOCKS DEBTS WITH 403)
+// 10c. EDIT DIRECT CASHFLOW (INCOME / EXPENSE) IN ONLINE LEDGERS (STRICTLY BLOCKS DEBTS WITH 403)
 app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, res) => {
   try {
     const { userId, accountId, username, transactionId, updates, walletCash } = req.body || {};
@@ -12871,7 +12800,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
         entry.updatedAt = nowIso;
       }
       if (typeof walletCash === 'number' && !isNaN(walletCash) && !key.endsWith('_accounts_list')) {
-        const callerMode = req.body?.mode || (key.endsWith('_OFFLINE') ? 'OFFLINE' : 'ONLINE');
+        const callerMode = 'ONLINE';
         if (key.endsWith(`_${callerMode}`)) {
           entry.walletCash = walletCash;
           entry.updatedAt = nowIso;
@@ -12915,7 +12844,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
       }
     }
 
-    const callerMode = req.body?.mode || (locatedTx?.mode === 'OFFLINE' ? 'OFFLINE' : 'ONLINE');
+    const callerMode = 'ONLINE';
     if (callerMode === 'ONLINE' && typeof walletCash === 'number' && !isNaN(walletCash) && effectiveUserId) {
       const uIdx = users.findIndex((u) => u.id === effectiveUserId);
       if (uIdx !== -1) {
@@ -14540,7 +14469,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
       userLedger = {
         userId: targetId,
         accountId: targetId,
-        mode: mode || 'OFFLINE',
+        mode: 'ONLINE',
         contacts: [],
         transactions: [],
         walletCash: Number(walletCash) || 0,
@@ -14564,7 +14493,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
         if (!rawInc || (!rawInc.id && !rawInc.name)) continue;
         const incContact = {
           ...rawInc,
-          mode: rawInc.mode || (mode === 'ONLINE' ? 'ONLINE' : (mode === 'OFFLINE' ? 'OFFLINE' : rawInc.mode)),
+          mode: 'ONLINE',
         };
         const existingIdx = userLedger.contacts.findIndex((c: any) =>
           (incContact.id && c.id === incContact.id) ||
@@ -14797,9 +14726,9 @@ app.post(['/api/security/consume-step-up', '/security/consume-step-up'], async (
 });
 
 // -----------------------------------------------------------------------------
-// 11.E.3: OFFLINE VAULT CHUNKED SYNC BATCH ENDPOINT (Resilience against storage exhaustion)
+// 11.E.3: CHUNKED SYNC BATCH ENDPOINT (Resilience against storage exhaustion)
 // -----------------------------------------------------------------------------
-app.post(['/api/transactions/sync-batch', '/transactions/sync-batch', '/api/offline-vault/sync-chunk', '/offline-vault/sync-chunk'], async (req, res) => {
+app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (req, res) => {
   try {
     const { batchId, chunkIndex, totalChunks, transactionsChunk, accountId, userId } = req.body || {};
     if (!batchId || chunkIndex === undefined || !totalChunks || !Array.isArray(transactionsChunk)) {
@@ -14832,7 +14761,7 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch', '/api/offl
 
       if (userId) {
         const ledgers = getLedgers();
-        const lKey = `${userId}_${accountId || 'acc_current'}_OFFLINE`;
+        const lKey = `${userId}_${accountId || 'acc_current'}_ONLINE`;
         const entry = ledgers[lKey] || { contacts: [], transactions: [], walletCash: 0, updatedAt: new Date().toISOString() };
         const existingMap = new Map((entry.transactions || []).map((t: any) => [t.id, t]));
         for (const t of allTxs) {
@@ -15014,11 +14943,10 @@ app.post(['/api/sync/validate-backup', '/sync/validate-backup'], (req, res) => {
       });
     }
 
-    const isVaultFormat = parsed.format === 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1';
     const hasDataObj = parsed.data && typeof parsed.data === 'object';
     const isDirectBackup = Array.isArray(parsed.transactions) || Array.isArray(parsed.contacts) || Array.isArray(parsed.accounts);
 
-    if (!isVaultFormat && !hasDataObj && !isDirectBackup) {
+    if (!hasDataObj && !isDirectBackup) {
       return res.status(400).json({
         success: false,
         valid: false,

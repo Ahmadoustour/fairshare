@@ -67,7 +67,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   lang,
   initialContactName = '',
   initialSign = '+',
-  activeSyncMode = 'OFFLINE',
+  activeSyncMode = 'ONLINE',
   acceptedFriends = [],
   currentUsername = '',
   currentAccountName = '',
@@ -446,7 +446,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         : onlineDebtType;
 
     const isRequestCashflow = entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'REQUEST';
-    const isDirectDebt = entryMode === 'DEBT' && (activeSyncMode === 'OFFLINE' || effectiveOnlineDebtType === 'DIRECT');
+    const isDirectDebt = entryMode === 'DEBT' && effectiveOnlineDebtType === 'DIRECT';
     const isDirectCashflow = entryMode === 'DIRECT' && !isRequestCashflow;
     const isDirect = isDirectCashflow || isDirectDebt;
     const fallbackDirectName = amountSign === '+'
@@ -616,9 +616,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
 
     // 24-Hour Debt Rule per person
-    // OFFLINE MODE: Unlimited transactions! Stored exclusively on local device.
-    // ONLINE MODE ONLY: Maximum 4 transactions every 24 hours per counterparty.
-    if (!isDirect && entryMode === 'DEBT' && activeSyncMode === 'ONLINE') {
+    // ONLINE MODE: Maximum 4 transactions every 24 hours per counterparty.
+    if (!isDirect && entryMode === 'DEBT') {
       const nowMs = Date.now();
       const contactIdentifier = name.trim().toLowerCase();
       const recentDebtsWithPerson = transactions.filter((t) => {

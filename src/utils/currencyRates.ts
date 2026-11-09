@@ -193,7 +193,7 @@ let dynamicRates: Record<string, number> = (() => {
 })();
 
 /**
- * Returns the timestamp when exchange rates were last updated, or null if never/offline.
+ * Returns the timestamp when exchange rates were last updated, or null if never updated.
  */
 export function getLastRatesUpdatedTimestamp(): number | null {
   return lastRatesUpdatedTimestamp;
@@ -271,7 +271,7 @@ export async function syncRealExchangeRates(): Promise<{ success: boolean; date?
       return { success: true, date: data.time_last_update_utc, timestamp: now };
     }
   } catch {
-    // Offline or network error - use robust defaults
+    // Network error - use robust defaults
   }
   return { success: false };
 }
@@ -458,7 +458,7 @@ export function formatTransactionInCurrency(
 
 /**
  * Universal Minimum Transaction / Settlement Amount.
- * Enforced across online and offline debts, regular transactions, repayments, and negotiations:
+ * Enforced across debts, regular transactions, repayments, and negotiations:
  * Minimum amount is 0.05 in ANY currency.
  */
 export const MIN_TRANSACTION_AMOUNT = 0.05;

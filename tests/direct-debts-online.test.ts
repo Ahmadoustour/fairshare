@@ -130,11 +130,11 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
     const isBilateralOnlineDebt = (tx: Transaction) =>
       isOnlineMode && !isDirectCashflow && !isRequestCashflow && !tx.isDirectDebt && Boolean(tx.targetUsername);
 
-    const isDirectOrOfflineDebt = (tx: Transaction) =>
-      Boolean(tx.isDirectDebt || tx.mode === 'OFFLINE');
+    const isDirectDebt = (tx: Transaction) =>
+      Boolean(tx.isDirectDebt);
 
     const isDebtUnsettled = (tx: Transaction) =>
-      !isDirectCashflow && !isRequestCashflow && !isDirectOrOfflineDebt(tx) && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
+      !isDirectCashflow && !isRequestCashflow && !isDirectDebt(tx) && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
 
     const isDeleteDisabled = (tx: Transaction) =>
       isDebtUnsettled(tx) || isBilateralOnlineDebt(tx);
@@ -204,12 +204,10 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
       date: new Date().toISOString(),
     };
 
-    const canEditDirectOrOffline = (tx: Transaction, mode: import('../src/types').AppSyncMode) => Boolean(
+    const canEditDirect = (tx: Transaction) => Boolean(
       (tx.isDirectCashflow && !isRequestCashflow) ||
       ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isRequestCashflow) ||
-      Boolean(tx.isDirectDebt) ||
-      mode === 'OFFLINE' ||
-      tx.mode === 'OFFLINE'
+      Boolean(tx.isDirectDebt)
     );
 
     const requiresPeerApproval = (tx: Transaction, previewDelta: number, isCreditor: boolean) =>
@@ -219,7 +217,7 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
       Boolean(tx.targetUsername) &&
       (previewDelta > 0.001 || (!isCreditor && previewDelta < -0.001));
 
-    expect(canEditDirectOrOffline(directDebt, activeSyncMode)).toBe(true);
+    expect(canEditDirect(directDebt)).toBe(true);
     // Increasing amount by 50:
     expect(requiresPeerApproval(directDebt, 50, true)).toBe(false); // Does NOT require peer approval!
   });

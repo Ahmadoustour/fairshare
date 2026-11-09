@@ -13,7 +13,7 @@ import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates
 import { formatLocalDate } from '../utils/dateUtils';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { matchesContact } from '../utils/searchUtils';
-import { isTransactionOnline, isTransactionOffline } from '../utils/debtMatching';
+import { isTransactionOnline } from '../utils/debtMatching';
 
 interface ArchiveViewProps {
   archivedContacts: Contact[];
@@ -21,7 +21,7 @@ interface ArchiveViewProps {
   currencyCode: CurrencyCode;
   lang: Language;
   onRestoreContact: (contactId: string) => void;
-  activeSyncMode?: 'OFFLINE' | 'ONLINE';
+  activeSyncMode?: 'ONLINE';
 }
 
 export const ArchiveView: React.FC<ArchiveViewProps> = ({
@@ -30,7 +30,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   currencyCode,
   lang,
   onRestoreContact,
-  activeSyncMode = 'OFFLINE',
+  activeSyncMode = 'ONLINE',
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -39,8 +39,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const [expandedContactId, setExpandedContactId] = useState<string | null>(null);
 
   const effectiveTransactions = useMemo(() => {
-    return (transactions || []).filter(activeSyncMode === 'ONLINE' ? isTransactionOnline : isTransactionOffline);
-  }, [transactions, activeSyncMode]);
+    return (transactions || []).filter(isTransactionOnline);
+  }, [transactions]);
 
   const filteredContacts = useMemo(() => {
     if (!searchQuery.trim()) return archivedContacts;

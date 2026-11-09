@@ -1,13 +1,13 @@
 import { isSelfAccountName, isSelfUsername } from '../src/utils/debtMatching';
 import { UserAccount } from '../src/types';
 
-describe('Self Username Prevention & Transaction Compatibility Invariants (Offline & Online)', () => {
-  const offlineAccount: UserAccount = {
-    id: 'acc_offline_123',
+describe('Self Username Prevention & Transaction Compatibility Invariants (Online)', () => {
+  const localAccount: UserAccount = {
+    id: 'acc_local_123',
     name: 'أحمد',
     avatarColor: 'from-emerald-500 to-teal-600',
     createdAt: '2026-11-01T10:00:00Z',
-    mode: 'OFFLINE',
+    mode: 'ONLINE',
     isCurrent: true,
   };
 
@@ -23,19 +23,19 @@ describe('Self Username Prevention & Transaction Compatibility Invariants (Offli
     emailVerified: true,
   };
 
-  describe('1. Account Display Name is Permitted (Offline & Online)', () => {
+  describe('1. Account Display Name is Permitted', () => {
     it('Allows contact name matching account display name (e.g. friend sharing first name)', () => {
       // User whose account name is "أحمد" CAN create a contact named "أحمد"
-      expect(isSelfAccountName('أحمد', offlineAccount)).toBe(false);
+      expect(isSelfAccountName('أحمد', localAccount)).toBe(false);
       expect(isSelfAccountName('أحمد مصطفى', onlineAccount)).toBe(false);
       expect(isSelfUsername('John Doe', { name: 'John Doe', username: 'johndoe99' })).toBe(false);
     });
 
     it('Allows other contact names', () => {
-      expect(isSelfAccountName('خالد', offlineAccount)).toBe(false);
-      expect(isSelfAccountName('محمد', offlineAccount)).toBe(false);
-      expect(isSelfAccountName('سارة', offlineAccount)).toBe(false);
-      expect(isSelfAccountName('Ali', offlineAccount)).toBe(false);
+      expect(isSelfAccountName('خالد', localAccount)).toBe(false);
+      expect(isSelfAccountName('محمد', localAccount)).toBe(false);
+      expect(isSelfAccountName('سارة', localAccount)).toBe(false);
+      expect(isSelfAccountName('Ali', localAccount)).toBe(false);
     });
   });
 

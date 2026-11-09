@@ -28,7 +28,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
   const openedAtRef = React.useRef<number>(0);
   const interactionCountRef = React.useRef<number>(0);
 
-  // Local fallback challenge if offline or server delayed
+  // Local fallback challenge if server delayed
   const [localAnswer, setLocalAnswer] = useState<number | null>(null);
 
   const fetchNewChallenge = async () => {

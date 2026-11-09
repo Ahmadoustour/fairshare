@@ -61,67 +61,6 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
     });
   });
 
-  describe('3. Complete Offline and Online Wallet Separation Invariant', () => {
-    it('maintains strict isolation between offline and online wallet balances for the same account', () => {
-      const accId = 'test_acc_user_1';
-
-      // Initially both should be 0
-      expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(0);
-      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
-
-      // Save 500 into Offline wallet
-      storageService.saveWalletCash(500, accId, 'OFFLINE');
-      expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(500);
-      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
-
-      // Save 1200 into Online wallet
-      storageService.saveWalletCash(1200, accId, 'ONLINE');
-      expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(500);
-      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(1200);
-
-      // Check settings retrieval per mode
-      const offlineSettings = storageService.getSettings(accId, 'OFFLINE');
-      const onlineSettings = storageService.getSettings(accId, 'ONLINE');
-      expect(offlineSettings.currentWalletCashUSD).toBe(500);
-      expect(onlineSettings.currentWalletCashUSD).toBe(1200);
-
-      // Deduct from offline wallet
-      storageService.saveWalletCash(300, accId, 'OFFLINE');
-      expect(storageService.getWalletCash(accId, 'OFFLINE')).toBe(300);
-      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(1200);
-    });
-
-    it('strictly prevents offline wallet cash from leaking into online mode during mode switch', () => {
-      const guestAccId = 'acc_current';
-      // User is offline and accumulates cash
-      storageService.saveWalletCash(850, guestAccId, 'OFFLINE');
-      expect(storageService.getWalletCash(guestAccId, 'OFFLINE')).toBe(850);
-
-      // Verify that querying ONLINE mode before any online cash is saved returns strictly 0 (no leak from offline)
-      expect(storageService.getWalletCash(guestAccId, 'ONLINE')).toBe(0);
-      expect(storageService.getSettings(guestAccId, 'ONLINE').currentWalletCashUSD).toBe(0);
-
-      // Even if active account mode is set to ONLINE, getWalletCash must return 0 for ONLINE
-      const onlineAcc: UserAccount = {
-        id: guestAccId,
-        name: 'حسابي',
-        avatarColor: 'from-emerald-500 to-teal-600',
-        createdAt: new Date().toISOString(),
-        mode: 'ONLINE',
-        isCurrent: true,
-        emailVerified: true,
-      };
-      storageService.saveAccounts([onlineAcc]);
-      storageService.setActiveAccount(guestAccId);
-
-      expect(storageService.getWalletCash(guestAccId, 'ONLINE')).toBe(0);
-      expect(storageService.getSettings(guestAccId, 'ONLINE').currentWalletCashUSD).toBe(0);
-      // Offline wallet must still preserve its 850
-      expect(storageService.getWalletCash(guestAccId, 'OFFLINE')).toBe(850);
-      expect(storageService.getSettings(guestAccId, 'OFFLINE').currentWalletCashUSD).toBe(850);
-    });
-  });
-
   describe('4. "دين لك" (Lending Money) Calculation & Wallet Deduction Logic', () => {
     it('correctly calculates wallet cash delta when lending money (YOU_PAID_THEM / negative signed amount)', () => {
       const initialCash = 1000;
@@ -294,12 +233,12 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       // 1. Initial State: Wallet = 0$
       let walletCash = 0;
 
-      // 2. Borrowed 55$ offline -> cash increases by 55$
+      // 2. Borrowed 55$ -> cash increases by 55$
       const borrowedAmt = 55;
       walletCash += borrowedAmt;
       expect(walletCash).toBe(55);
 
-      // 3. Lent 10$ offline -> cash decreases by 10$
+      // 3. Lent 10$ -> cash decreases by 10$
       const lentAmt = 10;
       walletCash -= lentAmt;
       expect(walletCash).toBe(45);
@@ -469,7 +408,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
     });
   });
 
-  describe('9. Debt Modification Wallet Sufficiency & Synchronization Guards (Offline & Online)', () => {
+  describe('9. Debt Modification Wallet Sufficiency & Synchronization Guards (Online)', () => {
     it('blocks increasing lent debt ("دين لك") when wallet cash is insufficient, and deducts cash when sufficient', () => {
       const walletCurr = 'USD';
       const initialCash = 50; // User only has $50 in wallet

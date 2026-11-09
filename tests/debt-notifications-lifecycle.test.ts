@@ -4,7 +4,6 @@ import request from 'supertest';
 import { app, deepSanitize, setSecureAuthCookie } from '../api/index.ts';
 import { notificationService, getRemainingTimeText } from '../src/services/notificationService.ts';
 import { storageService, AppSettings, SecurityConfig, inMemoryStorage, safeLocalStorageSet, resetQuotaExceededState } from '../src/services/storageService.ts';
-import { offlineVaultService, isQuotaExceededError, inMemoryVaultStore } from '../src/services/offlineVaultService.ts';
 import { apiService, inFlightStepUpTokens, consumedStepUpTokensLocal } from '../src/services/apiService.ts';
 import { parseSignedAmount, calculateNetBalance, generateWhatsAppSummary, generateTransactionWhatsAppMessage } from '../src/utils/smartParser.ts';
 import { formatCurrencyValue, convertBetweenCurrencies, convertFromBase, convertToBase, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning, setRatesUpdatedTimestamp, STALE_RATES_WARNING_AR, STALE_RATES_WARNING_EN } from '../src/utils/currencyRates.ts';
@@ -150,7 +149,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     });
   });
 
-  describe('3. Automated Debt Deadline Scanning (Offline & Online)', () => {
+  describe('3. Automated Debt Deadline Scanning (Online)', () => {
     test('triggers overdue notification for debtor and creditor when deadline has elapsed', () => {
       const now = Date.now();
       const pastDueDate = new Date(now - 3600 * 1000).toISOString(); // 1 hour ago
@@ -1726,7 +1725,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         // WAY 2 (Sub <-> Sub), WAY 3 (Online <-> Sub), WAY 4 (Sub <-> Online)
         const extraWays = [
-          { id: `tx_jest_pcase_w2_${pTs}`, cred: subAUser, debName: subBName, mode: 'OFFLINE', debt: 200, over: 250 },
+          { id: `tx_jest_pcase_w2_${pTs}`, cred: subAUser, debName: subBName, mode: 'ONLINE', debt: 200, over: 250 },
           { id: `tx_jest_pcase_w3_${pTs}`, cred: regAUser, debName: subBName, mode: 'ONLINE', debt: 300, over: 340 },
           { id: `tx_jest_pcase_w4_${pTs}`, cred: subAUser, debName: regBName, mode: 'ONLINE', debt: 400, over: 450 },
         ];
@@ -1763,7 +1762,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         }
       });
 
-      test('Proactive Case 4: Contact Archive Room protection in Online mode (non-zero balance blocked from archive, zero balance archived) and Offline deletion', () => {
+      test('Proactive Case 4: Contact Archive Room protection in Online mode (non-zero balance blocked from archive, zero balance archived) and Local deletion', () => {
         const testAccId = `acc_proactive_4_${Date.now()}`;
         const activeDebtContact: Contact = {
           id: 'cnt_p4_debt',
@@ -1789,19 +1788,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(onlineList.filter((c) => !c.isArchived).length).toBe(0);
         expect(onlineList.filter((c) => c.isArchived).length).toBe(1);
 
-        // Offline: directly deletable from local storage
-        const offlineContact: Contact = {
-          id: 'cnt_p4_offline',
-          name: 'Offline Peer',
+        // Local: directly deletable from local storage
+        const LocalContact: Contact = {
+          id: 'cnt_p4_Local',
+          name: 'Local Peer',
           netBalanceUSD: 0.00,
           totalGivenUSD: 0,
           totalPaidUSD: 0,
           createdAt: new Date().toISOString(),
         };
-        storageService.saveContacts([offlineContact], testAccId, 'OFFLINE');
-        expect(storageService.getContacts(testAccId, 'OFFLINE').length).toBe(1);
-        storageService.saveContacts([], testAccId, 'OFFLINE');
-        expect(storageService.getContacts(testAccId, 'OFFLINE').length).toBe(0);
+        storageService.saveContacts([LocalContact], testAccId, 'ONLINE');
+        expect(storageService.getContacts(testAccId, 'ONLINE').length).toBe(1);
+        storageService.saveContacts([], testAccId, 'ONLINE');
+        expect(storageService.getContacts(testAccId, 'ONLINE').length).toBe(0);
       });
 
       test('Proactive Case 8: Corrupted / Tampered Backup strictly rejected', async () => {
@@ -1819,7 +1818,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         // Tampered checksum
         const fakeData = { accounts: [], contactsByAccount: {}, transactionsByAccount: {}, walletCashByAccount: {} };
         const tamperedPayload = {
-          format: 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1',
+          format: 'FAIRSHARE_BACKUP_V1',
           timestamp: new Date().toISOString(),
           checksum: 123456789,
           data: fakeData,
@@ -1837,7 +1836,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           validCalc |= 0;
         }
         const validPayload = {
-          format: 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1',
+          format: 'FAIRSHARE_BACKUP_V1',
           timestamp: new Date().toISOString(),
           checksum: validCalc,
           data: fakeData,
@@ -2113,8 +2112,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       // JOURNEY 3: Contact Renaming Cascade & Name vs Username Rules (4 Ways)
       // -----------------------------------------------------------------------
       describe('Journey 3: Contact Renaming Cascade & Name vs Username Rules (4 Ways)', () => {
-        test('WAY 1 (Offline Mode): Accepts free naming, preserves linked transactions upon renaming, and blocks duplicate names', () => {
-          const accountId = 'acc_offline_test';
+        test('WAY 1 (Local Mode): Accepts free naming, preserves linked transactions upon renaming, and blocks duplicate names', () => {
+          const accountId = 'acc_Local_test';
           const freeContact: Contact = {
             id: `cnt_free_${uTs}`,
             name: 'أبو فادي الشريك',
@@ -2125,26 +2124,26 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           };
 
           const txs: Transaction[] = [
-            { id: `tx_f1_${uTs}`, contactId: freeContact.id, contactName: freeContact.name, signedAmount: 100, originalAmount: 100, originalCurrency: 'USD', category: 'General', date: new Date().toISOString(), mode: 'OFFLINE' },
-            { id: `tx_f2_${uTs}`, contactId: freeContact.id, contactName: freeContact.name, signedAmount: 100, originalAmount: 100, originalCurrency: 'USD', category: 'General', date: new Date().toISOString(), mode: 'OFFLINE' },
+            { id: `tx_f1_${uTs}`, contactId: freeContact.id, contactName: freeContact.name, signedAmount: 100, originalAmount: 100, originalCurrency: 'USD', category: 'General', date: new Date().toISOString(), mode: 'ONLINE' },
+            { id: `tx_f2_${uTs}`, contactId: freeContact.id, contactName: freeContact.name, signedAmount: 100, originalAmount: 100, originalCurrency: 'USD', category: 'General', date: new Date().toISOString(), mode: 'ONLINE' },
           ];
 
-          storageService.saveContacts([freeContact], accountId, 'OFFLINE');
-          storageService.saveTransactions(txs, accountId, 'OFFLINE');
+          storageService.saveContacts([freeContact], accountId, 'ONLINE');
+          storageService.saveTransactions(txs, accountId, 'ONLINE');
 
           // Rename contact
           const renamedContact: Contact = { ...freeContact, name: 'أبو فادي الشريك - المحل الرئيسي' };
           const updatedTxs = txs.map((t) => ({ ...t, contactName: renamedContact.name }));
-          storageService.saveContacts([renamedContact], accountId, 'OFFLINE');
-          storageService.saveTransactions(updatedTxs, accountId, 'OFFLINE');
+          storageService.saveContacts([renamedContact], accountId, 'ONLINE');
+          storageService.saveTransactions(updatedTxs, accountId, 'ONLINE');
 
-          const fetchedContacts = storageService.getContacts(accountId, 'OFFLINE');
-          const fetchedTxs = storageService.getTransactions(accountId, 'OFFLINE');
+          const fetchedContacts = storageService.getContacts(accountId, 'ONLINE');
+          const fetchedTxs = storageService.getTransactions(accountId, 'ONLINE');
 
           expect(fetchedContacts[0].name).toBe('أبو فادي الشريك - المحل الرئيسي');
           expect(fetchedTxs.every((t) => t.contactName === 'أبو فادي الشريك - المحل الرئيسي')).toBe(true);
 
-          // Duplicate name check in offline
+          // Duplicate name check in Local
           const isDuplicate = fetchedContacts.some((c) => c.name.toLowerCase() === 'أبو فادي الشريك - المحل الرئيسي'.toLowerCase());
           expect(isDuplicate).toBe(true);
         });
@@ -2285,74 +2284,6 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       // -----------------------------------------------------------------------
       // JOURNEY 7: Large Data Vault Stress Test (4 Ways)
       // -----------------------------------------------------------------------
-      describe('Journey 7: Large Data Vault Stress Test (4 Ways)', () => {
-        test('WAY 1, 2, 3, 4: Backs up and 100% restores large datasets (20 contacts, 60 transactions) after storage purge', async () => {
-          const testAccId = `acc_vault_stress_${uTs}`;
-          const testAcc: UserAccount = {
-            id: testAccId,
-            name: 'Stress Vault User',
-            mode: 'OFFLINE',
-            avatarColor: 'from-purple-500 to-indigo-600',
-            createdAt: new Date().toISOString(),
-            isCurrent: true,
-          };
-
-          const largeContacts: Contact[] = [];
-          const largeTxs: Transaction[] = [];
-
-          for (let i = 1; i <= 20; i++) {
-            const cid = `cnt_stress_${i}_${uTs}`;
-            largeContacts.push({
-              id: cid,
-              name: `Friend ${i}`,
-              netBalanceUSD: i * 10,
-              totalGivenUSD: i * 10,
-              totalPaidUSD: 0,
-              createdAt: new Date().toISOString(),
-            });
-
-            for (let j = 1; j <= 3; j++) {
-              largeTxs.push({
-                id: `tx_stress_${i}_${j}_${uTs}`,
-                contactId: cid,
-                contactName: `Friend ${i}`,
-                signedAmount: (i * 10) / 3,
-                originalAmount: (i * 10) / 3,
-                originalCurrency: 'USD',
-                category: 'General',
-                date: new Date().toISOString(),
-                mode: 'OFFLINE',
-              });
-            }
-          }
-
-          storageService.saveAccounts([testAcc]);
-          storageService.saveContacts(largeContacts, testAccId, 'OFFLINE');
-          storageService.saveTransactions(largeTxs, testAccId, 'OFFLINE');
-          storageService.saveWalletCash(9999, testAccId, 'OFFLINE');
-
-          // Sync to vault
-          const syncRes = await offlineVaultService.syncToVault();
-          expect(syncRes.success).toBe(true);
-
-          // Simulate complete browser wipe
-          localStorage.clear();
-          expect(storageService.getContacts(testAccId, 'OFFLINE')).toHaveLength(0);
-
-          // Restore
-          const restoreRes = await offlineVaultService.checkAndAutoRestore();
-          expect(restoreRes.restored).toBe(true);
-
-          const restoredContacts = storageService.getContacts(testAccId, 'OFFLINE');
-          const restoredTxs = storageService.getTransactions(testAccId, 'OFFLINE');
-          const restoredCash = storageService.getWalletCash(testAccId, 'OFFLINE');
-
-          expect(restoredContacts).toHaveLength(20);
-          expect(restoredTxs).toHaveLength(60);
-          expect(restoredCash).toBe(9999);
-        });
-      });
-
       // -----------------------------------------------------------------------
       // JOURNEY 8: Anti-Spam Professional Reminder Cooldown (4 Ways)
       // -----------------------------------------------------------------------
@@ -2379,30 +2310,6 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           // Immediate spam dispatch returns HTTP 429 Cooldown
           expect(rem2.status).toBe(429);
           expect(rem2.body.error).toContain('تم إرسال تذكير مؤخراً');
-        });
-      });
-
-      // -----------------------------------------------------------------------
-      // JOURNEY 9: Online Network Connectivity Guard vs Offline Freedom (4 Ways)
-      // -----------------------------------------------------------------------
-      describe('Journey 9: Online Network Connectivity Guard vs Offline Freedom (4 Ways)', () => {
-        test('WAY 1, 2, 3, 4: Offline mode allows free operations without network; Online mode requires active connection', () => {
-          // Simulation of client network guard logic from App.tsx:844
-          const evaluateNetworkRule = (mode: 'ONLINE' | 'OFFLINE', isNetworkConnected: boolean) => {
-            if (mode === 'ONLINE' && !isNetworkConnected) {
-              return { allowed: false, error: '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لإرسال المعاملة ومزامنتها' };
-            }
-            return { allowed: true };
-          };
-
-          // Offline mode is completely free whether connected or not
-          expect(evaluateNetworkRule('OFFLINE', false).allowed).toBe(true);
-          expect(evaluateNetworkRule('OFFLINE', true).allowed).toBe(true);
-
-          // Online mode blocks when disconnected and allows when connected
-          expect(evaluateNetworkRule('ONLINE', false).allowed).toBe(false);
-          expect(evaluateNetworkRule('ONLINE', false).error).toContain('يتطلب وضع الأونلاين اتصالاً بالإنترنت');
-          expect(evaluateNetworkRule('ONLINE', true).allowed).toBe(true);
         });
       });
 
@@ -2495,7 +2402,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(badDateRes.body.error).toContain('تاريخاً صالحاً في المستقبل');
         });
 
-        test('WAY 2 (Sub-Account Local & Offline Isolation): Tracks overdue deadline alerts, remaining time calculation & local deadline updates', () => {
+        test('WAY 2 (Sub-Account Local & Local Isolation): Tracks overdue deadline alerts, remaining time calculation & local deadline updates', () => {
           const subAccId = uSubA.id;
           const pastDue = new Date(Date.now() - 3 * 86400000).toISOString();
           const futureDue = new Date(Date.now() + 5 * 86400000).toISOString();
@@ -2510,7 +2417,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             category: 'Debt',
             date: new Date().toISOString(),
             dueDate: pastDue,
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
           };
 
           // Check deadline alerts in notification service
@@ -2768,7 +2675,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           id: 'acc_w1_reg_main',
           name: 'Main Reg Account',
           username: 'main_reg_w1',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           avatarColor: 'from-emerald-500 to-teal-600',
           createdAt: new Date().toISOString(),
         }];
@@ -2781,7 +2688,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           name: 'Reg Account 2',
           username: `w1_reg2_${Date.now()}`,
           email: `w1_reg2_${Date.now()}@example.com`,
-          mode: 'OFFLINE' as AppSyncMode,
+          mode: 'ONLINE' as AppSyncMode,
           avatarColor: 'from-blue-500 to-indigo-600',
           createdAt: new Date().toISOString(),
         }];
@@ -2799,7 +2706,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(res.body.errorCode).toBe('CORRUPTED_OR_INCOMPATIBLE');
       });
 
-      test('Way 1.3: Network boundary enforces offline independence and online connectivity requirement', async () => {
+      test('Way 1.3: Network boundary enforces Local independence and online connectivity requirement', async () => {
         const isOnlineAllowed = (hasNet: boolean) => hasNet;
         expect(isOnlineAllowed(false)).toBe(false);
         expect(isOnlineAllowed(true)).toBe(true);
@@ -2812,7 +2719,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           id: `acc_w2_sub_a_${Date.now()}`,
           name: 'Sub Account A',
           username: `sub_a_${Date.now()}`,
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           avatarColor: 'from-amber-500 to-orange-600',
           createdAt: new Date().toISOString(),
         };
@@ -2820,7 +2727,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           id: `acc_w2_sub_b_${Date.now()}`,
           name: 'Sub Account B',
           username: `sub_b_${Date.now()}`,
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           avatarColor: 'from-purple-500 to-indigo-600',
           createdAt: new Date().toISOString(),
         };
@@ -2890,7 +2797,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Way 3.2: Cross-origin tampered backup is rejected and leaves active accounts uncorrupted', async () => {
         const fakeData = { accounts: [], contacts: [] };
         const tampered = {
-          format: 'FAIRSHARE_OFFLINE_SECRET_VAULT_V1',
+          format: 'FAIRSHARE_BACKUP_V1',
           checksum: 987654321,
           data: fakeData,
         };
@@ -2901,21 +2808,21 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     });
 
     describe('WAY 4: Sub-Account Creditor <---> New Reg Debtor (Confirmation Safeguards, Backup & Network)', () => {
-      test('Way 4.1: Sub-account creditor contact lifecycle (Offline deletion allowed locally, Online deletion permanently disabled and routed to Archive Room)', async () => {
+      test('Way 4.1: Sub-account creditor contact lifecycle (Local deletion allowed locally, Online deletion permanently disabled and routed to Archive Room)', async () => {
         const subId = `acc_w4_${Date.now()}`;
-        const contactOffline: Contact = {
-          id: 'cnt_w4_offline',
-          name: 'Offline Peer',
+        const contactLocal: Contact = {
+          id: 'cnt_w4_Local',
+          name: 'Local Peer',
           netBalanceUSD: 0,
           totalGivenUSD: 0,
           totalPaidUSD: 0,
           createdAt: new Date().toISOString(),
         };
-        // Offline: directly deletable from local storage
-        storageService.saveContacts([contactOffline], subId, 'OFFLINE');
-        expect(storageService.getContacts(subId, 'OFFLINE').length).toBe(1);
-        storageService.saveContacts([], subId, 'OFFLINE');
-        expect(storageService.getContacts(subId, 'OFFLINE').length).toBe(0);
+        // Local: directly deletable from local storage
+        storageService.saveContacts([contactLocal], subId, 'ONLINE');
+        expect(storageService.getContacts(subId, 'ONLINE').length).toBe(1);
+        storageService.saveContacts([], subId, 'ONLINE');
+        expect(storageService.getContacts(subId, 'ONLINE').length).toBe(0);
 
         // Online: contacts cannot be deleted, settled contact is archived to Archive Room
         const contactOnline: Contact = {
@@ -2934,14 +2841,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(onlineContacts.filter((c) => c.isArchived).length).toBe(1);
       });
 
-      test('Way 4.2: Sub-account creditor offline operations proceed without network dependencies', async () => {
+      test('Way 4.2: Sub-account creditor Local operations proceed without network dependencies', async () => {
         const localTx: Transaction = {
           id: `tx_w4_local_${Date.now()}`,
-          contactName: 'Offline Friend',
+          contactName: 'Local Friend',
           signedAmount: -75,
           category: 'Groceries',
           date: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
         storageService.saveTransactions([localTx]);
         const list = storageService.getTransactions();
@@ -2950,7 +2857,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     });
   });
 
-  describe('12. Cross-Currency Debt Settlement & Daily Exchange Rate Matrix (4 Ways - Online & Offline)', () => {
+  describe('12. Cross-Currency Debt Settlement & Daily Exchange Rate Matrix (4 Ways - Online)', () => {
     const exchangeRates: Record<CurrencyCode, number> = {
       USD: 1.0,
       EUR: 0.925,
@@ -2972,7 +2879,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       return Math.round(usdAmt * exchangeRates[to] * 100) / 100;
     };
 
-    describe('WAY 1: New Reg <---> New Reg (Online & Offline Cross-Currency Settlement)', () => {
+    describe('WAY 1: New Reg <---> New Reg (Online Cross-Currency Settlement)', () => {
       test('Way 1.1: 100 EUR debt maintains immutable originalAmount while settled in USD via live exchange rate', async () => {
         // Debt in EUR
         const debtEur: Transaction = {
@@ -3005,28 +2912,28 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(debtEur.settled).toBe(true);
       });
 
-      test('Way 1.2: Offline cross-currency settlement using cached exchange rates without network', () => {
-        const offlineEurDebt: Transaction = {
-          id: `tx_cross_w1_offline_${Date.now()}`,
+      test('Way 1.2: Local cross-currency settlement using cached exchange rates without network', () => {
+        const LocalEurDebt: Transaction = {
+          id: `tx_cross_w1_Local_${Date.now()}`,
           originalAmount: 100,
           originalCurrency: 'EUR',
           signedAmount: -100,
           remainingAmount: 100,
-          contactName: 'Offline Friend',
+          contactName: 'Local Friend',
           category: 'Loan',
           date: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           status: 'CONFIRMED',
         };
 
-        // Offline payment in SAR (1 EUR = ~4.05 SAR)
+        // Local payment in SAR (1 EUR = ~4.05 SAR)
         const paymentSar = convertCross(100, 'EUR', 'SAR');
         const settledEur = convertCross(paymentSar, 'SAR', 'EUR');
-        offlineEurDebt.remainingAmount = Math.max(0, Math.round(((offlineEurDebt.remainingAmount ?? 100) - settledEur) * 100) / 100);
-        offlineEurDebt.settled = offlineEurDebt.remainingAmount === 0;
+        LocalEurDebt.remainingAmount = Math.max(0, Math.round(((LocalEurDebt.remainingAmount ?? 100) - settledEur) * 100) / 100);
+        LocalEurDebt.settled = LocalEurDebt.remainingAmount === 0;
 
-        storageService.saveTransactions([offlineEurDebt]);
-        const saved = storageService.getTransactions().find((t) => t.id === offlineEurDebt.id);
+        storageService.saveTransactions([LocalEurDebt]);
+        const saved = storageService.getTransactions().find((t) => t.id === LocalEurDebt.id);
         expect(saved?.originalAmount).toBe(100);
         expect(saved?.originalCurrency).toBe('EUR');
         expect(saved?.remainingAmount).toBe(0);
@@ -3070,7 +2977,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(subDebt.dueDate).toBeDefined();
       });
 
-      test('Way 2.2: Sub-account offline multi-currency debt zero-float settlement', () => {
+      test('Way 2.2: Sub-account Local multi-currency debt zero-float settlement', () => {
         const amt1 = convertCross(100, 'EUR', 'AED');
         const amt2 = convertCross(amt1, 'AED', 'EUR');
         expect(amt2).toBeCloseTo(100, 1);
@@ -3107,7 +3014,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(initialDebt.originalCurrency).toBe('EUR');
       });
 
-      test('Way 3.2: Offline cross-origin fallback rates preserve exchange integrity', () => {
+      test('Way 3.2: Local cross-origin fallback rates preserve exchange integrity', () => {
         const rateLBP = convertCross(10, 'USD', 'LBP');
         expect(rateLBP).toBe(895000);
       });
@@ -3129,16 +3036,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(isOverpayment).toBe(true);
       });
 
-      test('Way 4.2: Sub-creditor confirms offline settlement remains valid without server sync', () => {
+      test('Way 4.2: Sub-creditor confirms Local settlement remains valid without server sync', () => {
         const localSettlement: Transaction = {
-          id: `tx_w4_offline_settle_${Date.now()}`,
-          contactName: 'Offline Friend W4',
+          id: `tx_w4_Local_settle_${Date.now()}`,
+          contactName: 'Local Friend W4',
           originalAmount: 100,
           originalCurrency: 'EUR',
           signedAmount: 100,
           category: 'Settlement',
           date: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           settled: true,
         };
         storageService.saveTransactions([localSettlement]);
@@ -3147,8 +3054,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     });
   });
 
-  describe('13. Biometrics, WebAuthn & Security Lock Screen Matrix (4 Ways - Online & Offline)', () => {
-    describe('WAY 1: New Reg Account (Biometric WebAuthn Unlock Online & Offline)', () => {
+  describe('13. Biometrics, WebAuthn & Security Lock Screen Matrix (4 Ways - Online)', () => {
+    describe('WAY 1: New Reg Account (Biometric WebAuthn Unlock Online)', () => {
       test('Way 1.1: WebAuthn authenticator detection returns false safely in environments without navigator.credentials', async () => {
         const { isBiometricsAvailable } = await import('../src/utils/biometrics.ts');
         const available = await isBiometricsAvailable();
@@ -3171,9 +3078,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(loaded.security?.isEnabled).toBe(true);
       });
 
-      test('Way 1.3: Biometric authentication operates offline 100% locally without network requests', async () => {
+      test('Way 1.3: Biometric authentication operates Local 100% locally without network requests', async () => {
         const { promptBiometricAuth } = await import('../src/utils/biometrics.ts');
-        const result = await promptBiometricAuth('Unlock FairShare Offline');
+        const result = await promptBiometricAuth('Unlock FairShare Local');
         expect(typeof result).toBe('boolean');
       });
     });
@@ -3192,7 +3099,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(subSecConfig.hideBalances).toBe(true);
       });
 
-      test('Way 2.2: Offline sub-account can unlock via biometrics or fallback pattern', () => {
+      test('Way 2.2: Local sub-account can unlock via biometrics or fallback pattern', () => {
         let unlocked = false;
         const onUnlock = () => { unlocked = true; };
 
@@ -3245,7 +3152,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(isLocked).toBe(false);
       });
 
-      test('Way 4.2: Biometrics and PIN/Pattern operate seamlessly in both online and offline network states', () => {
+      test('Way 4.2: Biometrics and PIN/Pattern operate seamlessly in both online and Local network states', () => {
         const checkAuthMode = (networkOnline: boolean, biometricsOk: boolean) => {
           return biometricsOk ? 'UNLOCKED_BIOMETRICS' : 'FALLBACK_KEYPAD';
         };
@@ -3757,7 +3664,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             username: subCredUsername,
             email: `${subCredUsername}@fairshare.local`,
             password: 'Pass#Sub2026!',
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
           }],
         });
       });
@@ -3784,7 +3691,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               username: subCredUsername,
               email: `${subCredUsername}@fairshare.local`,
               password: 'Pass#Sub2026!',
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
             {
               id: subDebId,
@@ -3792,7 +3699,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               username: subDebUsername,
               email: `${subDebUsername}@fairshare.local`,
               password: 'Pass#SubDeb2026!',
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -3868,7 +3775,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             username: subDeb3User,
             email: `${subDeb3User}@fairshare.sub`,
             password: 'Pass#Sub3!',
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
           }],
         });
 
@@ -3920,7 +3827,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             username: subCred4User,
             email: `${subCred4User}@fairshare.local`,
             password: 'Pass#Sub4!',
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
           }],
         });
       });
@@ -4005,15 +3912,15 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(backToUSD).toBeCloseTo(initialUSD, 1);
       });
 
-      test('Way 1 - Point 2: purgeOnlineVault wipes online keys cleanly while preserving offline accounts', () => {
-        const offAccId = 'acc_offline_preserved_w1';
+      test('Way 1 - Point 2: purgeOnlineVault wipes online keys cleanly while preserving Local accounts', () => {
+        const offAccId = 'acc_Local_preserved_w1';
         storageService.saveContacts([{ id: 'c1', name: `@${u1Deb}`, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, avatarColor: 'bg-emerald-600', createdAt: new Date().toISOString() }], accId1, 'ONLINE');
         storageService.saveTransactions([{ id: 't1', contactId: 'c1', contactName: `@${u1Deb}`, signedAmount: 0, category: 'General', date: new Date().toISOString(), mode: 'ONLINE', status: 'CONFIRMED' }], accId1, 'ONLINE');
         storageService.saveWalletCash(250, accId1, 'ONLINE');
         notificationService.addNotification({ type: 'SECURITY_LOGIN_DETECTED', title: 'Login', message: 'Ok' }, accId1);
 
-        storageService.saveContacts([{ id: 'c_off', name: 'Offline Person', netBalanceUSD: 50, totalGivenUSD: 50, totalPaidUSD: 0, avatarColor: 'bg-indigo-600', createdAt: new Date().toISOString() }], offAccId, 'OFFLINE');
-        storageService.saveWalletCash(500, offAccId, 'OFFLINE');
+        storageService.saveContacts([{ id: 'c_off', name: 'Local Person', netBalanceUSD: 50, totalGivenUSD: 50, totalPaidUSD: 0, avatarColor: 'bg-indigo-600', createdAt: new Date().toISOString() }], offAccId, 'ONLINE');
+        storageService.saveWalletCash(500, offAccId, 'ONLINE');
 
         storageService.purgeOnlineVault(accId1);
 
@@ -4022,8 +3929,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getWalletCash(accId1, 'ONLINE')).toBe(0);
         expect(notificationService.getNotifications(accId1).length).toBe(0);
 
-        expect(storageService.getContacts(offAccId, 'OFFLINE').length).toBe(1);
-        expect(storageService.getWalletCash(offAccId, 'OFFLINE')).toBe(500);
+        expect(storageService.getContacts(offAccId, 'ONLINE').length).toBe(1);
+        expect(storageService.getWalletCash(offAccId, 'ONLINE')).toBe(500);
       });
 
       test('Way 1 - Point 3: Anti-Spam 7 failed attempts triggers 15-minute cooldown and blocks submit for online users', () => {
@@ -4253,45 +4160,45 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     });
 
     // -----------------------------------------------------------------------
-    // ▶ WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Offline <-> Offline)
+    // ▶ WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Local <-> Local)
     // -----------------------------------------------------------------------
     describe('WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Points 1 - 11 Full Invariants)', () => {
       const subCredId = `acc_sub_cred_${Date.now()}`;
       const subDebId = `acc_sub_deb_${Date.now()}`;
 
       test('Way 2 - Point 1: Sub-account wallet cash conversion maintains exact equivalence across currencies', () => {
-        storageService.saveWalletCash(300, subCredId, 'OFFLINE');
-        expect(storageService.getWalletCash(subCredId, 'OFFLINE')).toBe(300);
+        storageService.saveWalletCash(300, subCredId, 'ONLINE');
+        expect(storageService.getWalletCash(subCredId, 'ONLINE')).toBe(300);
 
         const lbpRate = CURRENCY_CONFIG.LBP.rateFromUSD;
         const convertedLBP = Math.round(300 * lbpRate);
-        storageService.saveWalletCash(convertedLBP, subCredId, 'OFFLINE');
-        expect(storageService.getWalletCash(subCredId, 'OFFLINE')).toBe(convertedLBP);
+        storageService.saveWalletCash(convertedLBP, subCredId, 'ONLINE');
+        expect(storageService.getWalletCash(subCredId, 'ONLINE')).toBe(convertedLBP);
       });
 
-      test('Way 2 - Point 2: Sub-account offline vault is completely immune and preserved when online is purged', () => {
-        storageService.saveWalletCash(450, subCredId, 'OFFLINE');
-        storageService.saveContacts([{ id: 'c_sub', name: 'Partner Debtor', netBalanceUSD: 100, totalGivenUSD: 100, totalPaidUSD: 0, avatarColor: 'bg-teal-600', createdAt: new Date().toISOString() }], subCredId, 'OFFLINE');
+      test('Way 2 - Point 2: Sub-account Local vault is completely immune and preserved when online is purged', () => {
+        storageService.saveWalletCash(450, subCredId, 'ONLINE');
+        storageService.saveContacts([{ id: 'c_sub', name: 'Partner Debtor', netBalanceUSD: 100, totalGivenUSD: 100, totalPaidUSD: 0, avatarColor: 'bg-teal-600', createdAt: new Date().toISOString() }], subCredId, 'ONLINE');
 
         storageService.purgeOnlineVault('some_other_online_acc');
 
-        expect(storageService.getWalletCash(subCredId, 'OFFLINE')).toBe(450);
-        expect(storageService.getContacts(subCredId, 'OFFLINE')).toHaveLength(1);
+        expect(storageService.getWalletCash(subCredId, 'ONLINE')).toBe(450);
+        expect(storageService.getContacts(subCredId, 'ONLINE')).toHaveLength(1);
       });
 
-      test('Way 2 - Point 3: Offline sub-accounts NEVER trigger anti-spam cooldown; arbitrary contact names accepted without server checks', () => {
-        // In offline mode, the user can type any custom contact name without availability checks or anti-spam lockouts
-        const currentMode: AppSyncMode = 'OFFLINE';
+      test('Way 2 - Point 3: Local sub-accounts NEVER trigger anti-spam cooldown; arbitrary contact names accepted without server checks', () => {
+        // In Local mode, the user can type any custom contact name without availability checks or anti-spam lockouts
+        const currentMode: AppSyncMode = 'ONLINE';
         const isOnline = (currentMode as string) === 'ONLINE';
         expect(isOnline).toBe(false);
 
-        // Cooldown is NOT enforced in offline mode
-        const offlineContact = 'Any Offline Friend 123';
-        const offlineCheckRequired = isOnline && offlineContact.startsWith('@');
-        expect(offlineCheckRequired).toBe(false);
+        // Cooldown is NOT enforced in Local mode
+        const LocalContact = 'Any Local Friend 123';
+        const LocalCheckRequired = isOnline && LocalContact.startsWith('@');
+        expect(LocalCheckRequired).toBe(false);
       });
 
-      test('Way 2 - Point 4: Offline sub-account auto-locks when document is hidden or blurred', () => {
+      test('Way 2 - Point 4: Local sub-account auto-locks when document is hidden or blurred', () => {
         let isLocked = false;
         const securityEnabled = true;
         const onBlur = () => { if (securityEnabled) isLocked = true; };
@@ -4299,23 +4206,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(isLocked).toBe(true);
       });
 
-      test('Way 2 - Point 5: Offline sub-account cross-tab storage sync updates active ledger state', () => {
+      test('Way 2 - Point 5: Local sub-account cross-tab storage sync updates active ledger state', () => {
         const subTx: Transaction = {
           id: `tx_sub_sync_${Date.now()}`,
           contactName: 'Partner Debtor',
           signedAmount: -120,
           category: 'Supplies',
           date: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
-        storageService.saveTransactions([subTx], subCredId, 'OFFLINE');
-        const loaded = storageService.getTransactions(subCredId, 'OFFLINE');
+        storageService.saveTransactions([subTx], subCredId, 'ONLINE');
+        const loaded = storageService.getTransactions(subCredId, 'ONLINE');
         expect(loaded).toHaveLength(1);
         expect(loaded[0].signedAmount).toBe(-120);
       });
 
-      test('Way 2 - Point 6: Settlement rate options (Fixed Date Rate vs Floating Rate) are available in OFFLINE mode', () => {
-        const offlineFixedTx: Transaction = {
+      test('Way 2 - Point 6: Settlement rate options (Fixed Date Rate vs Floating Rate) are available in Local mode', () => {
+        const LocalFixedTx: Transaction = {
           id: `tx_off_fixed_${Date.now()}`,
           contactName: 'Partner Debtor',
           signedAmount: -200,
@@ -4324,9 +4231,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           settlementRateType: 'FIXED_AT_CREATION',
           category: 'Equipment',
           date: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
-        const offlineFloatingTx: Transaction = {
+        const LocalFloatingTx: Transaction = {
           id: `tx_off_float_${Date.now()}`,
           contactName: 'Partner Debtor',
           signedAmount: -300,
@@ -4335,11 +4242,11 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           settlementRateType: 'FLOATING_MARKET_RATE',
           category: 'Equipment',
           date: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
 
-        expect(offlineFixedTx.settlementRateType).toBe('FIXED_AT_CREATION');
-        expect(offlineFloatingTx.settlementRateType).toBe('FLOATING_MARKET_RATE');
+        expect(LocalFixedTx.settlementRateType).toBe('FIXED_AT_CREATION');
+        expect(LocalFloatingTx.settlementRateType).toBe('FLOATING_MARKET_RATE');
       });
 
       test('Way 2 - Point 7: Sub-account double-submit guard blocks duplicate submissions', () => {
@@ -4361,15 +4268,15 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(parsed.amount).toBe(250.25);
       });
 
-      test('Way 2 - Point 9: Offline deletion freedom (Offline mode permits local deletion as well as Archive Room)', () => {
-        // In OFFLINE mode, deletion is NOT blocked. User has freedom to delete contact locally
-        const offlineMode: AppSyncMode = 'OFFLINE';
-        const isOffline = offlineMode === 'OFFLINE';
-        expect(isOffline).toBe(true);
+      test('Way 2 - Point 9: Local deletion freedom (Local mode permits local deletion as well as Archive Room)', () => {
+        // In Local mode, deletion is NOT blocked. User has freedom to delete contact locally
+        const LocalMode: AppSyncMode = 'ONLINE';
+        const isLocal = LocalMode === 'ONLINE';
+        expect(isLocal).toBe(true);
 
         const contactToDelete: Contact = {
-          id: 'c_offline_delete_w2',
-          name: 'Temporary Offline Contact',
+          id: 'c_Local_delete_w2',
+          name: 'Temporary Local Contact',
           netBalanceUSD: 0,
           totalGivenUSD: 0,
           totalPaidUSD: 0,
@@ -4377,16 +4284,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           createdAt: new Date().toISOString(),
         };
 
-        // Offline mode allows both archiving and direct deletion
-        const canDeleteInOffline = isOffline;
-        expect(canDeleteInOffline).toBe(true);
+        // Local mode allows both archiving and direct deletion
+        const canDeleteInLocal = isLocal;
+        expect(canDeleteInLocal).toBe(true);
 
         // Also allows archiving
-        const canArchiveInOffline = isOffline;
-        expect(canArchiveInOffline).toBe(true);
+        const canArchiveInLocal = isLocal;
+        expect(canArchiveInLocal).toBe(true);
       });
 
-      test('Way 2 - Point 10: Sub-account local date consistency and draft save/restore in offline mode', () => {
+      test('Way 2 - Point 10: Sub-account local date consistency and draft save/restore in Local mode', () => {
         const draftKey = `fairshare_draft_SUB_${subCredId}`;
         localStorage.setItem(draftKey, JSON.stringify({ contactInput: 'Partner B', rawAmountValue: '250,25' }));
         expect(JSON.parse(localStorage.getItem(draftKey)!).rawAmountValue).toBe('250,25');
@@ -4402,7 +4309,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           category: 'Rent & Utilities',
           reasons: ['Rent & Utilities', 'Groceries'],
           date: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
         expect(subTx.reasons).toContain('Groceries');
 
@@ -4422,20 +4329,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Way 3 - Point 1: Cross-origin wallet cash conversion', () => {
         storageService.saveWalletCash(150, regCred3Id, 'ONLINE');
-        storageService.saveWalletCash(500, subDeb3Id, 'OFFLINE');
+        storageService.saveWalletCash(500, subDeb3Id, 'ONLINE');
         expect(storageService.getWalletCash(regCred3Id, 'ONLINE')).toBe(150);
-        expect(storageService.getWalletCash(subDeb3Id, 'OFFLINE')).toBe(500);
+        expect(storageService.getWalletCash(subDeb3Id, 'ONLINE')).toBe(500);
       });
 
-      test('Way 3 - Point 2: Online creditor logout purges online keys; sub-account debtor offline keys preserved', () => {
+      test('Way 3 - Point 2: Online creditor logout purges online keys; sub-account debtor Local keys preserved', () => {
         storageService.saveWalletCash(150, regCred3Id, 'ONLINE');
-        storageService.saveWalletCash(500, subDeb3Id, 'OFFLINE');
+        storageService.saveWalletCash(500, subDeb3Id, 'ONLINE');
         storageService.purgeOnlineVault(regCred3Id);
         expect(storageService.getWalletCash(regCred3Id, 'ONLINE')).toBe(0);
-        expect(storageService.getWalletCash(subDeb3Id, 'OFFLINE')).toBe(500);
+        expect(storageService.getWalletCash(subDeb3Id, 'ONLINE')).toBe(500);
       });
 
-      test('Way 3 - Point 3: Online creditor typing invalid online handle triggers anti-spam check; offline sub-contact unaffected', () => {
+      test('Way 3 - Point 3: Online creditor typing invalid online handle triggers anti-spam check; Local sub-contact unaffected', () => {
         const isOnline = true;
         const targetHandle = 'unregistered_handle_xyz';
         const willCheckOnline = isOnline && targetHandle.length > 0;
@@ -4543,26 +4450,26 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const regDeb4Id = `acc_reg4_${Date.now()}`;
 
       test('Way 4 - Point 1: Inverted wallet cash conversion', () => {
-        storageService.saveWalletCash(600, subCred4Id, 'OFFLINE');
-        expect(storageService.getWalletCash(subCred4Id, 'OFFLINE')).toBe(600);
+        storageService.saveWalletCash(600, subCred4Id, 'ONLINE');
+        expect(storageService.getWalletCash(subCred4Id, 'ONLINE')).toBe(600);
       });
 
-      test('Way 4 - Point 2: Online debtor logout purges online keys while sub-account creditor offline vault remains 100% intact', () => {
-        storageService.saveWalletCash(600, subCred4Id, 'OFFLINE');
+      test('Way 4 - Point 2: Online debtor logout purges online keys while sub-account creditor Local vault remains 100% intact', () => {
+        storageService.saveWalletCash(600, subCred4Id, 'ONLINE');
         storageService.saveWalletCash(200, regDeb4Id, 'ONLINE');
 
         storageService.purgeOnlineVault(regDeb4Id);
 
         expect(storageService.getWalletCash(regDeb4Id, 'ONLINE')).toBe(0);
-        expect(storageService.getWalletCash(subCred4Id, 'OFFLINE')).toBe(600);
+        expect(storageService.getWalletCash(subCred4Id, 'ONLINE')).toBe(600);
       });
 
-      test('Way 4 - Point 3: Sub-account creditor operating offline is never blocked by online anti-spam', () => {
-        const offlineKey = 'sub_cred_offline_key';
-        // Offline interactions do not increment online failed lookups
-        const isOffline = true;
-        expect(isOffline).toBe(true);
-        expect(CooldownStorage.isAntiSpamCooldownActive(offlineKey)).toBe(false);
+      test('Way 4 - Point 3: Sub-account creditor operating Local is never blocked by online anti-spam', () => {
+        const LocalKey = 'sub_cred_Local_key';
+        // Local interactions do not increment online failed lookups
+        const isLocal = true;
+        expect(isLocal).toBe(true);
+        expect(CooldownStorage.isAntiSpamCooldownActive(LocalKey)).toBe(false);
       });
 
       test('Way 4 - Point 4: Inverted auto-lock on blur/hidden', () => {
@@ -4579,10 +4486,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           signedAmount: -400,
           category: 'Project',
           date: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
-        storageService.saveTransactions([invTx], subCred4Id, 'OFFLINE');
-        expect(storageService.getTransactions(subCred4Id, 'OFFLINE')).toHaveLength(1);
+        storageService.saveTransactions([invTx], subCred4Id, 'ONLINE');
+        expect(storageService.getTransactions(subCred4Id, 'ONLINE')).toHaveLength(1);
       });
 
       test('Way 4 - Point 6: Inverted mode supports both FIXED_AT_CREATION and FLOATING_MARKET_RATE', () => {
@@ -4611,9 +4518,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 4 - Point 9: Inverted Archive Room & Deletion (Sub-creditor has local deletion, online debtor has online immutability)', () => {
-        // Sub-creditor operating offline can delete local records if desired
-        const subMode: AppSyncMode = 'OFFLINE';
-        expect(subMode === 'OFFLINE').toBe(true);
+        // Sub-creditor operating Local can delete local records if desired
+        const subMode: AppSyncMode = 'ONLINE';
+        expect(subMode === 'ONLINE').toBe(true);
 
         // Counterparty debtor on online mode has deletion blocked
         const debtorOnlineMode: AppSyncMode = 'ONLINE';
@@ -4636,7 +4543,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           category: 'Project Funding',
           reasons: ['Project Funding', 'General'],
           date: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
         expect(invTx.reasons).toHaveLength(2);
 
@@ -4682,7 +4589,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const submitWithTryFinally = () => {
           isSubmitting = true;
           try {
-            throw new Error('Simulated Network Offline 500');
+            throw new Error('Simulated Network Local 500');
           } catch {
             // Handled
           } finally {
@@ -4713,16 +4620,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(floatingHalfUSD).toBeLessThan(fixedHalfUSD);
       });
 
-      test('Way 1.4: Draft Purge on Logout wipes fairshare_draft_ONLINE and keeps OFFLINE drafts intact', () => {
+      test('Way 1.4: Draft Purge on Logout wipes fairshare_draft_ONLINE and keeps Local drafts intact', () => {
         localStorage.setItem('fairshare_draft_ONLINE', JSON.stringify({ amount: '500', contact: 'Zaid' }));
-        localStorage.setItem('fairshare_draft_OFFLINE', JSON.stringify({ amount: '200', contact: 'Karim' }));
+        localStorage.setItem('fairshare_draft_ONLINE', JSON.stringify({ amount: '200', contact: 'Karim' }));
         expect(localStorage.getItem('fairshare_draft_ONLINE')).not.toBeNull();
-        expect(localStorage.getItem('fairshare_draft_OFFLINE')).not.toBeNull();
+        expect(localStorage.getItem('fairshare_draft_ONLINE')).not.toBeNull();
 
         storageService.purgeOnlineVault(accW1);
 
         expect(localStorage.getItem('fairshare_draft_ONLINE')).toBeNull();
-        expect(localStorage.getItem('fairshare_draft_OFFLINE')).not.toBeNull();
+        expect(localStorage.getItem('fairshare_draft_ONLINE')).not.toBeNull();
       });
 
       test('Way 1.5: Arabic-Indic, leading dot, trailing dot and space-separated thousands parsing', () => {
@@ -4857,9 +4764,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     });
 
     // -----------------------------------------------------------------------
-    // ▶ WAY 2: Offline <---> Offline
+    // ▶ WAY 2: Local <---> Local
     // -----------------------------------------------------------------------
-    describe('WAY 2: Offline <---> Offline Hardening Invariants', () => {
+    describe('WAY 2: Local <---> Local Hardening Invariants', () => {
       const subOffKey = `sub_off_${Date.now()}`;
 
       test('Way 2.1: Sub-account 3-rejection shield isolated to local transactions', () => {
@@ -4867,20 +4774,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(count >= 3).toBe(true);
       });
 
-      test('Way 2.2: Offline error recovery safely resets isSubmitting in finally', () => {
+      test('Way 2.2: Local error recovery safely resets isSubmitting in finally', () => {
         let busy = true;
         try { busy = false; } finally { busy = false; }
         expect(busy).toBe(false);
       });
 
-      test('Way 2.3: Offline cross-currency hyperinflation partial repayment tracking', () => {
+      test('Way 2.3: Local cross-currency hyperinflation partial repayment tracking', () => {
         const debtEur = 100;
         const rateNow = 1.08;
         const usdEquivalent = Number((debtEur * rateNow).toFixed(2));
         expect(usdEquivalent).toBe(108);
       });
 
-      test('Way 2.4: Offline drafts are never purged by online logout actions', () => {
+      test('Way 2.4: Local drafts are never purged by online logout actions', () => {
         localStorage.setItem(`fairshare_draft_${subOffKey}`, JSON.stringify({ note: 'Sub-account safe' }));
         storageService.purgeOnlineVault('acc_different_online');
         expect(localStorage.getItem(`fairshare_draft_${subOffKey}`)).not.toBeNull();
@@ -4913,11 +4820,11 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(locked).toBe(false);
       });
 
-      test('Way 2.8: Offline contacts bypass 7-attempt server anti-spam', () => {
-        expect(CooldownStorage.isAntiSpamCooldownActive('offline_arbitrary')).toBe(false);
+      test('Way 2.8: Local contacts bypass 7-attempt server anti-spam', () => {
+        expect(CooldownStorage.isAntiSpamCooldownActive('Local_arbitrary')).toBe(false);
       });
 
-      test('Way 2.9: Offline <---> Offline Sub-account 4MB & 10,000 Transactions Shield (HTTP 413)', async () => {
+      test('Way 2.9: Local <---> Local Sub-account 4MB & 10,000 Transactions Shield (HTTP 413)', async () => {
         // 1. Oversized note (>20,000 chars) -> 413
         const resNote = await request(app)
           .post('/api/transactions/create-online')
@@ -4943,7 +4850,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           .send({
             userId: 'sub_off_user',
             accountId: 'sub_off_user',
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
             contacts: [],
             transactions: Array.from({ length: 10005 }, (_, i) => ({ id: `t_${i}`, originalAmount: 10 })),
           });
@@ -4958,7 +4865,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           .send({
             userId: 'sub_off_user',
             accountId: 'sub_off_user',
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
             contacts: [{ id: 'c1', name: 'Test', note: largeString }],
             transactions: [],
           });
@@ -4971,7 +4878,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           .send({
             userId: 'sub_off_user',
             accountId: 'sub_off_user',
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
             contacts: [{ id: 'c1', name: 'Valid Contact' }],
             transactions: [{ id: 't1', originalAmount: 50, originalCurrency: 'USD' }],
           });
@@ -5002,7 +4909,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(rem).toBe(150);
       });
 
-      test('Way 3.4: Online creditor logout wipes online draft while sub-debtor offline data is untouched', () => {
+      test('Way 3.4: Online creditor logout wipes online draft while sub-debtor Local data is untouched', () => {
         localStorage.setItem('fairshare_draft_ONLINE', 'temp');
         storageService.purgeOnlineVault('acc_online_cred');
         expect(localStorage.getItem('fairshare_draft_ONLINE')).toBeNull();
@@ -5113,8 +5020,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(lockedUSD).toBe(100);
       });
 
-      test('Way 4.4: Online debtor logout does not affect sub-creditor offline vault', () => {
-        const subVaultKey = 'fairshare_contacts_sub_inv_OFFLINE';
+      test('Way 4.4: Online debtor logout does not affect sub-creditor Local vault', () => {
+        const subVaultKey = 'fairshare_contacts_sub_inv_ONLINE';
         localStorage.setItem(subVaultKey, 'intact');
         storageService.purgeOnlineVault('acc_online_debtor');
         expect(localStorage.getItem(subVaultKey)).toBe('intact');
@@ -5137,7 +5044,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 4.8: Inverted sub-account operation is immune to online anti-spam lock', () => {
-        expect(CooldownStorage.isAntiSpamCooldownActive('sub_inverted_offline')).toBe(false);
+        expect(CooldownStorage.isAntiSpamCooldownActive('sub_inverted_Local')).toBe(false);
       });
 
       test('Way 4.9: Sub-Account Creditor <---> Online Debtor Inverted Oversized Payload Shield (HTTP 413)', async () => {
@@ -5166,7 +5073,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           .send({
             userId: 'sub_creditor_id',
             accountId: 'sub_creditor_id',
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
             contacts: [],
             transactions: Array.from({ length: 10005 }, (_, i) => ({ id: `t4_${i}`, originalAmount: 10 })),
           });
@@ -5181,7 +5088,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           .send({
             userId: 'sub_creditor_id',
             accountId: 'sub_creditor_id',
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
             contacts: [{ id: 'c1', name: 'Test', note: largeString }],
             transactions: [],
           });
@@ -5194,7 +5101,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           .send({
             userId: 'sub_creditor_id',
             accountId: 'sub_creditor_id',
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
             contacts: [{ id: 'c1', name: 'Inverted Contact' }],
             transactions: [{ id: 't1', originalAmount: 80, originalCurrency: 'USD' }],
           });
@@ -5570,7 +5477,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             originalCurrency: 'USD',
             category: 'Debt',
             date: new Date().toISOString(),
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
             status: 'CONFIRMED',
           },
         });
@@ -5589,7 +5496,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             originalCurrency: 'USD',
             category: 'Debt',
             date: new Date().toISOString(),
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
             status: 'CONFIRMED',
           },
         });
@@ -5598,7 +5505,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           userA: sub2A.username,
           userB: sub2B.username,
           currency: 'USD',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           debtTransactionIds: [txA, txB],
         });
 
@@ -5629,7 +5536,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Symmetrical 4-Way Multi-Installment Tri-Currency Repayment with different currencies, changing rates, overpayment block, and repaymentHistory', async () => {
         const ways = [
           { label: 'WAY 1', cred: reg1A, deb: reg1B, mode: 'ONLINE', curr2: 'GBP', rate2AtoB: 0.85, rate2BtoC: 4.76, rate2AtoC: 4.046, amt2: 42.5 },
-          { label: 'WAY 2', cred: sub2A, deb: sub2B, mode: 'OFFLINE', curr2: 'SAR', rate2AtoB: 4.10, rate2BtoC: 0.98, rate2AtoC: 4.018, amt2: 205 },
+          { label: 'WAY 2', cred: sub2A, deb: sub2B, mode: 'ONLINE', curr2: 'SAR', rate2AtoB: 4.10, rate2BtoC: 0.98, rate2AtoC: 4.018, amt2: 205 },
           { label: 'WAY 3', cred: reg1A, deb: sub2B, mode: 'ONLINE', curr2: 'CAD', rate2AtoB: 1.48, rate2BtoC: 2.75, rate2AtoC: 4.07, amt2: 74 },
           { label: 'WAY 4', cred: sub2A, deb: reg1B, mode: 'ONLINE', curr2: 'AED', rate2AtoB: 4.00, rate2BtoC: 1.02, rate2AtoC: 4.08, amt2: 200 },
         ];
@@ -5716,7 +5623,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Symmetrical 4-Way strict HTTP 400 rejection on foreign overpayment (including stronger-currency numeric trap) & variable-rate partial repayments', async () => {
         const ways = [
           { cred: reg1A, deb: reg1B, mode: 'ONLINE', overAmt: 48, overCurr: 'EUR', overRate: 1.08 },   // 48 EUR = 51.84 USD > 50 USD!
-          { cred: sub2A, deb: sub2B, mode: 'OFFLINE', overAmt: 45, overCurr: 'GBP', overRate: 1.26 },  // 45 GBP = 56.70 USD > 50 USD!
+          { cred: sub2A, deb: sub2B, mode: 'ONLINE', overAmt: 45, overCurr: 'GBP', overRate: 1.26 },  // 45 GBP = 56.70 USD > 50 USD!
           { cred: reg1A, deb: sub2B, mode: 'ONLINE', overAmt: 225, overCurr: 'SAR', overRate: 3.75 },  // 225 SAR = 60 USD > 50 USD!
           { cred: sub2A, deb: reg1B, mode: 'ONLINE', overAmt: 70, overCurr: 'EUR', overRate: 1.08 },   // 70 EUR = 75.60 USD > 50 USD!
         ];
@@ -5903,7 +5810,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Symmetrical 4-Way Direct Income/Expense mutability with wallet cash adjustment vs Bilateral Debt Deletion Immunity (HTTP 403 Forbidden)', async () => {
         const ways19_8 = [
           { label: 'WAY 1', cred: reg1A, deb: reg1B, mode: 'ONLINE' },
-          { label: 'WAY 2', cred: sub2A, deb: sub2B, mode: 'OFFLINE' },
+          { label: 'WAY 2', cred: sub2A, deb: sub2B, mode: 'ONLINE' },
           { label: 'WAY 3', cred: reg1A, deb: sub2B, mode: 'ONLINE' },
           { label: 'WAY 4', cred: sub2A, deb: reg1B, mode: 'ONLINE' },
         ];
@@ -6061,7 +5968,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Symmetrical 4-Way Creditor decreases confirmed debt immediately without debtor approval, whereas debt increase requires counterparty approval & blocks self-approval', async () => {
         const ways19_9 = [
           { label: 'WAY 1', cred: reg1A, deb: reg1B, mode: 'ONLINE' },
-          { label: 'WAY 2', cred: sub2A, deb: sub2B, mode: 'OFFLINE' },
+          { label: 'WAY 2', cred: sub2A, deb: sub2B, mode: 'ONLINE' },
           { label: 'WAY 3', cred: reg1A, deb: sub2B, mode: 'ONLINE' },
           { label: 'WAY 4', cred: sub2A, deb: reg1B, mode: 'ONLINE' },
         ];
@@ -6276,23 +6183,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             date: new Date().toISOString(),
             flowType: 'THEY_GAVE_YOU',
             isDirectCashflow: false,
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
           },
         ];
 
         // Should not crash when localStorage is full!
         expect(() => {
-          storageService.saveTransactions(testTxs, 'acc_quota_test', 'OFFLINE');
+          storageService.saveTransactions(testTxs, 'acc_quota_test', 'ONLINE');
         }).not.toThrow();
 
         // Verified in-memory fallback
-        const retrieved = storageService.getTransactions('acc_quota_test', 'OFFLINE');
+        const retrieved = storageService.getTransactions('acc_quota_test', 'ONLINE');
         expect(retrieved.length).toBeGreaterThanOrEqual(1);
         expect(retrieved[0].id).toBe(`tx_quota_${secTs}`);
-
-        // Offline vault sync also degrades safely without throwing
-        const vaultRes = await offlineVaultService.syncToVault();
-        expect(vaultRes.success).toBe(true);
 
         // Restore original setItem and storage state
         localStorage.setItem = origSetItem;
@@ -6396,9 +6299,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('20.5: Multi-Device Active Concurrent Sessions & Live Bidirectional Sync Across The 4 Ways Matrix', async () => {
         const fourWaysUsers = [
           { way: 'WAY 1 (Online <-> Online)', uName: `multi_w1_${secTs}`, uEmail: `multi_w1_${secTs}@test-concurrent.com`, mode: 'ONLINE' },
-          { way: 'WAY 2 (Sub <-> Sub)', uName: `multi_w2_${secTs}`, uEmail: `multi_w2_${secTs}@test-concurrent.com`, mode: 'OFFLINE' },
+          { way: 'WAY 2 (Sub <-> Sub)', uName: `multi_w2_${secTs}`, uEmail: `multi_w2_${secTs}@test-concurrent.com`, mode: 'ONLINE' },
           { way: 'WAY 3 (Online <-> Sub)', uName: `multi_w3_${secTs}`, uEmail: `multi_w3_${secTs}@test-concurrent.com`, mode: 'ONLINE' },
-          { way: 'WAY 4 (Sub <-> Online)', uName: `multi_w4_${secTs}`, uEmail: `multi_w4_${secTs}@test-concurrent.com`, mode: 'OFFLINE' },
+          { way: 'WAY 4 (Sub <-> Online)', uName: `multi_w4_${secTs}`, uEmail: `multi_w4_${secTs}@test-concurrent.com`, mode: 'ONLINE' },
         ];
 
         for (const w of fourWaysUsers) {
@@ -6604,9 +6507,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('20.7: Payload Limits & 413 Handling & System Resilience Across The 4 Ways Matrix', async () => {
         const payloadWays = [
           { way: 'WAY 1 (Online <-> Online)', sender: 'w1_sender_ov', target: 'w1_target_ov', mode: 'ONLINE' },
-          { way: 'WAY 2 (Sub <-> Sub)', sender: 'w2_sender_ov', target: 'w2_target_ov', mode: 'OFFLINE' },
+          { way: 'WAY 2 (Sub <-> Sub)', sender: 'w2_sender_ov', target: 'w2_target_ov', mode: 'ONLINE' },
           { way: 'WAY 3 (Online <-> Sub)', sender: 'w3_sender_ov', target: 'w3_target_ov', mode: 'ONLINE' },
-          { way: 'WAY 4 (Sub <-> Online)', sender: 'w4_sender_ov', target: 'w4_target_ov', mode: 'OFFLINE' },
+          { way: 'WAY 4 (Sub <-> Online)', sender: 'w4_sender_ov', target: 'w4_target_ov', mode: 'ONLINE' },
         ];
 
         for (const pw of payloadWays) {
@@ -6770,9 +6673,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const origUsd = 100.0;
         const invariantWays = [
           { name: 'WAY 1 (Online <-> Online)', cred: uInvCred, deb: uInvDeb, credId: idInvCred, debId: idInvDeb, mode: 'ONLINE' as const },
-          { name: 'WAY 2 (Sub <-> Sub)', cred: `sub_c_${invTs}`, deb: `sub_d_${invTs}`, credId: `usr_sub_c_${invTs}`, debId: `usr_sub_d_${invTs}`, mode: 'OFFLINE' as const },
+          { name: 'WAY 2 (Sub <-> Sub)', cred: `sub_c_${invTs}`, deb: `sub_d_${invTs}`, credId: `usr_sub_c_${invTs}`, debId: `usr_sub_d_${invTs}`, mode: 'ONLINE' as const },
           { name: 'WAY 3 (Online <-> Sub)', cred: uInvCred, deb: `sub_d3_${invTs}`, credId: idInvCred, debId: `usr_sub_d3_${invTs}`, mode: 'ONLINE' as const },
-          { name: 'WAY 4 (Sub <-> Online)', cred: `sub_c4_${invTs}`, deb: uInvDeb, credId: `usr_sub_c4_${invTs}`, debId: idInvDeb, mode: 'OFFLINE' as const },
+          { name: 'WAY 4 (Sub <-> Online)', cred: `sub_c4_${invTs}`, deb: uInvDeb, credId: `usr_sub_c4_${invTs}`, debId: idInvDeb, mode: 'ONLINE' as const },
         ];
 
         for (let i = 0; i < invariantWays.length; i++) {
@@ -6911,9 +6814,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         // 4. Test Due-Date Lifecycle across the 4 Ways Matrix on Live Server
         const leapWays = [
           { name: 'WAY 1 (Online <-> Online)', cred: uInvCred, deb: uInvDeb, credId: idInvCred, debId: idInvDeb, mode: 'ONLINE' as const },
-          { name: 'WAY 2 (Sub <-> Sub)', cred: `sub_lc_${invTs}`, deb: `sub_ld_${invTs}`, credId: `usr_sub_lc_${invTs}`, debId: `usr_sub_ld_${invTs}`, mode: 'OFFLINE' as const },
+          { name: 'WAY 2 (Sub <-> Sub)', cred: `sub_lc_${invTs}`, deb: `sub_ld_${invTs}`, credId: `usr_sub_lc_${invTs}`, debId: `usr_sub_ld_${invTs}`, mode: 'ONLINE' as const },
           { name: 'WAY 3 (Online <-> Sub)', cred: uInvCred, deb: `sub_ld3_${invTs}`, credId: idInvCred, debId: `usr_sub_ld3_${invTs}`, mode: 'ONLINE' as const },
-          { name: 'WAY 4 (Sub <-> Online)', cred: `sub_lc4_${invTs}`, deb: uInvDeb, credId: `usr_sub_lc4_${invTs}`, debId: idInvDeb, mode: 'OFFLINE' as const },
+          { name: 'WAY 4 (Sub <-> Online)', cred: `sub_lc4_${invTs}`, deb: uInvDeb, credId: `usr_sub_lc4_${invTs}`, debId: idInvDeb, mode: 'ONLINE' as const },
         ];
 
         for (let i = 0; i < leapWays.length; i++) {
@@ -6992,9 +6895,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('21.5: Concurrent Double FIFO Settlement Race with Mutex Row Locking Across The 4 Ways Matrix', async () => {
         const fifoWays = [
           { name: 'WAY 1 (Online <-> Online)', cred: uFifoCred, deb: uFifoDeb, credId: idFifoCred, debId: idFifoDeb, mode: 'ONLINE' as const },
-          { name: 'WAY 2 (Sub <-> Sub)', cred: `sub_fc_${invTs}`, deb: `sub_fd_${invTs}`, credId: `usr_sub_fc_${invTs}`, debId: `usr_sub_fd_${invTs}`, mode: 'OFFLINE' as const },
+          { name: 'WAY 2 (Sub <-> Sub)', cred: `sub_fc_${invTs}`, deb: `sub_fd_${invTs}`, credId: `usr_sub_fc_${invTs}`, debId: `usr_sub_fd_${invTs}`, mode: 'ONLINE' as const },
           { name: 'WAY 3 (Online <-> Sub)', cred: uFifoCred, deb: `sub_fd3_${invTs}`, credId: idFifoCred, debId: `usr_sub_fd3_${invTs}`, mode: 'ONLINE' as const },
-          { name: 'WAY 4 (Sub <-> Online)', cred: `sub_fc4_${invTs}`, deb: uFifoDeb, credId: `usr_sub_fc4_${invTs}`, debId: idFifoDeb, mode: 'OFFLINE' as const },
+          { name: 'WAY 4 (Sub <-> Online)', cred: `sub_fc4_${invTs}`, deb: uFifoDeb, credId: `usr_sub_fc4_${invTs}`, debId: idFifoDeb, mode: 'ONLINE' as const },
         ];
 
         for (let i = 0; i < fifoWays.length; i++) {
@@ -7116,9 +7019,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         const uniWays = [
           { way: 'WAY 1 (Online <-> Online)', sender: uInvCred, target: uInvDeb, mode: 'ONLINE' as const },
-          { way: 'WAY 2 (Sub <-> Sub)', sender: `sub1_${invTs}`, target: `sub2_${invTs}`, mode: 'OFFLINE' as const },
+          { way: 'WAY 2 (Sub <-> Sub)', sender: `sub1_${invTs}`, target: `sub2_${invTs}`, mode: 'ONLINE' as const },
           { way: 'WAY 3 (Online <-> Sub)', sender: uInvCred, target: `sub3_${invTs}`, mode: 'ONLINE' as const },
-          { way: 'WAY 4 (Sub <-> Online)', sender: `sub4_${invTs}`, target: uInvDeb, mode: 'OFFLINE' as const },
+          { way: 'WAY 4 (Sub <-> Online)', sender: `sub4_${invTs}`, target: uInvDeb, mode: 'ONLINE' as const },
         ];
 
         for (const [idx, w] of uniWays.entries()) {
@@ -7176,9 +7079,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('21.7: Network Flapping / Chaos Simulation (5 Rapid Drops & Reconnects) Across The 4 Ways Matrix', async () => {
         const flapWays = [
           { name: 'WAY 1 (Online)', userId: `usr_flap_w1_${invTs}`, mode: 'ONLINE' as const },
-          { name: 'WAY 2 (Sub/Offline)', userId: `usr_flap_w2_${invTs}`, mode: 'OFFLINE' as const },
+          { name: 'WAY 2 (Sub-Account)', userId: `usr_flap_w2_${invTs}`, mode: 'ONLINE' as const },
           { name: 'WAY 3 (Hybrid Online)', userId: `usr_flap_w3_${invTs}`, mode: 'ONLINE' as const },
-          { name: 'WAY 4 (Hybrid Sub)', userId: `usr_flap_w4_${invTs}`, mode: 'OFFLINE' as const },
+          { name: 'WAY 4 (Hybrid Sub)', userId: `usr_flap_w4_${invTs}`, mode: 'ONLINE' as const },
         ];
 
         for (const [wIdx, fw] of flapWays.entries()) {
@@ -7232,9 +7135,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('21.8: Audit Trail Non-Repudiation (Immutable History & Roles) Across The 4 Ways Matrix', async () => {
         const auditWays = [
           { name: 'WAY 1 (Online <-> Online)', cred: uAuditCred, deb: uAuditDeb, credId: idAuditCred, debId: idAuditDeb, mode: 'ONLINE' as const },
-          { name: 'WAY 2 (Sub <-> Sub)', cred: `sub_ac_${invTs}`, deb: `sub_ad_${invTs}`, credId: `usr_sub_ac_${invTs}`, debId: `usr_sub_ad_${invTs}`, mode: 'OFFLINE' as const },
+          { name: 'WAY 2 (Sub <-> Sub)', cred: `sub_ac_${invTs}`, deb: `sub_ad_${invTs}`, credId: `usr_sub_ac_${invTs}`, debId: `usr_sub_ad_${invTs}`, mode: 'ONLINE' as const },
           { name: 'WAY 3 (Online <-> Sub)', cred: uAuditCred, deb: `sub_ad3_${invTs}`, credId: idAuditCred, debId: `usr_sub_ad3_${invTs}`, mode: 'ONLINE' as const },
-          { name: 'WAY 4 (Sub <-> Online)', cred: `sub_ac4_${invTs}`, deb: uAuditDeb, credId: `usr_sub_ac4_${invTs}`, debId: idAuditDeb, mode: 'OFFLINE' as const },
+          { name: 'WAY 4 (Sub <-> Online)', cred: `sub_ac4_${invTs}`, deb: uAuditDeb, credId: `usr_sub_ac4_${invTs}`, debId: idAuditDeb, mode: 'ONLINE' as const },
         ];
 
         for (let i = 0; i < auditWays.length; i++) {
@@ -7346,9 +7249,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('21.9: Zero-Balance Phantom Unarchive Guard Across The 4 Ways Matrix', async () => {
         const phantomWays = [
           { name: 'WAY 1 (Online)', userId: `usr_ghost_w1_${invTs}`, username: `ghost_u1_${invTs}`, mode: 'ONLINE' as const },
-          { name: 'WAY 2 (Sub/Offline)', userId: `usr_ghost_w2_${invTs}`, username: `ghost_u2_${invTs}`, mode: 'OFFLINE' as const },
+          { name: 'WAY 2 (Sub-Account)', userId: `usr_ghost_w2_${invTs}`, username: `ghost_u2_${invTs}`, mode: 'ONLINE' as const },
           { name: 'WAY 3 (Hybrid Online)', userId: `usr_ghost_w3_${invTs}`, username: `ghost_u3_${invTs}`, mode: 'ONLINE' as const },
-          { name: 'WAY 4 (Hybrid Sub)', userId: `usr_ghost_w4_${invTs}`, username: `ghost_u4_${invTs}`, mode: 'OFFLINE' as const },
+          { name: 'WAY 4 (Hybrid Sub)', userId: `usr_ghost_w4_${invTs}`, username: `ghost_u4_${invTs}`, mode: 'ONLINE' as const },
         ];
 
         for (const [wIdx, pw] of phantomWays.entries()) {
@@ -10432,11 +10335,11 @@ test('Way 2 (Sub <-> Sub): Sub-account A creates 50 IQD debt to Sub B, Sub B neg
 
       test('Way 2 (Sub <-> Sub): Sub-accounts contact list stability under rapid multi-contact additions and repeated sync cycles', async () => {
         // Ensure sub-account contacts sync and remain stable without disappearing
-        const initialPull = await request(app).get(`/api/sync/pull?userId=${targetObj.id}&mode=OFFLINE`);
+        const initialPull = await request(app).get(`/api/sync/pull?userId=${targetObj.id}&mode=ONLINE`);
         expect(initialPull.status).toBe(200);
 
         for (let c = 0; c < 5; c++) {
-          const poll = await request(app).get(`/api/sync/pull?userId=${targetObj.id}&mode=OFFLINE`);
+          const poll = await request(app).get(`/api/sync/pull?userId=${targetObj.id}&mode=ONLINE`);
           expect(poll.status).toBe(200);
         }
       });

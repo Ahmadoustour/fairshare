@@ -23,7 +23,7 @@ interface ArchiveRoomModalProps {
   currencyCode: CurrencyCode;
   lang: Language;
   onRestoreContact: (contactId: string) => void;
-  activeSyncMode?: 'OFFLINE' | 'ONLINE';
+  activeSyncMode?: 'ONLINE';
 }
 
 export const ArchiveRoomModal: React.FC<ArchiveRoomModalProps> = ({
@@ -34,7 +34,7 @@ export const ArchiveRoomModal: React.FC<ArchiveRoomModalProps> = ({
   currencyCode,
   lang,
   onRestoreContact,
-  activeSyncMode = 'OFFLINE',
+  activeSyncMode = 'ONLINE',
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];

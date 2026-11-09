@@ -40,7 +40,7 @@ import {
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime, toLocalDatetimeInputString } from '../utils/dateUtils';
-import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, isTransactionOffline } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername, isTransactionOnline } from '../utils/debtMatching';
 import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 
@@ -99,7 +99,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   onOpenDebtReductionModal,
   onAcceptExtension,
   onRejectExtension,
-  activeSyncMode = 'OFFLINE',
+  activeSyncMode = 'ONLINE',
   highlightedTxId,
   onEditPendingTransaction,
   onRespondDebtModification,
@@ -196,7 +196,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const isDirect = Boolean(
       txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE'
     );
-    const isOffline = activeSyncMode === 'OFFLINE' || txToDelete.mode === 'OFFLINE';
 
     if (isDirect) {
       let actualPaidOrCollected = 0;
@@ -220,7 +219,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         }
       }
       return false;
-    } else if ((isOffline || txToDelete.isDirectDebt) && !txToDelete.settled) {
+    } else if (txToDelete.isDirectDebt && !txToDelete.settled) {
       if (txToDelete.signedAmount > 0 || txToDelete.flowType === 'THEY_GAVE_YOU') {
         const unrepaidAmt = txToDelete.remainingAmount !== undefined ? txToDelete.remainingAmount : (txToDelete.originalAmount || Math.abs(txToDelete.signedAmount));
         const txCashAmt = txToDelete.originalCurrency && unrepaidAmt !== undefined
@@ -414,8 +413,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     () =>
       (transactions || []).filter((t) => {
         if (!t || !t.id || t.isArchived) return false;
-        if (activeSyncMode === 'OFFLINE' && !isTransactionOffline(t)) return false;
-        if (activeSyncMode === 'ONLINE' && !isTransactionOnline(t)) return false;
+        if (!isTransactionOnline(t)) return false;
         // Unaccepted transactions (both pending approvals and active modifications)
         // are strictly displayed AT THE TOP in PendingOnlineBanner.
         // They must never appear down in the regular ledger feed.
@@ -477,7 +475,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const sourceDirect = afterTimingAndSettlement.filter((t) => isOnlineDirectTx(t)).length;
     const sourceRequest = afterTimingAndSettlement.filter((t) => isOnlineRequestTx(t)).length;
 
-    // Filtered by current sourceFilter (Online only; strictly bypassed and excluded in OFFLINE mode)
+    // Filtered by current sourceFilter
     const afterSource = categoryTransactions.filter((t) => {
       if (activeSyncMode === 'ONLINE') {
         if (sourceFilter === 'DIRECT') return isOnlineDirectTx(t);
@@ -563,7 +561,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     }
 
     // 4. When timingFilter === 'ALL':
-    // If viewing Expenses or Income with sourceFilter === 'DIRECT' (or in offline mode):
+    // If viewing Expenses or Income with sourceFilter === 'DIRECT':
     // Only show settlement if there are dated transactions that can be settled/unsettled
     if (filterType === 'EXPENSE' || filterType === 'INCOME') {
       return categoryTransactions.some((t) => hasDueDate(t));
@@ -716,7 +714,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       editingPendingTx.flowType === 'INCOME' ||
       editingPendingTx.flowType === 'EXPENSE'
     );
-    const isOffline = activeSyncMode === 'OFFLINE' || editingPendingTx.mode === 'OFFLINE';
 
     if (!isDirectEdit) {
       const actualRepaid = Array.isArray(editingPendingTx.repaymentHistory)
@@ -744,7 +741,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     }
 
     const originalDueInput = toLocalDatetimeInputString(editingPendingTx.dueDate);
-    if (!isOffline && !isDirectEdit && editDueDate && editDueDate !== originalDueInput) {
+    if (!isDirectEdit && editDueDate && editDueDate !== originalDueInput) {
       const chosenDueTime = new Date(editDueDate).getTime();
       const minDueAllowed = Date.now() + 3 * 3600 * 1000 - 60000;
       if (isNaN(chosenDueTime) || chosenDueTime < minDueAllowed) {
@@ -1855,7 +1852,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                               {/* Debt Action Buttons: Extend Time & Professional Reminder & Creditor Actions */}
                               {!tx.settled && tx.status !== 'REJECTED' && !isTxPending(tx) && (
-                                <div className={activeSyncMode === 'ONLINE' && tx.mode !== 'OFFLINE' ? "grid grid-cols-2 gap-2" : "flex flex-col gap-2"}>
+                                <div className="grid grid-cols-2 gap-2">
                                   {tx.pendingExtension?.status === 'PENDING' && tx.signedAmount > 0 ? (
                                     <div className="py-2 px-3 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-bold text-[11px] flex items-center justify-center gap-1.5 opacity-80 cursor-not-allowed select-none">
                                       <Clock className="w-3.5 h-3.5" />
@@ -1868,21 +1865,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         e.stopPropagation();
                                         onOpenExtendModal?.(tx);
                                       }}
-                                      className={`py-2 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs ${activeSyncMode !== 'ONLINE' || tx.mode === 'OFFLINE' ? 'w-full' : ''}`}
+                                      className="py-2 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
                                     >
                                       <Calendar className="w-3.5 h-3.5" />
                                       <span>
-                                        {activeSyncMode !== 'ONLINE' || tx.mode === 'OFFLINE'
-                                          ? (isArabic ? 'تمديد المهلة' : 'Extend Due Date')
-                                          : tx.signedAmount < 0
-                                            ? (isArabic ? 'تمديد المهلة (مباشر)' : 'Extend Time (Direct)')
-                                            : (isArabic ? 'طلب تمديد المهلة' : 'Request Extension')}
+                                        {tx.signedAmount < 0
+                                          ? (isArabic ? 'تمديد المهلة (مباشر)' : 'Extend Time (Direct)')
+                                          : (isArabic ? 'طلب تمديد المهلة' : 'Request Extension')}
                                       </span>
                                     </button>
                                   )}
 
-                                  {/* Professional Repayment Reminder - Online mode only (Permanently removed for Offline) */}
-                                  {activeSyncMode === 'ONLINE' && tx.mode !== 'OFFLINE' && (
+                                  {/* Professional Repayment Reminder */}
+                                  {true && (
                                     tx.signedAmount < 0 ? (() => {
                                       const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
                                       const cooldownMs = 24 * 60 * 60 * 1000;
@@ -1929,8 +1924,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     )
                                   )}
 
-                                  {/* Creditor Unilateral Action: Forgive / Reduce Debt - Online mode only (Permanently removed for Offline) */}
-                                  {activeSyncMode === 'ONLINE' && tx.mode !== 'OFFLINE' && tx.signedAmount < 0 && (
+                                  {/* Creditor Unilateral Action: Forgive / Reduce Debt */}
+                                  {tx.signedAmount < 0 && (
                                     <button
                                       type="button"
                                       onClick={(e) => {
@@ -1944,8 +1939,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     </button>
                                   )}
 
-                                  {/* Debt Amount Edit / Negotiation Button for Confirmed Debts (Strict Bilateral Max 3 Rounds Cap per 24 hours) - Online mode only */}
-                                  {activeSyncMode === 'ONLINE' && tx.mode !== 'OFFLINE' && tx.status !== 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
+                                  {/* Debt Amount Edit / Negotiation Button for Confirmed Debts (Strict Bilateral Max 3 Rounds Cap per 24 hours) */}
+                                  {tx.status !== 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
                                     const negRounds = getNegotiationCountInLast24Hours(tx);
                                     const isMaxNegotiations = negRounds >= 3;
 
@@ -2198,8 +2193,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                       if (tx.flowType === 'INCOME' || (isDirect && tx.signedAmount > 0)) {
                                         return isArabic ? '💰 تأكيد القبض' : '💰 Confirm Collection';
                                       }
-                                      const isOffline = activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE' || Boolean(tx.isDirectDebt);
-                                      if (isOffline) {
+                                      if (tx.isDirectDebt) {
                                         return isArabic ? 'تسديد وتصفية هذه المعاملة' : 'Settle & Clear Transaction';
                                       }
                                       const myUserClean = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
@@ -2283,7 +2277,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </div>
                           )}
 
-                          {/* Edit Button for Direct Cashflow or Offline Transactions (Hidden permanently after settlement or if confirmed request transaction) */}
+                          {/* Edit Button for Direct Cashflow or Direct Debt Transactions (Hidden permanently after settlement or if confirmed request transaction) */}
                           {(() => {
                             const isConfirmedRequest = Boolean(tx.isRequestCashflow && (tx.status === 'CONFIRMED' || tx.isImmutable));
                             if (isConfirmedRequest || tx.settled) return null;
@@ -2292,15 +2286,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
                             const isSenderOfPending = isPendingRequestCashflow && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean);
 
-                            const canEditDirectOrOffline = Boolean(
+                            const canEditDirect = Boolean(
                               (tx.isDirectCashflow && !tx.isRequestCashflow) ||
                               ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow) ||
                               Boolean(tx.isDirectDebt) ||
-                              activeSyncMode === 'OFFLINE' ||
-                              tx.mode === 'OFFLINE' ||
                               isSenderOfPending
                             );
-                            if (!canEditDirectOrOffline) return null;
+                            if (!canEditDirect) return null;
 
                             return (
                               <div className="pt-1">
@@ -2327,10 +2319,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const isDirectCashflow = Boolean(
                               (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow
                             );
-                            const isOnlineMode = activeSyncMode === 'ONLINE' || tx.mode === 'ONLINE';
-                            const isBilateralOnlineDebt = isOnlineMode && !isDirectCashflow && !tx.isRequestCashflow && !tx.isDirectDebt && Boolean(tx.targetUsername);
-                            const isDirectOrOfflineDebt = Boolean(tx.isDirectDebt || activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE');
-                            const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !isDirectOrOfflineDebt && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
+                            const isBilateralOnlineDebt = !isDirectCashflow && !tx.isRequestCashflow && !tx.isDirectDebt && Boolean(tx.targetUsername);
+                            const isDirectDebtOnly = Boolean(tx.isDirectDebt);
+                            const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
                             const isDeleteDisabled = isDebtUnsettled || isBilateralOnlineDebt || isConfirmedRequest;
                             const deleteTooltip = isConfirmedRequest
                               ? (isArabic ? 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر' : 'Confirmed request transactions cannot be deleted')
@@ -2338,7 +2329,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               ? (isArabic ? 'لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق' : 'Bilateral online debts cannot be deleted')
                               : isDebtUnsettled
                               ? (isArabic ? 'لا يمكن حذف المعاملة لأنها لم تسدد بعد' : 'Cannot delete transaction because it is not settled yet')
-                              : (!tx.settled && isDirectOrOfflineDebt)
+                              : (!tx.settled && isDirectDebtOnly)
                               ? (isArabic ? 'إلغاء وحذف الدين وتعديل الكاش والرصيد' : 'Cancel & Delete Debt (Adjusts wallet & balance)')
                               : (isArabic ? 'حذف المعاملة' : 'Delete Entry');
 
@@ -2399,7 +2390,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   title={deleteTooltip}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? (!tx.settled && isDirectOrOfflineDebt ? 'إلغاء وحذف' : 'حذف المعاملة') : (!tx.settled && isDirectOrOfflineDebt ? 'Cancel & Delete' : 'Delete')}</span>
+                                  <span>{isArabic ? (!tx.settled && isDirectDebtOnly ? 'إلغاء وحذف' : 'حذف المعاملة') : (!tx.settled && isDirectDebtOnly ? 'Cancel & Delete' : 'Delete')}</span>
                                 </button>
                               </div>
                             );

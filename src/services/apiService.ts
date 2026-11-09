@@ -1298,7 +1298,7 @@ export const apiService = {
 
 
   /**
-   * Login: Signs in via Server endpoint (fast and authoritative) with safe cloud and offline fallbacks
+   * Login: Signs in via Server endpoint (fast and authoritative) with safe cloud fallbacks
    */
   async login(params: {
     identifier: string;
@@ -1652,7 +1652,7 @@ export const apiService = {
                 ) {
                   a.email = serverUser.email;
                   a.emailVerified = Boolean(serverUser.emailVerified);
-                  a.mode = serverUser.emailVerified ? 'ONLINE' : 'OFFLINE';
+                  a.mode = 'ONLINE';
                   changedAccs = true;
                 }
               }
@@ -2218,7 +2218,7 @@ export const apiService = {
       }
       return { valid: Boolean(data?.valid !== false), error: data?.error ? safeString(data.error) : undefined };
     } catch {
-      return { valid: true }; // Network tolerance for offline/client mode
+      return { valid: true }; // Network tolerance fallback
     }
   },
 

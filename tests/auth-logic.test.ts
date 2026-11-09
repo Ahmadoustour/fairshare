@@ -9,7 +9,6 @@ import {
 } from '../src/utils/smartParser.ts';
 import { CURRENCY_CONFIG, convertBetweenCurrencies, convertFromBase, convertToBase, formatCurrencyValue } from '../src/utils/currencyRates.ts';
 import { CurrencyCode, Transaction, Contact, UserAccount } from '../src/types/index.ts';
-import { offlineVaultService } from '../src/services/offlineVaultService.ts';
 import { storageService } from '../src/services/storageService.ts';
 import {
   apiService,
@@ -307,7 +306,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               name: 'Hijacker',
               username: testUserA.username,
               email: testUserA.email,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -335,7 +334,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               name: 'Sub Account 1',
               username: `subacc1_${timestamp}`,
               email: testUserA.email, // Taken by testUserA!
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -667,7 +666,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             username: subUser,
             email: emailA,
             password,
-            mode: 'OFFLINE',
+            mode: 'ONLINE',
           }],
         });
       expect(syncRes.status).toBe(200);
@@ -809,13 +808,13 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       // Account 1 (Sub) created with Email A
       await request(server).post('/api/sync/accounts').send({
         userId: `owner_w2_${now}`,
-        accounts: [{ id: subId1, name: 'W2 Sub 1', username: user1, email: emailA, password, mode: 'OFFLINE' }],
+        accounts: [{ id: subId1, name: 'W2 Sub 1', username: user1, email: emailA, password, mode: 'ONLINE' }],
       });
 
       // Account 2 (Sub) created with Email C
       await request(server).post('/api/sync/accounts').send({
         userId: `owner_w2_${now}`,
-        accounts: [{ id: subId2, name: 'W2 Sub 2', username: user2, email: emailC, password, mode: 'OFFLINE' }],
+        accounts: [{ id: subId2, name: 'W2 Sub 2', username: user2, email: emailC, password, mode: 'ONLINE' }],
       });
 
       // Account 1 changes A -> B (freeing Email A)
@@ -868,7 +867,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       // Account 2 (Sub) created with Email C
       await request(server).post('/api/sync/accounts').send({
         userId: `owner_w3_${now}`,
-        accounts: [{ id: subId2, name: 'W3 Sub 2', username: user2, email: emailC, password, mode: 'OFFLINE' }],
+        accounts: [{ id: subId2, name: 'W3 Sub 2', username: user2, email: emailC, password, mode: 'ONLINE' }],
       });
 
       // Account 1 changes A -> B (freeing Email A)
@@ -915,7 +914,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       // Account 1 (Sub) created with Email A
       await request(server).post('/api/sync/accounts').send({
         userId: `owner_w4_${now}`,
-        accounts: [{ id: subId1, name: 'W4 Sub 1', username: user1, email: emailA, password, mode: 'OFFLINE' }],
+        accounts: [{ id: subId1, name: 'W4 Sub 1', username: user1, email: emailA, password, mode: 'ONLINE' }],
       });
 
       // Account 2 (Online) registers with Email C
@@ -1035,7 +1034,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               name: 'Illegal Sub',
               username: `sub_illegal_${timestamp}`,
               email: uEmailNew,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -1100,7 +1099,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               name: 'Sub with Freed Old Email',
               username: `sub_reused_${timestamp}`,
               email: rEmailOld, // Using the freed old email!
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -1457,7 +1456,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               name: 'Sub Account Freed Email',
               username: `sub_reuse_${timestamp}`,
               email: secondFreedOld,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -1827,7 +1826,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               name: 'Passwordless Sub',
               username: pwlessUsername,
               email: pwlessEmail,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -2047,7 +2046,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               name: 'Sub Exclusive',
               username: subUser,
               email: subEmail,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -2080,7 +2079,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               name: 'Sub Email Iso',
               username: subUser,
               email: subEmail,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -2112,7 +2111,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               id: `sub_acc_no_em_${timestamp}`,
               name: 'No Email Account',
               username: noEmailSubUser,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -2149,7 +2148,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               id: `sub_acc_dup_${timestamp}`,
               name: 'Duplicate Username Imposter',
               username: testUserA.username,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -2179,7 +2178,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               id: `sub_1_${timestamp}`,
               name: 'First Sub Account',
               username: uniqueSubUser,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -2195,7 +2194,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               id: `sub_2_${timestamp}`,
               name: 'Second Sub Account',
               username: uniqueSubUser,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
         });
@@ -2372,7 +2371,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/sync-ledgers')
         .send({
           userId: testUserA.id,
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           transactions: [
             { id: `tx_good_${timestamp}`, originalAmount: 50, signedAmount: 50 },
             { id: `tx_zero_${timestamp}`, originalAmount: 0, signedAmount: 0 },
@@ -2390,7 +2389,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .send({ userId: testUserA.id });
 
       expect(pullRes.status).toBe(200);
-      const returnedTransactions = pullRes.body.transactions || pullRes.body.ledgers?.[`${testUserA.id}_${testUserA.id}_OFFLINE`]?.transactions || [];
+      const returnedTransactions = pullRes.body.transactions || pullRes.body.ledgers?.[`${testUserA.id}_${testUserA.id}_ONLINE`]?.transactions || [];
       expect(returnedTransactions.length).toBe(3);
       expect(returnedTransactions.map((t: any) => t.id)).toContain(`tx_good_${timestamp}`);
       expect(returnedTransactions.map((t: any) => t.id)).toContain(`tx_zero_${timestamp}`);
@@ -2922,7 +2921,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               username: cycleSubAcct.username,
               email: cycleSubAcct.email,
               emailVerified: false,
-              mode: 'OFFLINE',
+              mode: 'ONLINE',
             },
           ],
           contacts: [],
@@ -3035,7 +3034,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           username: `sub_p1_${matrixTs.toString().slice(-6)}`,
           email: p1OldEmail,
           password: 'SubPass#2026!P1',
-          mode: 'OFFLINE' as const,
+          mode: 'ONLINE' as const,
         };
 
         const syncRes = await request(server).post('/api/sync/accounts').send({
@@ -3082,7 +3081,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           username: `sub_p2_${matrixTs.toString().slice(-6)}`,
           email: p2OldEmail,
           password: 'SubPass#2026!P2',
-          mode: 'OFFLINE' as const,
+          mode: 'ONLINE' as const,
         };
 
         // 1. Create sub-account in Accounts List
@@ -3153,7 +3152,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           username: `sub_p3a_${matrixTs.toString().slice(-6)}`,
           email: p3OldEmail,
           password: 'SubPass#2026!P3A',
-          mode: 'OFFLINE' as const,
+          mode: 'ONLINE' as const,
         };
 
         // 1. Create sub-account P3A
@@ -3198,7 +3197,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           username: `sub_p3b_${matrixTs.toString().slice(-6)}`,
           email: p3OldEmail,
           password: 'SubPass#2026!P3B',
-          mode: 'OFFLINE' as const,
+          mode: 'ONLINE' as const,
         };
 
         const syncResB = await request(server).post('/api/sync/accounts').send({
@@ -4916,7 +4915,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       passwordHash: 'Sub#Mirror2026!Str0ng',
       createdAt: new Date().toISOString(),
       emailVerified: false,
-      mode: 'OFFLINE' as const,
+      mode: 'ONLINE' as const,
     };
 
     // 1. Creation & Sync into Accounts List
@@ -5467,7 +5466,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         email: regUser1.email, // Freed email!
         password: 'Password123!',
         passwordHash: 'Password123!',
-        mode: 'OFFLINE' as const,
+        mode: 'ONLINE' as const,
       };
       const sync1 = await request(server).post('/api/sync/accounts').send({
         userId: `owner_perm1_${pTs}`,
@@ -5615,7 +5614,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         email: `perm2.old.${pTs}@fairshare-test.org`,
         password: 'Password123!',
         passwordHash: 'Password123!',
-        mode: 'OFFLINE' as const,
+        mode: 'ONLINE' as const,
       };
       const sync2 = await request(server).post('/api/sync/accounts').send({
         userId: `owner_perm2_${pTs}`,
@@ -5803,7 +5802,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         email: `perm3.old.${pTs}@fairshare-test.org`,
         password: 'Password123!',
         passwordHash: 'Password123!',
-        mode: 'OFFLINE' as const,
+        mode: 'ONLINE' as const,
       };
       await request(server).post('/api/sync/accounts').send({
         userId: `owner_perm3a_${pTs}`,
@@ -5836,7 +5835,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         email: subUser3A.email, // Freed email!
         password: 'Password123!',
         passwordHash: 'Password123!',
-        mode: 'OFFLINE' as const,
+        mode: 'ONLINE' as const,
       };
       const sync3B = await request(server).post('/api/sync/accounts').send({
         userId: `owner_perm3b_${pTs}`,
@@ -6158,7 +6157,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         email: cdSubEmail,
         password: 'Password123!',
         passwordHash: 'Password123!',
-        mode: 'OFFLINE' as const,
+        mode: 'ONLINE' as const,
       };
       await request(server).post('/api/sync/accounts').send({
         userId: `owner_cd_${subTs}`,
@@ -6363,7 +6362,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         username: `omar_doc_${nameTs}`,
         email: `omar_${nameTs}@fairshare-test.org`,
         password: 'Live#SubOmar2026!',
-        mode: 'OFFLINE' as const,
+        mode: 'ONLINE' as const,
       };
 
       const syncRes = await request(server).post('/api/sync/accounts').send({
@@ -6567,7 +6566,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         username: `jest_grid_sub_${gridSfx}`,
         email: `jest_grid_sub_${gridTs}@fairshare-test.org`,
         password: 'Grid#SubPass2026!',
-        mode: 'OFFLINE' as const,
+        mode: 'ONLINE' as const,
       };
       const subGridSync = await request(server).post('/api/sync/accounts').send({
         userId: `owner_jest_grid_${gridTs}`,
@@ -6736,7 +6735,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         username: `sub3a_${gridSfx}`,
         email: `sub3a_${gridTs}@fairshare-test.org`,
         password: 'SubPass3A!2026',
-        mode: 'OFFLINE' as const,
+        mode: 'ONLINE' as const,
       };
       const subB = {
         id: `acc_sub3b_${gridTs}`,
@@ -6744,7 +6743,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         username: `sub3b_${gridSfx}`,
         email: `sub3b_${gridTs}@fairshare-test.org`,
         password: 'SubPass3B!2026',
-        mode: 'OFFLINE' as const,
+        mode: 'ONLINE' as const,
       };
 
       const syncA = await request(server).post('/api/sync/accounts').send({
@@ -7023,7 +7022,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         username: `sub4_${gridSfx}`,
         email: `sub4_${gridTs}@fairshare-test.org`,
         password: 'PassSub4!2026',
-        mode: 'OFFLINE' as const,
+        mode: 'ONLINE' as const,
       };
       const subSync = await request(server).post('/api/sync/accounts').send({
         userId: `owner_grid_4_${gridTs}`,
@@ -7602,75 +7601,6 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
 
       // -----------------------------------------------------------------------
-      // CHECK 4: Secret Vault Auto-Restore on LocalStorage Wipe
-      // Tested across OFFLINE / On-Device Vault
-      // -----------------------------------------------------------------------
-      test('4. Secret Vault Auto-Restore: 100% restores sub-accounts, contacts, transactions, and cash after localStorage wipe', async () => {
-        // Setup mock local data in storage
-        const testAccount: UserAccount = {
-          id: `vault_acc_${suiteTs}`,
-          name: 'Vault Tester',
-          username: `vault_tester_${suiteTs}`,
-          email: `vault_tester_${suiteTs}@test.com`,
-          mode: 'OFFLINE',
-          emailVerified: false,
-          avatarColor: 'from-emerald-500 to-teal-600',
-          createdAt: new Date().toISOString(),
-        };
-        const testContact: Contact = {
-          id: `cnt_vault_${suiteTs}`,
-          name: 'Vault Contact Friend',
-          phone: '+96170123456',
-          netBalanceUSD: 180,
-          totalGivenUSD: 180,
-          totalPaidUSD: 0,
-          createdAt: new Date().toISOString(),
-        };
-        const testTx: Transaction = {
-          id: `tx_vault_${suiteTs}`,
-          contactId: testContact.id,
-          contactName: testContact.name,
-          signedAmount: 180,
-          originalAmount: 180,
-          originalCurrency: 'USD',
-          category: 'General',
-          date: new Date().toISOString(),
-          mode: 'OFFLINE',
-        };
-
-        storageService.saveAccounts([testAccount]);
-        storageService.saveContacts([testContact], testAccount.id, 'OFFLINE');
-        storageService.saveTransactions([testTx], testAccount.id, 'OFFLINE');
-        storageService.saveWalletCash(450, testAccount.id, 'OFFLINE');
-
-        // 1. Sync all offline data to the secret vault
-        const syncResult = await offlineVaultService.syncToVault();
-        expect(syncResult.success).toBe(true);
-
-        // 2. Simulate complete browser data wipe / OS purge
-        localStorage.clear();
-
-        // Verify storage is completely empty
-        expect(storageService.getContacts(testAccount.id, 'OFFLINE')).toHaveLength(0);
-        expect(storageService.getTransactions(testAccount.id, 'OFFLINE')).toHaveLength(0);
-
-        // 3. Trigger checkAndAutoRestore() on app launch
-        const restoreResult = await offlineVaultService.checkAndAutoRestore();
-        expect(restoreResult.restored).toBe(true);
-        expect(restoreResult.details?.contactsRestored).toBeGreaterThanOrEqual(1);
-        expect(restoreResult.details?.transactionsRestored).toBeGreaterThanOrEqual(1);
-
-        // 4. Verify data is 100% restored into storage
-        const restoredContacts = storageService.getContacts(testAccount.id, 'OFFLINE');
-        const restoredTxs = storageService.getTransactions(testAccount.id, 'OFFLINE');
-        const restoredCash = storageService.getWalletCash(testAccount.id, 'OFFLINE');
-
-        expect(restoredContacts.some((c) => c.name === testContact.name)).toBe(true);
-        expect(restoredTxs.some((t) => t.id === testTx.id)).toBe(true);
-        expect(restoredCash).toBe(450);
-      });
-
-      // -----------------------------------------------------------------------
       // CHECK 5: XSS & Unicode Injection Sanitization in Notes and Contact Names
       // Tested across P1, P2, P3, P4
       // -----------------------------------------------------------------------
@@ -8137,7 +8067,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(way1Msg).toContain('موعد الاستحقاق');
         expect(way1Msg).not.toContain('إجمالي ما استلمته منك'); // No bulk summary leak
 
-        // WAY 2: Sub-Account <-> Sub-Account Transaction (Offline)
+        // WAY 2: Sub-Account <-> Sub-Account Transaction (Sub-Account)
         const way2Tx: Transaction = {
           id: 'tx_w2_single',
           contactName: 'حساب فرعي محلي',
@@ -8145,7 +8075,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           originalAmount: 150,
           originalCurrency: 'SAR',
           category: 'Family',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           date: '2026-10-21T10:00:00Z',
           remainingAmount: 75,
           note: 'دفعة مشتريات',
@@ -8278,7 +8208,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           age: 25,
           avatarColor: 'from-emerald-500 to-teal-600',
           createdAt: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
         const subDeb: UserAccount = {
           id: `acc_sub_deb_${profTs}`,
@@ -8289,7 +8219,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           age: 26,
           avatarColor: 'from-teal-500 to-cyan-600',
           createdAt: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
 
         // Sync initial sub-accounts
@@ -8353,7 +8283,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           email: `w3_sub_deb_${profTs}@fairshare-test.org`,
           avatarColor: 'from-emerald-500 to-teal-600',
           createdAt: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
         await request(server).post('/api/sync/accounts').send({
           userId: `owner_w3_${profTs}`,
@@ -8402,7 +8332,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           email: `w4_sub_cred_${profTs}@fairshare-test.org`,
           avatarColor: 'from-emerald-500 to-teal-600',
           createdAt: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
         await request(server).post('/api/sync/accounts').send({
           userId: `owner_w4_${profTs}`,
@@ -8565,7 +8495,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           age: 22,
           avatarColor: 'from-emerald-500 to-teal-600',
           createdAt: new Date().toISOString(),
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
         const syncRes = await request(server).post('/api/sync/accounts').send({
           userId: ownerId,
@@ -8718,7 +8648,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           email: `sub_lim_${valTs}@fairshare-test.org`,
           passwordHash: 'Init#SubPass2026!',
           passwordHistory: ['Init#SubPass2026!'],
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
         };
         await request(server).post('/api/sync/accounts').send({
           userId: `owner_${valTs}`,
@@ -9407,7 +9337,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           username: user1,
           email: email1,
           avatarColor: 'from-emerald-500 to-teal-600',
-          mode: 'OFFLINE',
+          mode: 'ONLINE',
           emailVerified: false,
         });
         await request(server).post('/api/sync/accounts').send({
@@ -9437,7 +9367,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         storageService.updateAccount(u1Id, {
           email: email2,
           emailVerified: Boolean(ver12.body.user.emailVerified),
-          mode: ver12.body.user.emailVerified ? 'ONLINE' : 'OFFLINE',
+          mode: ver12.body.user.emailVerified ? 'ONLINE' : 'ONLINE',
         });
         await request(server).post('/api/sync/accounts').send({
           userId: u1Id,
@@ -9499,7 +9429,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         storageService.updateAccount(u1Id, {
           email: email3,
           emailVerified: Boolean(ver23.body.user.emailVerified),
-          mode: ver23.body.user.emailVerified ? 'ONLINE' : 'OFFLINE',
+          mode: ver23.body.user.emailVerified ? 'ONLINE' : 'ONLINE',
         });
         await request(server).post('/api/sync/accounts').send({
           userId: u1Id,
@@ -9806,7 +9736,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           userId: mainId,
           accounts: [
             { id: mainId, name: 'Seven Hop Main', username: mainUsername, email: emails[6], mode: 'ONLINE', emailVerified: true },
-            { id: regListWith2.body.user.id, name: 'Accounts List Using 2', username: `acclist_e2_${sfx7a}`, email: emails[1], mode: 'OFFLINE', emailVerified: false },
+            { id: regListWith2.body.user.id, name: 'Accounts List Using 2', username: `acclist_e2_${sfx7a}`, email: emails[1], mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(syncList2.status).toBe(200);
@@ -9842,7 +9772,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         const subHolderId = `sub_holder_${sfx7a}`;
         await request(server).post('/api/sync/accounts').send({
           userId: `owner_holder_${sfx7a}`,
-          accounts: [{ id: subHolderId, name: 'Sub Holder', username: `sub_h_${sfx7a}`, email: `sub_init_${sfx7a}@gmail.com`, password: pwd, mode: 'OFFLINE' }],
+          accounts: [{ id: subHolderId, name: 'Sub Holder', username: `sub_h_${sfx7a}`, email: `sub_init_${sfx7a}@gmail.com`, password: pwd, mode: 'ONLINE' }],
         });
         const sendTo4 = await request(server).post('/api/auth/send-email-change-otp').send({
           userId: subHolderId,
@@ -9930,8 +9860,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         await request(server).post('/api/sync/accounts').send({
           userId: parentId,
           accounts: [
-            { id: parentId, name: 'Parent Owner 7B', username: parentUsername, email: parentInitEmail, mode: 'OFFLINE', emailVerified: false },
-            { id: subId, name: 'Sub Account 7B', username: subUsername, email: subEmails[0], mode: 'OFFLINE', emailVerified: false },
+            { id: parentId, name: 'Parent Owner 7B', username: parentUsername, email: parentInitEmail, mode: 'ONLINE', emailVerified: false },
+            { id: subId, name: 'Sub Account 7B', username: subUsername, email: subEmails[0], mode: 'ONLINE', emailVerified: false },
           ],
         });
 
@@ -10001,9 +9931,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         const syncList2 = await request(server).post('/api/sync/accounts').send({
           userId: parentId,
           accounts: [
-            { id: parentId, name: 'Parent Owner 7B', username: parentUsername, email: parentInitEmail, mode: 'OFFLINE', emailVerified: false },
+            { id: parentId, name: 'Parent Owner 7B', username: parentUsername, email: parentInitEmail, mode: 'ONLINE', emailVerified: false },
             { id: subId, name: 'Sub Account 7B', username: subUsername, email: subEmails[6], mode: 'ONLINE', emailVerified: true },
-            { id: newList2.body.user.id, name: 'New List From Sub 2', username: `newlist_7b2_${sfx7b}`, email: subEmails[1], mode: 'OFFLINE', emailVerified: false },
+            { id: newList2.body.user.id, name: 'New List From Sub 2', username: `newlist_7b2_${sfx7b}`, email: subEmails[1], mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(syncList2.status).toBe(200);
@@ -10176,7 +10106,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           userId: mainId,
           accounts: [
             { id: mainId, name: 'Origin A Main', username: mainUser, email: e3, mode: 'ONLINE', emailVerified: true },
-            { id: regSubWith2.body.user.id, name: 'Accounts List User', username: subListUser, email: e2, mode: 'OFFLINE', emailVerified: false },
+            { id: regSubWith2.body.user.id, name: 'Accounts List User', username: subListUser, email: e2, mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(syncBoth.status).toBe(200);
@@ -10283,7 +10213,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           userId: parId,
           accounts: [
             { id: parId, name: 'Parent User B', username: parUser, email: parInitEmail, mode: 'ONLINE', emailVerified: true },
-            { id: subId, name: 'Sub User B', username: subUser, email: e1, mode: 'OFFLINE', emailVerified: false },
+            { id: subId, name: 'Sub User B', username: subUser, email: e1, mode: 'ONLINE', emailVerified: false },
           ],
         });
 
@@ -10478,7 +10408,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           accounts: [
             { id: parId, name: 'Parent User B', username: parUser, email: parInitEmail, mode: 'ONLINE', emailVerified: true },
             { id: subId, name: 'Sub User B', username: subUser, email: e5, mode: 'ONLINE', emailVerified: true },
-            { id: regSubWith2.body.user.id, name: 'Accounts List Sub User 2', username: subListUser2, email: e2, mode: 'OFFLINE', emailVerified: false },
+            { id: regSubWith2.body.user.id, name: 'Accounts List Sub User 2', username: subListUser2, email: e2, mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(syncList.status).toBe(200);
@@ -10662,7 +10592,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         const sync1 = await request(server).post('/api/sync/accounts').send({
           userId: owner1Id,
           accounts: [
-            { id: sub1Id, name: 'Sub 1', username: sub1User, email: e1, password: pwd, mode: 'OFFLINE', emailVerified: false },
+            { id: sub1Id, name: 'Sub 1', username: sub1User, email: e1, password: pwd, mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(sync1.status).toBe(200);
@@ -10678,7 +10608,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         const sync2 = await request(server).post('/api/sync/accounts').send({
           userId: owner1Id,
           accounts: [
-            { id: sub1Id, name: 'Sub 1', username: sub1User, email: e2, password: pwd, mode: 'OFFLINE', emailVerified: false },
+            { id: sub1Id, name: 'Sub 1', username: sub1User, email: e2, password: pwd, mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(sync2.status).toBe(200);
@@ -10723,7 +10653,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         const sync1 = await request(server).post('/api/sync/accounts').send({
           userId: ownerId,
           accounts: [
-            { id: subId, name: 'Sub Account 3', username: subUser, email: e1, password: pwd, mode: 'OFFLINE', emailVerified: false },
+            { id: subId, name: 'Sub Account 3', username: subUser, email: e1, password: pwd, mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(sync1.status).toBe(200);
@@ -10739,7 +10669,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         const sync2 = await request(server).post('/api/sync/accounts').send({
           userId: ownerId,
           accounts: [
-            { id: subId, name: 'Sub Account 3', username: subUser, email: e2, password: pwd, mode: 'OFFLINE', emailVerified: false },
+            { id: subId, name: 'Sub Account 3', username: subUser, email: e2, password: pwd, mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(sync2.status).toBe(200);
@@ -10899,7 +10829,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
         await request(server).post('/api/sync/accounts').send({
           userId: `owner_inv9_${sfx}`,
-          accounts: [{ id: subId, name: 'Sub 9', username: subUser, email: subEmail1, password: pwd, mode: 'OFFLINE' }],
+          accounts: [{ id: subId, name: 'Sub 9', username: subUser, email: subEmail1, password: pwd, mode: 'ONLINE' }],
         });
 
         const preSubLog = await request(server).post('/api/auth/login').send({ identifier: subUser, password: pwd });
@@ -10908,7 +10838,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         // Sub changes email to subEmail2
         await request(server).post('/api/sync/accounts').send({
           userId: `owner_inv9_${sfx}`,
-          accounts: [{ id: subId, name: 'Sub 9', username: subUser, email: subEmail2, password: pwd, mode: 'OFFLINE' }],
+          accounts: [{ id: subId, name: 'Sub 9', username: subUser, email: subEmail2, password: pwd, mode: 'ONLINE' }],
         });
 
         // Login with sub username AFTER change -> MUST SUCCEED (200) and return NEW subEmail2
@@ -10977,13 +10907,13 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
         await request(server).post('/api/sync/accounts').send({
           userId: `owner_inv9_b_${sfx}`,
-          accounts: [{ id: subIdB, name: 'Sub Case B', username: subUserB, email: subEmail1B, password: pwd, mode: 'OFFLINE' }],
+          accounts: [{ id: subIdB, name: 'Sub Case B', username: subUserB, email: subEmail1B, password: pwd, mode: 'ONLINE' }],
         });
 
         // Sub changes to mixedEmailB
         await request(server).post('/api/sync/accounts').send({
           userId: `owner_inv9_b_${sfx}`,
-          accounts: [{ id: subIdB, name: 'Sub Case B', username: subUserB, email: mixedEmailB, password: pwd, mode: 'OFFLINE' }],
+          accounts: [{ id: subIdB, name: 'Sub Case B', username: subUserB, email: mixedEmailB, password: pwd, mode: 'ONLINE' }],
         });
 
         // Sub logins with lowercase and uppercase -> 200 OK
@@ -11048,7 +10978,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
         await request(server).post('/api/sync/accounts').send({
           userId: `owner_inv9_ab_${sfx}`,
-          accounts: [{ id: subId, name: 'Abandon Sub User', username: subUser, email: subEmail1, password: pwd, mode: 'OFFLINE' }],
+          accounts: [{ id: subId, name: 'Abandon Sub User', username: subUser, email: subEmail1, password: pwd, mode: 'ONLINE' }],
         });
 
         // Sub requests change OTP to subEmail2, but walks away / never verifies it
@@ -11633,11 +11563,11 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
     });
 
-    describe('24. Symmetrical 4-Way Cross-Origin Email Reuse & Complete Isolation Matrix (Online & Offline)', () => {
+    describe('24. Symmetrical 4-Way Cross-Origin Email Reuse & Complete Isolation Matrix (Online & Sub-Accounts)', () => {
       const runIsolationWayTest = async (
         wayName: string,
-        originA: 'ONLINE' | 'OFFLINE',
-        originB: 'ONLINE' | 'OFFLINE',
+        originA: 'ONLINE' | 'SUB_ACCOUNT',
+        originB: 'ONLINE' | 'SUB_ACCOUNT',
         walletCashA: number
       ) => {
         const sfx = `${Date.now().toString().slice(-6)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -11647,9 +11577,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         const userA = `iso_ua_${sfx}`;
         const userB = `iso_ub_${sfx}`;
 
-        // Step 1: Create Account A (Online or Offline Sub-Account)
+        // Step 1: Create Account A (Online or Sub-Account)
         let idA = '';
-        let tokenA = '';
         if (originA === 'ONLINE') {
           const regA = await request(server).post('/api/auth/register-init').send({
             username: userA,
@@ -11659,9 +11588,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           });
           expect([200, 201]).toContain(regA.status);
           idA = regA.body.user.id;
-          tokenA = regA.body.token || `tok_${idA}`;
         } else {
-          // Offline Sub-Account in Accounts List
+          // Sub-Account in Accounts List
           const regSubA = await request(server).post('/api/auth/register-init').send({
             username: userA,
             email: email1,
@@ -11670,11 +11598,10 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           });
           expect([200, 201]).toContain(regSubA.status);
           idA = regSubA.body.user.id;
-          tokenA = regSubA.body.token || `tok_${idA}`;
           await request(server).post('/api/sync/accounts').send({
             userId: `parent_owner_${sfx}`,
             accounts: [
-              { id: idA, name: `Sub A (${wayName})`, username: userA, email: email1, mode: 'OFFLINE', emailVerified: false },
+              { id: idA, name: `Sub A (${wayName})`, username: userA, email: email1, mode: 'ONLINE', emailVerified: false },
             ],
           });
         }
@@ -11694,7 +11621,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             category: 'General',
             date: new Date().toISOString(),
             flowType: 'THEY_GAVE_YOU',
-            mode: originA,
+            mode: 'ONLINE',
             status: 'CONFIRMED',
           },
           {
@@ -11706,14 +11633,14 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             category: 'Food & Dining',
             date: new Date().toISOString(),
             flowType: 'YOU_PAID_THEM',
-            mode: originA,
+            mode: 'ONLINE',
             status: 'CONFIRMED',
           },
         ];
 
         const syncA = await request(server).post('/api/sync/backup').send({
           userId: idA,
-          mode: originA,
+          mode: 'ONLINE',
           contacts: contactsA,
           transactions: txsA,
           walletCash: walletCashA,
@@ -11740,7 +11667,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               date: new Date().toISOString(),
               flowType: 'THEY_GAVE_YOU',
               isDirectCashflow: false,
-              mode: originA,
+              mode: 'ONLINE',
             },
           });
 
@@ -11776,7 +11703,6 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
         // Step 4: User B registers using the vacated, freed Email 1
         let idB = '';
-        let tokenB = '';
         if (originB === 'ONLINE') {
           const regB = await request(server).post('/api/auth/register-init').send({
             username: userB,
@@ -11787,9 +11713,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           expect([200, 201]).toContain(regB.status);
           expect(regB.body.user.email.toLowerCase()).toBe(email1.toLowerCase());
           idB = regB.body.user.id;
-          tokenB = regB.body.token || `tok_${idB}`;
         } else {
-          // Offline Sub-Account in Accounts List
+          // Sub-Account in Accounts List
           const regSubB = await request(server).post('/api/auth/register-init').send({
             username: userB,
             email: email1,
@@ -11799,11 +11724,10 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           expect([200, 201]).toContain(regSubB.status);
           expect(regSubB.body.user.email.toLowerCase()).toBe(email1.toLowerCase());
           idB = regSubB.body.user.id;
-          tokenB = regSubB.body.token || `tok_${idB}`;
           await request(server).post('/api/sync/accounts').send({
             userId: `parent_owner_b_${sfx}`,
             accounts: [
-              { id: idB, name: `Sub B (${wayName})`, username: userB, email: email1, mode: 'OFFLINE', emailVerified: false },
+              { id: idB, name: `Sub B (${wayName})`, username: userB, email: email1, mode: 'ONLINE', emailVerified: false },
             ],
           });
         }
@@ -11811,7 +11735,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         // Distinct IDs guaranteed
         expect(idB).not.toBe(idA);
 
-        // Step 5: Verify USER B Identity & Total Isolation (Both Online & Offline modes)
+        // Step 5: Verify USER B Identity & Total Isolation
         // 5a. Login as User B using freed Email 1 -> MUST authenticate as User B, NEVER User A!
         const logB = await request(server).post('/api/auth/login').send({ identifier: email1, password: pwd });
         expect(logB.status).toBe(200);
@@ -11819,28 +11743,17 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(logB.body.user.username).toBe(userB);
         expect(logB.body.user.email.toLowerCase()).toBe(email1.toLowerCase());
 
-        // 5b. Check User B in their native mode
+        // 5b. Check User B in ONLINE mode
         const restoreB = await request(server).post('/api/sync/restore').send({
           userId: idB,
-          mode: originB,
+          mode: 'ONLINE',
         });
         expect(restoreB.status).toBe(200);
         const bContacts = restoreB.body.contacts || [];
         const bTxs = restoreB.body.transactions || [];
         const bWalletCash = restoreB.body.walletCash || 0;
 
-        // 5c. Check User B in alternate mode (neither mode has leaked data)
-        const altModeB = originB === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-        const restoreBAlt = await request(server).post('/api/sync/restore').send({
-          userId: idB,
-          mode: altModeB,
-        });
-        expect(restoreBAlt.status).toBe(200);
-        const bAltContacts = restoreBAlt.body.contacts || [];
-        const bAltTxs = restoreBAlt.body.transactions || [];
-        const bAltCash = restoreBAlt.body.walletCash || 0;
-
-        // 5d. Check User B server notifications
+        // 5c. Check User B server notifications
         const notifsB = await request(server).get('/api/notifications').query({ username: userB, userId: idB });
         expect(notifsB.status).toBe(200);
         const bNotifs = notifsB.body.notifications || [];
@@ -11848,9 +11761,6 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(bContacts.length).toBe(0);
         expect(bTxs.length).toBe(0);
         expect(bWalletCash).toBe(0);
-        expect(bAltContacts.length).toBe(0);
-        expect(bAltTxs.length).toBe(0);
-        expect(bAltCash).toBe(0);
         expect(bNotifs.length).toBe(0);
 
         // Step 6: Verify USER A Identity & 100% Data Preservation
@@ -11864,7 +11774,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         // 6b. Check User A data retention in restore
         const restoreA = await request(server).post('/api/sync/restore').send({
           userId: idA,
-          mode: originA,
+          mode: 'ONLINE',
         });
         expect(restoreA.status).toBe(200);
         const aContacts = restoreA.body.contacts || [];
@@ -11892,16 +11802,16 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         await runIsolationWayTest('WAY 1', 'ONLINE', 'ONLINE', 250);
       });
 
-      it('WAY 2: Sub-Account / Offline (User A) -> Sub-Account / Offline (User B) Complete Data & Notification Isolation', async () => {
-        await runIsolationWayTest('WAY 2', 'OFFLINE', 'OFFLINE', 180);
+      it('WAY 2: Sub-Account (User A) -> Sub-Account (User B) Complete Data & Notification Isolation', async () => {
+        await runIsolationWayTest('WAY 2', 'SUB_ACCOUNT', 'SUB_ACCOUNT', 180);
       });
 
-      it('WAY 3: Online (User A) -> Sub-Account / Offline (User B) Complete Data & Notification Isolation', async () => {
-        await runIsolationWayTest('WAY 3', 'ONLINE', 'OFFLINE', 300);
+      it('WAY 3: Online (User A) -> Sub-Account (User B) Complete Data & Notification Isolation', async () => {
+        await runIsolationWayTest('WAY 3', 'ONLINE', 'SUB_ACCOUNT', 300);
       });
 
-      it('WAY 4: Sub-Account / Offline (User A) -> Online (User B) Complete Data & Notification Isolation', async () => {
-        await runIsolationWayTest('WAY 4', 'OFFLINE', 'ONLINE', 420);
+      it('WAY 4: Sub-Account (User A) -> Online (User B) Complete Data & Notification Isolation', async () => {
+        await runIsolationWayTest('WAY 4', 'SUB_ACCOUNT', 'ONLINE', 420);
       });
     });
 

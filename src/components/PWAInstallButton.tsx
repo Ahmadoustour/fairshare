@@ -69,7 +69,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang }) => {
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {isArabic ? 'بدون إنترنت • شاشة كاملة • وصول سريع' : 'Offline • Fullscreen • Fast access'}
+                {isArabic ? 'تجربة تطبيق • شاشة كاملة • وصول سريع' : 'App experience • Fullscreen • Fast access'}
               </p>
             </div>
           </div>
@@ -122,7 +122,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang }) => {
               </p>
               <p className="flex items-start gap-2.5">
                 <span className="w-5 h-5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold flex items-center justify-center flex-shrink-0 text-[11px]">3</span>
-                <span>{isArabic ? 'سينزل التطبيق فوراً بأيقونته الرسمية على شاشة هاتفك ويعمل بدون إنترنت!' : 'It will appear as a full standalone app on your home screen!'}</span>
+                <span>{isArabic ? 'سينزل التطبيق فوراً بأيقونته الرسمية على شاشة هاتفك كتطبيق مستقل بالكامل!' : 'It will appear as a full standalone app on your home screen!'}</span>
               </p>
             </div>
 

@@ -28,7 +28,7 @@ import {
   isRateStale,
   getStaleRatesWarning,
 } from '../utils/currencyRates';
-import { getNormalizedSignedAmount, cleanUsername, isContactOnline, isContactOffline, isTransactionOnline, isTransactionOffline } from '../utils/debtMatching';
+import { getNormalizedSignedAmount, cleanUsername, isContactOnline, isTransactionOnline } from '../utils/debtMatching';
 
 interface HeaderProps {
   currentCurrency: CurrencyCode;
@@ -103,9 +103,8 @@ export const Header: React.FC<HeaderProps> = ({
   const myUsername = rawMyUser;
   const myId = (activeAccount?.id || '').toLowerCase().trim();
 
-  const isOnlineMode = activeAccount?.mode === 'ONLINE';
-  const effectiveContacts = (contacts || []).filter(isOnlineMode ? isContactOnline : isContactOffline);
-  const effectiveTransactions = (transactions || []).filter(isOnlineMode ? isTransactionOnline : isTransactionOffline);
+  const effectiveContacts = (contacts || []).filter(isContactOnline);
+  const effectiveTransactions = (transactions || []).filter(isTransactionOnline);
 
   // 1. Calculate persistent Net Debt Position from contacts (debts only!)
   let netDebtPositionUSD = 0; // Positive = you owe people; Negative = people owe you
@@ -320,7 +319,7 @@ export const Header: React.FC<HeaderProps> = ({
     if (res.success) {
       onShowToast(t.ratesUpdated);
     } else {
-      onShowToast(t.ratesOffline);
+      onShowToast(t.ratesOutdatedWarning);
     }
   };
 

@@ -1,39 +1,490 @@
 {
   "itemsByUser": {
-    "iso_ua_378813_7vr0": [
+    "ufr2_1794257710131": [
       {
-        "id": "txpend_tx_incoming_notif_378813_7vr0",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @sender_378813_7vr0 معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-09T20:32:58.855Z",
+        "id": "freq_freq_1794257710257_p30o35",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@ufr1_1794257710131)",
+        "createdAt": "2026-11-09T20:55:10.257Z",
         "read": false,
-        "transactionId": "tx_incoming_notif_378813_7vr0",
         "meta": {
-          "amount": 75,
-          "currency": "USD",
-          "contactName": "@sender_378813_7vr0",
-          "counterUsername": "sender_378813_7vr0"
+          "counterUsername": "ufr1_1794257710131",
+          "contactName": "@ufr1_1794257710131"
         }
       }
     ],
-    "usr_1794256378818_4roh": [
+    "usr_1794257710201_p3sd": [
       {
-        "id": "txpend_tx_incoming_notif_378813_7vr0",
-        "type": "TRANSACTION_PENDING",
-        "title": "📩 معاملة جديدة بانتظار موافقتك!",
-        "message": "أرسل لك @sender_378813_7vr0 معاملة جديدة بمبلغ (75 USD). يرجى المراجعة والقبول أو الرفض.",
-        "createdAt": "2026-11-09T20:32:58.855Z",
+        "id": "freq_freq_1794257710257_p30o35",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@ufr1_1794257710131)",
+        "createdAt": "2026-11-09T20:55:10.257Z",
         "read": false,
-        "transactionId": "tx_incoming_notif_378813_7vr0",
         "meta": {
-          "amount": 75,
-          "currency": "USD",
-          "contactName": "@sender_378813_7vr0",
-          "counterUsername": "sender_378813_7vr0"
+          "counterUsername": "ufr1_1794257710131",
+          "contactName": "@ufr1_1794257710131"
         }
       }
-    ]
+    ],
+    "ufr1_1794257710131": [
+      {
+        "id": "freq_acc_freq_1794257710257_p30o35",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @ufr2_1794257710131 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-09T20:55:10.278Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "ufr2_1794257710131",
+          "contactName": "@ufr2_1794257710131"
+        }
+      }
+    ],
+    "usr_1794257710192_uu9p": [
+      {
+        "id": "freq_acc_freq_1794257710257_p30o35",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @ufr2_1794257710131 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-09T20:55:10.278Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "ufr2_1794257710131",
+          "contactName": "@ufr2_1794257710131"
+        }
+      }
+    ],
+    "t_1794257710285_1": [
+      {
+        "id": "freq_freq_1794257710368_5z3uyv",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.368Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710288_fte8": [
+      {
+        "id": "freq_freq_1794257710368_5z3uyv",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.368Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_2": [
+      {
+        "id": "freq_freq_1794257710372_rr5a4l",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.372Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710295_2v77": [
+      {
+        "id": "freq_freq_1794257710372_rr5a4l",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.372Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_3": [
+      {
+        "id": "freq_freq_1794257710377_xqfkkk",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.377Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710301_rc4b": [
+      {
+        "id": "freq_freq_1794257710377_xqfkkk",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.377Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_4": [
+      {
+        "id": "freq_freq_1794257710382_hy176w",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.382Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710306_o2gk": [
+      {
+        "id": "freq_freq_1794257710382_hy176w",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.382Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_5": [
+      {
+        "id": "freq_freq_1794257710386_wj5dsn",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.386Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710310_gmqs": [
+      {
+        "id": "freq_freq_1794257710386_wj5dsn",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.386Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_6": [
+      {
+        "id": "freq_freq_1794257710391_0my5lv",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.391Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710315_dqm4": [
+      {
+        "id": "freq_freq_1794257710391_0my5lv",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.391Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_7": [
+      {
+        "id": "freq_freq_1794257710395_14tzkp",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.395Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710320_1ej6": [
+      {
+        "id": "freq_freq_1794257710395_14tzkp",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.395Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_8": [
+      {
+        "id": "freq_freq_1794257710399_1xtc1u",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.399Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710329_1cln": [
+      {
+        "id": "freq_freq_1794257710399_1xtc1u",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.399Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_9": [
+      {
+        "id": "freq_freq_1794257710404_kor5jn",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.404Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710334_e15j": [
+      {
+        "id": "freq_freq_1794257710404_kor5jn",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.404Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_10": [
+      {
+        "id": "freq_freq_1794257710408_mlq3ak",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.408Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710339_yvpz": [
+      {
+        "id": "freq_freq_1794257710408_mlq3ak",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.408Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_11": [
+      {
+        "id": "freq_freq_1794257710412_hwxuzk",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.412Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710343_7yam": [
+      {
+        "id": "freq_freq_1794257710412_hwxuzk",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.412Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_12": [
+      {
+        "id": "freq_freq_1794257710419_67eyyp",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.419Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710348_psww": [
+      {
+        "id": "freq_freq_1794257710419_67eyyp",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.419Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_13": [
+      {
+        "id": "freq_freq_1794257710424_0ob401",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.424Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710352_c3le": [
+      {
+        "id": "freq_freq_1794257710424_0ob401",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.424Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_14": [
+      {
+        "id": "freq_freq_1794257710428_skcmqw",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.428Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710356_kg7o": [
+      {
+        "id": "freq_freq_1794257710428_skcmqw",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.428Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "t_1794257710285_15": [
+      {
+        "id": "freq_freq_1794257710431_vlsnsa",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.431Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "usr_1794257710361_axmg": [
+      {
+        "id": "freq_freq_1794257710431_vlsnsa",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@quota_user_1794257710285)",
+        "createdAt": "2026-11-09T20:55:10.431Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "quota_user_1794257710285",
+          "contactName": "@quota_user_1794257710285"
+        }
+      }
+    ],
+    "nfrcv_57710436": [],
+    "usr_1794257710442_97yp": []
   },
-  "deletedIdsByUser": {}
+  "deletedIdsByUser": {
+    "nfrcv_57710436": {
+      "freq_freq_1794257710474_bp5or2": 1794257710487
+    },
+    "usr_1794257710442_97yp": {
+      "freq_freq_1794257710474_bp5or2": 1794257710487
+    }
+  }
 }

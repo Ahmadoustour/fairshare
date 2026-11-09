@@ -11,7 +11,7 @@ interface EditContactModalProps {
   onClose: () => void;
   onSaveContact: (updatedContact: Contact) => void;
   lang: Language;
-  activeSyncMode?: 'OFFLINE' | 'ONLINE';
+  activeSyncMode?: 'ONLINE';
   existingContactNames?: string[];
   currentAccountName?: string;
   currentUsername?: string;
@@ -42,7 +42,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   onClose,
   onSaveContact,
   lang,
-  activeSyncMode = 'OFFLINE',
+  activeSyncMode = 'ONLINE',
   existingContactNames = [],
   currentAccountName,
   currentUsername,

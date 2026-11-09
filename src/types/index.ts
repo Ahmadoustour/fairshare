@@ -7,7 +7,7 @@ export type TransactionType = 'CREDIT' | 'DEBIT' | 'EXPENSE' | 'INCOME';
 
 export type FlowType = 'THEY_GAVE_YOU' | 'YOU_PAID_THEM' | 'INCOME' | 'EXPENSE';
 
-export type AppSyncMode = 'OFFLINE' | 'ONLINE';
+export type AppSyncMode = 'ONLINE';
 
 export type TxApprovalStatus = 'CONFIRMED' | 'PENDING_APPROVAL' | 'PENDING' | 'REJECTED';
 
@@ -60,10 +60,10 @@ export interface Transaction {
   type?: 'GIVE' | 'TAKE' | 'CREDIT' | 'DEBIT' | 'EXPENSE' | 'INCOME' | string;
   subType?: 'SETTLEMENT' | string;
   isDirectCashflow?: boolean; // true for INCOME and EXPENSE (affects wallet cash, NOT debt!)
-  isDirectDebt?: boolean; // true for direct online/offline debts (immediate ledger entry & wallet impact, no friend approval needed)
+  isDirectDebt?: boolean; // true for direct debts (immediate ledger entry & wallet impact, no friend approval needed)
   isRequestCashflow?: boolean; // true for bilateral request-based INCOME and EXPENSE (sent as request to friend, immutable after acceptance, not debt!)
   requestCashflowKind?: 'EXPENSE' | 'INCOME';
-  mode?: AppSyncMode; // 'OFFLINE' or 'ONLINE'
+  mode?: AppSyncMode; // 'ONLINE'
   status?: TxApprovalStatus; // 'CONFIRMED' | 'PENDING_APPROVAL' | 'REJECTED'
   initiatedBy?: string; // Name of person who registered it
   confirmedBy?: string; // Name of second person who verified it
@@ -243,7 +243,7 @@ export interface Contact {
   totalGivenUSD: number;   // Total cash received from this person
   totalPaidUSD: number;    // Total cash paid to this person
   isOnline?: boolean;
-  isOnlineLocal?: boolean; // Contact created for local online entries (appears in friends list, name editable like offline)
+  isOnlineLocal?: boolean; // Personal local contact in online mode (appears in contacts list, name editable)
   mode?: AppSyncMode;
   isOnlineVerified?: boolean;
   isFriend?: boolean; // Strictly true only for accepted/verified online friends

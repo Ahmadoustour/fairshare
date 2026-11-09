@@ -21,7 +21,7 @@ interface SettleConfirmModalProps {
   currencyCode: CurrencyCode;
   lang: Language;
   currentUsername?: string;
-  activeSyncMode?: 'ONLINE' | 'OFFLINE';
+  activeSyncMode?: 'ONLINE';
   walletCash?: number;
   walletCurrency?: CurrencyCode;
   onClose: () => void;
@@ -137,7 +137,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
 
   const effWalletCurr = walletCurrency || 'USD';
   const requiredCashInWallet = convertBetweenCurrencies(validPayAmt, paymentCurrency, effWalletCurr);
-  const isDirectOutflow = isExpense || (isYouOwe && (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE'));
+  const isDirectOutflow = isExpense;
   const isInsufficientWallet = isDirectOutflow && typeof walletCash === 'number' && validPayAmt > 0 && (walletCash - requiredCashInWallet < -0.001);
 
   const formattedRawAmount = formatRawInCurrency(rawAmount, debtCurrency, isArabic);
@@ -172,18 +172,14 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   ? (targetName ? `تأكيد دفع المصروف لـ ${targetName}` : 'تأكيد دفع المصروف')
                   : isIncome
                   ? (targetName ? `تأكيد قبض واستلام العائد من ${targetName}` : 'تأكيد قبض واستلام العائد')
-                  : (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE'
-                      ? `تسديد وتصفية المعاملة مع ${targetName}`
-                      : `تسوية المعاملة مع ${targetName}`)
+                  : `تسوية المعاملة مع ${targetName}`
                 : `تصفية الحساب مع ${targetName}`
               : isSingleTx
               ? isExpense
                 ? (targetName ? `Confirm Expense Payment to ${targetName}` : 'Confirm Expense Payment')
                 : isIncome
                 ? (targetName ? `Confirm Collection from ${targetName}` : 'Confirm Collection')
-                : (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE'
-                    ? `Settle Transaction with ${targetName}`
-                    : `Debt Settlement with ${targetName}`)
+                : `Debt Settlement with ${targetName}`
               : `Account Settlement with ${targetName}`}
           </h3>
           <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
@@ -415,8 +411,6 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   ? 'تأكيد الدفع والصرف الآن 💳'
                   : isIncome
                   ? 'تأكيد الاستلام والقبض 💰'
-                  : (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE')
-                  ? 'تأكيد السداد وتصفية المعاملة'
                   : isYouOwe
                   ? 'إرسال طلب السداد للدائن'
                   : 'تأكيد الاستلام وإغلاق الدين'
@@ -434,8 +428,6 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 ? 'Confirm Expense Payment 💳'
                 : isIncome
                 ? 'Confirm Collection 💰'
-                : (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE')
-                ? 'Confirm & Settle Debt'
                 : isYouOwe
                 ? 'Send Settle Request'
                 : 'Confirm & Settle'}
