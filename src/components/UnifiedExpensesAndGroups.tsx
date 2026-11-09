@@ -524,6 +524,48 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return Array.from(set);
   }, [activeTransactions, currencyCode]);
 
+  // Determine whether settlement status is relevant and should be shown.
+  // Direct undated transactions (مباشر من دون أجل) are immediate cash movements (paid/received on the spot),
+  // with zero pending debt or settlement, so the settlement filter must disappear cleanly!
+  const isSettlementFilterVisible = useMemo(() => {
+    // 1. Debts always have settlement status (even undated debts can be unsettled or settled)
+    if (filterType === 'DEBIT' || filterType === 'CREDIT') {
+      return true;
+    }
+
+    // 2. When 'بأجل' (DATED) is selected, any dated transaction has a settlement status (paid or unpaid)
+    if (timingFilter === 'DATED') {
+      return true;
+    }
+
+    // 3. When 'من دون أجل' (UNDATED) is selected:
+    // If user explicitly chose Direct ('مباشر'), or viewing Expenses/Income, all records are immediate cash!
+    if (timingFilter === 'UNDATED') {
+      if (sourceFilter === 'DIRECT' || filterType === 'EXPENSE' || filterType === 'INCOME') {
+        return false;
+      }
+      // In 'ALL', only show if there are undated debts
+      return categoryTransactions.some((t) => isDebtTx(t) && !hasDueDate(t));
+    }
+
+    // 4. When timingFilter === 'ALL':
+    // If viewing Expenses or Income with sourceFilter === 'DIRECT' (or in offline mode):
+    // Only show settlement if there are dated transactions that can be settled/unsettled
+    if (filterType === 'EXPENSE' || filterType === 'INCOME') {
+      return categoryTransactions.some((t) => hasDueDate(t));
+    }
+
+    // In 'ALL' or other categories, show if any record is a debt or dated transaction
+    return categoryTransactions.some((t) => isDebtTx(t) || hasDueDate(t));
+  }, [filterType, timingFilter, sourceFilter, categoryTransactions]);
+
+  // Auto-reset settlement filter to 'ALL' whenever it disappears
+  useEffect(() => {
+    if (!isSettlementFilterVisible && debtSettlementFilter !== 'ALL') {
+      setDebtSettlementFilter('ALL');
+    }
+  }, [isSettlementFilterVisible, debtSettlementFilter]);
+
   // Filtered transactions (excluding archived transactions)
   const filteredTransactions = useMemo(() => {
     const now = Date.now();
@@ -558,11 +600,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       if (timingFilter === 'UNDATED' && hasDueDate(tx)) return false;
       if (timingFilter === 'DATED' && !hasDueDate(tx)) return false;
 
-      // 4. Settlement Status Sub-Filter (when UNSETTLED or SETTLED across all categories)
-      if (debtSettlementFilter === 'UNSETTLED') {
-        if (!isTransactionUnsettled(tx)) return false;
-      } else if (debtSettlementFilter === 'SETTLED') {
-        if (!isTransactionSettled(tx)) return false;
+      // 4. Settlement Status Sub-Filter (when visible and UNSETTLED or SETTLED)
+      if (isSettlementFilterVisible) {
+        if (debtSettlementFilter === 'UNSETTLED') {
+          if (!isTransactionUnsettled(tx)) return false;
+        } else if (debtSettlementFilter === 'SETTLED') {
+          if (!isTransactionSettled(tx)) return false;
+        }
       }
 
       // 5. Smart Overdue Toggle check (for filters supporting due dates or when enabled)
@@ -1015,68 +1059,70 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           </button>
         </div>
 
-        {/* 3. Settlement Status Filter (غير مسددة vs مسددة) - Always visible across all options */}
-        <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-[#161B26] p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
-          <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 px-1.5">
-            {isArabic ? 'السداد:' : 'Status:'}
-          </span>
-          <button
-            type="button"
-            onClick={() => setDebtSettlementFilter('ALL')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
-              debtSettlementFilter === 'ALL'
-                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs font-bold border border-slate-200/80 dark:border-zinc-700'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-            }`}
-          >
-            <span>{isArabic ? 'الكل' : 'All'}</span>
-            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
-              debtSettlementFilter === 'ALL'
-                ? 'bg-slate-100 dark:bg-zinc-700 text-slate-700 dark:text-zinc-200'
-                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
-            }`}>
-              ({subCounts.statusAll})
+        {/* 3. Settlement Status Filter (غير مسددة vs مسددة) - Disappears for direct undated cashflows */}
+        {isSettlementFilterVisible && (
+          <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-[#161B26] p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800 animate-in fade-in duration-150">
+            <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 px-1.5">
+              {isArabic ? 'السداد:' : 'Status:'}
             </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setDebtSettlementFilter('UNSETTLED')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
-              debtSettlementFilter === 'UNSETTLED'
-                ? 'bg-white dark:bg-zinc-800 text-amber-700 dark:text-amber-300 shadow-xs font-bold border border-amber-200/80 dark:border-amber-800/60 ring-1 ring-amber-500/20'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-            }`}
-          >
-            <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-            <span>{isArabic ? 'غير مسددة' : 'Unsettled'}</span>
-            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
-              debtSettlementFilter === 'UNSETTLED'
-                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
-                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
-            }`}>
-              ({subCounts.statusUnsettled})
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setDebtSettlementFilter('SETTLED')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
-              debtSettlementFilter === 'SETTLED'
-                ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-xs font-bold border border-emerald-200/80 dark:border-emerald-800/60 ring-1 ring-emerald-500/20'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-            }`}
-          >
-            <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-            <span>{isArabic ? 'مسددة' : 'Settled'}</span>
-            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
-              debtSettlementFilter === 'SETTLED'
-                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
-            }`}>
-              ({subCounts.statusSettled})
-            </span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setDebtSettlementFilter('ALL')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+                debtSettlementFilter === 'ALL'
+                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs font-bold border border-slate-200/80 dark:border-zinc-700'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <span>{isArabic ? 'الكل' : 'All'}</span>
+              <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                debtSettlementFilter === 'ALL'
+                  ? 'bg-slate-100 dark:bg-zinc-700 text-slate-700 dark:text-zinc-200'
+                  : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+              }`}>
+                ({subCounts.statusAll})
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDebtSettlementFilter('UNSETTLED')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+                debtSettlementFilter === 'UNSETTLED'
+                  ? 'bg-white dark:bg-zinc-800 text-amber-700 dark:text-amber-300 shadow-xs font-bold border border-amber-200/80 dark:border-amber-800/60 ring-1 ring-amber-500/20'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+              <span>{isArabic ? 'غير مسددة' : 'Unsettled'}</span>
+              <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                debtSettlementFilter === 'UNSETTLED'
+                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                  : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+              }`}>
+                ({subCounts.statusUnsettled})
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDebtSettlementFilter('SETTLED')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+                debtSettlementFilter === 'SETTLED'
+                  ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-xs font-bold border border-emerald-200/80 dark:border-emerald-800/60 ring-1 ring-emerald-500/20'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              <span>{isArabic ? 'مسددة' : 'Settled'}</span>
+              <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                debtSettlementFilter === 'SETTLED'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+              }`}>
+                ({subCounts.statusSettled})
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* 4. Overdue Toggle: Appears below ONLY when 'بأجل' is selected */}
         {timingFilter === 'DATED' && (
@@ -1103,7 +1149,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       </div>
 
       {/* Dynamic Filter Results Summary Bar */}
-      {(filterType !== 'ALL' || (activeSyncMode === 'ONLINE' && sourceFilter !== 'ALL') || timingFilter !== 'ALL' || debtSettlementFilter !== 'ALL' || isOverdueOnly || selectedCurrencyFilter !== 'ALL' || searchQuery.trim()) && (
+      {(filterType !== 'ALL' || (activeSyncMode === 'ONLINE' && sourceFilter !== 'ALL') || timingFilter !== 'ALL' || (isSettlementFilterVisible && debtSettlementFilter !== 'ALL') || isOverdueOnly || selectedCurrencyFilter !== 'ALL' || searchQuery.trim()) && (
         <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#161B26] border border-slate-200 dark:border-zinc-800/80 flex items-center justify-between text-xs animate-in fade-in flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <Filter className="w-3.5 h-3.5 text-emerald-500" />

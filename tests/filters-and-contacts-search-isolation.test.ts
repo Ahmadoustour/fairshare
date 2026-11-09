@@ -660,6 +660,46 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
         }
       }
     });
+
+    it('Direct Undated (مباشر من دون أجل) Invariant: Settlement filter MUST disappear and be completely irrelevant', () => {
+      const computeIsSettlementFilterVisible = (
+        filterType: string,
+        timingFilter: string,
+        sourceFilter: string,
+        txs: Transaction[]
+      ): boolean => {
+        if (filterType === 'DEBIT' || filterType === 'CREDIT') return true;
+        if (timingFilter === 'DATED') return true;
+        if (timingFilter === 'UNDATED') {
+          if (sourceFilter === 'DIRECT' || filterType === 'EXPENSE' || filterType === 'INCOME') {
+            return false;
+          }
+          return txs.some((t) => isDebtTx(t) && !hasDueDate(t));
+        }
+        if (filterType === 'EXPENSE' || filterType === 'INCOME') {
+          return txs.some((t) => hasDueDate(t));
+        }
+        return txs.some((t) => isDebtTx(t) || hasDueDate(t));
+      };
+
+      // 1. When Source is DIRECT and Timing is UNDATED -> Settlement MUST disappear!
+      expect(computeIsSettlementFilterVisible('ALL', 'UNDATED', 'DIRECT', dataset)).toBe(false);
+      expect(computeIsSettlementFilterVisible('EXPENSE', 'UNDATED', 'DIRECT', dataset)).toBe(false);
+      expect(computeIsSettlementFilterVisible('INCOME', 'UNDATED', 'DIRECT', dataset)).toBe(false);
+
+      // 2. When EXPENSE or INCOME is UNDATED -> Settlement MUST disappear!
+      expect(computeIsSettlementFilterVisible('EXPENSE', 'UNDATED', 'ALL', dataset)).toBe(false);
+      expect(computeIsSettlementFilterVisible('INCOME', 'UNDATED', 'ALL', dataset)).toBe(false);
+
+      // 3. When Timing is DATED -> Settlement is ALWAYS visible
+      expect(computeIsSettlementFilterVisible('ALL', 'DATED', 'DIRECT', dataset)).toBe(true);
+      expect(computeIsSettlementFilterVisible('EXPENSE', 'DATED', 'ALL', dataset)).toBe(true);
+      expect(computeIsSettlementFilterVisible('INCOME', 'DATED', 'ALL', dataset)).toBe(true);
+
+      // 4. When Debts (DEBIT / CREDIT) are selected -> Settlement is ALWAYS visible (even undated)
+      expect(computeIsSettlementFilterVisible('DEBIT', 'UNDATED', 'ALL', dataset)).toBe(true);
+      expect(computeIsSettlementFilterVisible('CREDIT', 'UNDATED', 'ALL', dataset)).toBe(true);
+    });
   });
 
   describe('Part 2: Friends vs Local Contacts Search Isolation in ONLINE Mode', () => {
