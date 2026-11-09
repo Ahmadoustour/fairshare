@@ -487,7 +487,10 @@ class NotificationService {
     // Prune any existing premature deadline alerts (DEBT_DUE_SOON, DEBT_EXPIRED) for transactions that are unconfirmed/pending approval!
     const unconfirmedTxIdSet = new Set<string>();
     transactions.forEach((tx) => {
-      if (isUnconfirmedDebt(tx)) {
+      const isUnsettledDatedObligation =
+        (tx.flowType === 'EXPENSE' || tx.flowType === 'INCOME') && tx.settled === false;
+      const isRegularDebt = !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE';
+      if (isUnconfirmedDebt(tx) || (!isRegularDebt && !isUnsettledDatedObligation) || tx.settled) {
         if (tx.id) unconfirmedTxIdSet.add(tx.id);
         if (tx.originalTxId) unconfirmedTxIdSet.add(tx.originalTxId);
       }
@@ -516,9 +519,14 @@ class NotificationService {
     const now = Date.now();
 
     for (const tx of transactions) {
-      // STRICT REQUIREMENT: Debts that are pending approval by the counterparty or rejected MUST NEVER trigger deadline alerts!
+      // STRICT REQUIREMENT: Debts that are pending approval, settled, or direct cashflows without active deferred term MUST NEVER trigger deadline alerts!
+      const isUnsettledDatedObligation =
+        (tx.flowType === 'EXPENSE' || tx.flowType === 'INCOME') && tx.settled === false;
+      const isRegularDebt = !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE';
+
       if (
         isUnconfirmedDebt(tx) ||
+        (!isRegularDebt && !isUnsettledDatedObligation) ||
         !tx.dueDate ||
         tx.settled ||
         tx.signedAmount === 0 ||

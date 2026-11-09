@@ -54,15 +54,21 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
 
   if (!isOpen || !transaction) return null;
 
+  const isDirect = Boolean(
+    transaction.isDirectCashflow ||
+    transaction.flowType === 'EXPENSE' ||
+    transaction.flowType === 'INCOME' ||
+    (!transaction.targetUsername && !transaction.senderUsername)
+  );
   const isCreditor = transaction.signedAmount < 0; // they owe you -> YOU are the creditor
   const isDebtor = transaction.signedAmount > 0; // you owe them -> YOU are the debtor
 
   const isOffline = !isOnlineMode || transaction.mode === 'OFFLINE';
   // User rule:
   // "الذي له الدين لا يطلب موافقة الاخر اما الذي الدين عليه يجب ان يقبل موافقة الاخر"
-  // If creditor: direct extension without approval.
-  // If debtor: in online mode, request extension requiring creditor approval.
-  const requiresApproval = isDebtor && isOnlineMode && !isOffline;
+  // If creditor or direct transaction: direct extension without approval.
+  // If debtor in online mode with peer counterparty: request extension requiring creditor approval.
+  const requiresApproval = !isDirect && isDebtor && isOnlineMode && !isOffline;
 
   const quickAddDays = (days: number) => {
     const currentDueMs = transaction.dueDate ? new Date(transaction.dueDate).getTime() : 0;
@@ -168,15 +174,19 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {isOffline
-                  ? (isArabic ? 'تمديد المهلة' : 'Extend Debt Due Date')
+                {isOffline || isDirect
+                  ? (transaction.flowType === 'EXPENSE' || (transaction.isDirectCashflow && transaction.signedAmount < 0)
+                      ? (isArabic ? 'تمديد مهلة المصروف' : 'Extend Expense Due Date')
+                      : transaction.flowType === 'INCOME' || (transaction.isDirectCashflow && transaction.signedAmount > 0)
+                      ? (isArabic ? 'تمديد موعد استلام العائد' : 'Extend Income Due Date')
+                      : (isArabic ? 'تمديد مهلة الدين' : 'Extend Debt Due Date'))
                   : isCreditor
                   ? (isArabic ? 'تمديد مهلة الدين (مباشر)' : 'Extend Debt Due Date (Direct)')
                   : (isArabic ? 'طلب تمديد مهلة الدين' : 'Request Debt Extension')}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isOffline
-                  ? (isArabic ? 'تحديد موعد استحقاق جديد لسداد الدين' : 'Set a new due date for debt repayment')
+                {isOffline || isDirect
+                  ? (isArabic ? 'تحديد موعد استحقاق جديد' : 'Set a new due date')
                   : isCreditor
                   ? (isArabic ? 'بصفتك الدائن: يمكنك تمديد الأجل مباشرة دون الحاجة لموافقة' : 'As creditor: you can extend directly')
                   : (isArabic ? 'بصفتك المدين: سيتم إرسال الطلب للدائن للموافقة عليه' : 'As debtor: request will be sent to creditor for approval')}
@@ -206,7 +216,13 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
             </div>
             <div className="flex items-center justify-between text-xs">
               <span className="text-slate-500 dark:text-slate-400 font-medium">
-                {isArabic ? 'مبلغ الدين:' : 'Debt Amount:'}
+                {isArabic
+                  ? (transaction.flowType === 'EXPENSE' || (transaction.isDirectCashflow && transaction.signedAmount < 0)
+                      ? 'مبلغ المصروف:'
+                      : transaction.flowType === 'INCOME' || (transaction.isDirectCashflow && transaction.signedAmount > 0)
+                      ? 'مبلغ العائد:'
+                      : 'مبلغ الدين:')
+                  : (transaction.flowType === 'EXPENSE' || transaction.flowType === 'INCOME' ? 'Amount:' : 'Debt Amount:')}
               </span>
               <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm">
                 {formattedAmount}

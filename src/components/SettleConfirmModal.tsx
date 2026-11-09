@@ -168,18 +168,18 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
             {isArabic
               ? isSingleTx
-                ? transaction?.flowType === 'EXPENSE'
+                ? isExpense
                   ? (targetName ? `تأكيد دفع المصروف لـ ${targetName}` : 'تأكيد دفع المصروف')
-                  : transaction?.flowType === 'INCOME'
+                  : isIncome
                   ? (targetName ? `تأكيد قبض واستلام العائد من ${targetName}` : 'تأكيد قبض واستلام العائد')
                   : (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE'
                       ? `تسديد وتصفية المعاملة مع ${targetName}`
                       : `تسوية المعاملة مع ${targetName}`)
                 : `تصفية الحساب مع ${targetName}`
               : isSingleTx
-              ? transaction?.flowType === 'EXPENSE'
+              ? isExpense
                 ? (targetName ? `Confirm Expense Payment to ${targetName}` : 'Confirm Expense Payment')
-                : transaction?.flowType === 'INCOME'
+                : isIncome
                 ? (targetName ? `Confirm Collection from ${targetName}` : 'Confirm Collection')
                 : (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE'
                     ? `Settle Transaction with ${targetName}`
@@ -188,13 +188,13 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           </h3>
           <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
             {isArabic ? (
-              transaction?.flowType === 'EXPENSE' ? (
+              isExpense ? (
                 <span>
                   المبلغ المستحق للدفع: (<strong className="font-mono text-rose-600 dark:text-rose-400">{formattedRawAmount}</strong>){targetName ? ` لصالح ${targetName}` : ''}.
                   <br />
                   يمكنك دفع المبلغ كاملاً أو إدخال دفعة جزئية بأي عملة أدناه (مع خصمها من المحفظة).
                 </span>
-              ) : transaction?.flowType === 'INCOME' ? (
+              ) : isIncome ? (
                 <span>
                   المبلغ المتوقع استلامه: (<strong className="font-mono text-emerald-600 dark:text-emerald-400">{formattedRawAmount}</strong>){targetName ? ` من ${targetName}` : ''}.
                   <br />
@@ -411,9 +411,9 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   ? 'المتبقي أقل من 0.05 (سدد كاملاً)'
                   : isPartial
                   ? 'تسجيل الدفعة الجزئية'
-                  : transaction?.flowType === 'EXPENSE'
+                  : isExpense
                   ? 'تأكيد الدفع والصرف الآن 💳'
-                  : transaction?.flowType === 'INCOME'
+                  : isIncome
                   ? 'تأكيد الاستلام والقبض 💰'
                   : (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE')
                   ? 'تأكيد السداد وتصفية المعاملة'
@@ -430,9 +430,9 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 ? 'Remainder < 0.05 (Pay in full)'
                 : isPartial
                 ? 'Save Partial Payment'
-                : transaction?.flowType === 'EXPENSE'
+                : isExpense
                 ? 'Confirm Expense Payment 💳'
-                : transaction?.flowType === 'INCOME'
+                : isIncome
                 ? 'Confirm Collection 💰'
                 : (activeSyncMode === 'OFFLINE' || transaction?.mode === 'OFFLINE')
                 ? 'Confirm & Settle Debt'
