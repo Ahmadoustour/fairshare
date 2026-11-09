@@ -389,6 +389,133 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       expect(overdueSettled).toBe(3);
       expect(overdueUnsettled + overdueSettled).toBe(4);
     });
+
+    it('Unified Multidimensional Filters: Verifies Settlement applies accurately across ALL categories without drops or leaks', () => {
+      // Unified settlement definition matching UnifiedExpensesAndGroups
+      const isTxSettled = (t: Transaction): boolean => {
+        if (!t || t.status === 'REJECTED') return false;
+        if (t.settled === true) return true;
+        if (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0) return true;
+        if (isDebtTx(t)) return false;
+        if (hasDueDate(t)) return false;
+        if (t.settled === false) return false;
+        return true;
+      };
+
+      const isTxUnsettled = (t: Transaction): boolean => {
+        if (!t || t.status === 'REJECTED') return false;
+        return !isTxSettled(t);
+      };
+
+      const unifiedFilter = (
+        txs: Transaction[],
+        category: 'ALL' | 'EXPENSE' | 'INCOME' | 'DEBIT' | 'CREDIT',
+        timing: 'ALL' | 'UNDATED' | 'DATED',
+        settlement: 'ALL' | 'UNSETTLED' | 'SETTLED',
+        overdueOnly = false
+      ) => {
+        return txs.filter((tx) => {
+          if (category === 'EXPENSE' && tx.flowType !== 'EXPENSE') return false;
+          if (category === 'INCOME' && tx.flowType !== 'INCOME') return false;
+          if (category === 'DEBIT' && (!isDebtTx(tx) || tx.signedAmount >= 0)) return false;
+          if (category === 'CREDIT' && (!isDebtTx(tx) || tx.signedAmount <= 0)) return false;
+
+          if (timing === 'UNDATED' && hasDueDate(tx)) return false;
+          if (timing === 'DATED' && !hasDueDate(tx)) return false;
+
+          if (settlement === 'UNSETTLED' && !isTxUnsettled(tx)) return false;
+          if (settlement === 'SETTLED' && !isTxSettled(tx)) return false;
+
+          if (overdueOnly) {
+            if (settlement === 'SETTLED') {
+              if (!isSettledOverdueTx(tx, now)) return false;
+            } else {
+              if (!isOverdueTx(tx, now)) return false;
+            }
+          }
+
+          return true;
+        });
+      };
+
+      // 1. ALL Category + Settlement Check
+      const allTotal = unifiedFilter(dataset, 'ALL', 'ALL', 'ALL');
+      const allUnsettled = unifiedFilter(dataset, 'ALL', 'ALL', 'UNSETTLED');
+      const allSettled = unifiedFilter(dataset, 'ALL', 'ALL', 'SETTLED');
+      expect(allTotal.length).toBe(dataset.length);
+      expect(allUnsettled.length + allSettled.length).toBe(allTotal.length);
+      expect(allUnsettled.every((t) => isTxUnsettled(t))).toBe(true);
+      expect(allSettled.every((t) => isTxSettled(t))).toBe(true);
+
+      // 2. EXPENSE Category + Settlement Check
+      const expenseAll = unifiedFilter(dataset, 'EXPENSE', 'ALL', 'ALL');
+      const expenseSettled = unifiedFilter(dataset, 'EXPENSE', 'ALL', 'SETTLED');
+      const expenseUnsettled = unifiedFilter(dataset, 'EXPENSE', 'ALL', 'UNSETTLED');
+      expect(expenseAll.length).toBe(3);
+      // All 3 expenses in dataset are immediate cash expenses (so they are settled)
+      expect(expenseSettled.length).toBe(3);
+      expect(expenseUnsettled.length).toBe(0);
+      expect(expenseSettled.length + expenseUnsettled.length).toBe(expenseAll.length);
+
+      // 3. INCOME Category + Settlement Check
+      const incomeAll = unifiedFilter(dataset, 'INCOME', 'ALL', 'ALL');
+      const incomeSettled = unifiedFilter(dataset, 'INCOME', 'ALL', 'SETTLED');
+      const incomeUnsettled = unifiedFilter(dataset, 'INCOME', 'ALL', 'UNSETTLED');
+      expect(incomeAll.length).toBe(3);
+      expect(incomeSettled.length).toBe(3);
+      expect(incomeUnsettled.length).toBe(0);
+
+      // 4. DEBIT (ديون لك) Category + Timing & Settlement Matrix
+      const debitAll = unifiedFilter(dataset, 'DEBIT', 'ALL', 'ALL');
+      const debitUnsettled = unifiedFilter(dataset, 'DEBIT', 'ALL', 'UNSETTLED');
+      const debitSettled = unifiedFilter(dataset, 'DEBIT', 'ALL', 'SETTLED');
+      // In dataset:
+      // tx_debit_unsettled_1 (undated unsettled)
+      // tx_debit_settled_1 (undated settled)
+      // tx_dated_lent_unsettled_1 (dated unsettled)
+      // tx_dated_lent_settled_1 (dated settled)
+      // tx_overdue_unsettled_1 (dated unsettled overdue)
+      // tx_overdue_settled_1 (dated settled overdue)
+      expect(debitAll.length).toBe(6);
+      expect(debitUnsettled.length).toBe(3); // 1 undated + 2 dated (including overdue)
+      expect(debitSettled.length).toBe(3);   // 1 undated + 2 dated (including overdue)
+      expect(debitUnsettled.length + debitSettled.length).toBe(6);
+
+      // DEBIT with UNDATED:
+      const debitUndatedAll = unifiedFilter(dataset, 'DEBIT', 'UNDATED', 'ALL');
+      const debitUndatedUnsettled = unifiedFilter(dataset, 'DEBIT', 'UNDATED', 'UNSETTLED');
+      const debitUndatedSettled = unifiedFilter(dataset, 'DEBIT', 'UNDATED', 'SETTLED');
+      expect(debitUndatedAll.length).toBe(2);
+      expect(debitUndatedUnsettled.length).toBe(1);
+      expect(debitUndatedSettled.length).toBe(1);
+
+      // DEBIT with DATED:
+      const debitDatedAll = unifiedFilter(dataset, 'DEBIT', 'DATED', 'ALL');
+      const debitDatedUnsettled = unifiedFilter(dataset, 'DEBIT', 'DATED', 'UNSETTLED');
+      const debitDatedSettled = unifiedFilter(dataset, 'DEBIT', 'DATED', 'SETTLED');
+      expect(debitDatedAll.length).toBe(4);
+      expect(debitDatedUnsettled.length).toBe(2);
+      expect(debitDatedSettled.length).toBe(2);
+
+      // DEBIT with DATED + Overdue:
+      const debitDatedOverdue = unifiedFilter(dataset, 'DEBIT', 'DATED', 'UNSETTLED', true);
+      expect(debitDatedOverdue.length).toBe(1);
+      expect(debitDatedOverdue[0].id).toBe('tx_overdue_unsettled_1');
+
+      // 5. CREDIT (ديون عليك) Category + Timing & Settlement Matrix
+      const creditAll = unifiedFilter(dataset, 'CREDIT', 'ALL', 'ALL');
+      const creditUnsettled = unifiedFilter(dataset, 'CREDIT', 'ALL', 'UNSETTLED');
+      const creditSettled = unifiedFilter(dataset, 'CREDIT', 'ALL', 'SETTLED');
+      // In dataset:
+      // tx_credit_unsettled_1 (undated unsettled)
+      // tx_credit_settled_1 (undated settled)
+      // tx_dated_borrowed_unsettled_1 (dated unsettled)
+      // tx_dated_borrowed_settled_1 (dated settled)
+      expect(creditAll.length).toBe(4);
+      expect(creditUnsettled.length).toBe(2);
+      expect(creditSettled.length).toBe(2);
+      expect(creditUnsettled.length + creditSettled.length).toBe(4);
+    });
   });
 
   describe('Part 2: Friends vs Local Contacts Search Isolation in ONLINE Mode', () => {
