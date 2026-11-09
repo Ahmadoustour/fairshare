@@ -447,12 +447,21 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     });
   }, [activeTransactions, filterType]);
 
-  // Dynamic live sub-counts for the current category
+  // Dynamic live predictive sub-counts for the current category
   const subCounts = useMemo(() => {
     const now = Date.now();
-    const sourceAll = categoryTransactions.length;
-    const sourceDirect = categoryTransactions.filter((t) => !t.isRequestCashflow).length;
-    const sourceRequest = categoryTransactions.filter((t) => Boolean(t.isRequestCashflow)).length;
+
+    // 1. Source counts (predictive: given current timing and settlement)
+    const afterTimingAndSettlement = categoryTransactions.filter((t) => {
+      if (timingFilter === 'UNDATED' && hasDueDate(t)) return false;
+      if (timingFilter === 'DATED' && !hasDueDate(t)) return false;
+      if (debtSettlementFilter === 'UNSETTLED' && !isTransactionUnsettled(t)) return false;
+      if (debtSettlementFilter === 'SETTLED' && !isTransactionSettled(t)) return false;
+      return true;
+    });
+    const sourceAll = afterTimingAndSettlement.length;
+    const sourceDirect = afterTimingAndSettlement.filter((t) => !t.isRequestCashflow).length;
+    const sourceRequest = afterTimingAndSettlement.filter((t) => Boolean(t.isRequestCashflow)).length;
 
     // Filtered by current sourceFilter (Online only; strictly bypassed and excluded in OFFLINE mode)
     const afterSource = categoryTransactions.filter((t) => {
@@ -463,11 +472,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       return true;
     });
 
-    const timingAll = afterSource.length;
-    const timingUndated = afterSource.filter((t) => !hasDueDate(t)).length;
-    const timingDated = afterSource.filter((t) => hasDueDate(t)).length;
+    // 2. Timing counts (predictive: given current source and settlement)
+    const afterSourceAndSettlement = afterSource.filter((t) => {
+      if (debtSettlementFilter === 'UNSETTLED') return isTransactionUnsettled(t);
+      if (debtSettlementFilter === 'SETTLED') return isTransactionSettled(t);
+      return true;
+    });
+    const timingAll = afterSourceAndSettlement.length;
+    const timingUndated = afterSourceAndSettlement.filter((t) => !hasDueDate(t)).length;
+    const timingDated = afterSourceAndSettlement.filter((t) => hasDueDate(t)).length;
 
-    // Filtered by current timingFilter
+    // 3. Status counts (predictive: given current source and timing)
     const afterTiming = afterSource.filter((t) => {
       if (timingFilter === 'UNDATED') return !hasDueDate(t);
       if (timingFilter === 'DATED') return hasDueDate(t);
@@ -478,6 +493,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const statusUnsettled = afterTiming.filter((t) => isTransactionUnsettled(t)).length;
     const statusSettled = afterTiming.filter((t) => isTransactionSettled(t)).length;
 
+    // 4. Overdue count (predictive: given current source, timing, and settlement)
     const overdueCount = afterTiming.filter((t) => {
       if (debtSettlementFilter === 'SETTLED') return isSettledOverdueTx(t, now);
       return isOverdueTx(t, now);

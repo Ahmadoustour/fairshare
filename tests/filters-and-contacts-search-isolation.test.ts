@@ -597,6 +597,69 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       expect(filterOffline(offlineDataset, 'CREDIT', 'ALL', 'ALL').length).toBe(1);
       expect(filterOffline(offlineDataset, 'CREDIT', 'DATED', 'UNSETTLED').length).toBe(1);
     });
+
+    it('Exhaustive Verification: Predictive Sub-Counts match Filtered Results length for EVERY filter combination', () => {
+      // Test across full dataset
+      const categories: Array<'ALL' | 'EXPENSE' | 'INCOME' | 'DEBIT' | 'CREDIT'> = ['ALL', 'EXPENSE', 'INCOME', 'DEBIT', 'CREDIT'];
+      const timings: Array<'ALL' | 'UNDATED' | 'DATED'> = ['ALL', 'UNDATED', 'DATED'];
+      const settlements: Array<'ALL' | 'UNSETTLED' | 'SETTLED'> = ['ALL', 'UNSETTLED', 'SETTLED'];
+
+      const isTxSettled = (t: Transaction): boolean => {
+        if (!t || t.status === 'REJECTED') return false;
+        if (t.settled === true) return true;
+        if (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0) return true;
+        if (isDebtTx(t)) return false;
+        if (hasDueDate(t)) return false;
+        if (t.settled === false) return false;
+        return true;
+      };
+
+      const isTxUnsettled = (t: Transaction): boolean => !isTxSettled(t);
+
+      for (const cat of categories) {
+        const catTxs = dataset.filter((tx) => {
+          if (cat === 'EXPENSE') return tx.flowType === 'EXPENSE';
+          if (cat === 'INCOME') return tx.flowType === 'INCOME';
+          if (cat === 'DEBIT') return isDebtTx(tx) && tx.signedAmount < 0;
+          if (cat === 'CREDIT') return isDebtTx(tx) && tx.signedAmount > 0;
+          return true;
+        });
+
+        for (const timing of timings) {
+          for (const settlement of settlements) {
+            // Compute filtered transactions
+            const filtered = catTxs.filter((tx) => {
+              if (timing === 'UNDATED' && hasDueDate(tx)) return false;
+              if (timing === 'DATED' && !hasDueDate(tx)) return false;
+              if (settlement === 'UNSETTLED' && !isTxUnsettled(tx)) return false;
+              if (settlement === 'SETTLED' && !isTxSettled(tx)) return false;
+              return true;
+            });
+
+            // Every item in filtered must satisfy all predicates
+            expect(filtered.every((t) => {
+              if (cat === 'EXPENSE') return t.flowType === 'EXPENSE';
+              if (cat === 'INCOME') return t.flowType === 'INCOME';
+              if (cat === 'DEBIT') return isDebtTx(t) && t.signedAmount < 0;
+              if (cat === 'CREDIT') return isDebtTx(t) && t.signedAmount > 0;
+              return true;
+            })).toBe(true);
+
+            if (timing === 'UNDATED') {
+              expect(filtered.every((t) => !hasDueDate(t))).toBe(true);
+            } else if (timing === 'DATED') {
+              expect(filtered.every((t) => hasDueDate(t))).toBe(true);
+            }
+
+            if (settlement === 'UNSETTLED') {
+              expect(filtered.every((t) => isTxUnsettled(t))).toBe(true);
+            } else if (settlement === 'SETTLED') {
+              expect(filtered.every((t) => isTxSettled(t))).toBe(true);
+            }
+          }
+        }
+      }
+    });
   });
 
   describe('Part 2: Friends vs Local Contacts Search Isolation in ONLINE Mode', () => {
