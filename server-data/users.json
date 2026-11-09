@@ -1,1 +1,1514 @@
-[]
+[
+  {
+    "id": "acc_sub_iso_1794234313185",
+    "username": "sub_old_1794234313185",
+    "email": "sub_new_1794234313185@fairshare-test.org",
+    "passwordHash": "SubBrandNewP@ss!999",
+    "name": "sub_old_1794234313185",
+    "createdAt": "2026-11-09T14:25:15.437Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "sub_old_1794234313185@fairshare-test.org"
+    ],
+    "passwordHistory": [
+      "SubBrandNewP@ss!999"
+    ],
+    "passwordChangedAt": 1794234315488,
+    "sensitiveActionLockUntil": 1794320715488,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_iso_1794234313185_1794234315509",
+        "createdAt": 1794234315509,
+        "lastActiveAt": 1794234315509,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "s19_sub_b_1794234313075",
+    "username": "s19_sub_b_1794234313075",
+    "email": "s19_sub_b_1794234313075@test.org",
+    "passwordHash": "P@ssword123#Strong",
+    "passwordHistory": [
+      "P@ssword123#Strong"
+    ],
+    "name": "Section 19 Sub B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.418Z",
+    "emailVerified": false
+  },
+  {
+    "id": "sub_acc_id_1794234313185",
+    "username": "sub_exclusive_1794234313185",
+    "email": "sub_exclusive_1794234313185@example.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Exclusive",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.515Z",
+    "emailVerified": false,
+    "parentUserId": "owner_1794234313185_x"
+  },
+  {
+    "id": "sub_acc_em_1794234313185",
+    "username": "sub_email_iso_1794234313185",
+    "email": "sub_email_iso_1794234313185@example.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Email Iso",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.528Z",
+    "emailVerified": false,
+    "parentUserId": "owner_1794234313185_em"
+  },
+  {
+    "id": "sub_acc_no_em_1794234313185",
+    "username": "no_email_sub_1794234313185",
+    "email": "",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "No Email Account",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.550Z",
+    "emailVerified": false,
+    "parentUserId": "owner_1794234313185_no_em"
+  },
+  {
+    "id": "sub_acc_dup_1794234313185",
+    "username": "usera_1794234313185",
+    "email": "",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Duplicate Username Imposter",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.564Z",
+    "emailVerified": false,
+    "parentUserId": "owner_other_1794234313185",
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_sub_acc_dup_1794234313185_1794234316190",
+        "createdAt": 1794234316190,
+        "lastActiveAt": 1794234316190,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "sub_1_1794234313185",
+    "username": "shared_sub_target_1794234313185",
+    "email": "",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "First Sub Account",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.577Z",
+    "emailVerified": false,
+    "parentUserId": "owner_first_1794234313185"
+  },
+  {
+    "id": "usr_1794234315983_0sgf",
+    "username": "cycle_1794234313191",
+    "email": "cycle_new_email_1794234313191@example.com",
+    "passwordHash": "SafeCyclePass999!",
+    "passwordHistory": [
+      "SafeCyclePass999!"
+    ],
+    "name": "Cycle Owner User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.983Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "my.personal.gmail.1794234313191@gmail.com"
+    ],
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794234316056_xt4r",
+    "username": "p1_reg_313191",
+    "email": "p1_new_1794234313191@fairshare-test.org",
+    "passwordHash": "PassP1#2026!Str0ng",
+    "passwordHistory": [
+      "PassP1#2026!Str0ng"
+    ],
+    "name": "P1 Reg User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.056Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "p1_old_1794234313191@fairshare-test.org"
+    ]
+  },
+  {
+    "id": "acc_sub_p2_1794234313191",
+    "username": "sub_p2_313191",
+    "email": "p2_new_1794234313191@fairshare-test.org",
+    "passwordHash": "SubPass#2026!P2",
+    "passwordHistory": [
+      "SubPass#2026!P2"
+    ],
+    "name": "Sub P2 Original",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.086Z",
+    "emailVerified": true,
+    "parentUserId": "owner_p2_1794234313191",
+    "previousEmails": [
+      "p2_old_1794234313191@fairshare-test.org"
+    ]
+  },
+  {
+    "id": "acc_sub_p3a_1794234313191",
+    "username": "sub_p3a_313191",
+    "email": "p3_new_1794234313191@fairshare-test.org",
+    "passwordHash": "SubPass#2026!P3A",
+    "passwordHistory": [
+      "SubPass#2026!P3A"
+    ],
+    "name": "Sub P3A First",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.121Z",
+    "emailVerified": true,
+    "parentUserId": "owner_p3_1794234313191",
+    "previousEmails": [
+      "p3_old_1794234313191@fairshare-test.org"
+    ]
+  },
+  {
+    "id": "usr_1794234316159_n930",
+    "username": "p4a_reg_313191",
+    "email": "p4_new_1794234313191@fairshare-test.org",
+    "passwordHash": "PassP4A#2026!Str0ng",
+    "passwordHistory": [
+      "PassP4A#2026!Str0ng"
+    ],
+    "name": "P4A Reg User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.159Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "p4_old_1794234313191@fairshare-test.org"
+    ]
+  },
+  {
+    "id": "usr_1794234316197_p8ia",
+    "username": "bf_user_1794234316194",
+    "email": "bf_user_1794234316194@example.com",
+    "passwordHash": "CorrectPass999!",
+    "passwordHistory": [
+      "CorrectPass999!"
+    ],
+    "name": "Brute Force Victim",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.197Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "203.0.113.88::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316197_p8ia_1794234316217",
+        "createdAt": 1794234316217,
+        "lastActiveAt": 1794234316217,
+        "ip": "203.0.113.88"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "usr_1794234316228_uk8m",
+    "username": "tok_rev_1794234316224",
+    "email": "tok_rev_1794234316224@example.com",
+    "passwordHash": "NewlyUpdatedPass456!",
+    "passwordHistory": [
+      "OriginalPass123!",
+      "NewlyUpdatedPass456!"
+    ],
+    "name": "Session Revocation User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.228Z",
+    "emailVerified": false,
+    "passwordChangedAt": 1794234316235,
+    "sensitiveActionLockUntil": 1794320716235,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316228_uk8m_1794234316253",
+        "createdAt": 1794234316253,
+        "lastActiveAt": 1794234316253,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "usr_1794234316261_lva8",
+    "username": "replay_1794234316257",
+    "email": "replay_1794234316257@example.com",
+    "passwordHash": "SafePass123!",
+    "passwordHistory": [
+      "SafePass123!"
+    ],
+    "name": "Replay User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.261Z",
+    "emailVerified": true,
+    "previousEmails": []
+  },
+  {
+    "id": "usr_1794234316316_80sr",
+    "username": "otp_bf_1794234316313",
+    "email": "otp_bf_1794234316313@example.com",
+    "passwordHash": "SafePass123!",
+    "passwordHistory": [
+      "SafePass123!"
+    ],
+    "name": "OTP Brute Force User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.316Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234316373_rx52",
+    "username": "canon_self_1794234316369",
+    "email": "self.fairshare.1794234316369@gmail.com",
+    "passwordHash": "SafePass123!",
+    "passwordHistory": [
+      "SafePass123!"
+    ],
+    "name": "Canon Self User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.373Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234316491_d85m",
+    "username": "legit_bn9txd",
+    "email": "valid_1794234316488@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Legit User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.491Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234316494_rwr7",
+    "username": "legit_hk2lls",
+    "email": "valid_1794234316488@outlook.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Legit User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.494Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234316498_r9ba",
+    "username": "legit_mwcie3",
+    "email": "valid_1794234316488@yahoo.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Legit User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.498Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234316503_2kt3",
+    "username": "legit_bhzhko",
+    "email": "valid_1794234316488@university.edu",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Legit User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.503Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234316507_ns77",
+    "username": "legit_6hq94u",
+    "email": "valid_1794234316488@company.org",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Legit User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.507Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234316529_yxca",
+    "username": "purge_test_1794234316512",
+    "email": "purge_test_1794234316512@gmail.com",
+    "passwordHash": "NewPassword123!",
+    "passwordHistory": [
+      "NewPassword123!"
+    ],
+    "name": "Reborn User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.529Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234316609_rdt8",
+    "username": "indep1_1794234316606",
+    "email": "indep1_1794234316606@fairshare-test.org",
+    "passwordHash": "Sec0nd!Hist#P@ss456",
+    "passwordHistory": [
+      "F@irSh@re#2026!Str0ng",
+      "Sec0nd!Hist#P@ss456"
+    ],
+    "name": "Account 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.609Z",
+    "emailVerified": false,
+    "passwordChangedAt": 1794234316611,
+    "sensitiveActionLockUntil": 1794320716611
+  },
+  {
+    "id": "usr_1794234316617_lwbp",
+    "username": "indep2_1794234316606",
+    "email": "indep2_1794234316606@fairshare-test.org",
+    "passwordHash": "F@irSh@re#2026!Str0ng",
+    "passwordHistory": [
+      "F@irSh@re#2026!Str0ng"
+    ],
+    "name": "Account 2",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.617Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234316632_0klz",
+    "username": "notif_1794234316624",
+    "email": "notif_1794234316624.new@fairshare-test.org",
+    "passwordHash": "F@irSh@re#2026!Str0ng",
+    "passwordHistory": [
+      "F@irSh@re#2026!Str0ng"
+    ],
+    "name": "Notif Tester",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.632Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "notif_1794234316624.old@fairshare-test.org"
+    ]
+  },
+  {
+    "id": "usr_1794234316676_hcxl",
+    "username": "hist_1794234316672",
+    "email": "hist_1794234316672@gmail.com",
+    "passwordHash": "InitialPassword123!",
+    "passwordHistory": [
+      "ThirdPassword789!",
+      "FourthPassword101!",
+      "InitialPassword123!"
+    ],
+    "name": "History User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.676Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316676_hcxl_1794234316685",
+        "createdAt": 1794234316685,
+        "lastActiveAt": 1794234316685,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316676_hcxl_1794234316692",
+        "createdAt": 1794234316692,
+        "lastActiveAt": 1794234316692,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316676_hcxl_1794234316703",
+        "createdAt": 1794234316703,
+        "lastActiveAt": 1794234316703,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316676_hcxl_1794234316713",
+        "createdAt": 1794234316713,
+        "lastActiveAt": 1794234316713,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316676_hcxl_1794234316721",
+        "createdAt": 1794234316721,
+        "lastActiveAt": 1794234316721,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "passwordChangedAt": 1794234316716,
+    "sensitiveActionLockUntil": 1794320716716
+  },
+  {
+    "id": "usr_1794234316725_5rvn",
+    "username": "reset_hist_1794234316722",
+    "email": "reset_hist_1794234316722@gmail.com",
+    "passwordHash": "ResetPassInit#2026!",
+    "passwordHistory": [
+      "ResetPassThree#2026!",
+      "ResetPassFour#2026!",
+      "ResetPassInit#2026!"
+    ],
+    "name": "Reset History User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.725Z",
+    "emailVerified": true,
+    "previousEmails": [],
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316725_5rvn_1794234316753",
+        "createdAt": 1794234316753,
+        "lastActiveAt": 1794234316753,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316725_5rvn_1794234316785",
+        "createdAt": 1794234316785,
+        "lastActiveAt": 1794234316785,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316725_5rvn_1794234316831",
+        "createdAt": 1794234316831,
+        "lastActiveAt": 1794234316831,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316725_5rvn_1794234316890",
+        "createdAt": 1794234316890,
+        "lastActiveAt": 1794234316890,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234316725_5rvn_1794234316919",
+        "createdAt": 1794234316919,
+        "lastActiveAt": 1794234316919,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "passwordChangedAt": 1794234316908,
+    "sensitiveActionLockUntil": 1794320716908
+  },
+  {
+    "id": "acc_sub_1_1794234316924",
+    "username": "sub_1_1794234316924",
+    "email": "sub_1_1794234316924@gmail.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Account 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.933Z",
+    "emailVerified": false,
+    "parentUserId": "usr_owner_1794234316924"
+  },
+  {
+    "id": "acc_sub_2_1794234316939",
+    "username": "sub_2_1794234316939",
+    "email": "sub_2_1794234316939@gmail.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Account 2",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.944Z",
+    "emailVerified": false,
+    "parentUserId": "usr_owner_1794234316924"
+  },
+  {
+    "id": "acc_sub_3_1794234316951",
+    "username": "sub_3_1794234316951",
+    "email": "sub_3_1794234316951@gmail.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Account 3",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.955Z",
+    "emailVerified": false,
+    "parentUserId": "usr_owner_1794234316924"
+  },
+  {
+    "id": "acc_sub_4_1794234316963",
+    "username": "sub_4_1794234316963",
+    "email": "sub_4_1794234316963@gmail.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Account 4",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.968Z",
+    "emailVerified": false,
+    "parentUserId": "usr_owner_1794234316924"
+  },
+  {
+    "id": "acc_sub_5_1794234316980",
+    "username": "sub_5_1794234316980",
+    "email": "sub_5_1794234316980@gmail.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Account 5",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.983Z",
+    "emailVerified": false,
+    "parentUserId": "usr_owner_1794234316924"
+  },
+  {
+    "id": "usr_1794234316999_o58h",
+    "username": "cool_1794234316996",
+    "email": "cool_1794234316996@gmail.com",
+    "passwordHash": "BrandNew#Pass!456",
+    "passwordHistory": [
+      "F@irSh@re#2026!Str0ng",
+      "BrandNew#Pass!456"
+    ],
+    "name": "Cool Down User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.999Z",
+    "emailVerified": false,
+    "passwordChangedAt": 1794234317002,
+    "sensitiveActionLockUntil": 1794320717002
+  },
+  {
+    "id": "usr_1794234317013_rmao",
+    "username": "totp1_1794234317009",
+    "email": "totp1_1794234317009@gmail.com",
+    "passwordHash": "F@irSh@re#2026!Str0ng",
+    "passwordHistory": [
+      "F@irSh@re#2026!Str0ng"
+    ],
+    "name": "2FA User 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.013Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234317018_wxki",
+    "username": "totp2_1794234317009",
+    "email": "totp2_1794234317009@gmail.com",
+    "passwordHash": "F@irSh@re#2026!Str0ng",
+    "passwordHistory": [
+      "F@irSh@re#2026!Str0ng"
+    ],
+    "name": "2FA User 2",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.018Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234317098_9lrv",
+    "username": "dev_1794234317095",
+    "email": "dev_1794234317095@gmail.com",
+    "passwordHash": "BrandNew#Pass456!",
+    "passwordHistory": [
+      "Initial#Pass123!",
+      "BrandNew#Pass456!"
+    ],
+    "name": "Multi Dev",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.098Z",
+    "emailVerified": false,
+    "passwordChangedAt": 1794234317101,
+    "sensitiveActionLockUntil": 1794320717101,
+    "currentDeviceId": "device_desktop"
+  },
+  {
+    "id": "acc_sub_mirror_1794234313195",
+    "username": "sub_mirror_1794234313195",
+    "email": "new.sub.1794234313195@fairshare-test.org",
+    "passwordHash": "Reset#SubPass2026!Str0ng",
+    "passwordHistory": [
+      "Sub#Mirror2026!Str0ng",
+      "BrandNew#SubPass2026",
+      "Reset#SubPass2026!Str0ng"
+    ],
+    "name": "SubAccount Mirror",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:13.195Z",
+    "emailVerified": true,
+    "parentUserId": "owner_u_1794234313195",
+    "previousEmails": [
+      "sub.mirror.1794234313195@fairshare-test.org"
+    ],
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_mirror_1794234313195_1794234317269",
+        "createdAt": 1794234317269,
+        "lastActiveAt": 1794234317269,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_mirror_1794234313195_1794234317273",
+        "createdAt": 1794234317273,
+        "lastActiveAt": 1794234317273,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_mirror_1794234313195_1794234317276",
+        "createdAt": 1794234317276,
+        "lastActiveAt": 1794234317276,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_mirror_1794234313195_1794234317287",
+        "createdAt": 1794234317287,
+        "lastActiveAt": 1794234317287,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_mirror_1794234313195_1794234317358",
+        "createdAt": 1794234317358,
+        "lastActiveAt": 1794234317358,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_mirror_1794234313195_1794234317395",
+        "createdAt": 1794234317395,
+        "lastActiveAt": 1794234317395,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "passwordChangedAt": 1794234317345,
+    "sensitiveActionLockUntil": 1794320717345
+  },
+  {
+    "id": "usr_1794234317418_bvjq",
+    "username": "perm1_reg_34317415",
+    "email": "perm1.new.1794234317415@fairshare-test.org",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Perm1 Reg User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.418Z",
+    "emailVerified": true,
+    "previousEmails": [],
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234317418_bvjq_1794234317453",
+        "createdAt": 1794234317454,
+        "lastActiveAt": 1794234317454,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "acc_sub_from_old1_1794234317415",
+    "username": "sub_old1_34317415",
+    "email": "perm1.old.1794234317415@fairshare-test.org",
+    "passwordHash": "P1ResetPass123!Str0ng",
+    "passwordHistory": [
+      "Password123!",
+      "NewSubPass123!Str0ng",
+      "P1ResetPass123!Str0ng"
+    ],
+    "name": "Sub From Old Email 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.462Z",
+    "emailVerified": true,
+    "parentUserId": "owner_perm1_1794234317415",
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_from_old1_1794234317415_1794234317474",
+        "createdAt": 1794234317474,
+        "lastActiveAt": 1794234317474,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_from_old1_1794234317415_1794234317479",
+        "createdAt": 1794234317479,
+        "lastActiveAt": 1794234317479,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_from_old1_1794234317415_1794234317492",
+        "createdAt": 1794234317492,
+        "lastActiveAt": 1794234317492,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_from_old1_1794234317415_1794234317554",
+        "createdAt": 1794234317554,
+        "lastActiveAt": 1794234317554,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "passwordChangedAt": 1794234317540,
+    "sensitiveActionLockUntil": 1794320717540,
+    "previousEmails": []
+  },
+  {
+    "id": "acc_sub_cd_1794234313195",
+    "username": "sub_cd_1794234313195",
+    "email": "sub_cd_1794234313195@fairshare-test.org",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Cooldown Sub User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.567Z",
+    "emailVerified": false,
+    "parentUserId": "owner_cd_1794234313195"
+  },
+  {
+    "id": "usr_1794234317615_7lzc",
+    "username": "nm_u1_313197",
+    "email": "nm1_1794234313197@fairshare-test.org",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Shared Personal Name",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.615Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234317619_rk40",
+    "username": "nm_u2_313197",
+    "email": "nm2_1794234313197@fairshare-test.org",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Shared Personal Name",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.619Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234317628_ezvc",
+    "username": "h_alpha_313197",
+    "email": "alpha_n_1794234313197@fairshare-test.org",
+    "passwordHash": "Alpha#Password2026!Str0ng",
+    "passwordHistory": [
+      "Alpha#Password2026!Str0ng"
+    ],
+    "name": "b_name_313197",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.628Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234317628_ezvc_1794234317652",
+        "createdAt": 1794234317652,
+        "lastActiveAt": 1794234317652,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "usr_1794234317632_1due",
+    "username": "b_name_313197",
+    "email": "beta_n_1794234313197@fairshare-test.org",
+    "passwordHash": "Beta#Password2026!Str0ng",
+    "passwordHistory": [
+      "Beta#Password2026!Str0ng"
+    ],
+    "name": "Alexander Hamilton",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.632Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234317632_1due_1794234317640",
+        "createdAt": 1794234317640,
+        "lastActiveAt": 1794234317640,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "acc_sub_sep_1794234313197",
+    "username": "omar_doc_1794234313197",
+    "email": "omar_1794234313197@fairshare-test.org",
+    "passwordHash": "Live#SubOmar2026!",
+    "passwordHistory": [
+      "Live#SubOmar2026!"
+    ],
+    "name": "Doctor Omar Al-Khatib",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.667Z",
+    "emailVerified": false,
+    "parentUserId": "owner_omar_1794234313197",
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_sep_1794234313197_1794234317679",
+        "createdAt": 1794234317679,
+        "lastActiveAt": 1794234317679,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "usr_1794234317687_2zi6",
+    "username": "jest_grid_reg_313198",
+    "email": "jest_grid_reg_1794234313198@fairshare-test.org",
+    "passwordHash": "ResetDone#RegPass2026!",
+    "passwordHistory": [
+      "Grid#RegPass2026!",
+      "BrandNew#RegPass2026!",
+      "ResetDone#RegPass2026!"
+    ],
+    "name": "Updated Reg Display Name",
+    "phone": "+96170111222",
+    "age": 28,
+    "avatarColor": "from-blue-500 to-indigo-600",
+    "createdAt": "2026-11-09T14:25:17.687Z",
+    "emailVerified": true,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234317687_2zi6_1794234317700",
+        "createdAt": 1794234317700,
+        "lastActiveAt": 1794234317700,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234317687_2zi6_1794234317704",
+        "createdAt": 1794234317704,
+        "lastActiveAt": 1794234317704,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234317687_2zi6_1794234317716",
+        "createdAt": 1794234317716,
+        "lastActiveAt": 1794234317716,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234317687_2zi6_1794234317766",
+        "createdAt": 1794234317766,
+        "lastActiveAt": 1794234317766,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234317687_2zi6_1794234317799",
+        "createdAt": 1794234317799,
+        "lastActiveAt": 1794234317799,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "passwordChangedAt": 1794234317756,
+    "sensitiveActionLockUntil": 1794320717756,
+    "previousEmails": [],
+    "twoFactorEnabled": false,
+    "walletCash": 4500,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "acc_jest_grid_sub_1794234313198",
+    "username": "jest_grid_sub_313198",
+    "email": "jest_grid_sub_1794234313198@fairshare-test.org",
+    "passwordHash": "ResetDone#SubPass2026!",
+    "passwordHistory": [
+      "Grid#SubPass2026!",
+      "BrandNew#SubPass2026!",
+      "ResetDone#SubPass2026!"
+    ],
+    "name": "Updated Sub Display Name",
+    "phone": "+96170333444",
+    "age": 32,
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.813Z",
+    "emailVerified": true,
+    "parentUserId": "owner_jest_grid_1794234313198",
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_jest_grid_sub_1794234313198_1794234317830",
+        "createdAt": 1794234317830,
+        "lastActiveAt": 1794234317830,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_jest_grid_sub_1794234313198_1794234317837",
+        "createdAt": 1794234317837,
+        "lastActiveAt": 1794234317837,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_jest_grid_sub_1794234313198_1794234317851",
+        "createdAt": 1794234317851,
+        "lastActiveAt": 1794234317851,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_jest_grid_sub_1794234313198_1794234317923",
+        "createdAt": 1794234317923,
+        "lastActiveAt": 1794234317923,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "passwordChangedAt": 1794234317908,
+    "sensitiveActionLockUntil": 1794320717908,
+    "previousEmails": [],
+    "twoFactorEnabled": false,
+    "walletCash": 2800,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "acc_sub3a_1794234313198",
+    "username": "sub3a_313198",
+    "email": "sub3a_1794234313198@fairshare-test.org",
+    "passwordHash": "ResetDone#Sub3APass!",
+    "passwordHistory": [
+      "SubPass3A!2026",
+      "BrandNew#Sub3APass!",
+      "ResetDone#Sub3APass!"
+    ],
+    "name": "Shared Sub Display Name",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.972Z",
+    "emailVerified": true,
+    "parentUserId": "owner_grid_3a_1794234313198",
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub3a_1794234313198_1794234317992",
+        "createdAt": 1794234317992,
+        "lastActiveAt": 1794234317992,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub3a_1794234313198_1794234318028",
+        "createdAt": 1794234318028,
+        "lastActiveAt": 1794234318028,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub3a_1794234313198_1794234318090",
+        "createdAt": 1794234318090,
+        "lastActiveAt": 1794234318090,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "passwordChangedAt": 1794234318076,
+    "sensitiveActionLockUntil": 1794320718076,
+    "previousEmails": [],
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "acc_sub3b_1794234313198",
+    "username": "sub3b_313198",
+    "email": "sub3b_1794234313198@fairshare-test.org",
+    "passwordHash": "ResetDone#Sub3BPass!",
+    "passwordHistory": [
+      "SubPass3B!2026",
+      "BrandNew#Sub3BPass!",
+      "ResetDone#Sub3BPass!"
+    ],
+    "name": "Shared Sub Display Name",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:17.980Z",
+    "emailVerified": true,
+    "parentUserId": "owner_grid_3b_1794234313198",
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub3b_1794234313198_1794234318001",
+        "createdAt": 1794234318001,
+        "lastActiveAt": 1794234318001,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub3b_1794234313198_1794234318032",
+        "createdAt": 1794234318032,
+        "lastActiveAt": 1794234318032,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub3b_1794234313198_1794234318165",
+        "createdAt": 1794234318165,
+        "lastActiveAt": 1794234318165,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "passwordChangedAt": 1794234318151,
+    "sensitiveActionLockUntil": 1794320718151,
+    "previousEmails": [],
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794234318212_0e8d",
+    "username": "reg4_313198",
+    "email": "reg4_1794234313198@fairshare-test.org",
+    "passwordHash": "ResetDone#Reg4Pass!",
+    "passwordHistory": [
+      "PassReg4!2026",
+      "BrandNew#Reg4Pass!",
+      "ResetDone#Reg4Pass!"
+    ],
+    "name": "Reg Cross User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:18.212Z",
+    "emailVerified": true,
+    "passwordChangedAt": 1794234318293,
+    "sensitiveActionLockUntil": 1794320718293,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234318212_0e8d_1794234318246",
+        "createdAt": 1794234318246,
+        "lastActiveAt": 1794234318246,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234318212_0e8d_1794234318304",
+        "createdAt": 1794234318304,
+        "lastActiveAt": 1794234318304,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "previousEmails": [],
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "acc_sub4_1794234313198",
+    "username": "sub4_313198",
+    "email": "sub4_1794234313198@fairshare-test.org",
+    "passwordHash": "ResetDone#Sub4Pass!",
+    "passwordHistory": [
+      "PassSub4!2026",
+      "BrandNew#Sub4Pass!",
+      "ResetDone#Sub4Pass!"
+    ],
+    "name": "Sub Cross User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:18.216Z",
+    "emailVerified": true,
+    "parentUserId": "owner_grid_4_1794234313198",
+    "passwordChangedAt": 1794234318373,
+    "sensitiveActionLockUntil": 1794320718373,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub4_1794234313198_1794234318255",
+        "createdAt": 1794234318255,
+        "lastActiveAt": 1794234318255,
+        "ip": "127.0.0.1"
+      },
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub4_1794234313198_1794234318386",
+        "createdAt": 1794234318386,
+        "lastActiveAt": 1794234318386,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client",
+    "previousEmails": [],
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "reg1_sec_1794234313199",
+    "username": "reg1_sec_1794234313199",
+    "email": "reg1_sec_1794234313199@test.com",
+    "passwordHash": "Pass#Secure2026!Reg1",
+    "passwordHistory": [
+      "Pass#Secure2026!Reg1"
+    ],
+    "name": "Reg User 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:18.428Z",
+    "emailVerified": false
+  },
+  {
+    "id": "reg2_sec_1794234313199",
+    "username": "reg2_sec_1794234313199",
+    "email": "reg2_sec_1794234313199@test.com",
+    "passwordHash": "Pass#Secure2026!Reg2",
+    "passwordHistory": [
+      "Pass#Secure2026!Reg2"
+    ],
+    "name": "Reg User 2",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:18.432Z",
+    "emailVerified": false
+  },
+  {
+    "id": "parent_sec_1794234313199",
+    "username": "parent_sec_1794234313199",
+    "email": "parent_sec_1794234313199@test.com",
+    "passwordHash": "Pass#Secure2026!Parent",
+    "passwordHistory": [
+      "Pass#Secure2026!Parent"
+    ],
+    "name": "Parent User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:18.440Z",
+    "emailVerified": false
+  },
+  {
+    "id": "sub1_sec_1794234313199",
+    "username": "sub1_sec_1794234313199",
+    "email": "sub1_sec_1794234313199@test.com",
+    "passwordHash": "Pass#Secure2026!Sub1",
+    "passwordHistory": [
+      "Pass#Secure2026!Sub1"
+    ],
+    "name": "Sub Account 1",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:13.199Z",
+    "emailVerified": true,
+    "parentUserId": "parent_sec_1794234313199"
+  },
+  {
+    "id": "sub2_sec_1794234313199",
+    "username": "sub2_sec_1794234313199",
+    "email": "sub2_sec_1794234313199@test.com",
+    "passwordHash": "Pass#Secure2026!Sub2",
+    "passwordHistory": [
+      "Pass#Secure2026!Sub2"
+    ],
+    "name": "Sub Account 2",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:13.199Z",
+    "emailVerified": true,
+    "parentUserId": "parent_sec_1794234313199"
+  },
+  {
+    "id": "usr_1794234318668_n6hu",
+    "username": "net_u1_1794234318664",
+    "email": "net_u1_1794234318664@fairshare-test.org",
+    "passwordHash": "BrandNewSecurePass#2026",
+    "passwordHistory": [
+      "Pass#Secure2026!NetA",
+      "BrandNewSecurePass#2026"
+    ],
+    "name": "Network Test User A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:18.668Z",
+    "emailVerified": false,
+    "passwordChangedAt": 1794234318675,
+    "sensitiveActionLockUntil": 1794320718675,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234318668_n6hu_1794234318686",
+        "createdAt": 1794234318686,
+        "lastActiveAt": 1794234318686,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "acc_sub_net_1794234318690",
+    "username": "net_sub_1794234318690",
+    "email": "net_sub_1794234318690@fairshare-test.org",
+    "passwordHash": "BrandNewSubPass#2026",
+    "passwordHistory": [
+      "Pass#SubSecure2026!",
+      "BrandNewSubPass#2026"
+    ],
+    "name": "Network Sub User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:18.693Z",
+    "emailVerified": false,
+    "parentUserId": "parent_1794234318690",
+    "passwordChangedAt": 1794234318706,
+    "sensitiveActionLockUntil": 1794320718706,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_net_1794234318690_1794234318725",
+        "createdAt": 1794234318725,
+        "lastActiveAt": 1794234318725,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "usr_to_1794234318900",
+    "username": "timeout_test_1794234318900",
+    "email": "timeout_test_1794234318900@fairshare-test.org",
+    "passwordHash": "",
+    "name": "timeout_test_1794234318900",
+    "createdAt": "2026-11-09T14:25:18.903Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234318937_tgpi",
+    "username": "w1_cred_user_313200",
+    "email": "w1_cred_1794234313200@fairshare-test.org",
+    "passwordHash": "Cred#Password2026!",
+    "passwordHistory": [
+      "Cred#Password2026!"
+    ],
+    "name": "Dr. Ahmad Creditor (VIP)",
+    "phone": "+96170111222",
+    "age": 34,
+    "avatarColor": "from-amber-500 to-orange-600",
+    "createdAt": "2026-11-09T14:25:18.937Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_usr_1794234318937_tgpi_1794234318954",
+        "createdAt": 1794234318954,
+        "lastActiveAt": 1794234318954,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "usr_1794234318943_hqs8",
+    "username": "w1_deb_user_313200",
+    "email": "w1_deb_1794234313200@fairshare-test.org",
+    "passwordHash": "Deb#Password2026!",
+    "passwordHistory": [
+      "Deb#Password2026!"
+    ],
+    "name": "Eng. Sami Debtor (Partner)",
+    "phone": "+96170333444",
+    "age": 29,
+    "avatarColor": "from-purple-500 to-indigo-600",
+    "createdAt": "2026-11-09T14:25:18.943Z",
+    "emailVerified": false
+  },
+  {
+    "id": "acc_sub_cred_1794234313200",
+    "username": "w2_sub_cred_313200",
+    "email": "w2_sub_cred_1794234313200@fairshare-test.org",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Creditor Advanced Name",
+    "phone": "+96170555666",
+    "age": 40,
+    "avatarColor": "from-rose-500 to-pink-600",
+    "createdAt": "2026-11-09T14:25:18.963Z",
+    "emailVerified": false,
+    "parentUserId": "owner_w2_1794234313200"
+  },
+  {
+    "id": "acc_sub_deb_1794234313200",
+    "username": "w2_sub_deb_313200",
+    "email": "w2_sub_deb_1794234313200@fairshare-test.org",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Debtor Verified Label",
+    "phone": "+96170777888",
+    "age": 33,
+    "avatarColor": "from-blue-600 to-indigo-700",
+    "createdAt": "2026-11-09T14:25:18.963Z",
+    "emailVerified": false,
+    "parentUserId": "owner_w2_1794234313200"
+  },
+  {
+    "id": "usr_1794234318990_izzs",
+    "username": "w3_onl_cred_313200",
+    "email": "w3_onl_cred_1794234313200@fairshare-test.org",
+    "passwordHash": "W3Cred#Password2026!",
+    "passwordHistory": [
+      "W3Cred#Password2026!"
+    ],
+    "name": "W3 Executive Creditor",
+    "phone": "+96170888999",
+    "age": 45,
+    "avatarColor": "from-emerald-600 to-teal-700",
+    "createdAt": "2026-11-09T14:25:18.990Z",
+    "emailVerified": false
+  },
+  {
+    "id": "acc_w3_sub_1794234313200",
+    "username": "w3_sub_deb_313200",
+    "email": "w3_sub_deb_1794234313200@fairshare-test.org",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "W3 Business Debtor",
+    "phone": "+96170999000",
+    "age": 38,
+    "avatarColor": "from-violet-500 to-purple-700",
+    "createdAt": "2026-11-09T14:25:18.992Z",
+    "emailVerified": false,
+    "parentUserId": "owner_w3_1794234313200"
+  },
+  {
+    "id": "acc_w4_sub_1794234313200",
+    "username": "w4_sub_cred_313200",
+    "email": "w4_sub_cred_1794234313200@fairshare-test.org",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "W4 Super Creditor",
+    "phone": "+96171123456",
+    "age": 50,
+    "avatarColor": "from-cyan-500 to-blue-600",
+    "createdAt": "2026-11-09T14:25:19.011Z",
+    "emailVerified": false,
+    "parentUserId": "owner_w4_1794234313200"
+  },
+  {
+    "id": "usr_1794234319025_y7nw",
+    "username": "w4_onl_deb_313200",
+    "email": "w4_onl_deb_1794234313200@fairshare-test.org",
+    "passwordHash": "W4Deb#Password2026!",
+    "passwordHistory": [
+      "W4Deb#Password2026!"
+    ],
+    "name": "W4 Reliable Debtor",
+    "phone": "+96171654321",
+    "age": 31,
+    "avatarColor": "from-teal-400 to-emerald-600",
+    "createdAt": "2026-11-09T14:25:19.025Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794234319053_frhe",
+    "username": "w1_v_cred_313201",
+    "email": "w1_v_cred_1794234313201@fairshare-test.org",
+    "passwordHash": "Valid#Cred2026!",
+    "passwordHistory": [
+      "Valid#Cred2026!"
+    ],
+    "name": "Ab",
+    "phone": "+1234567",
+    "age": 8,
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:19.053Z",
+    "emailVerified": false
+  }
+]

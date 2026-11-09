@@ -78,13 +78,13 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       // Debts owed to you with due date (الديون لك بأجل)
       if (filterType === 'DATED_LENT') {
         if (!isDebtTx(tx) || tx.signedAmount >= 0 || !hasDueDate(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && (!isActiveDebtTx(tx) || isOverdueTx(tx, now))) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDebtTx(tx)) return false;
         if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
       }
       // Debts owed by you with due date (الديون عليك بأجل)
       if (filterType === 'DATED_BORROWED') {
         if (!isDebtTx(tx) || tx.signedAmount <= 0 || !hasDueDate(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && (!isActiveDebtTx(tx) || isOverdueTx(tx, now))) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDebtTx(tx)) return false;
         if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
       }
       // Overdue debts (متأخرة عن وقتها)
@@ -329,10 +329,13 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       expect(settled[0].id).toBe('tx_debit_settled_1');
     });
 
-    it('Filter DATED_LENT (الديون لك بأجل) precisely isolates Unsettled vs Settled', () => {
+    it('Filter DATED_LENT (الديون لك بأجل) precisely isolates Unsettled vs Settled (including overdue unsettled debts)', () => {
       const unsettled = filterTransactions(dataset, 'DATED_LENT', 'UNSETTLED');
-      expect(unsettled.length).toBe(1);
-      expect(unsettled[0].id).toBe('tx_dated_lent_unsettled_1');
+      // Contains both future due date and overdue unsettled dated debts
+      expect(unsettled.length).toBe(2);
+      expect(unsettled.map((t) => t.id)).toEqual(
+        expect.arrayContaining(['tx_dated_lent_unsettled_1', 'tx_overdue_unsettled_1'])
+      );
 
       const settled = filterTransactions(dataset, 'DATED_LENT', 'SETTLED');
       // Settled dated lent debts (tx_dated_lent_settled_1 and tx_overdue_settled_1)
@@ -368,10 +371,10 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       const debitSettled = filterTransactions(dataset, 'DEBIT', 'SETTLED').length;
       expect(debitUnsettled + debitSettled).toBe(2);
 
-      // DATED_LENT: sum of unsettled + settled
+      // DATED_LENT: sum of unsettled + settled (includes overdue unsettled debt tx_overdue_unsettled_1)
       const datedLentUnsettled = filterTransactions(dataset, 'DATED_LENT', 'UNSETTLED').length;
       const datedLentSettled = filterTransactions(dataset, 'DATED_LENT', 'SETTLED').length;
-      expect(datedLentUnsettled).toBe(1);
+      expect(datedLentUnsettled).toBe(2);
       expect(datedLentSettled).toBeGreaterThanOrEqual(1);
 
       // DATED_BORROWED: 1 unsettled + 1 settled = 2

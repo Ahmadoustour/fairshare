@@ -1,1 +1,139 @@
-[]
+[
+  {
+    "id": "acc_sub_iso_1794234313185",
+    "username": "sub_old_1794234313185",
+    "email": "sub_new_1794234313185@fairshare-test.org",
+    "passwordHash": "SubBrandNewP@ss!999",
+    "name": "sub_old_1794234313185",
+    "createdAt": "2026-11-09T14:25:15.437Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "sub_old_1794234313185@fairshare-test.org"
+    ],
+    "passwordHistory": [
+      "SubBrandNewP@ss!999"
+    ],
+    "passwordChangedAt": 1794234315488,
+    "sensitiveActionLockUntil": 1794320715488,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "activeSessions": [
+      {
+        "deviceId": "dev_client",
+        "token": "tok_acc_sub_iso_1794234313185_1794234315509",
+        "createdAt": 1794234315509,
+        "lastActiveAt": 1794234315509,
+        "ip": "127.0.0.1"
+      }
+    ],
+    "currentDeviceId": "dev_client"
+  },
+  {
+    "id": "s19_sub_b_1794234313075",
+    "username": "s19_sub_b_1794234313075",
+    "email": "s19_sub_b_1794234313075@test.org",
+    "passwordHash": "P@ssword123#Strong",
+    "passwordHistory": [
+      "P@ssword123#Strong"
+    ],
+    "name": "Section 19 Sub B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.418Z",
+    "emailVerified": false
+  },
+  {
+    "id": "sub_acc_id_1794234313185",
+    "username": "sub_exclusive_1794234313185",
+    "email": "sub_exclusive_1794234313185@example.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Exclusive",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.515Z",
+    "emailVerified": false,
+    "parentUserId": "owner_1794234313185_x"
+  },
+  {
+    "id": "sub_acc_em_1794234313185",
+    "username": "sub_email_iso_1794234313185",
+    "email": "sub_email_iso_1794234313185@example.com",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "Sub Email Iso",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.528Z",
+    "emailVerified": false,
+    "parentUserId": "owner_1794234313185_em"
+  },
+  {
+    "id": "sub_acc_no_em_1794234313185",
+    "username": "no_email_sub_1794234313185",
+    "email": "",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "No Email Account",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.550Z",
+    "emailVerified": false,
+    "parentUserId": "owner_1794234313185_no_em"
+  },
+  {
+    "id": "sub_acc_dup_1794234313185",
+    "username": "usera_1794234313185",
+    "email": "",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Duplicate Username Imposter",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.564Z",
+    "emailVerified": false,
+    "parentUserId": "owner_other_1794234313185"
+  },
+  {
+    "id": "sub_1_1794234313185",
+    "username": "shared_sub_target_1794234313185",
+    "email": "",
+    "passwordHash": "",
+    "passwordHistory": [],
+    "name": "First Sub Account",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.577Z",
+    "emailVerified": false,
+    "parentUserId": "owner_first_1794234313185"
+  },
+  {
+    "id": "usr_1794234315983_0sgf",
+    "username": "cycle_1794234313191",
+    "email": "cycle_new_email_1794234313191@example.com",
+    "passwordHash": "SafeCyclePass999!",
+    "passwordHistory": [
+      "SafeCyclePass999!"
+    ],
+    "name": "Cycle Owner User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:15.983Z",
+    "emailVerified": true,
+    "previousEmails": [
+      "my.personal.gmail.1794234313191@gmail.com"
+    ],
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794234316056_xt4r",
+    "username": "p1_reg_313191",
+    "email": "p1_new_1794234313191@fairshare-test.org",
+    "passwordHash": "PassP1#2026!Str0ng",
+    "passwordHistory": [
+      "PassP1#2026!Str0ng"
+    ],
+    "name": "P1 Reg User",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-09T14:25:16.056Z",
+    "emailVerified": true,
+    "

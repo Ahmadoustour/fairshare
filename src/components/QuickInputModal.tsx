@@ -442,7 +442,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
     // Point 4: Wallet Balance Sufficiency Guard
     // Neither expenses nor lending debt ("دين لك") can be recorded without sufficient wallet balance!
-    const isOutflow = (isDirect && amountSign === '-') || (!isDirect && amountSign === '-');
+    // For immediate outflows (lending debt or undated direct expense), wallet balance must be sufficient.
+    // For dated expenses (debtDueDate is set), cash is NOT deducted at creation time; it will be checked upon confirmation/payment.
+    const isOutflow =
+      (!isDirect && amountSign === '-') ||
+      (isDirect && amountSign === '-' && !debtDueDate);
     if (isOutflow) {
       const parsedAmtVal = parseAmountInput(rawAmountValue);
       const effWalletCurr = walletCurrency || 'USD';
@@ -565,15 +569,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       }
     }
 
-    // Minimum 3-Hour Future Due Date Guard
-    if (entryMode === 'DEBT' && debtDueDate) {
+    // Minimum 3-Hour Future Due Date Guard (applies whenever an optional deadline is set)
+    if (debtDueDate) {
       const chosenDueTime = new Date(debtDueDate).getTime();
       const minDueAllowed = Date.now() + 3 * 3600 * 1000 - 60000;
       if (isNaN(chosenDueTime) || chosenDueTime < minDueAllowed) {
         setDuplicateWarning(
           isArabic
-            ? 'يجب أن يكون أجل سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي.'
-            : 'Debt due date must be at least 3 hours into the future.'
+            ? 'يجب أن يكون الأجل بعد 3 ساعات على الأقل من الوقت الحالي.'
+            : 'Due date must be at least 3 hours into the future.'
         );
         setIsSubmitting(false);
         return;
@@ -669,7 +673,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           category: finalCategory,
           reasons: computedReasons,
           settlementRateType: entryMode === 'DEBT' ? settlementRateType : undefined,
-          dueDate: entryMode === 'DEBT' && debtDueDate ? new Date(debtDueDate).toISOString() : undefined,
+          dueDate: debtDueDate ? new Date(debtDueDate).toISOString() : undefined,
+          settled: debtDueDate ? false : undefined,
+          remainingAmount: debtDueDate ? parsedAmountVal : undefined,
           note: note.trim() || undefined,
           date: new Date().toISOString(),
           flowType: currentFlowType,
@@ -1390,24 +1396,29 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
           )}
 
-          {/* Optional Debt Deadline / Due Date (ONLY for Debts) */}
-          {entryMode === 'DEBT' && (
-            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-amber-500" />
-                  <span>{isArabic ? 'أجل / مهلة سداد الدين (اختياري)' : 'Debt Due Date & Time (Optional)'}</span>
-                </label>
-                {debtDueDate && (
-                  <button
-                    type="button"
-                    onClick={() => setDebtDueDate('')}
-                    className="text-[11px] text-rose-500 hover:underline font-medium cursor-pointer"
-                  >
-                    {isArabic ? 'إلغاء الموعد' : 'Clear'}
-                  </button>
-                )}
-              </div>
+          {/* Optional Deadline / Due Date (For Debts, Expenses, and Incomes) */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-amber-500" />
+                <span>
+                  {entryMode === 'DEBT'
+                    ? (t.dueDateDebtOptional || (isArabic ? 'أجل / مهلة سداد الدين (اختياري)' : 'Debt Due Date (Optional)'))
+                    : amountSign === '-'
+                    ? (t.dueDateExpenseOptional || (isArabic ? 'أجل / مهلة المصروف (اختياري)' : 'Expense Due Date (Optional)'))
+                    : (t.dueDateIncomeOptional || (isArabic ? 'أجل / موعد استلام العائد (اختياري)' : 'Income Expected Date (Optional)'))}
+                </span>
+              </label>
+              {debtDueDate && (
+                <button
+                  type="button"
+                  onClick={() => setDebtDueDate('')}
+                  className="text-[11px] text-rose-500 hover:underline font-medium cursor-pointer"
+                >
+                  {isArabic ? 'إلغاء الموعد' : 'Clear'}
+                </button>
+              )}
+            </div>
 
               {/* Preset Chips */}
               <div className="grid grid-cols-5 gap-1.5">
@@ -1478,11 +1489,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               />
               <p className="text-[10px] text-slate-500 dark:text-zinc-500">
                 {isArabic
-                  ? 'إذا تم تحديد موعد، سيظل على المعاملة عداد بالوقت المتبقي مع إمكانية التمديد وإرسال التنبيهات.'
-                  : 'If a deadline is set, remaining time will show on the transaction card with extension and reminder options.'}
+                  ? 'الخيار الافتراضي هو [بدون أجل] لحفظها فورياً. إذا حددت موعداً، ستُحفظ كمعاملة بأجل مع عداد للوقت وتأكيد الدفع/القبض.'
+                  : 'Default is [None] for instant cashflow. If a date is chosen, it becomes a dated transaction with countdown and confirmation actions.'}
               </p>
             </div>
-          )}
 
           {/* Note */}
           <div>

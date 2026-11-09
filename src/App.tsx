@@ -2262,8 +2262,9 @@ export default function App() {
 
     // Protection 2b: Wallet Cash Sufficiency Guard
     // Neither expenses nor lending debt ("دين لك") can be recorded without sufficient wallet balance!
-    const isOutflow = (isDirect && (txData.flowType === 'EXPENSE' || txData.signedAmount < 0)) ||
-                      (isRequestCashflow && (txData.flowType === 'EXPENSE' || txData.signedAmount < 0)) ||
+    const isDated = Boolean(txData.dueDate);
+    const isOutflow = (isDirect && !isDated && (txData.flowType === 'EXPENSE' || txData.signedAmount < 0)) ||
+                      (isRequestCashflow && !isDated && (txData.flowType === 'EXPENSE' || txData.signedAmount < 0)) ||
                       (!isDirect && !isRequestCashflow && (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0));
     if (isOutflow) {
       const walletCurr = settings.walletCurrency || 'USD';
@@ -2449,10 +2450,17 @@ export default function App() {
     );
     let cashDelta = 0;
     if (isDirect) {
-      cashDelta = txData.flowType === 'EXPENSE' || txData.signedAmount < 0 ? -txCashAmt : txCashAmt;
+      if (txData.dueDate) {
+        // Dated expense or dated income: obligation/receivable, does NOT alter wallet cash at creation!
+        cashDelta = 0;
+      } else {
+        cashDelta = txData.flowType === 'EXPENSE' || txData.signedAmount < 0 ? -txCashAmt : txCashAmt;
+      }
     } else if (isRequestCashflow) {
       if (txData.flowType === 'EXPENSE' || txData.signedAmount < 0) {
-        cashDelta = -txCashAmt;
+        if (!txData.dueDate) {
+          cashDelta = -txCashAmt;
+        }
       }
     } else {
       if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
@@ -2624,24 +2632,26 @@ export default function App() {
     const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
 
     if (isDirect) {
-      const txCashAmt = convertBetweenCurrencies(
-        tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount),
-        tx.originalCurrency || 'USD',
-        walletCurr
-      );
-      const oldCashDelta = (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) ? -txCashAmt : txCashAmt;
-      if (oldCashDelta > 0) {
-        const potentialNextCash = currentCash - oldCashDelta;
-        if (potentialNextCash < -0.001) {
-          const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
-          const formattedIncome = formatRawInCurrency(oldCashDelta, walletCurr, isArabic);
-          const formattedDeficit = formatRawInCurrency(Math.abs(potentialNextCash), walletCurr, isArabic);
-          showToast(
-            isArabic
-              ? `⛔ لا يمكن حذف هذه العوائد (${formattedIncome}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ، وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
-              : `⛔ Cannot delete this income (${formattedIncome}) because remaining wallet balance (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please adjust or delete expenses first.`
-          );
-          return;
+      if (!tx.dueDate || tx.settled) {
+        const txCashAmt = convertBetweenCurrencies(
+          tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount),
+          tx.originalCurrency || 'USD',
+          walletCurr
+        );
+        const oldCashDelta = (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) ? -txCashAmt : txCashAmt;
+        if (oldCashDelta > 0) {
+          const potentialNextCash = currentCash - oldCashDelta;
+          if (potentialNextCash < -0.001) {
+            const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+            const formattedIncome = formatRawInCurrency(oldCashDelta, walletCurr, isArabic);
+            const formattedDeficit = formatRawInCurrency(Math.abs(potentialNextCash), walletCurr, isArabic);
+            showToast(
+              isArabic
+                ? `⛔ لا يمكن حذف هذه العوائد (${formattedIncome}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ، وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
+                : `⛔ Cannot delete this income (${formattedIncome}) because remaining wallet balance (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please adjust or delete expenses first.`
+            );
+            return;
+          }
         }
       }
     } else if (isOffline && !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')) {
@@ -2730,12 +2740,17 @@ export default function App() {
 
     // Direct Cashflow (Income / Expense): Deletable in BOTH Online & Offline modes
     // Reverse the exact Wallet Cash impact of this Income / Expense
-    const txCashAmt = convertBetweenCurrencies(
-      tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount),
-      tx.originalCurrency || 'USD',
-      walletCurr
-    );
-    const oldCashDelta = (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) ? -txCashAmt : txCashAmt;
+    const hadCashImpact = !tx.dueDate || Boolean(tx.settled);
+    const txCashAmt = hadCashImpact
+      ? convertBetweenCurrencies(
+          tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount),
+          tx.originalCurrency || 'USD',
+          walletCurr
+        )
+      : 0;
+    const oldCashDelta = hadCashImpact
+      ? ((tx.flowType === 'EXPENSE' || tx.signedAmount < 0) ? -txCashAmt : txCashAmt)
+      : 0;
     const rawNextCash = currentCash - oldCashDelta;
     const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
       ? Math.max(0, Math.round(rawNextCash))
@@ -3213,15 +3228,18 @@ export default function App() {
     customAmount?: number,
     paymentMeta?: RepaymentPaymentMeta
   ) => {
-    if (tx.isDirectCashflow || tx.settled || tx.signedAmount === 0) return;
+    if ((!tx.dueDate && tx.isDirectCashflow) || tx.settled || tx.signedAmount === 0) return;
 
     const isOnline = activeAccount.mode === 'ONLINE';
     const myUserClean = (authUser?.username || activeAccount.username || activeAccount.name || '').replace(/^@+/, '').trim().toLowerCase();
     const normSigned = getNormalizedSignedAmount(tx, myUserClean);
-    // In FairShare:
-    // normSigned > 0 means current user borrowed / owes money -> DEBTOR
-    // normSigned < 0 means current user lent / is owed money -> CREDITOR
-    const isDebtor = normSigned > 0 || (normSigned === 0 && (tx.flowType === 'THEY_GAVE_YOU' || (tx.targetUsername && tx.targetUsername.toLowerCase() === myUserClean)));
+    const isDatedExpense = tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && tx.signedAmount < 0);
+    const isDatedIncome = tx.flowType === 'INCOME' || (tx.isDirectCashflow && tx.signedAmount > 0);
+    const isDebtor = isDatedExpense
+      ? true
+      : isDatedIncome
+      ? false
+      : (normSigned > 0 || (normSigned === 0 && (tx.flowType === 'THEY_GAVE_YOU' || (tx.targetUsername && tx.targetUsername.toLowerCase() === myUserClean))));
     const isCreditor = !isDebtor;
 
     const targetContact = contacts.find(
@@ -3265,7 +3283,7 @@ export default function App() {
     // ==========================================
     // The debtor CANNOT settle unilaterally! A formal settlement request MUST be sent to the creditor for confirmation.
     // The debt remains pending on the debtor's side and wallet cash DOES NOT increase!
-    if (isOnline && isDebtor && authUser) {
+    if (isOnline && isDebtor && authUser && !tx.isDirectCashflow && tx.targetUsername) {
       if (tx.pendingSettlement?.status === 'PENDING') {
         showToast(
           isArabic
@@ -7378,6 +7396,7 @@ export default function App() {
         }}
         lang={lang}
         accountId={activeAccount.id}
+        isOffline={activeAccount?.mode === 'OFFLINE'}
         onOpenReminderModal={(txId) => {
           const tx = transactions.find((t) => t.id === txId);
           if (tx) {

@@ -521,10 +521,8 @@ class NotificationService {
         isUnconfirmedDebt(tx) ||
         !tx.dueDate ||
         tx.settled ||
-        tx.isDirectCashflow ||
-        tx.flowType === 'INCOME' ||
-        tx.flowType === 'EXPENSE' ||
-        tx.signedAmount === 0
+        tx.signedAmount === 0 ||
+        (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0)
       ) {
         continue;
       }
@@ -542,8 +540,10 @@ class NotificationService {
       const isOverdue = diff <= 0;
       const isDueSoon = diff > 0 && diff <= 24 * 60 * 60 * 1000; // Less than 24h
 
-      const isCreditor = tx.signedAmount < 0; // counterparty owes you
-      const isDebtor = tx.signedAmount > 0; // you owe counterparty
+      const isDatedExpense = tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && tx.signedAmount < 0);
+      const isDatedIncome = tx.flowType === 'INCOME' || (tx.isDirectCashflow && tx.signedAmount > 0);
+      const isCreditor = !isDatedExpense && !isDatedIncome && tx.signedAmount < 0; // counterparty owes you
+      const isDebtor = isDatedExpense || (!isDatedIncome && tx.signedAmount > 0); // you owe
 
       const effectiveAmt =
         tx.remainingAmount !== undefined
@@ -558,7 +558,45 @@ class NotificationService {
         if (!notifiedMap[cacheKey]) {
           notifiedMap[cacheKey] = now;
 
-          if (isDebtor) {
+          if (isDatedExpense) {
+            this.addNotification(
+              {
+                type: 'DEBT_EXPIRED',
+                title: isArabic ? '🚨 انقضت مهلة سداد المصروف!' : '🚨 Expense Payment Overdue!',
+                message: isArabic
+                  ? `انقضت مهلة المصروف المستحق ${contact ? `لـ ${contact} ` : ''}بمبلغ (${amtStr}). يرجى تأكيد الدفع أو تمديد الأجل.`
+                  : `Expense of (${amtStr}) is overdue. Please settle or request an extension.`,
+                transactionId: tx.id,
+                meta: {
+                  amount: effectiveAmt,
+                  currency: tx.originalCurrency || 'USD',
+                  contactName: contact,
+                  dueDate: tx.dueDate,
+                  mode: tx.mode,
+                },
+              },
+              accountId
+            );
+          } else if (isDatedIncome) {
+            this.addNotification(
+              {
+                type: 'DEBT_EXPIRED',
+                title: isArabic ? '⏰ انقضت مهلة استلام العائد' : '⏰ Expected Income Due Date Reached',
+                message: isArabic
+                  ? `انقضت مهلة العائد المتوقع ${contact ? `من ${contact} ` : ''}بمبلغ (${amtStr}). يمكنك تأكيد الاستلام أو تمديد الأجل.`
+                  : `Expected income of (${amtStr}) has reached its due date. You may confirm receipt or extend.`,
+                transactionId: tx.id,
+                meta: {
+                  amount: effectiveAmt,
+                  currency: tx.originalCurrency || 'USD',
+                  contactName: contact,
+                  dueDate: tx.dueDate,
+                  mode: tx.mode,
+                },
+              },
+              accountId
+            );
+          } else if (isDebtor) {
             this.addNotification(
               {
                 type: 'DEBT_EXPIRED',
@@ -572,6 +610,7 @@ class NotificationService {
                   currency: tx.originalCurrency || 'USD',
                   contactName: contact,
                   dueDate: tx.dueDate,
+                  mode: tx.mode,
                 },
               },
               accountId
@@ -582,14 +621,19 @@ class NotificationService {
                 type: 'DEBT_EXPIRED',
                 title: isArabic ? '⏰ انقضت مهلة استحقاق دين لك' : '⏰ Debt Due Date Reached',
                 message: isArabic
-                  ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amtStr}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`
-                  : `Debt of (${amtStr}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`,
+                  ? (tx.mode === 'OFFLINE'
+                      ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amtStr}). يمكنك الآن تمديد الوقت أو تسجيل السداد.`
+                      : `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amtStr}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`)
+                  : (tx.mode === 'OFFLINE'
+                      ? `Debt of (${amtStr}) owed by ${contact} has passed its due date. You may extend the time or settle.`
+                      : `Debt of (${amtStr}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`),
                 transactionId: tx.id,
                 meta: {
                   amount: effectiveAmt,
                   currency: tx.originalCurrency || 'USD',
                   contactName: contact,
                   dueDate: tx.dueDate,
+                  mode: tx.mode,
                 },
               },
               accountId
@@ -605,7 +649,45 @@ class NotificationService {
           notifiedMap[cacheKey] = now;
 
           const hoursLeft = Math.max(1, Math.round(diff / (1000 * 60 * 60)));
-          if (isDebtor) {
+          if (isDatedExpense) {
+            this.addNotification(
+              {
+                type: 'DEBT_DUE_SOON',
+                title: isArabic ? '⏳ اقترب موعد استحقاق المصروف' : '⏳ Expense Due Soon',
+                message: isArabic
+                  ? `تذكير: يحل موعد استحقاق مصروف (${amtStr}) ${contact ? `لـ ${contact}` : ''} خلال ${hoursLeft} ساعة تقريباً.`
+                  : `Reminder: Expense of (${amtStr}) is due in approx ${hoursLeft} hours.`,
+                transactionId: tx.id,
+                meta: {
+                  amount: effectiveAmt,
+                  currency: tx.originalCurrency || 'USD',
+                  contactName: contact,
+                  dueDate: tx.dueDate,
+                  mode: tx.mode,
+                },
+              },
+              accountId
+            );
+          } else if (isDatedIncome) {
+            this.addNotification(
+              {
+                type: 'DEBT_DUE_SOON',
+                title: isArabic ? '⏳ اقترب موعد استلام العائد' : '⏳ Expected Income Due Soon',
+                message: isArabic
+                  ? `تذكير: يحل موعد استلام عائد (${amtStr}) ${contact ? `من ${contact}` : ''} خلال ${hoursLeft} ساعة تقريباً.`
+                  : `Reminder: Expected income of (${amtStr}) due in approx ${hoursLeft} hours.`,
+                transactionId: tx.id,
+                meta: {
+                  amount: effectiveAmt,
+                  currency: tx.originalCurrency || 'USD',
+                  contactName: contact,
+                  dueDate: tx.dueDate,
+                  mode: tx.mode,
+                },
+              },
+              accountId
+            );
+          } else if (isDebtor) {
             this.addNotification(
               {
                 type: 'DEBT_DUE_SOON',
@@ -619,6 +701,7 @@ class NotificationService {
                   currency: tx.originalCurrency || 'USD',
                   contactName: contact,
                   dueDate: tx.dueDate,
+                  mode: tx.mode,
                 },
               },
               accountId

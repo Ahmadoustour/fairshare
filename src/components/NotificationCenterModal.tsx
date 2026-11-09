@@ -28,6 +28,7 @@ interface NotificationCenterModalProps {
   onRefreshNotifications: () => void;
   lang: Language;
   accountId?: string;
+  isOffline?: boolean;
   onOpenReminderModal?: (txId: string) => void;
   onOpenTransactionDetails?: (txId: string) => void;
   onOpenFriendRequests?: () => void;
@@ -40,6 +41,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onRefreshNotifications,
   lang,
   accountId,
+  isOffline = false,
   onOpenReminderModal,
   onOpenTransactionDetails,
   onOpenFriendRequests,
@@ -349,8 +351,12 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         if (contact && amt) {
           if (isOverdueCreditor) {
             msg = arabicMode
-              ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amt}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`
-              : `Debt of (${amt}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`;
+              ? (isOffline
+                  ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amt}). يمكنك الآن تمديد الوقت أو تسجيل السداد.`
+                  : `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amt}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`)
+              : (isOffline
+                  ? `Debt of (${amt}) owed by ${contact} has passed its due date. You may extend the time or settle.`
+                  : `Debt of (${amt}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`);
           } else {
             msg = arabicMode
               ? `انقضت مهلة سداد الدين المستحق عليك لـ ${contact} بمبلغ (${amt}). يرجى المبادرة بالسداد أو طلب تمديد الأجل.`
@@ -697,7 +703,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                         <Clock className="w-3 h-3" />
                         <span>{isArabic ? 'عرض تفاصيل الدين والمهلة 📋' : 'View Debt Details & Due Date 📋'}</span>
                       </button>
-                    ) : onOpenReminderModal ? (
+                    ) : !isOffline && onOpenReminderModal ? (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -708,6 +714,19 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                       >
                         <Send className="w-3 h-3" />
                         <span>{isArabic ? 'إرسال تذكير بالسداد 🔔' : 'Send Payment Reminder 🔔'}</span>
+                      </button>
+                    ) : onOpenTransactionDetails ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onClose();
+                          onOpenTransactionDetails(item.transactionId!);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
+                      >
+                        <Clock className="w-3 h-3" />
+                        <span>{isArabic ? 'عرض تفاصيل الدين والمهلة 📋' : 'View Debt Details & Due Date 📋'}</span>
                       </button>
                     ) : null}
                   </div>

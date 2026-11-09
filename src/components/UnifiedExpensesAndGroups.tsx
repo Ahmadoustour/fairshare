@@ -116,7 +116,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   type FilterMode =
     | 'ALL'
     | 'EXPENSE'
+    | 'EXPENSE_DATED'
     | 'INCOME'
+    | 'INCOME_DATED'
     | 'EXPENSE_REQUEST'
     | 'EXPENSE_LOCAL'
     | 'INCOME_REQUEST'
@@ -130,17 +132,35 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const [filterType, setFilterType] = useState<FilterMode>('ALL');
   type DebtSettlementStatus = 'UNSETTLED' | 'SETTLED';
   const [debtSettlementFilter, setDebtSettlementFilter] = useState<DebtSettlementStatus>('UNSETTLED');
+  const [isOverdueOnly, setIsOverdueOnly] = useState<boolean>(false);
   const [selectedCurrencyFilter, setSelectedCurrencyFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedTxId, setCopiedTxId] = useState<string | null>(null);
 
+  const isSettlementFilterSupported = (mode: FilterMode): boolean => {
+    return [
+      'EXPENSE_DATED',
+      'INCOME_DATED',
+      'CREDIT',
+      'DEBIT',
+      'DATED_LENT',
+      'DATED_BORROWED',
+      'OVERDUE',
+    ].includes(mode);
+  };
+
   const isDebtFilter = (mode: FilterMode): boolean => {
-    return ['CREDIT', 'DEBIT', 'DATED_LENT', 'DATED_BORROWED', 'OVERDUE'].includes(mode);
+    return isSettlementFilterSupported(mode);
+  };
+
+  const filterSupportsDueDate = (mode: FilterMode): boolean => {
+    return ['EXPENSE_DATED', 'INCOME_DATED', 'DATED_LENT', 'DATED_BORROWED', 'OVERDUE'].includes(mode);
   };
 
   const handleSelectFilter = (mode: FilterMode) => {
     setFilterType(mode);
-    if (isDebtFilter(mode)) {
+    setIsOverdueOnly(false);
+    if (isSettlementFilterSupported(mode)) {
       setDebtSettlementFilter('UNSETTLED');
     }
   };
@@ -148,6 +168,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   useEffect(() => {
     setFilterType('ALL');
     setDebtSettlementFilter('UNSETTLED');
+    setIsOverdueOnly(false);
   }, [activeSyncMode]);
 
   // Track expanded transaction card
@@ -166,6 +187,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const isOffline = activeSyncMode === 'OFFLINE' || txToDelete.mode === 'OFFLINE';
 
     if (isDirect) {
+      if (txToDelete.dueDate && !txToDelete.settled) {
+        return false;
+      }
       const oldCashDelta =
         txToDelete.originalCurrency === effectiveWalletCurr && txToDelete.originalAmount !== undefined
           ? (txToDelete.signedAmount >= 0 ? Math.abs(txToDelete.originalAmount) : -Math.abs(txToDelete.originalAmount))
@@ -245,14 +269,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     setExpandedTxId((prev) => (prev === id ? null : id));
   };
 
-  // Helper: Determine if a debt transaction has a specific due date/deadline
+  // Helper: Determine if a transaction has a specific due date/deadline
   const hasDueDate = (t: Transaction): boolean => {
-    return !t.isDirectCashflow && typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
+    return typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
   };
 
   // Helper: Determine if a transaction is a genuine debt (not direct personal cashflow or direct income/expense)
   const isDebtTx = (t: Transaction): boolean => {
     return !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+  };
+
+  // Helper: Determine if a transaction is a dated expense (مصروف بأجل)
+  const isDatedExpenseTx = (t: Transaction): boolean => {
+    return t.flowType === 'EXPENSE' && hasDueDate(t);
+  };
+
+  // Helper: Determine if a transaction is a dated income (عائد بأجل)
+  const isDatedIncomeTx = (t: Transaction): boolean => {
+    return t.flowType === 'INCOME' && hasDueDate(t);
   };
 
   // Helper: Determine if a debt transaction is currently active and unsettled (غير مسددة بعد)
@@ -270,6 +304,36 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return t.settled === true || (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0);
   };
 
+  // Helper: Determine if a dated expense is active and unsettled (غير مسددة بعد)
+  const isActiveDatedExpenseTx = (t: Transaction): boolean => {
+    if (!isDatedExpenseTx(t)) return false;
+    if (t.settled === true || t.status === 'REJECTED') return false;
+    if (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0) return false;
+    return true;
+  };
+
+  // Helper: Determine if a dated expense is settled (مسددة ومصروفة)
+  const isSettledDatedExpenseTx = (t: Transaction): boolean => {
+    if (!isDatedExpenseTx(t)) return false;
+    if (t.status === 'REJECTED') return false;
+    return t.settled === true || (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0);
+  };
+
+  // Helper: Determine if a dated income is active and unsettled (غير مقبوضة بعد)
+  const isActiveDatedIncomeTx = (t: Transaction): boolean => {
+    if (!isDatedIncomeTx(t)) return false;
+    if (t.settled === true || t.status === 'REJECTED') return false;
+    if (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0) return false;
+    return true;
+  };
+
+  // Helper: Determine if a dated income is settled (مقبوضة ومستلمة)
+  const isSettledDatedIncomeTx = (t: Transaction): boolean => {
+    if (!isDatedIncomeTx(t)) return false;
+    if (t.status === 'REJECTED') return false;
+    return t.settled === true || (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0);
+  };
+
   // Helper: Determine if transaction has passed its due date
   const hasDueDatePassed = (t: Transaction, now = Date.now()): boolean => {
     if (!hasDueDate(t)) return false;
@@ -279,14 +343,30 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   // Helper: Determine if an active unsettled transaction with a due date is overdue (متأخرة عن وقتها)
   const isOverdueTx = (t: Transaction, now = Date.now()): boolean => {
-    if (!isActiveDebtTx(t)) return false;
-    return hasDueDatePassed(t, now);
+    if (isDebtTx(t)) {
+      return isActiveDebtTx(t) && hasDueDatePassed(t, now);
+    }
+    if (isDatedExpenseTx(t)) {
+      return isActiveDatedExpenseTx(t) && hasDueDatePassed(t, now);
+    }
+    if (isDatedIncomeTx(t)) {
+      return isActiveDatedIncomeTx(t) && hasDueDatePassed(t, now);
+    }
+    return false;
   };
 
   // Helper: Determine if a settled transaction had an overdue due date
   const isSettledOverdueTx = (t: Transaction, now = Date.now()): boolean => {
-    if (!isSettledDebtTx(t)) return false;
-    return hasDueDatePassed(t, now);
+    if (isDebtTx(t)) {
+      return isSettledDebtTx(t) && hasDueDatePassed(t, now);
+    }
+    if (isDatedExpenseTx(t)) {
+      return isSettledDatedExpenseTx(t) && hasDueDatePassed(t, now);
+    }
+    if (isDatedIncomeTx(t)) {
+      return isSettledDatedIncomeTx(t) && hasDueDatePassed(t, now);
+    }
+    return false;
   };
 
   // Helper: Determine if a transaction is an unaccepted pending debt or request cashflow
@@ -318,20 +398,38 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     [transactions, activeSyncMode]
   );
   const totalCount = activeTransactions.length;
-  const expenseCount = useMemo(
-    () => activeTransactions.filter((t) => t.flowType === 'EXPENSE').length,
+  const expenseUndatedCount = useMemo(
+    () => activeTransactions.filter((t) => t.flowType === 'EXPENSE' && !hasDueDate(t)).length,
     [activeTransactions]
   );
+  const expenseDatedUnsettledCount = useMemo(
+    () => activeTransactions.filter((t) => isActiveDatedExpenseTx(t)).length,
+    [activeTransactions]
+  );
+  const expenseDatedSettledCount = useMemo(
+    () => activeTransactions.filter((t) => isSettledDatedExpenseTx(t)).length,
+    [activeTransactions]
+  );
+
+  const incomeUndatedCount = useMemo(
+    () => activeTransactions.filter((t) => t.flowType === 'INCOME' && !hasDueDate(t)).length,
+    [activeTransactions]
+  );
+  const incomeDatedUnsettledCount = useMemo(
+    () => activeTransactions.filter((t) => isActiveDatedIncomeTx(t)).length,
+    [activeTransactions]
+  );
+  const incomeDatedSettledCount = useMemo(
+    () => activeTransactions.filter((t) => isSettledDatedIncomeTx(t)).length,
+    [activeTransactions]
+  );
+
   const expenseRequestCount = useMemo(
     () => activeTransactions.filter((t) => t.isRequestCashflow && t.flowType === 'EXPENSE').length,
     [activeTransactions]
   );
   const expenseLocalCount = useMemo(
     () => activeTransactions.filter((t) => !t.isRequestCashflow && t.flowType === 'EXPENSE').length,
-    [activeTransactions]
-  );
-  const incomeCount = useMemo(
-    () => activeTransactions.filter((t) => t.flowType === 'INCOME').length,
     [activeTransactions]
   );
   const incomeRequestCount = useMemo(
@@ -365,9 +463,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   // Active & Settled Debts owed to you with deadline (الديون لك بأجل)
   const datedLentCount = useMemo(() => {
-    const now = Date.now();
     return activeTransactions.filter(
-      (t) => isActiveDebtTx(t) && t.signedAmount < 0 && hasDueDate(t) && !isOverdueTx(t, now)
+      (t) => isActiveDebtTx(t) && t.signedAmount < 0 && hasDueDate(t)
     ).length;
   }, [activeTransactions]);
   const datedLentSettledCount = useMemo(
@@ -377,9 +474,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   // Active & Settled Debts owed by you with deadline (الديون عليك بأجل)
   const datedBorrowedCount = useMemo(() => {
-    const now = Date.now();
     return activeTransactions.filter(
-      (t) => isActiveDebtTx(t) && t.signedAmount > 0 && hasDueDate(t) && !isOverdueTx(t, now)
+      (t) => isActiveDebtTx(t) && t.signedAmount > 0 && hasDueDate(t)
     ).length;
   }, [activeTransactions]);
   const datedBorrowedSettledCount = useMemo(
@@ -387,7 +483,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     [activeTransactions]
   );
 
-  // Active & Settled Overdue Debts (متأخرة عن وقتها)
+  // Active & Settled Overdue Debts & Obligations (متأخرة عن وقتها)
   const overdueCount = useMemo(() => {
     const now = Date.now();
     return activeTransactions.filter((t) => isOverdueTx(t, now)).length;
@@ -397,9 +493,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return activeTransactions.filter((t) => isSettledOverdueTx(t, now)).length;
   }, [activeTransactions]);
 
-  // Current sub-option counts for active debt filter
+  // Current sub-option counts for active filter
   const currentUnsettledCount = useMemo(() => {
     switch (filterType) {
+      case 'EXPENSE_DATED': return expenseDatedUnsettledCount;
+      case 'INCOME_DATED': return incomeDatedUnsettledCount;
       case 'DATED_BORROWED': return datedBorrowedCount;
       case 'DATED_LENT': return datedLentCount;
       case 'CREDIT': return creditCount;
@@ -407,10 +505,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       case 'OVERDUE': return overdueCount;
       default: return 0;
     }
-  }, [filterType, datedBorrowedCount, datedLentCount, creditCount, debitCount, overdueCount]);
+  }, [filterType, expenseDatedUnsettledCount, incomeDatedUnsettledCount, datedBorrowedCount, datedLentCount, creditCount, debitCount, overdueCount]);
 
   const currentSettledCount = useMemo(() => {
     switch (filterType) {
+      case 'EXPENSE_DATED': return expenseDatedSettledCount;
+      case 'INCOME_DATED': return incomeDatedSettledCount;
       case 'DATED_BORROWED': return datedBorrowedSettledCount;
       case 'DATED_LENT': return datedLentSettledCount;
       case 'CREDIT': return creditSettledCount;
@@ -418,7 +518,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       case 'OVERDUE': return overdueSettledCount;
       default: return 0;
     }
-  }, [filterType, datedBorrowedSettledCount, datedLentSettledCount, creditSettledCount, debitSettledCount, overdueSettledCount]);
+  }, [filterType, expenseDatedSettledCount, incomeDatedSettledCount, datedBorrowedSettledCount, datedLentSettledCount, creditSettledCount, debitSettledCount, overdueSettledCount]);
 
   // Unique currencies present in transactions
   const availableCurrencies = useMemo(() => {
@@ -435,8 +535,35 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const filteredTransactions = useMemo(() => {
     const now = Date.now();
     return activeTransactions.filter((tx) => {
-      if (filterType === 'EXPENSE' && tx.flowType !== 'EXPENSE') return false;
-      if (filterType === 'INCOME' && tx.flowType !== 'INCOME') return false;
+      // Smart Overdue toggle check (for filters supporting due dates)
+      if (isOverdueOnly && filterSupportsDueDate(filterType)) {
+        if (!hasDueDate(tx) || !hasDueDatePassed(tx, now)) return false;
+      }
+
+      // Expenses without due date (مصاريف من دون أجل)
+      if (filterType === 'EXPENSE') {
+        if (tx.flowType !== 'EXPENSE' || hasDueDate(tx)) return false;
+      }
+
+      // Expenses with due date (مصاريف بأجل)
+      if (filterType === 'EXPENSE_DATED') {
+        if (!isDatedExpenseTx(tx)) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDatedExpenseTx(tx)) return false;
+        if (debtSettlementFilter === 'SETTLED' && !isSettledDatedExpenseTx(tx)) return false;
+      }
+
+      // Incomes without due date (عوائد من دون أجل)
+      if (filterType === 'INCOME') {
+        if (tx.flowType !== 'INCOME' || hasDueDate(tx)) return false;
+      }
+
+      // Incomes with due date (عوائد بأجل)
+      if (filterType === 'INCOME_DATED') {
+        if (!isDatedIncomeTx(tx)) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDatedIncomeTx(tx)) return false;
+        if (debtSettlementFilter === 'SETTLED' && !isSettledDatedIncomeTx(tx)) return false;
+      }
+
       if (filterType === 'EXPENSE_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
       if (filterType === 'EXPENSE_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
       if (filterType === 'INCOME_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
@@ -457,20 +584,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       // Debts owed to you with due date (الديون لك بأجل)
       if (filterType === 'DATED_LENT') {
         if (!isDebtTx(tx) || tx.signedAmount >= 0 || !hasDueDate(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && (!isActiveDebtTx(tx) || isOverdueTx(tx, now))) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDebtTx(tx)) return false;
         if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
       }
       // Debts owed by you with due date (الديون عليك بأجل)
       if (filterType === 'DATED_BORROWED') {
         if (!isDebtTx(tx) || tx.signedAmount <= 0 || !hasDueDate(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && (!isActiveDebtTx(tx) || isOverdueTx(tx, now))) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && !isActiveDebtTx(tx)) return false;
         if (debtSettlementFilter === 'SETTLED' && !isSettledDebtTx(tx)) return false;
       }
-      // Overdue debts (متأخرة عن وقتها)
+      // Overdue debts and obligations (متأخرة عن وقتها)
       if (filterType === 'OVERDUE') {
-        if (!isDebtTx(tx)) return false;
-        if (debtSettlementFilter === 'UNSETTLED' && (!isActiveDebtTx(tx) || !isOverdueTx(tx, now))) return false;
-        if (debtSettlementFilter === 'SETTLED' && (!isSettledDebtTx(tx) || !isSettledOverdueTx(tx, now))) return false;
+        if (debtSettlementFilter === 'UNSETTLED' && (!isOverdueTx(tx, now))) return false;
+        if (debtSettlementFilter === 'SETTLED' && (!isSettledOverdueTx(tx, now))) return false;
       }
 
       if (selectedCurrencyFilter !== 'ALL') {
@@ -486,12 +612,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
       return true;
     }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [activeTransactions, filterType, debtSettlementFilter, selectedCurrencyFilter, searchQuery, lang, currencyCode]);
+  }, [activeTransactions, filterType, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, searchQuery, lang, currencyCode]);
 
   // Dynamic net balance for filtered results
   const filteredNetBalance = useMemo(() => {
     return filteredTransactions.reduce((acc, tx) => {
-      if (isDebtTx(tx)) {
+      if (isDebtTx(tx) || hasDueDate(tx)) {
         if (tx.settled) return acc;
         const rem = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount || 0));
         const remUSD = convertToBase(rem, tx.originalCurrency || 'USD');
@@ -773,41 +899,135 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               </span>
             </button>
           </>
-        ) : (
+        {activeSyncMode === 'ONLINE' ? (
           <>
             <button
-              onClick={() => handleSelectFilter('EXPENSE')}
+              onClick={() => handleSelectFilter('EXPENSE_REQUEST')}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-                filterType === 'EXPENSE'
-                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs'
+                filterType === 'EXPENSE_REQUEST'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
                   : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
               }`}
             >
-              <Receipt className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
-              <span>{t.expensesPill}</span>
+              <span>📩</span>
+              <span>{isArabic ? 'طلبات المصاريف' : 'Expense Requests'}</span>
               <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
-                ({expenseCount})
+                ({expenseRequestCount})
               </span>
             </button>
 
             <button
-              onClick={() => handleSelectFilter('INCOME')}
+              onClick={() => handleSelectFilter('EXPENSE_LOCAL')}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-                filterType === 'INCOME'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs'
+                filterType === 'EXPENSE_LOCAL'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
                   : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
               }`}
             >
-              <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-              <span>{t.incomesPill}</span>
+              <span>👤</span>
+              <span>{isArabic ? 'مصروف شخصي مباشر' : 'Direct Personal Expense'}</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
+                ({expenseLocalCount})
+              </span>
+            </button>
+
+            <button
+              onClick={() => handleSelectFilter('INCOME_REQUEST')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+                filterType === 'INCOME_REQUEST'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
+                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+              }`}
+            >
+              <span>📩</span>
+              <span>{isArabic ? 'طلبات العوائد' : 'Revenue Requests'}</span>
               <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
-                ({incomeCount})
+                ({incomeRequestCount})
+              </span>
+            </button>
+
+            <button
+              onClick={() => handleSelectFilter('INCOME_LOCAL')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+                filterType === 'INCOME_LOCAL'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
+                  : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+              }`}
+            >
+              <span>👤</span>
+              <span>{isArabic ? 'عائد شخصي مباشر' : 'Direct Personal Revenue'}</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
+                ({incomeLocalCount})
               </span>
             </button>
           </>
-        )}
+        ) : null}
 
-        {/* Debts Owed to You (Undated) Pill */}
+        {/* 1. المصاريف (من دون أجل) */}
+        <button
+          onClick={() => handleSelectFilter('EXPENSE')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+            filterType === 'EXPENSE'
+              ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
+              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+          }`}
+        >
+          <Receipt className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
+          <span>{t.expensesUndated || (isArabic ? 'مصاريف (من دون أجل)' : 'Expenses (Undated)')}</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
+            ({expenseUndatedCount})
+          </span>
+        </button>
+
+        {/* 2. المصاريف بأجل */}
+        <button
+          onClick={() => handleSelectFilter('EXPENSE_DATED')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+            filterType === 'EXPENSE_DATED'
+              ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-zinc-800 dark:text-rose-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-rose-500/20'
+              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+          }`}
+        >
+          <Clock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
+          <span>{t.expensesDated || (isArabic ? 'مصاريف بأجل' : 'Expenses (Dated)')}</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100/70 dark:bg-zinc-850 font-bold text-rose-700 dark:text-rose-300">
+            ({expenseDatedUnsettledCount + expenseDatedSettledCount})
+          </span>
+        </button>
+
+        {/* 3. العوائد (من دون أجل) */}
+        <button
+          onClick={() => handleSelectFilter('INCOME')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+            filterType === 'INCOME'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
+              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+          }`}
+        >
+          <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+          <span>{t.incomesUndated || (isArabic ? 'عوائد (من دون أجل)' : 'Income (Undated)')}</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
+            ({incomeUndatedCount})
+          </span>
+        </button>
+
+        {/* 4. العوائد بأجل */}
+        <button
+          onClick={() => handleSelectFilter('INCOME_DATED')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+            filterType === 'INCOME_DATED'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-zinc-800 dark:text-emerald-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-emerald-500/20'
+              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+          }`}
+        >
+          <Clock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+          <span>{t.incomesDated || (isArabic ? 'عوائد بأجل' : 'Income (Dated)')}</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/70 dark:bg-zinc-850 font-bold text-emerald-700 dark:text-emerald-300">
+            ({incomeDatedUnsettledCount + incomeDatedSettledCount})
+          </span>
+        </button>
+
+        {/* 5. ديون لك من دون أجل */}
         <button
           onClick={() => handleSelectFilter('DEBIT')}
           className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
@@ -823,23 +1043,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           </span>
         </button>
 
-        {/* Debts Owed by You (Undated) Pill */}
-        <button
-          onClick={() => handleSelectFilter('CREDIT')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-            filterType === 'CREDIT'
-              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-zinc-800 dark:text-amber-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-amber-500/20'
-              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-          }`}
-        >
-          <ArrowDownLeft className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 stroke-[2.2]" />
-          <span>{t.debtsOwedByYouUndated}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-700 dark:text-amber-300">
-            ({creditCount + creditSettledCount})
-          </span>
-        </button>
-
-        {/* Debts Owed to You (Dated) Pill */}
+        {/* 6. الديون لك بأجل */}
         <button
           onClick={() => handleSelectFilter('DATED_LENT')}
           className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
@@ -855,7 +1059,23 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           </span>
         </button>
 
-        {/* Debts Owed by You (Dated) Pill */}
+        {/* 7. ديون عليك من دون أجل */}
+        <button
+          onClick={() => handleSelectFilter('CREDIT')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
+            filterType === 'CREDIT'
+              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-zinc-800 dark:text-amber-300 dark:border-zinc-700/80 shadow-xs ring-1 ring-amber-500/20'
+              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
+          }`}
+        >
+          <ArrowDownLeft className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 stroke-[2.2]" />
+          <span>{t.debtsOwedByYouUndated}</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-700 dark:text-amber-300">
+            ({creditCount + creditSettledCount})
+          </span>
+        </button>
+
+        {/* 8. الديون عليك بأجل */}
         <button
           onClick={() => handleSelectFilter('DATED_BORROWED')}
           className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
@@ -888,9 +1108,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         </button>
       </div>
 
-      {/* Sub-Filter: Settled vs Unsettled (Appears under the debt filter when any of the 5 debt filters is active) */}
-      {isDebtFilter(filterType) && (
-        <div className="flex items-center gap-2 pt-0.5 animate-in fade-in slide-in-from-top-1 duration-150">
+      {/* Sub-Filter: Settled vs Unsettled (Appears for filters supporting settlement status) */}
+      {isSettlementFilterSupported(filterType) && (
+        <div className="flex items-center gap-2 pt-0.5 animate-in fade-in slide-in-from-top-1 duration-150 flex-wrap">
           <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium flex-shrink-0">
             {isArabic ? 'الحالة:' : 'Status:'}
           </span>
@@ -937,6 +1157,27 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               </span>
             </button>
           </div>
+
+          {/* Smart Overdue Toggle Button: ONLY for categories with due dates */}
+          {filterSupportsDueDate(filterType) && (
+            <button
+              type="button"
+              onClick={() => setIsOverdueOnly((prev) => !prev)}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 cursor-pointer ${
+                isOverdueOnly
+                  ? 'bg-rose-600 text-white shadow-xs font-bold ring-1 ring-rose-500'
+                  : 'bg-slate-100/90 dark:bg-zinc-850 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800 border border-slate-200/90 dark:border-zinc-800'
+              }`}
+            >
+              <span>🚨</span>
+              <span>{t.overdueToggle || (isArabic ? 'متأخرة عن موعدها' : 'Overdue')}</span>
+              {isOverdueOnly && (
+                <span className="font-mono text-[10px] px-1 rounded bg-black/20 text-white font-bold">
+                  ✓
+                </span>
+              )}
+            </button>
+          )}
         </div>
       )}
 
@@ -1055,10 +1296,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 </span>
                                 <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium flex-shrink-0">
                                   {isDirect
-                                    ? (isIncome ? (isArabic ? '• عوائد كاش (+)' : '• Cash Income (+)') : (isArabic ? '• مصاريف كاش (-)' : '• Cash Expense (-)'))
+                                    ? (isIncome
+                                        ? (hasDueDate(tx) ? (isArabic ? '• عائد بأجل ⏳' : '• Dated Income ⏳') : (isArabic ? '• عوائد كاش (+)' : '• Cash Income (+)'))
+                                        : (hasDueDate(tx) ? (isArabic ? '• مصروف بأجل ⏳' : '• Dated Expense ⏳') : (isArabic ? '• مصاريف كاش (-)' : '• Cash Expense (-)')))
                                     : (isCredit
-                                        ? (isArabic ? '• أعطاك (أنت مدين له)' : '• Gave you (You owe)')
-                                        : (isArabic ? '• دفعت له (هو مدين لك)' : '• You paid (Owes you)'))}
+                                        ? (hasDueDate(tx) ? (isArabic ? '• دين عليك بأجل ⏳' : '• Dated Debt (Owe) ⏳') : (isArabic ? '• أعطاك (أنت مدين له)' : '• Gave you (You owe)'))
+                                        : (hasDueDate(tx) ? (isArabic ? '• دين لك بأجل ⏳' : '• Dated Debt (Owed) ⏳') : (isArabic ? '• دفعت له (هو مدين لك)' : '• You paid (Owes you)')))}
                                 </span>
                               </div>
 
@@ -1860,7 +2103,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           )}
 
                           {/* Settle Debt Button or Pending Settlement Status for this transaction */}
-                          {!tx.isDirectCashflow && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (
+                          {(!tx.isDirectCashflow || hasDueDate(tx)) && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (
                             <div className="pt-1">
                               {tx.pendingSettlement?.status === 'PENDING' ? (
                                 <div className="w-full py-2.5 px-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs">
@@ -1879,6 +2122,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
                                   <span>
                                     {(() => {
+                                      if (tx.flowType === 'EXPENSE' || (isDirect && tx.signedAmount > 0)) {
+                                        return isArabic ? '💳 تأكيد الدفع والصرف' : '💳 Confirm Payment';
+                                      }
+                                      if (tx.flowType === 'INCOME' || (isDirect && tx.signedAmount < 0)) {
+                                        return isArabic ? '💰 تأكيد الاستلام والقبض' : '💰 Confirm Collection';
+                                      }
                                       const isOffline = activeSyncMode === 'OFFLINE' || tx.mode === 'OFFLINE';
                                       if (isOffline) {
                                         return isArabic ? 'تسديد وتصفية هذه المعاملة' : 'Settle & Clear Transaction';
@@ -1905,7 +2154,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               <div className="flex items-center justify-between gap-2 flex-wrap">
                                 <div className="flex items-center gap-1.5 text-xs text-emerald-800 dark:text-emerald-300 font-bold">
                                   <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                                  <span>{isArabic ? 'تم سداد وتسوية هذا الدين بالكامل ✓' : 'Settled up in full ✓'}</span>
+                                  <span>
+                                    {tx.flowType === 'EXPENSE'
+                                      ? (isArabic ? 'تم دفع وتسوية هذا المصروف بالكامل ✓' : 'Expense paid & settled in full ✓')
+                                      : tx.flowType === 'INCOME'
+                                      ? (isArabic ? 'تم قبض واستلام هذا العائد بالكامل ✓' : 'Income received & settled in full ✓')
+                                      : (isArabic ? 'تم سداد وتسوية هذا الدين بالكامل ✓' : 'Settled up in full ✓')}
+                                  </span>
                                 </div>
                                 <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20">
                                   {isArabic ? 'الرصيد المتبقي: 0.00' : 'Remaining: 0.00'}

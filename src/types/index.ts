@@ -207,6 +207,7 @@ export interface AppNotification {
     loginTime?: string;
     email?: string;
     oldEmail?: string;
+    mode?: AppSyncMode;
   };
 }
 
