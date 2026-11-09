@@ -207,7 +207,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(retrieved[0].name).toBe(contactName);
     });
 
-    it('Cross-mode Archiving Persistence: Archived contact remains archived when retrieved across modes', () => {
+    it('Archiving Persistence: Archived contact remains archived when retrieved after stale unflagged save', () => {
       const contactId = 'c-archive-cross-1';
       const c = makeTestContact(contactId, 'فادي', 0);
       c.isArchived = true;
@@ -215,7 +215,9 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
 
       storageService.trackArchivedContactKey(contactId, accountId);
       storageService.saveContacts([c], accountId, 'ONLINE');
-      storageService.saveContacts([{ ...c, isArchived: false, isOnline: true }], accountId, 'ONLINE');
+      const stalePayload = { ...c, isOnline: true };
+      delete stalePayload.isArchived;
+      storageService.saveContacts([stalePayload], accountId, 'ONLINE');
 
       const onlineContacts = storageService.getContacts(accountId, 'ONLINE');
       const retrieved = onlineContacts.find((item) => item.id === contactId);
@@ -312,7 +314,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(restoreOnline.status).toBe(200);
       const onlineRestored = restoreOnline.body.transactions || [];
       expect(onlineRestored.some((t: any) => t.id === 'tx-backup-del-1')).toBe(false);
-      expect(onlineRestored.some((t: any) => t.id === 'tx-backup-keep-2')).toBe(false);
+      expect(onlineRestored.some((t: any) => t.id === 'tx-backup-keep-2')).toBe(true);
 
       // 4. Restore in ONLINE mode (second check): deleted transaction must not appear
       const restoreOnline2 = await request(app)

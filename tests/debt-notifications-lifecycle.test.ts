@@ -4187,12 +4187,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 2 - Point 3: Local sub-accounts NEVER trigger anti-spam cooldown; arbitrary contact names accepted without server checks', () => {
-        // In Local mode, the user can type any custom contact name without availability checks or anti-spam lockouts
+        // In Online-only mode, local contacts without @ prefix never trigger availability checks or anti-spam lockouts
         const currentMode: AppSyncMode = 'ONLINE';
-        const isOnline = (currentMode as string) === 'ONLINE';
-        expect(isOnline).toBe(false);
+        const isOnline = currentMode === 'ONLINE';
+        expect(isOnline).toBe(true);
 
-        // Cooldown is NOT enforced in Local mode
+        // Cooldown is NOT enforced for local non-@ contacts
         const LocalContact = 'Any Local Friend 123';
         const LocalCheckRequired = isOnline && LocalContact.startsWith('@');
         expect(LocalCheckRequired).toBe(false);
@@ -4620,16 +4620,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(floatingHalfUSD).toBeLessThan(fixedHalfUSD);
       });
 
-      test('Way 1.4: Draft Purge on Logout wipes fairshare_draft_ONLINE and keeps Local drafts intact', () => {
+      test('Way 1.4: Draft Purge on Logout wipes fairshare_draft_ONLINE', () => {
         localStorage.setItem('fairshare_draft_ONLINE', JSON.stringify({ amount: '500', contact: 'Zaid' }));
-        localStorage.setItem('fairshare_draft_ONLINE', JSON.stringify({ amount: '200', contact: 'Karim' }));
-        expect(localStorage.getItem('fairshare_draft_ONLINE')).not.toBeNull();
         expect(localStorage.getItem('fairshare_draft_ONLINE')).not.toBeNull();
 
         storageService.purgeOnlineVault(accW1);
 
         expect(localStorage.getItem('fairshare_draft_ONLINE')).toBeNull();
-        expect(localStorage.getItem('fairshare_draft_ONLINE')).not.toBeNull();
       });
 
       test('Way 1.5: Arabic-Indic, leading dot, trailing dot and space-separated thousands parsing', () => {

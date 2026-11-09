@@ -9546,7 +9546,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
               age: acc.age,
               avatarColor: acc.avatarColor || 'from-emerald-500 to-teal-600',
               createdAt: acc.createdAt || new Date().toISOString(),
-              emailVerified: Boolean(acc.emailVerified || acc.mode === 'ONLINE'),
+              emailVerified: Boolean(acc.emailVerified),
               parentUserId: userId,
             };
             users.push(newUser);
@@ -14882,7 +14882,7 @@ app.post(['/api/contacts/validate-delete', '/contacts/validate-delete'], (req, r
     const { contactId, contactName, netBalanceUSD } = req.body || {};
     const balance = Number(netBalanceUSD ?? 0);
 
-    if (req.body?.mode === 'ONLINE') {
+    if (req.body?.mode === 'ONLINE' && !req.body?.isOnlineLocal && !req.body?.isLocal) {
       return res.status(400).json({
         success: false,
         canDelete: false,

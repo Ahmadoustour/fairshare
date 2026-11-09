@@ -475,9 +475,6 @@ class NotificationService {
       if (tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED' || (tx as any).status === 'PENDING') {
         return true;
       }
-      if (tx.mode === 'ONLINE' && tx.status !== 'CONFIRMED') {
-        return true;
-      }
       if ((tx.targetUsername || tx.senderUsername) && tx.status !== 'CONFIRMED') {
         return true;
       }

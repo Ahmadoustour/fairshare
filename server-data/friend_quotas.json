@@ -1,53 +1,115 @@
 {
-  "ufr1_1794257710131": {
+  "bot_fr_snd_0_1_642023": {
     "dailySentTimestamps": [
-      1794257710220,
-      1794257710257
-    ],
-    "phantomAttemptsTimestamps": [
-      1794257710220
-    ]
-  },
-  "spammer_user_1794257710224": {
-    "dailySentTimestamps": [
-      1794257710226,
-      1794257710231,
-      1794257710236,
-      1794257710242,
-      1794257710248
-    ],
-    "phantomAttemptsTimestamps": [
-      1794257710226,
-      1794257710231,
-      1794257710236,
-      1794257710242,
-      1794257710248
-    ],
-    "bannedUntil": 1794344110248
-  },
-  "quota_user_1794257710285": {
-    "dailySentTimestamps": [
-      1794257710368,
-      1794257710372,
-      1794257710377,
-      1794257710382,
-      1794257710386,
-      1794257710391,
-      1794257710395,
-      1794257710399,
-      1794257710404,
-      1794257710408,
-      1794257710412,
-      1794257710419,
-      1794257710424,
-      1794257710428,
-      1794257710431
+      1794259660732
     ],
     "phantomAttemptsTimestamps": []
   },
-  "nfsnd_57710436": {
+  "bot_fr_snd_0_2_642023": {
     "dailySentTimestamps": [
-      1794257710474
+      1794259660740
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_0_3_642023": {
+    "dailySentTimestamps": [
+      1794259660750
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_0_4_642023": {
+    "dailySentTimestamps": [
+      1794259660758
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_1_1_642023": {
+    "dailySentTimestamps": [
+      1794259660796
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_1_2_642023": {
+    "dailySentTimestamps": [
+      1794259660803
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_1_3_642023": {
+    "dailySentTimestamps": [
+      1794259660811
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_1_4_642023": {
+    "dailySentTimestamps": [
+      1794259660820
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_2_1_642023": {
+    "dailySentTimestamps": [
+      1794259660859
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_2_2_642023": {
+    "dailySentTimestamps": [
+      1794259660869
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_2_3_642023": {
+    "dailySentTimestamps": [
+      1794259660879
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_2_4_642023": {
+    "dailySentTimestamps": [
+      1794259660887
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_3_1_642023": {
+    "dailySentTimestamps": [
+      1794259660928
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_3_2_642023": {
+    "dailySentTimestamps": [
+      1794259660936
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_3_3_642023": {
+    "dailySentTimestamps": [
+      1794259660945
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_3_4_642023": {
+    "dailySentTimestamps": [
+      1794259660954
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "min_live_a_642023": {
+    "dailySentTimestamps": [
+      1794259660989
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "stl_cred_642023": {
+    "dailySentTimestamps": [
+      1794259661107
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "p_cred_642023": {
+    "dailySentTimestamps": [
+      1794259661510
     ],
     "phantomAttemptsTimestamps": []
   }

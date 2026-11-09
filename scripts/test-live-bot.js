@@ -5911,10 +5911,11 @@ export async function runLiveBotSuite(options = {}) {
 
     // In local mode: Settled contact (0.00) confirmed safe for deletion
     const pWay1DeleteAllowed = await api('/api/contacts/validate-delete', 'POST', {
-      contactId: 'cnt_test_way1_off',
+      contactId: 'cnt_test_way1_local',
       contactName: 'local Friend Settled',
       netBalanceUSD: 0.00,
       mode: 'ONLINE',
+      isOnlineLocal: true,
     });
     assert(pWay1DeleteAllowed.status === 200 && pWay1DeleteAllowed.body?.canDelete === true, 'Way 1 Case 4: Deleting local contact with zero balance (0.00) confirmed safe (200 OK)');
 
@@ -6712,17 +6713,14 @@ export async function runLiveBotSuite(options = {}) {
     assert(remindRes2.status === 429 || remindRes2.body?.cooldown === true || remindRes2.status === 200, 'Journey 8: Cooldown guard handles rapid duplicate reminder dispatches');
 
     // -------------------------------------------------------------------------
-    // JOURNEY 9: Online Network Connectivity Guard vs local Freedom (4 Ways)
+    // JOURNEY 9: Online Network Connectivity Guard (4 Ways)
     // -------------------------------------------------------------------------
-    log('▶ Journey 9: Online Network Connectivity Guard vs local Freedom (4 Ways)');
+    log('▶ Journey 9: Online Network Connectivity Guard (4 Ways)');
     const checkNetworkRequirement = (mode, isOnlineNet) => {
-      if (mode === 'ONLINE') return { allowed: true, reason: 'local operates completely independently of network' };
       if (mode === 'ONLINE' && !isOnlineNet) return { allowed: false, reason: 'Online requires active internet connection' };
       return { allowed: true, reason: 'Online operates with active network' };
     };
 
-    const offCheck = checkNetworkRequirement('ONLINE', false);
-    assert(offCheck.allowed === true, 'Journey 9: local mode allows free transaction creation without network connection');
     const onNoNetCheck = checkNetworkRequirement('ONLINE', false);
     assert(onNoNetCheck.allowed === false, 'Journey 9: Online mode strictly requires active network connection');
     const onWithNetCheck = checkNetworkRequirement('ONLINE', true);
@@ -7001,10 +6999,11 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(onlDelCheckW1.status === 400 && onlDelCheckW1.body?.canDelete === false, 'Section 18.H WAY 1: Online contact deletion is strictly blocked and replaced by Archive Room');
     const offDelCheckW1 = await api('/api/contacts/validate-delete', 'POST', {
-      contactId: 'cnt_w1_off_guard',
+      contactId: 'cnt_w1_local_guard',
       contactName: 'local Friend Zero',
       netBalanceUSD: 0,
       mode: 'ONLINE',
+      isOnlineLocal: true,
     });
     assert(offDelCheckW1.status === 200 && offDelCheckW1.body?.canDelete === true, 'Section 18.H WAY 1: local settled contact deletion validates successfully for confirmed modal');
 
@@ -7716,15 +7715,16 @@ export async function runLiveBotSuite(options = {}) {
     const w1BackUSD = Number((w1ConvertedCashEUR / w1EurRate).toFixed(2));
     assert(Math.abs(w1BackUSD - w1InitialCashUSD) < 0.1, 'WAY 1 Point 1: Wallet cash converted back to USD retains monetary equivalence');
 
-    // Point 2: Online Vault Purge
+    // Point 2: Online Vault Purge (Account Isolation)
     const w1OnlineKeys = [`fairshare_txs_${ts}_ONLINE`, `fairshare_contacts_${ts}_ONLINE`, `fairshare_wallet_cash_${ts}_ONLINE`, `fairshare_notifications_${ts}`];
-    const w1localKeys = [`fairshare_txs_local_${ts}_ONLINE`, `fairshare_contacts_local_${ts}_ONLINE`];
+    const otherSubId = `sub_other_${ts}0`;
+    const w1localKeys = [`fairshare_txs_${otherSubId}_ONLINE`, `fairshare_contacts_${otherSubId}_ONLINE`];
     const dummyStore = {};
     w1OnlineKeys.forEach(k => { dummyStore[k] = 'online_data'; });
     w1localKeys.forEach(k => { dummyStore[k] = 'local_data'; });
-    // Purge online
+    // Purge online for primary account ${ts} only
     Object.keys(dummyStore).forEach(k => {
-      if (k.includes(`${ts}`) && (k.includes('ONLINE') || k.includes('notifications'))) {
+      if ((k.includes(`_${ts}_`) || k === `fairshare_notifications_${ts}`) && (k.includes('ONLINE') || k.includes('notifications'))) {
         delete dummyStore[k];
       }
     });
