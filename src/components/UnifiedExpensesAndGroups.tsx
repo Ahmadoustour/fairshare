@@ -548,7 +548,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return activeTransactions.filter((tx) => {
       // Smart Overdue toggle check (for filters supporting due dates)
       if (isOverdueOnly && filterSupportsDueDate(filterType)) {
-        if (!hasDueDate(tx) || !hasDueDatePassed(tx, now)) return false;
+        if (debtSettlementFilter === 'SETTLED') {
+          if (!isSettledOverdueTx(tx, now)) return false;
+        } else {
+          if (!isOverdueTx(tx, now)) return false;
+        }
       }
 
       // Expenses without due date (مصاريف من دون أجل)
@@ -1037,22 +1041,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           <span>{t.debtsOwedByYouDated}</span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-700 dark:text-amber-300">
             ({datedBorrowedCount + datedBorrowedSettledCount})
-          </span>
-        </button>
-
-        {/* Overdue Only Filter Pill */}
-        <button
-          onClick={() => handleSelectFilter('OVERDUE')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all flex-shrink-0 ${
-            filterType === 'OVERDUE'
-              ? 'bg-amber-500 text-white border-amber-600 dark:bg-amber-600 dark:text-white shadow-xs'
-              : 'bg-white dark:bg-[#121721]/70 text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-850 border border-slate-200/90 dark:border-zinc-800/80'
-          }`}
-        >
-          <Clock className="w-3.5 h-3.5 stroke-[2.2]" />
-          <span>{t.overdueOnly || (isArabic ? 'متأخرة عن وقتها' : 'Overdue')}</span>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-zinc-850 font-bold text-amber-800 dark:text-amber-300">
-            ({overdueCount + overdueSettledCount})
           </span>
         </button>
       </div>
