@@ -2448,11 +2448,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           {formatAccountName(acc.name, lang)}
                         </h4>
-                        {isCurrent && (
-                          <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-emerald-500 text-white">
-                            {isArabic ? 'النشط حالياً' : 'Active'}
-                          </span>
-                        )}
                       </div>
                       <div className="flex items-center gap-2 mt-0.5">
                         {acc.username && (
