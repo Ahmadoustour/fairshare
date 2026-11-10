@@ -253,9 +253,9 @@ export function calculateNetBalance(
 
   let status: 'YOU_OWE' | 'OWES_YOU' | 'SETTLED' = 'SETTLED';
   let humanReadableText = isArabic
-    ? `الحساب متسوي بالكامل مع ${contactName}`
+    ? ''
     : `All settled up with ${contactName}`;
-  let shortSummary = isArabic ? 'خالص' : 'Settled';
+  let shortSummary = isArabic ? '' : 'Settled';
 
   if (netSum > 0) {
     status = 'YOU_OWE';

@@ -6,7 +6,6 @@ import {
   Clock,
   ChevronDown,
   ChevronUp,
-  Lock,
   Users,
   User,
   X,
@@ -284,15 +283,6 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                         <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
                           {contact.name}
                         </h4>
-                        {isFriendContact(contact) ? (
-                          <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-500/10 border border-blue-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
-                            {isArabic ? '👥 صديق' : 'Friend'}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
-                            {isArabic ? '👤 جهة اتصال' : 'Contact'}
-                          </span>
-                        )}
                         <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/25 flex-shrink-0">
                           {isArabic ? 'مؤرشف' : 'Archived'}
                         </span>
@@ -320,7 +310,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           ? isArabic ? 'مدين له' : 'You owe'
                           : netBalance < -0.01
                           ? isArabic ? 'مدين لك' : 'Owes you'
-                          : isArabic ? 'خالص' : 'Settled'}
+                          : isArabic ? '' : 'Settled'}
                       </div>
                       <div
                         className={`font-mono font-bold text-xs tabular-nums ${
@@ -404,17 +394,6 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                       </div>
                     )}
 
-                    {/* Permanent protection badge in Online mode */}
-                    {activeSyncMode === 'ONLINE' && (
-                      <div className="pt-2 border-t border-slate-200/80 dark:border-zinc-800 flex items-center justify-between text-[11px]">
-                        <span className="flex items-center gap-1.5 text-amber-700 dark:text-amber-400 font-medium">
-                          <Lock className="w-3 h-3" />
-                          {isArabic
-                            ? 'سجل أونلاين دائم: الحذف النهائي معطل لحماية السجلات المالية'
-                            : 'Permanent Online Record: Deletion is permanently disabled'}
-                        </span>
-                      </div>
-                    )}
                   </div>
                 )}
               </div>

@@ -29,6 +29,7 @@ import {
   convertToBase,
   convertBetweenCurrencies,
   formatRawInCurrency,
+  formatCurrencyValue,
   getExchangeRateFromUSD,
   isRateStale,
   getStaleRatesWarning,
@@ -1518,12 +1519,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <div className="mt-2 pt-2 border-t border-slate-200 dark:border-zinc-800 flex flex-col gap-1 text-xs">
                   <div className="text-slate-500 dark:text-zinc-400 flex items-center justify-between">
                     <span>{t.currentNet}</span>
-                    <span className="font-medium text-slate-700 dark:text-zinc-300">{projectedNet.current.humanReadableText}</span>
+                    <span className="font-medium text-slate-700 dark:text-zinc-300">
+                      {projectedNet.current.humanReadableText || formatCurrencyValue(0, currencyCode, isArabic)}
+                    </span>
                   </div>
                   <div className="text-slate-800 dark:text-zinc-200 flex items-center justify-between font-semibold">
                     <span className="text-slate-500 dark:text-zinc-400">{t.afterEntry}</span>
                     <span className="text-slate-950 dark:text-white font-mono tabular-nums">
-                      {projectedNet.updated.humanReadableText}
+                      {projectedNet.updated.humanReadableText || formatCurrencyValue(0, currencyCode, isArabic)}
                     </span>
                   </div>
                 </div>

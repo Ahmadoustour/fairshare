@@ -7,7 +7,6 @@ import {
   Clock,
   ChevronDown,
   ChevronUp,
-  Lock,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates';
@@ -179,7 +178,7 @@ export const ArchiveRoomModal: React.FC<ArchiveRoomModalProps> = ({
                             ? isArabic ? 'مدين له' : 'You owe'
                             : netBalance < -0.01
                             ? isArabic ? 'مدين لك' : 'Owes you'
-                            : isArabic ? 'خالص' : 'Settled'}
+                            : isArabic ? '' : 'Settled'}
                         </div>
                         <div
                           className={`font-mono font-bold text-xs tabular-nums ${
@@ -263,17 +262,7 @@ export const ArchiveRoomModal: React.FC<ArchiveRoomModalProps> = ({
                         </div>
                       )}
 
-                      {/* Permanent protection badge in Online mode - deletion completely impossible */}
-                      {activeSyncMode === 'ONLINE' && (
-                        <div className="pt-2 border-t border-slate-200/80 dark:border-zinc-800 flex items-center justify-between text-[11px]">
-                          <span className="flex items-center gap-1.5 text-amber-700 dark:text-amber-400 font-medium">
-                            <Lock className="w-3 h-3" />
-                            {isArabic
-                              ? 'سجل أونلاين دائم: الحذف النهائي معطل لحماية السجلات المالية'
-                              : 'Permanent Online Record: Deletion is permanently disabled'}
-                          </span>
-                        </div>
-                      )}
+
                     </div>
                   )}
                 </div>

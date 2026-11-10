@@ -240,9 +240,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
         let status: 'YOU_OWE' | 'OWES_YOU' | 'SETTLED' = 'SETTLED';
         let humanReadableText = isArabic
-          ? `الحساب متسوي بالكامل مع ${contact.name}`
+          ? ''
           : `All settled up with ${contact.name}`;
-        let shortSummary = isArabic ? 'خالص' : 'Settled';
+        let shortSummary = isArabic ? '' : 'Settled';
 
         if (netAmount > 0.01) {
           status = 'YOU_OWE';
@@ -537,41 +537,36 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                     <div className="min-w-0 flex-1">
                       <h4 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5 truncate">
                         <span className="truncate">{contact.name}</span>
-                        {isFriendContact(contact) ? (
-                          <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-500/10 border border-blue-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
-                            {isArabic ? '👥 صديق' : 'Friend'}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
-                            {isArabic ? '👤 جهة اتصال' : 'Contact'}
-                          </span>
-                        )}
                         <span className="text-[10px] text-slate-500 dark:text-zinc-500 font-normal flex-shrink-0">
                           ({contactTxs.length})
                         </span>
                       </h4>
-                      <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
-                        {hideBalances ? '••••••' : net.humanReadableText}
-                      </p>
+                      {Boolean(net.humanReadableText) && (
+                        <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
+                          {hideBalances ? '••••••' : net.humanReadableText}
+                        </p>
+                      )}
                     </div>
                   </div>
 
                   {/* Right: Badge & Prominent Chevron Arrow (Always visible on all screen sizes!) */}
                   <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <div
-                      className={`px-2 py-1 rounded-xl text-[11px] font-bold border flex items-center gap-1 font-mono whitespace-nowrap shadow-xs tabular-nums ${
-                        isYouOwe
-                          ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'
-                          : isOwesYou
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'
-                          : 'bg-emerald-500/10 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/25'
-                      }`}
-                    >
-                      {isYouOwe && <ArrowUpRight className="w-3 h-3 text-amber-600 dark:text-amber-400 stroke-[2.2]" />}
-                      {isOwesYou && <ArrowDownLeft className="w-3 h-3 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />}
-                      {isSettled && <CheckCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />}
-                      <span>{hideBalances ? '••••' : net.shortSummary}</span>
-                    </div>
+                    {Boolean(net.shortSummary) && (
+                      <div
+                        className={`px-2 py-1 rounded-xl text-[11px] font-bold border flex items-center gap-1 font-mono whitespace-nowrap shadow-xs tabular-nums ${
+                          isYouOwe
+                            ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'
+                            : isOwesYou
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'
+                            : 'bg-emerald-500/10 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/25'
+                        }`}
+                      >
+                        {isYouOwe && <ArrowUpRight className="w-3 h-3 text-amber-600 dark:text-amber-400 stroke-[2.2]" />}
+                        {isOwesYou && <ArrowDownLeft className="w-3 h-3 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />}
+                        {isSettled && <CheckCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />}
+                        <span>{hideBalances ? '••••' : net.shortSummary}</span>
+                      </div>
+                    )}
 
                     {/* Arrow Button */}
                     <div
