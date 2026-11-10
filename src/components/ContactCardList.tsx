@@ -277,16 +277,16 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   return (
     <div className="space-y-3.5">
       {/* Header with Title and Friend Requests */}
-      <div className="flex items-center justify-between gap-2 px-1">
-        <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider truncate">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 px-1">
+        <div className="min-w-0">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
             {t.contactsTitle} ({activeContacts.length})
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate leading-tight">
+          <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed mt-0.5">
             {t.contactsSubtitle}
           </p>
         </div>
-        <div className="flex items-center gap-1.5 flex-shrink-0">
+        <div className="flex items-center gap-2 flex-wrap flex-shrink-0">
           {activeSyncMode === 'ONLINE' ? (
             <>
               {onOpenFriendRequests && (

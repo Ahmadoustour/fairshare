@@ -616,11 +616,6 @@ export const Header: React.FC<HeaderProps> = ({
                 </span>
               </div>
             )}
-            <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1.5 leading-relaxed">
-              {isArabic
-                ? 'الحركات المسجلة مع الأشخاص: الكاش المستلم يزيد الدين، والكاش المدفوع يسدده.'
-                : 'Transactions recorded with people: received cash increases debt, paid cash reduces it.'}
-            </p>
           </div>
 
           {/* Bottom stats: True Liquid Net Worth */}
