@@ -242,7 +242,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         let humanReadableText = isArabic
           ? ''
           : `All settled up with ${contact.name}`;
-        let shortSummary = isArabic ? '' : 'Settled';
+        let shortSummary = isArabic ? 'مسوّى 0.00 ✓' : 'Settled 0.00 ✓';
 
         if (netAmount > 0.01) {
           status = 'YOU_OWE';
@@ -645,11 +645,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                 <Scale className="w-3.5 h-3.5 text-amber-500" />
                                 <span>{isArabic ? 'الديون القائمة' : 'Active Debts'}</span>
                               </span>
-                              {isDebtSettled && (
-                                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded-md">
-                                  {isArabic ? 'مسوّى 0.00 ✓' : 'Settled 0.00 ✓'}
-                                </span>
-                              )}
                             </div>
                             <div className="grid grid-cols-2 gap-2">
                               <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
