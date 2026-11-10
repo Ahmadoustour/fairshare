@@ -1009,7 +1009,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                               <p className="text-xs font-bold text-slate-900 dark:text-white truncate leading-tight">
                                 {acc.name}
                               </p>
-                              <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono truncate">
+                              <p className="text-[10px] text-blue-600 dark:text-blue-400 font-mono truncate">
                                 @{acc.username ? acc.username.replace(/^@+/, '') : ''}
                               </p>
                             </div>
@@ -1664,7 +1664,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   !isPasswordValid ||
                   !isRegBotVerified
                     ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed shadow-none pointer-events-none'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25 cursor-pointer'
+                    : 'bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 shadow-slate-900/15 cursor-pointer'
                 }`}
               >
                 {loading ? (

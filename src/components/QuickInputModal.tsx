@@ -1196,16 +1196,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                               className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
                             >
                               <div className="flex items-center gap-2">
-                                <User className={`w-4 h-4 ${isRequestMode ? 'text-blue-500' : 'text-emerald-500'}`} />
-                                <span className="text-xs font-mono font-bold text-slate-900 dark:text-zinc-100">
+                                <User className="w-4 h-4 text-blue-500" />
+                                <span className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400">
                                   @{friend}
                                 </span>
                               </div>
-                              <span className={`text-[10px] px-2 py-0.5 rounded-md font-semibold ${
-                                isRequestMode
-                                  ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10'
-                                  : 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
-                              }`}>
+                              <span className="text-[10px] px-2 py-0.5 rounded-md font-semibold text-blue-600 dark:text-blue-400 bg-blue-500/10">
                                 {isArabic ? 'صديق مقبول' : 'Accepted Friend'}
                               </span>
                             </button>

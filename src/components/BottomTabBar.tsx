@@ -430,7 +430,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                 {displayName}
               </div>
               {cleanUser && (
-                <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
+                <div className="text-[11px] font-mono text-blue-600 dark:text-blue-400 truncate">
                   @{cleanUser}
                 </div>
               )}

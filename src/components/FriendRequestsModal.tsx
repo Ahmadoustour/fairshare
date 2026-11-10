@@ -429,7 +429,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                           )}
                         </div>
                         <div>
-                          <span className="text-xs font-bold text-slate-900 dark:text-white block font-mono">
+                          <span className="text-xs font-bold text-blue-600 dark:text-blue-400 block font-mono">
                             @{req.senderUsername}
                           </span>
                           {req.senderName && req.senderName !== req.senderUsername && (

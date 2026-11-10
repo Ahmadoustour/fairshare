@@ -1416,7 +1416,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 {formatAccountName(activeAccount.name, lang)}
               </h2>
               {authUser && (
-                <div className="flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400 font-semibold font-mono mt-0.5">
+                <div className="flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400 font-semibold font-mono mt-0.5">
                   <AtSign className="w-3 h-3 flex-shrink-0" />
                   <span className="truncate">{authUser.username}</span>
                 </div>
@@ -1664,7 +1664,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   {authUser && (
                     <div className="flex items-center justify-between">
                       <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'اسم المستخدم (User ID):' : 'Username:'}</span>
-                      <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">@{authUser.username}</span>
+                      <span className="font-mono font-bold text-blue-600 dark:text-blue-400">@{authUser.username}</span>
                     </div>
                   )}
                   {activeAccount.phone && (
@@ -2389,9 +2389,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenAddAccount?.('REGISTER')}
-                className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-xs active:scale-95"
+                className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer border border-slate-200 dark:border-slate-700 active:scale-95"
               >
-                <UserPlus className="w-3.5 h-3.5" />
+                <UserPlus className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
                 <span>{isArabic ? 'تسجيل حساب جديد' : 'Register New'}</span>
               </button>
               <button
@@ -2456,7 +2456,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       </div>
                       <div className="flex items-center gap-2 mt-0.5">
                         {acc.username && (
-                          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold font-mono">
+                          <span className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold font-mono">
                             @{acc.username.replace(/^@+/, '')}
                           </span>
                         )}
