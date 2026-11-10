@@ -80,7 +80,22 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           <span className="text-[10px] sm:text-[11px] tracking-tight whitespace-nowrap">{t.activityLog}</span>
         </button>
 
-        {/* Tab 3: Archive Room Page (Between Transactions Log and Quick Input Plus Button) */}
+        {/* Floating Plus Quick Input Button (Between Transactions Log and Archive Room) */}
+        <div className="relative -top-3.5 sm:-top-4">
+          <button
+            type="button"
+            onClick={onOpenQuickInput}
+            title={t.quickInput}
+            className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center justify-center shadow-lg shadow-emerald-500/30 dark:shadow-xl dark:shadow-black/50 hover:scale-105 active:scale-95 transition-all cursor-pointer group"
+          >
+            <Plus className="w-5 h-5 sm:w-6 sm:h-6 stroke-[3] transition-transform group-hover:rotate-90 duration-200" />
+          </button>
+          <span className="absolute -bottom-4 left-1/2 -translate-x-1/2 text-[9px] font-bold text-slate-600 dark:text-zinc-400 tracking-tight whitespace-nowrap">
+            {t.quickInput}
+          </span>
+        </div>
+
+        {/* Tab 3: Archive Room Page */}
         <button
           type="button"
           onClick={() => onTabChange('ARCHIVE')}
@@ -109,21 +124,6 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
             {isArabic ? 'الأرشيف' : 'Archive'}
           </span>
         </button>
-
-        {/* Floating Plus Quick Input Button */}
-        <div className="relative -top-3.5 sm:-top-4">
-          <button
-            type="button"
-            onClick={onOpenQuickInput}
-            title={t.quickInput}
-            className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center justify-center shadow-lg shadow-emerald-500/30 dark:shadow-xl dark:shadow-black/50 hover:scale-105 active:scale-95 transition-all cursor-pointer group"
-          >
-            <Plus className="w-5 h-5 sm:w-6 sm:h-6 stroke-[3] transition-transform group-hover:rotate-90 duration-200" />
-          </button>
-          <span className="absolute -bottom-4 left-1/2 -translate-x-1/2 text-[9px] font-bold text-slate-600 dark:text-zinc-400 tracking-tight whitespace-nowrap">
-            {t.quickInput}
-          </span>
-        </div>
 
         {/* Tab 4: Account & Security */}
         <button
