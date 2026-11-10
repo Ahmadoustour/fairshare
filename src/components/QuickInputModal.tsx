@@ -21,7 +21,6 @@ import {
 import { Contact, Transaction, CurrencyCode, FlowType, AppSyncMode } from '../types';
 import {
   parseSignedAmount,
-  interpretTransaction,
   calculateNetBalance,
 } from '../utils/smartParser';
 import {
@@ -401,15 +400,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     return convertToBase(signedTargetVal, txCurrency);
   }, [rawAmountValue, amountSign, txCurrency]);
 
-  // Live interpretation preview
-  const smartInterpretation = useMemo(() => {
-    if (rawAmountValue.trim() === '') return null;
-    const defaultName = entryMode === 'DIRECT'
-      ? (amountSign === '+' ? (isArabic ? 'عوائد نقدية' : 'Income') : (isArabic ? 'مصاريف' : 'Expense'))
-      : (isArabic ? 'الشخص' : 'Person');
-    const name = contactInput.trim() || defaultName;
-    return interpretTransaction(name, signedAmountUSD, currencyCode, isArabic, currentFlowType);
-  }, [contactInput, signedAmountUSD, currencyCode, isArabic, currentFlowType, entryMode, amountSign, rawAmountValue]);
+
 
   // Projected Net Balance for Debt mode
   const projectedNet = useMemo(() => {
@@ -815,7 +806,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">{t.quickInputTitle}</h2>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">{t.quickInputSubtitle}</p>
             </div>
           </div>
           <button
@@ -1482,57 +1472,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
           )}
 
-          {/* Smart Live Interpretation (High quality, natural sentences) */}
-          {smartInterpretation && (
-            <div
-              className="p-3.5 rounded-xl border transition-all animate-in fade-in-50 duration-150 bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-200"
-            >
-              <div className="flex items-center justify-between text-xs font-semibold mb-1">
-                <span className="flex items-center gap-1.5 uppercase tracking-wider text-[11px] text-slate-500 dark:text-zinc-400">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400" />
-                  {t.smartInterpretation}
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                    smartInterpretation.badgeType === 'credit'
-                      ? isRequestMode
-                        ? 'bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/10 dark:text-blue-400 dark:border-blue-500/20'
-                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
-                      : 'bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
-                  }`}
-                >
-                  {entryMode === 'DIRECT'
-                    ? (amountSign === '+' ? t.incomesPill : t.expensesPill)
-                    : (smartInterpretation.badgeType === 'credit' ? t.receivedPlus : t.paidMinus)}
-                </span>
-              </div>
 
-              <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mb-1 leading-snug">
-                "{smartInterpretation.humanReadablePhrase}"
-              </p>
-
-              <p className="text-xs text-slate-600 dark:text-zinc-400 font-medium leading-relaxed">
-                {smartInterpretation.financialImpactPhrase}
-              </p>
-
-              {projectedNet && entryMode === 'DEBT' && (
-                <div className="mt-2 pt-2 border-t border-slate-200 dark:border-zinc-800 flex flex-col gap-1 text-xs">
-                  <div className="text-slate-500 dark:text-zinc-400 flex items-center justify-between">
-                    <span>{t.currentNet}</span>
-                    <span className="font-medium text-slate-700 dark:text-zinc-300">
-                      {projectedNet.current.humanReadableText || formatCurrencyValue(0, currencyCode, isArabic)}
-                    </span>
-                  </div>
-                  <div className="text-slate-800 dark:text-zinc-200 flex items-center justify-between font-semibold">
-                    <span className="text-slate-500 dark:text-zinc-400">{t.afterEntry}</span>
-                    <span className="text-slate-950 dark:text-white font-mono tabular-nums">
-                      {projectedNet.updated.humanReadableText || formatCurrencyValue(0, currencyCode, isArabic)}
-                    </span>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
 
           {/* Multi-Category Selector with Multi-Tags (Point 11) */}
           <div>
@@ -1550,7 +1490,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {categories.map((cat) => {
                 const isSelected = selectedCategoryKeys.includes(cat.key);
                 return (
@@ -1566,14 +1506,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                         setSelectedCategoryKeys([...selectedCategoryKeys, cat.key]);
                       }
                     }}
-                    className={`p-2 rounded-xl text-xs font-medium flex items-center gap-2 border transition-all text-left truncate cursor-pointer ${
+                    className={`py-2 px-2.5 rounded-xl text-xs font-medium flex items-center gap-2 border transition-all text-start cursor-pointer ${
                       isSelected
                         ? 'bg-slate-900 text-white border-slate-900 dark:bg-zinc-800 dark:border-zinc-700 dark:text-white shadow-xs'
                         : 'bg-slate-100/70 dark:bg-zinc-900/60 border-slate-200 dark:border-zinc-800/80 text-slate-700 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800'
                     }`}
                   >
-                    <span>{cat.icon}</span>
-                    <span className="truncate">{cat.name}</span>
+                    <span className="flex-shrink-0 text-sm">{cat.icon}</span>
+                    <span className="leading-snug break-words whitespace-normal font-medium">{cat.name}</span>
                   </button>
                 );
               })}

@@ -1394,13 +1394,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3 items-start">
                 {items.map((tx) => {
-                  const interp = interpretTransaction(
-                    tx.contactName,
-                    tx.signedAmount,
-                    currencyCode,
-                    isArabic,
-                    tx.flowType
-                  );
                   const isCredit = tx.signedAmount >= 0;
                   const isExpanded = expandedTxId === tx.id;
                   const isDirect = !!tx.isDirectCashflow;
@@ -1924,18 +1917,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                       {/* INLINE EXPANDED DETAILS */}
                       {isExpanded && (
                         <div className="px-4 pb-4 pt-2 border-t border-slate-200/90 dark:border-zinc-800/80 bg-slate-50/70 dark:bg-[#0E1117] space-y-2.5 animate-in fade-in-50 duration-150">
-                          {/* Full Readable Text Statement */}
-                          <div className="p-3 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 space-y-1 shadow-xs">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 block">
-                              {isArabic ? 'نص المعاملة بالكامل:' : 'Full Transaction Statement:'}
-                            </span>
-                            <p className="text-sm font-bold text-slate-900 dark:text-zinc-100 leading-relaxed break-words">
-                              "{interp.humanReadablePhrase}"
-                            </p>
-                            <p className="text-xs text-slate-600 dark:text-zinc-400">
-                              {interp.financialImpactPhrase}
-                            </p>
-                          </div>
+
 
                           {/* REJECTED TRANSACTION DETAIL BOX */}
                           {tx.status === 'REJECTED' && (
