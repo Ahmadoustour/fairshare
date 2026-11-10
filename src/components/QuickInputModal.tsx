@@ -1562,10 +1562,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <Calendar className="w-3.5 h-3.5 text-amber-500" />
                 <span>
                   {entryMode === 'DEBT'
-                    ? (t.dueDateDebtOptional || (isArabic ? 'أجل / مهلة سداد الدين (اختياري)' : 'Debt Due Date (Optional)'))
+                    ? (t.dueDateDebtOptional || (isArabic ? 'أجل / مهلة سداد الدين' : 'Debt Due Date'))
                     : amountSign === '-'
-                    ? (t.dueDateExpenseOptional || (isArabic ? 'أجل / مهلة المصروف (اختياري)' : 'Expense Due Date (Optional)'))
-                    : (t.dueDateIncomeOptional || (isArabic ? 'أجل / موعد استلام العائد (اختياري)' : 'Income Expected Date (Optional)'))}
+                    ? (t.dueDateExpenseOptional || (isArabic ? 'أجل / مهلة المصروف' : 'Expense Due Date'))
+                    : (t.dueDateIncomeOptional || (isArabic ? 'أجل / موعد استلام العائد' : 'Income Expected Date'))}
                 </span>
               </label>
               {debtDueDate && (
@@ -1646,11 +1646,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 onChange={(e) => setDebtDueDate(e.target.value)}
                 className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-amber-500 font-mono"
               />
-              <p className="text-[10px] text-slate-500 dark:text-zinc-500">
-                {isArabic
-                  ? 'الخيار الافتراضي هو [بدون أجل] لحفظها فورياً. إذا حددت موعداً، ستُحفظ كمعاملة بأجل مع عداد للوقت وتأكيد الدفع/القبض.'
-                  : 'Default is [None] for instant cashflow. If a date is chosen, it becomes a dated transaction with countdown and confirmation actions.'}
-              </p>
             </div>
 
           {/* Note */}
