@@ -896,8 +896,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
           )}
 
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 mx-auto flex items-center justify-center text-white shadow-lg shadow-emerald-500/25 mb-3">
-            <Scale className="w-6 h-6 stroke-[2.2]" />
+          <div className="w-12 h-12 rounded-2xl bg-[linear-gradient(135deg,#3b82f6_0%,#1d4ed8_50%,#10b981_50%,#047857_100%)] border border-white/20 mx-auto flex items-center justify-center text-yellow-300 shadow-lg shadow-slate-900/20 mb-3">
+            <Scale className="w-6 h-6 stroke-[2.3] drop-shadow-[0_1px_2px_rgba(15,23,42,0.45)]" />
           </div>
           <h2 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
             {isModal

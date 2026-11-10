@@ -1,46 +1,67 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0F172A" />
-      <stop offset="100%" stop-color="#020617" />
+    <clipPath id="squircleClip">
+      <rect width="512" height="512" rx="128" />
+    </clipPath>
+    <linearGradient id="blueHalfGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#1D4ED8" />
     </linearGradient>
-    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#34D399" />
-      <stop offset="100%" stop-color="#059669" />
+    <linearGradient id="greenHalfGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#047857" />
     </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#059669" flood-opacity="0.35" />
-    </filter>
+    <linearGradient id="yellowScaleGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FEF08A" />
+      <stop offset="50%" stop-color="#FDE047" />
+      <stop offset="100%" stop-color="#FACC15" />
+    </linearGradient>
   </defs>
 
-  <!-- Background Squircle -->
-  <rect width="512" height="512" rx="128" fill="url(#bgGrad)" />
+  <!-- Diagonally Split Background: Top-Right to Bottom-Left (Blue / Green) -->
+  <g clip-path="url(#squircleClip)">
+    <!-- Lower-Right Half: Emerald Green -->
+    <rect width="512" height="512" fill="url(#greenHalfGrad)" />
+    <!-- Upper-Left Half: Royal Blue (split along diagonal (512,0) to (0,512)) -->
+    <polygon points="0,0 512,0 0,512" fill="url(#blueHalfGrad)" />
+  </g>
 
-  <!-- Outer Glow Ring -->
-  <rect x="24" y="24" width="464" height="464" rx="108" fill="none" stroke="#10B981" stroke-width="2" stroke-opacity="0.15" />
+  <!-- Subtle Outer Rim -->
+  <rect x="6" y="6" width="500" height="500" rx="124" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-opacity="0.16" />
 
-  <!-- Center Emerald Emblem -->
-  <circle cx="256" cy="256" r="140" fill="url(#emeraldGrad)" filter="url(#shadow)" />
+  <!-- Subtle Drop Shadow Layer for Scale Contrast -->
+  <g transform="translate(0, 7)" fill="none" stroke="#0F172A" stroke-opacity="0.26" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="256" y1="138" x2="256" y2="362" stroke-width="20" />
+    <line x1="184" y1="366" x2="328" y2="366" stroke-width="20" />
+    <circle cx="256" cy="138" r="14" fill="#0F172A" fill-opacity="0.26" stroke="none" />
+    <line x1="134" y1="178" x2="378" y2="178" stroke-width="18" />
+    <line x1="134" y1="178" x2="98" y2="256" stroke-width="10" />
+    <line x1="134" y1="178" x2="170" y2="256" stroke-width="10" />
+    <path d="M 88 256 C 88 292, 180 292, 180 256 Z" fill="none" stroke-width="14" />
+    <line x1="378" y1="178" x2="342" y2="256" stroke-width="10" />
+    <line x1="378" y1="178" x2="414" y2="256" stroke-width="10" />
+    <path d="M 332 256 C 332 292, 424 292, 424 256 Z" fill="none" stroke-width="14" />
+  </g>
 
-  <!-- Fair Balance Scale Icon -->
-  <g fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Yellow Fair Balance Scale Icon -->
+  <g fill="none" stroke="url(#yellowScaleGrad)" stroke-linecap="round" stroke-linejoin="round">
     <!-- Center Mast -->
-    <line x1="256" y1="170" x2="256" y2="330" />
+    <line x1="256" y1="138" x2="256" y2="362" stroke-width="20" />
     <!-- Stand Base -->
-    <line x1="200" y1="330" x2="312" y2="330" />
+    <line x1="184" y1="366" x2="328" y2="366" stroke-width="20" />
     <!-- Center Top Pivot -->
-    <circle cx="256" cy="170" r="10" fill="#FFFFFF" />
+    <circle cx="256" cy="138" r="14" fill="#FEF08A" stroke="none" />
     <!-- Main Balance Beam -->
-    <line x1="160" y1="195" x2="352" y2="195" />
+    <line x1="134" y1="178" x2="378" y2="178" stroke-width="18" />
     <!-- Left Strings -->
-    <line x1="160" y1="195" x2="135" y2="248" stroke-width="7" />
-    <line x1="160" y1="195" x2="185" y2="248" stroke-width="7" />
+    <line x1="134" y1="178" x2="98" y2="256" stroke-width="10" />
+    <line x1="134" y1="178" x2="170" y2="256" stroke-width="10" />
     <!-- Left Pan -->
-    <path d="M 125 248 C 125 272, 195 272, 195 248 Z" fill="#FFFFFF" fill-opacity="0.25" stroke="#FFFFFF" stroke-width="10" />
+    <path d="M 88 256 C 88 292, 180 292, 180 256 Z" fill="#FEF08A" fill-opacity="0.32" stroke-width="14" />
     <!-- Right Strings -->
-    <line x1="352" y1="195" x2="327" y2="248" stroke-width="7" />
-    <line x1="352" y1="195" x2="377" y2="248" stroke-width="7" />
+    <line x1="378" y1="178" x2="342" y2="256" stroke-width="10" />
+    <line x1="378" y1="178" x2="414" y2="256" stroke-width="10" />
     <!-- Right Pan -->
-    <path d="M 317 248 C 317 272, 387 272, 387 248 Z" fill="#FFFFFF" fill-opacity="0.25" stroke="#FFFFFF" stroke-width="10" />
+    <path d="M 332 256 C 332 292, 424 292, 424 256 Z" fill="#FEF08A" fill-opacity="0.32" stroke-width="14" />
   </g>
 </svg>

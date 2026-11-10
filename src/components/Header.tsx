@@ -332,8 +332,8 @@ export const Header: React.FC<HeaderProps> = ({
       <div className="flex items-center justify-between gap-1 sm:gap-2 pb-1.5 border-b border-slate-200/80 dark:border-slate-800/80">
         {/* Brand Logo & Name */}
         <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0 min-w-0">
-          <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-xl bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400 flex-shrink-0 shadow-xs">
-            <Scale className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.2]" />
+          <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-xl bg-[linear-gradient(135deg,#3b82f6_0%,#1d4ed8_50%,#10b981_50%,#047857_100%)] border border-white/20 flex items-center justify-center text-yellow-300 flex-shrink-0 shadow-xs">
+            <Scale className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.3] drop-shadow-[0_1px_1.5px_rgba(15,23,42,0.45)]" />
           </div>
           <div className="min-w-0">
             <h1 className="text-sm sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-tight">

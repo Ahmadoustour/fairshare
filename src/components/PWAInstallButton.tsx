@@ -56,8 +56,8 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang }) => {
 
           {/* Left: App Logo & Details */}
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white flex-shrink-0 shadow-md shadow-emerald-500/25">
-              <Scale className="w-5 h-5 stroke-[2.2]" />
+            <div className="w-10 h-10 rounded-xl bg-[linear-gradient(135deg,#3b82f6_0%,#1d4ed8_50%,#10b981_50%,#047857_100%)] border border-white/20 flex items-center justify-center text-yellow-300 flex-shrink-0 shadow-md shadow-slate-900/20">
+              <Scale className="w-5 h-5 stroke-[2.3] drop-shadow-[0_1px_2px_rgba(15,23,42,0.45)]" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
