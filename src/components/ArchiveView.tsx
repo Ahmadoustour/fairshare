@@ -106,8 +106,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             </div>
             <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
               {isArabic
-                ? 'سجلات الأشخاص والمعاملات المسوّاة مع إمكانية استعادتها فوراً'
-                : 'Archived settled persons & records with instant restore'}
+                ? 'سجلات الأشخاص والمعاملات المسوّاة'
+                : 'Archived settled persons & records'}
             </p>
           </div>
         </div>
