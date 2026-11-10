@@ -679,6 +679,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           originalCurrency: txCurrency,
           category: finalCategory,
           reasons: computedReasons,
+          settlementRateType: debtDueDate ? settlementRateType : undefined,
           dueDate: debtDueDate ? new Date(debtDueDate).toISOString() : undefined,
           settled: debtDueDate ? false : undefined,
           remainingAmount: debtDueDate ? parsedAmountVal : undefined,
@@ -705,7 +706,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           originalCurrency: txCurrency,
           category: finalCategory,
           reasons: computedReasons,
-          settlementRateType: entryMode === 'DEBT' ? settlementRateType : undefined,
+          settlementRateType: (entryMode === 'DEBT' || Boolean(debtDueDate)) ? settlementRateType : undefined,
           dueDate: debtDueDate ? new Date(debtDueDate).toISOString() : undefined,
           settled: debtDueDate ? false : undefined,
           remainingAmount: debtDueDate ? parsedAmountVal : undefined,
@@ -736,6 +737,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   if (!isOpen) return null;
 
   const currentSymbol = isArabic ? currencyMeta.symbolAr : currencyMeta.symbolEn;
+  const isRequestMode =
+    activeSyncMode === 'ONLINE' &&
+    ((entryMode === 'DEBT' && onlineDebtType === 'REQUEST') ||
+      (entryMode === 'DIRECT' && onlineCashflowType === 'REQUEST'));
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-sm transition-all duration-200">
@@ -748,7 +753,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         {/* Modal Header */}
         <div className="px-6 py-4 flex items-center justify-between border-b border-slate-200 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/10 dark:bg-zinc-850 border border-emerald-500/20 dark:border-zinc-750 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-xs">
+            <div className={`w-9 h-9 rounded-xl dark:bg-zinc-850 border flex items-center justify-center shadow-xs transition-colors ${
+              isRequestMode
+                ? 'bg-blue-500/10 border-blue-500/20 text-blue-600 dark:text-blue-400'
+                : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+            }`}>
               <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
             </div>
             <div>
@@ -810,7 +819,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
               }`}
             >
-              <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <Coins className={`w-3.5 h-3.5 ${entryMode === 'DIRECT' && isRequestMode ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
               <span>{t.tabDirect}</span>
             </button>
           </div>
@@ -828,7 +837,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   {onlineCashflowType === 'REQUEST'
                     ? (amountSign === '+'
                         ? (isArabic ? '📩 طلب عائد من صديق' : '📩 Revenue Request from Friend')
-                        : (isArabic ? '📩 طلب مصروف لصديق' : '📩 Expense Request to Friend'))
+                        : (isArabic ? '📩 طلب سداد المصروف' : '📩 Expense Request from Friend'))
                     : (amountSign === '+'
                         ? (isArabic ? '👤 عائد شخصي مباشر' : '👤 Direct Personal Revenue')
                         : (isArabic ? '👤 مصروف شخصي مباشر' : '👤 Direct Personal Expense'))}
@@ -852,7 +861,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <span>
                     {amountSign === '+'
                       ? (isArabic ? 'طلب عائد من صديق' : 'Request from Friend')
-                      : (isArabic ? 'إرسال طلب مصروف' : 'Send Expense Request')}
+                      : (isArabic ? 'طلب سداد المصروف' : 'Expense Request from Friend')}
                   </span>
                 </button>
 
@@ -886,7 +895,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                           ? '💡 طلب عائد من صديق: يُرسل كطلب للطرف الآخر (@username) ويتطلب موافقته • قابل للتعديل والإلغاء قبل القبول فقط.'
                           : '💡 Revenue Request: Sent to friend (@username) requiring approval. Editable/cancellable before approval only.')
                       : (isArabic
-                          ? '💡 إرسال طلب مصروف: يُرسل كطلب للطرف الآخر (@username) ويتطلب موافقته • قابل للتعديل والإلغاء قبل القبول فقط.'
+                          ? '💡 طلب سداد المصروف: يُرسل كطلب للطرف الآخر (@username) ويتطلب موافقته • قابل للتعديل والإلغاء قبل القبول فقط.'
                           : '💡 Expense Request: Sent to friend (@username) requiring approval. Editable/cancellable before approval only.')}
                   </p>
                 ) : (
@@ -915,12 +924,28 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 </span>
                 <span className={`text-[10px] font-mono font-bold ${onlineDebtType === 'REQUEST' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                   {onlineDebtType === 'REQUEST'
-                    ? (isArabic ? '📩 طلب دين لصديق موثق' : '📩 Friend Request')
+                    ? (isArabic ? '📩 طلب دين من صديق موثق' : '📩 Friend Request')
                     : (isArabic ? '👤 دين شخصي مباشر' : '👤 Direct Personal Debt')}
                 </span>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlineDebtType('REQUEST');
+                    setDuplicateWarning(null);
+                  }}
+                  className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border cursor-pointer ${
+                    onlineDebtType === 'REQUEST'
+                      ? 'bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300 border-blue-400 dark:border-blue-500/50 shadow-xs ring-1 ring-blue-500/20'
+                      : 'bg-slate-200/50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 border-transparent hover:text-slate-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <span>📩</span>
+                  <span>{isArabic ? 'طلب دين من صديق' : 'Friend Request'}</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -936,22 +961,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <span>👤</span>
                   <span>{isArabic ? 'دين شخصي مباشر' : 'Direct Personal Debt'}</span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOnlineDebtType('REQUEST');
-                    setDuplicateWarning(null);
-                  }}
-                  className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border cursor-pointer ${
-                    onlineDebtType === 'REQUEST'
-                      ? 'bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300 border-blue-400 dark:border-blue-500/50 shadow-xs ring-1 ring-blue-500/20'
-                      : 'bg-slate-200/50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 border-transparent hover:text-slate-800 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  <span>📩</span>
-                  <span>{isArabic ? 'طلب دين لصديق' : 'Friend Request'}</span>
-                </button>
               </div>
 
               {/* Explanatory banner */}
@@ -965,7 +974,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 ) : (
                   <p className="text-blue-800 dark:text-blue-300 font-medium">
                     {isArabic
-                      ? '💡 طلب دين لصديق: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ويتطلب موافقته لاعتماده في الدفتر.'
+                      ? '💡 طلب دين من صديق: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ويتطلب موافقته لاعتماده في الدفتر.'
                       : '💡 Friend Request: Sent to accepted friends only (@username) requiring peer confirmation.'}
                   </p>
                 )}
@@ -999,7 +1008,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                         onClose();
                         onOpenFriendRequests();
                       }}
-                      className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                        isRequestMode
+                          ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10 hover:bg-blue-500/20'
+                          : 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20'
+                      }`}
                     >
                       {isArabic ? '+ طلبات الصداقة' : '+ Friend Requests'}
                     </button>
@@ -1012,7 +1025,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       }}
                       className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-0.5 rounded-md transition-colors cursor-pointer flex items-center gap-1"
                     >
-                      <Plus className="w-3 h-3 stroke-[2.5]" />
                       <span>{isArabic ? '+ إضافة جهة اتصال' : '+ Add Contact'}</span>
                     </button>
                   ) : null}
@@ -1043,7 +1055,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                         ? (isArabic ? 'اسم الشخص، المصدر أو الجهة...' : 'Person, source or place...')
                         : (isArabic ? 'اختر أو اكتب اسم الشخص...' : 'Select or enter person name...')
                     }
-                    className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:border-emerald-500 dark:focus:border-zinc-700 transition-all font-medium ${
+                    className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none transition-all font-medium ${
+                      isRequestMode ? 'focus:border-blue-500 dark:focus:border-blue-400' : 'focus:border-emerald-500 dark:focus:border-zinc-700'
+                    } ${
                       isFriendTargetRequired ? 'font-mono' : ''
                     }`}
                     required={isFriendTargetRequired || entryMode === 'DEBT'}
@@ -1089,12 +1103,16 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                               className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
                             >
                               <div className="flex items-center gap-2">
-                                <User className="w-4 h-4 text-emerald-500" />
+                                <User className={`w-4 h-4 ${isRequestMode ? 'text-blue-500' : 'text-emerald-500'}`} />
                                 <span className="text-xs font-mono font-bold text-slate-900 dark:text-zinc-100">
                                   @{friend}
                                 </span>
                               </div>
-                              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md font-semibold">
+                              <span className={`text-[10px] px-2 py-0.5 rounded-md font-semibold ${
+                                isRequestMode
+                                  ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10'
+                                  : 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
+                              }`}>
                                 {isArabic ? 'صديق مقبول' : 'Accepted Friend'}
                               </span>
                             </button>
@@ -1168,7 +1186,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                               }}
                               className="w-full px-4 py-2.5 flex items-center justify-center gap-1.5 text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 border-t border-slate-100 dark:border-zinc-800/60 transition-colors cursor-pointer"
                             >
-                              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
                               <span>{isArabic ? '+ إضافة جهة اتصال جديدة' : '+ Add New Contact'}</span>
                             </button>
                           )}
@@ -1204,11 +1221,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 }}
                 className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs font-semibold transition-all border ${
                   amountSign === '+'
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/30 shadow-xs'
+                    ? isRequestMode
+                      ? 'bg-blue-50 text-blue-700 border-blue-300 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/30 shadow-xs'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/30 shadow-xs'
                     : 'bg-slate-100 dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-850'
                 }`}
               >
-                <ArrowDownLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                <ArrowDownLeft className={`w-4 h-4 stroke-[2.2] ${isRequestMode ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
                 <span>{entryMode === 'DIRECT' ? t.incomePlus : t.theyGaveYou}</span>
               </button>
 
@@ -1241,7 +1260,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             <div className="relative flex items-center">
               <span
                 className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} font-mono font-bold text-xl transition-colors ${
-                  amountSign === '+' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                  amountSign === '+'
+                    ? isRequestMode
+                      ? 'text-blue-600 dark:text-blue-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
                 {amountSign}
@@ -1254,7 +1277,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 placeholder="0.00"
                 className={`w-full ${isArabic ? 'pr-10 pl-28 text-right' : 'pl-10 pr-28 text-left'} py-3.5 bg-slate-50 dark:bg-zinc-950 border rounded-2xl text-xl sm:text-2xl font-mono font-bold text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-600 focus:outline-none transition-all tabular-nums ${
                   amountSign === '+'
-                    ? 'border-emerald-300 dark:border-emerald-500/30 focus:border-emerald-500'
+                    ? isRequestMode
+                      ? 'border-blue-300 dark:border-blue-500/30 focus:border-blue-500'
+                      : 'border-emerald-300 dark:border-emerald-500/30 focus:border-emerald-500'
                     : 'border-rose-300 dark:border-rose-500/30 focus:border-rose-500'
                 }`}
                 required
@@ -1265,7 +1290,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <select
                   value={txCurrency}
                   onChange={(e) => setTxCurrency(e.target.value as CurrencyCode)}
-                  className="bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-750 text-xs font-mono font-bold text-slate-800 dark:text-zinc-200 py-1.5 px-2 rounded-xl focus:outline-none focus:border-emerald-500 cursor-pointer shadow-xs"
+                  className={`bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-750 text-xs font-mono font-bold text-slate-800 dark:text-zinc-200 py-1.5 px-2 rounded-xl focus:outline-none cursor-pointer shadow-xs ${
+                    isRequestMode ? 'focus:border-blue-500' : 'focus:border-emerald-500'
+                  }`}
                   title={t.txCurrencyLabel}
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
@@ -1376,7 +1403,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <span
                   className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
                     smartInterpretation.badgeType === 'credit'
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
+                      ? isRequestMode
+                        ? 'bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/10 dark:text-blue-400 dark:border-blue-500/20'
+                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
                       : 'bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                   }`}
                 >
@@ -1418,7 +1447,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <Tag className="w-3.5 h-3.5" />
                 <span>{isArabic ? 'الأسباب والوسوم (تعدد الأسباب)' : 'Tags & Categories'}</span>
               </label>
-              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md">
+              <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                isRequestMode
+                  ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10'
+                  : 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
+              }`}>
                 {selectedCategoryKeys.length} {isArabic ? 'أسباب مختارة' : 'selected'}
               </span>
             </div>
@@ -1464,16 +1497,18 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   value={customCategoryText}
                   onChange={(e) => setCustomCategoryText(e.target.value)}
                   placeholder={t.customCategoryPlaceholder}
-                  className="w-full px-3 py-2 bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-lg text-slate-900 dark:text-white text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+                  className={`w-full px-3 py-2 bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-lg text-slate-900 dark:text-white text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none ${
+                    isRequestMode ? 'focus:border-blue-500' : 'focus:border-emerald-500'
+                  }`}
                   autoFocus
                 />
               </div>
             )}
           </div>
 
-          {/* Multi-Currency Settlement Rate Option (Point 6) */}
-          {entryMode === 'DEBT' && (
-            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-2">
+          {/* Multi-Currency Settlement Rate Option (For Debts AND Dated Expenses/Income) */}
+          {(entryMode === 'DEBT' || Boolean(debtDueDate)) && (
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-2 animate-in fade-in-50 duration-150">
               <label className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
                 <span>⚖️ {isArabic ? 'اتفاقية تسوية العملة عند السداد' : 'Currency Settlement Agreement'}</span>
               </label>
@@ -1483,13 +1518,17 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => setSettlementRateType('FIXED_AT_CREATION')}
                   className={`p-2.5 rounded-xl border text-xs font-bold transition-all text-right flex flex-col gap-1 cursor-pointer ${
                     settlementRateType === 'FIXED_AT_CREATION'
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/40 shadow-xs'
+                      ? isRequestMode
+                        ? 'bg-blue-50 text-blue-800 border-blue-300 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/40 shadow-xs'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/40 shadow-xs'
                       : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'
                   }`}
                 >
                   <span className="flex items-center gap-1">🔒 {isArabic ? 'تثبيت المقابل بسعر اليوم' : 'Fixed Date Rate'}</span>
                   <span className="text-[10px] font-normal opacity-85 leading-tight">
-                    {isArabic ? 'يُسدد الدين مستقبلاً بنفس القيمة المحددة اليوم دون تأثر بالتقلبات' : 'Settled at exact equivalent locked today'}
+                    {entryMode === 'DEBT'
+                      ? (isArabic ? 'يُسدد الدين مستقبلاً بنفس القيمة المحددة اليوم دون تأثر بالتقلبات' : 'Settled at exact equivalent locked today')
+                      : (isArabic ? 'يُسوّى المصروف/العائد مستقبلاً بنفس القيمة المحددة اليوم دون تأثر بالتقلبات' : 'Settled at exact equivalent locked today')}
                   </span>
                 </button>
                 <button
@@ -1497,13 +1536,17 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => setSettlementRateType('FLOATING_MARKET_RATE')}
                   className={`p-2.5 rounded-xl border text-xs font-bold transition-all text-right flex flex-col gap-1 cursor-pointer ${
                     settlementRateType === 'FLOATING_MARKET_RATE'
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/40 shadow-xs'
+                      ? isRequestMode
+                        ? 'bg-blue-50 text-blue-800 border-blue-300 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/40 shadow-xs'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/40 shadow-xs'
                       : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'
                   }`}
                 >
                   <span className="flex items-center gap-1">📈 {isArabic ? 'سعر الصرف وقت السداد الفعلي' : 'Floating Market Rate'}</span>
                   <span className="text-[10px] font-normal opacity-85 leading-tight">
-                    {isArabic ? 'يُسدد بالقيمة المقابلة حسب سعر السوق الحي يوم السداد الفعلي' : 'Settled at live market rate on payment day'}
+                    {entryMode === 'DEBT'
+                      ? (isArabic ? 'يُسدد بالقيمة المقابلة حسب سعر السوق الحي يوم السداد الفعلي' : 'Settled at live market rate on payment day')
+                      : (isArabic ? 'يُسوّى بالقيمة المقابلة حسب سعر السوق الحي يوم السداد الفعلي' : 'Settled at live market rate on payment day')}
                   </span>
                 </button>
               </div>
@@ -1618,7 +1661,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder={t.notePlaceholder}
-              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:border-emerald-500"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none ${
+                isRequestMode ? 'focus:border-blue-500' : 'focus:border-emerald-500'
+              }`}
             />
           </div>
 
@@ -1631,7 +1676,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting
                   ? 'bg-slate-200 dark:bg-zinc-900 text-slate-400 dark:text-zinc-600 cursor-not-allowed border border-slate-300 dark:border-zinc-800'
                   : amountSign === '+'
-                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md active:scale-[0.99]'
+                  ? isRequestMode
+                    ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-md active:scale-[0.99]'
+                    : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md active:scale-[0.99]'
                   : 'bg-rose-500 hover:bg-rose-400 text-white shadow-md active:scale-[0.99]'
               }`}
             >
