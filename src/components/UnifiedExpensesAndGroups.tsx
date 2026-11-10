@@ -434,6 +434,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       if (filterType === 'DEBIT' && (!isDebtTx(t) || t.signedAmount >= 0)) continue;
       if (filterType === 'CREDIT' && (!isDebtTx(t) || t.signedAmount <= 0)) continue;
       if (filterType === 'OVERDUE' && !isOverdueTx(t, now) && !isSettledOverdueTx(t, now)) continue;
+      if (timingFilter === 'UNDATED' && hasDueDate(t)) continue;
+      if (timingFilter === 'DATED' && !hasDueDate(t)) continue;
+      if (selectedCurrencyFilter !== 'ALL') {
+        const txCurr = t.originalCurrency || currencyCode;
+        if (txCurr !== selectedCurrencyFilter) continue;
+      }
+      if (searchQuery.trim() && !matchesTransaction(t, searchQuery, lang)) continue;
+      if (isOverdueOnly && filterType !== 'OVERDUE') {
+        const isOver = debtSettlementFilter === 'SETTLED' ? isSettledOverdueTx(t, now) : isOverdueTx(t, now);
+        if (!isOver) continue;
+      }
       if (isTxPending(t)) {
         pending++;
       } else {
@@ -443,7 +454,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       }
     }
     return { all, pending, confirmed, rejected };
-  }, [baseOnlineTransactions, sourceFilter, filterType]);
+  }, [baseOnlineTransactions, sourceFilter, filterType, timingFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, searchQuery, lang]);
 
   // Counts for filter pills (excluding archived records; pending approvals appear when txStatusFilter === 'PENDING')
   const activeTransactions = useMemo(
@@ -495,12 +506,27 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const subCounts = useMemo(() => {
     const now = Date.now();
 
-    // 1. Source counts (predictive: given current timing and settlement)
-    const afterTimingAndSettlement = categoryTransactions.filter((t) => {
+    const scopedCategoryBase = categoryTransactions.filter((t) => {
+      if (selectedCurrencyFilter !== 'ALL') {
+        const txCurr = t.originalCurrency || currencyCode;
+        if (txCurr !== selectedCurrencyFilter) return false;
+      }
+      if (searchQuery.trim() && !matchesTransaction(t, searchQuery, lang)) return false;
+      return true;
+    });
+
+    const matchesOverdueIfActive = (t: Transaction): boolean => {
+      if (!isOverdueOnly || filterType === 'OVERDUE') return true;
+      return debtSettlementFilter === 'SETTLED' ? isSettledOverdueTx(t, now) : isOverdueTx(t, now);
+    };
+
+    // 1. Source counts (predictive: given current timing, settlement, overdue, currency, search)
+    const afterTimingAndSettlement = scopedCategoryBase.filter((t) => {
       if (timingFilter === 'UNDATED' && hasDueDate(t)) return false;
       if (timingFilter === 'DATED' && !hasDueDate(t)) return false;
       if (debtSettlementFilter === 'UNSETTLED' && !isTransactionUnsettled(t)) return false;
       if (debtSettlementFilter === 'SETTLED' && !isTransactionSettled(t)) return false;
+      if (!matchesOverdueIfActive(t)) return false;
       return true;
     });
     const sourceAll = afterTimingAndSettlement.length;
@@ -508,7 +534,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const sourceRequest = afterTimingAndSettlement.filter((t) => isOnlineRequestTx(t)).length;
 
     // Filtered by current sourceFilter
-    const afterSource = categoryTransactions.filter((t) => {
+    const afterSource = scopedCategoryBase.filter((t) => {
       if (activeSyncMode === 'ONLINE') {
         if (sourceFilter === 'DIRECT') return isOnlineDirectTx(t);
         if (sourceFilter === 'REQUEST') return isOnlineRequestTx(t);
@@ -516,26 +542,28 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       return true;
     });
 
-    // 2. Timing counts (predictive: given current source and settlement)
+    // 2. Timing counts (predictive: given current source, settlement, overdue)
     const afterSourceAndSettlement = afterSource.filter((t) => {
-      if (debtSettlementFilter === 'UNSETTLED') return isTransactionUnsettled(t);
-      if (debtSettlementFilter === 'SETTLED') return isTransactionSettled(t);
+      if (debtSettlementFilter === 'UNSETTLED' && !isTransactionUnsettled(t)) return false;
+      if (debtSettlementFilter === 'SETTLED' && !isTransactionSettled(t)) return false;
+      if (!matchesOverdueIfActive(t)) return false;
       return true;
     });
     const timingAll = afterSourceAndSettlement.length;
     const timingUndated = afterSourceAndSettlement.filter((t) => !hasDueDate(t)).length;
     const timingDated = afterSourceAndSettlement.filter((t) => hasDueDate(t)).length;
 
-    // 3. Status counts (predictive: given current source and timing)
+    // 3. Status counts (predictive: given current source, timing, overdue)
     const afterTiming = afterSource.filter((t) => {
       if (timingFilter === 'UNDATED') return !hasDueDate(t);
       if (timingFilter === 'DATED') return hasDueDate(t);
       return true;
     });
+    const afterTimingAndOverdue = afterTiming.filter(matchesOverdueIfActive);
 
-    const statusAll = afterTiming.length;
-    const statusUnsettled = afterTiming.filter((t) => isTransactionUnsettled(t)).length;
-    const statusSettled = afterTiming.filter((t) => isTransactionSettled(t)).length;
+    const statusAll = afterTimingAndOverdue.length;
+    const statusUnsettled = afterTimingAndOverdue.filter((t) => isTransactionUnsettled(t)).length;
+    const statusSettled = afterTimingAndOverdue.filter((t) => isTransactionSettled(t)).length;
 
     // 4. Overdue count (predictive: given current source, timing, and settlement)
     const overdueCount = afterTiming.filter((t) => {
@@ -555,7 +583,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       statusSettled,
       overdueCount,
     };
-  }, [categoryTransactions, sourceFilter, timingFilter, debtSettlementFilter, activeSyncMode]);
+  }, [categoryTransactions, filterType, sourceFilter, timingFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, searchQuery, lang, activeSyncMode]);
 
   // Unique currencies present in transactions
   const availableCurrencies = useMemo(() => {
@@ -577,8 +605,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       return false;
     }
 
-    // 1. Debts always have settlement status (even undated debts can be unsettled or settled)
-    if (filterType === 'DEBIT' || filterType === 'CREDIT') {
+    // 1. 'ALL' and Debts ('DEBIT' / 'CREDIT') always include debts with settlement status
+    // (including DIRECT + UNDATED, because direct local debts can be undated and unsettled/settled)
+    if (filterType === 'ALL' || filterType === 'DEBIT' || filterType === 'CREDIT') {
       return true;
     }
 
@@ -587,30 +616,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       return true;
     }
 
+    // 3. When 'من دون أجل' (UNDATED) is selected for EXPENSE or INCOME, all records are immediate cash
+    if (timingFilter === 'UNDATED') {
+      return false;
+    }
+
+    // 4. When timingFilter === 'ALL' for EXPENSE or INCOME: only show settlement if there are dated transactions in the active source
     const scopedCategory = categoryTransactions.filter((t) => {
       if (sourceFilter === 'DIRECT') return isOnlineDirectTx(t);
       if (sourceFilter === 'REQUEST') return isOnlineRequestTx(t);
       return true;
     });
-
-    // 3. When 'من دون أجل' (UNDATED) is selected:
-    // If user explicitly chose Direct ('مباشر'), or viewing Expenses/Income, all records are immediate cash!
-    if (timingFilter === 'UNDATED') {
-      if (sourceFilter === 'DIRECT' || filterType === 'EXPENSE' || filterType === 'INCOME') {
-        return false;
-      }
-      // In 'ALL', only show if there are undated debts
-      return scopedCategory.some((t) => isDebtTx(t) && !hasDueDate(t));
-    }
-
-    // 4. When timingFilter === 'ALL':
-    // If viewing Expenses or Income: only show settlement if there are dated transactions in the active source
-    if (filterType === 'EXPENSE' || filterType === 'INCOME') {
-      return scopedCategory.some((t) => hasDueDate(t));
-    }
-
-    // In 'ALL' or other categories, show if any record in the active source is a debt or dated transaction
-    return scopedCategory.some((t) => isDebtTx(t) || hasDueDate(t));
+    return scopedCategory.some((t) => hasDueDate(t));
   }, [filterType, timingFilter, sourceFilter, txStatusFilter, categoryTransactions]);
 
   // Auto-reset settlement filter to 'ALL' whenever it disappears
@@ -707,7 +724,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
       return true;
     }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [activeTransactions, filterType, sourceFilter, timingFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, searchQuery, lang, currencyCode, activeSyncMode]);
+  }, [activeTransactions, filterType, sourceFilter, timingFilter, isSettlementFilterVisible, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, searchQuery, lang, currencyCode, activeSyncMode]);
 
   // Dynamic net balance for filtered results
   const filteredNetBalance = useMemo(() => {
@@ -1315,7 +1332,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           >
             <span>🚨</span>
             <span>{isArabic ? 'متأخرة عن وقتها' : 'Overdue'}</span>
-            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+            <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded font-bold ${
               isOverdueOnly
                 ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
                 : 'bg-slate-200/60 dark:bg-zinc-800/80 text-rose-600 dark:text-rose-400'

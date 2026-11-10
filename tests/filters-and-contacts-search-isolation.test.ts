@@ -579,29 +579,22 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       }
     });
 
-    it('Direct Undated (مباشر من دون أجل) Invariant: Settlement filter MUST disappear and be completely irrelevant', () => {
+    it('Settlement filter visibility invariant: visible for ALL/DEBIT/CREDIT/DATED, hidden only for undated EXPENSE/INCOME', () => {
       const computeIsSettlementFilterVisible = (
         filterType: string,
         timingFilter: string,
-        sourceFilter: string,
+        _sourceFilter: string,
         txs: Transaction[]
       ): boolean => {
-        if (filterType === 'DEBIT' || filterType === 'CREDIT') return true;
+        if (filterType === 'ALL' || filterType === 'DEBIT' || filterType === 'CREDIT') return true;
         if (timingFilter === 'DATED') return true;
-        if (timingFilter === 'UNDATED') {
-          if (sourceFilter === 'DIRECT' || filterType === 'EXPENSE' || filterType === 'INCOME') {
-            return false;
-          }
-          return txs.some((t) => isDebtTx(t) && !hasDueDate(t));
-        }
-        if (filterType === 'EXPENSE' || filterType === 'INCOME') {
-          return txs.some((t) => hasDueDate(t));
-        }
-        return txs.some((t) => isDebtTx(t) || hasDueDate(t));
+        if (timingFilter === 'UNDATED') return false;
+        return txs.some((t) => hasDueDate(t));
       };
 
-      // 1. When Source is DIRECT and Timing is UNDATED -> Settlement MUST disappear!
-      expect(computeIsSettlementFilterVisible('ALL', 'UNDATED', 'DIRECT', dataset)).toBe(false);
+      // 1. When Type is ALL (even with Source DIRECT and Timing UNDATED, or empty list) -> Settlement is visible (direct debts can be undated)
+      expect(computeIsSettlementFilterVisible('ALL', 'UNDATED', 'DIRECT', dataset)).toBe(true);
+      expect(computeIsSettlementFilterVisible('ALL', 'UNDATED', 'DIRECT', [])).toBe(true);
       expect(computeIsSettlementFilterVisible('EXPENSE', 'UNDATED', 'DIRECT', dataset)).toBe(false);
       expect(computeIsSettlementFilterVisible('INCOME', 'UNDATED', 'DIRECT', dataset)).toBe(false);
 
