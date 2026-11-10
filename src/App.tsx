@@ -6902,10 +6902,12 @@ export default function App() {
               </span>
               <div className="min-w-0 text-xs">
                 <p className="font-bold truncate">
-                  {isArabic ? 'الحساب غير موثق بعد في الجيميل' : 'Account Email Not Verified'}
+                  {isArabic ? 'الحساب غير موثق بعد' : 'Account Email Not Verified'}
                 </p>
-                <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 truncate">
-                  {isArabic ? 'وثق بريدك لتفعيل وضع الأونلاين ومشاركة المعاملات' : 'Verify email to unlock Online mode & sync'}
+                <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 leading-snug">
+                  {isArabic
+                    ? 'سيتم حذف الحساب تلقائياً بعد 7 أيام إذا لم يتم توثيقه. وثّق بريدك لحماية حسابك وتفعيل المزامنة ومشاركة المعاملات.'
+                    : 'Your account will be automatically deleted after 7 days if not verified. Verify your email to keep your account and enable sync & sharing.'}
                 </p>
               </div>
             </div>
