@@ -12,7 +12,6 @@ import {
   LogIn,
   Camera,
   Trash2,
-  Wifi,
   WifiOff,
   LogOut,
   Mail,
@@ -1425,11 +1424,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
             </div>
           </div>
 
-          {/* Static Online Status Badge - Purely Online Mode */}
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shadow-xs flex-shrink-0 select-none">
-            <Wifi className="w-3.5 h-3.5" />
-            <span>{isArabic ? 'أونلاين' : 'Online'}</span>
-          </div>
         </div>
 
         {/* Email Address displayed on its own line: full-width, clean, and never truncated */}
@@ -2462,21 +2456,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             @{acc.username.replace(/^@+/, '')}
                           </span>
                         )}
-                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
-                          {isArabic ? 'أونلاين (سحابي متزامن)' : 'Online'}
-                        </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Static Online Badge */}
                   <div className="flex items-center gap-1.5">
-                    <span
-                      className="px-2.5 py-1 rounded-lg text-[10px] font-bold border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 flex items-center gap-1 select-none"
-                    >
-                      <Wifi className="w-2.5 h-2.5 text-emerald-500" />
-                      <span>{isArabic ? 'أونلاين' : 'Online'}</span>
-                    </span>
 
                     {/* Explicit Switch Button for non-current account */}
                     {!isCurrent && (

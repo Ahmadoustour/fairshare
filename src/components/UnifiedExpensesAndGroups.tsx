@@ -132,6 +132,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const [filterType, setFilterType] = useState<FilterMode>('ALL');
   type DebtSettlementStatus = 'ALL' | 'UNSETTLED' | 'SETTLED';
   const [debtSettlementFilter, setDebtSettlementFilter] = useState<DebtSettlementStatus>('ALL');
+  type TxStatusFilter = 'ALL' | 'PENDING' | 'CONFIRMED' | 'REJECTED';
+  const [txStatusFilter, setTxStatusFilter] = useState<TxStatusFilter>('ALL');
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'DIRECT' | 'REQUEST'>('ALL');
   const [timingFilter, setTimingFilter] = useState<'ALL' | 'UNDATED' | 'DATED'>('ALL');
   const [isOverdueOnly, setIsOverdueOnly] = useState<boolean>(false);
@@ -171,6 +173,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   const handleResetFilters = () => {
     setFilterType('ALL');
+    setTxStatusFilter('ALL');
     setSourceFilter('ALL');
     setTimingFilter('ALL');
     setDebtSettlementFilter('ALL');
@@ -408,21 +411,50 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     );
   };
 
-  // Counts for filter pills (excluding archived records and unaccepted pending approvals/negotiations pinned at the top in PendingOnlineBanner)
-  const activeTransactions = useMemo(
+  const baseOnlineTransactions = useMemo(
     () =>
       (transactions || []).filter((t) => {
         if (!t || !t.id || t.isArchived) return false;
         if (!isTransactionOnline(t)) return false;
-        // Unaccepted transactions (both pending approvals and active modifications)
-        // are strictly displayed AT THE TOP in PendingOnlineBanner.
-        // They must never appear down in the regular ledger feed.
-        if (isTxPending(t)) {
-          return false;
-        }
         return true;
       }),
-    [transactions, activeSyncMode]
+    [transactions]
+  );
+
+  const statusCounts = useMemo(() => {
+    const now = Date.now();
+    let pending = 0;
+    let confirmed = 0;
+    let rejected = 0;
+    let all = 0;
+    for (const t of baseOnlineTransactions) {
+      if (sourceFilter === 'REQUEST' && !isOnlineRequestTx(t)) continue;
+      if (filterType === 'EXPENSE' && t.flowType !== 'EXPENSE') continue;
+      if (filterType === 'INCOME' && t.flowType !== 'INCOME') continue;
+      if (filterType === 'DEBIT' && (!isDebtTx(t) || t.signedAmount >= 0)) continue;
+      if (filterType === 'CREDIT' && (!isDebtTx(t) || t.signedAmount <= 0)) continue;
+      if (filterType === 'OVERDUE' && !isOverdueTx(t, now) && !isSettledOverdueTx(t, now)) continue;
+      if (isTxPending(t)) {
+        pending++;
+      } else {
+        all++;
+        if (t.status === 'REJECTED') rejected++;
+        else confirmed++;
+      }
+    }
+    return { all, pending, confirmed, rejected };
+  }, [baseOnlineTransactions, sourceFilter, filterType]);
+
+  // Counts for filter pills (excluding archived records; pending approvals appear when txStatusFilter === 'PENDING')
+  const activeTransactions = useMemo(
+    () =>
+      baseOnlineTransactions.filter((t) => {
+        if (txStatusFilter === 'PENDING') return isTxPending(t);
+        if (txStatusFilter === 'CONFIRMED') return !isTxPending(t) && t.status !== 'REJECTED';
+        if (txStatusFilter === 'REJECTED') return t.status === 'REJECTED';
+        return !isTxPending(t);
+      }),
+    [baseOnlineTransactions, txStatusFilter]
   );
   const totalCount = activeTransactions.length;
   const totalExpensesCount = useMemo(
@@ -540,6 +572,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   // Direct undated transactions (مباشر من دون أجل) are immediate cash movements (paid/received on the spot),
   // with zero pending debt or settlement, so the settlement filter must disappear cleanly!
   const isSettlementFilterVisible = useMemo(() => {
+    // 0. Pending or rejected transactions do not have settled/unsettled lifecycle states
+    if (txStatusFilter === 'PENDING' || txStatusFilter === 'REJECTED') {
+      return false;
+    }
+
     // 1. Debts always have settlement status (even undated debts can be unsettled or settled)
     if (filterType === 'DEBIT' || filterType === 'CREDIT') {
       return true;
@@ -550,6 +587,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       return true;
     }
 
+    const scopedCategory = categoryTransactions.filter((t) => {
+      if (sourceFilter === 'DIRECT') return isOnlineDirectTx(t);
+      if (sourceFilter === 'REQUEST') return isOnlineRequestTx(t);
+      return true;
+    });
+
     // 3. When 'من دون أجل' (UNDATED) is selected:
     // If user explicitly chose Direct ('مباشر'), or viewing Expenses/Income, all records are immediate cash!
     if (timingFilter === 'UNDATED') {
@@ -557,19 +600,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         return false;
       }
       // In 'ALL', only show if there are undated debts
-      return categoryTransactions.some((t) => isDebtTx(t) && !hasDueDate(t));
+      return scopedCategory.some((t) => isDebtTx(t) && !hasDueDate(t));
     }
 
     // 4. When timingFilter === 'ALL':
-    // If viewing Expenses or Income with sourceFilter === 'DIRECT':
-    // Only show settlement if there are dated transactions that can be settled/unsettled
+    // If viewing Expenses or Income: only show settlement if there are dated transactions in the active source
     if (filterType === 'EXPENSE' || filterType === 'INCOME') {
-      return categoryTransactions.some((t) => hasDueDate(t));
+      return scopedCategory.some((t) => hasDueDate(t));
     }
 
-    // In 'ALL' or other categories, show if any record is a debt or dated transaction
-    return categoryTransactions.some((t) => isDebtTx(t) || hasDueDate(t));
-  }, [filterType, timingFilter, sourceFilter, categoryTransactions]);
+    // In 'ALL' or other categories, show if any record in the active source is a debt or dated transaction
+    return scopedCategory.some((t) => isDebtTx(t) || hasDueDate(t));
+  }, [filterType, timingFilter, sourceFilter, txStatusFilter, categoryTransactions]);
 
   // Auto-reset settlement filter to 'ALL' whenever it disappears
   useEffect(() => {
@@ -577,6 +619,28 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       setDebtSettlementFilter('ALL');
     }
   }, [isSettlementFilterVisible, debtSettlementFilter]);
+
+  // Direct transactions (مباشر) are always immediately confirmed and never pending/rejected,
+  // so the approval status filter only appears when viewing 'ALL' or 'REQUEST' (طلبات).
+  const isTxStatusFilterVisible = sourceFilter !== 'DIRECT';
+
+  useEffect(() => {
+    if (!isTxStatusFilterVisible && txStatusFilter !== 'ALL') {
+      setTxStatusFilter('ALL');
+    }
+  }, [isTxStatusFilterVisible, txStatusFilter]);
+
+  useEffect(() => {
+    if (txStatusFilter === 'REJECTED' && isOverdueOnly) {
+      setIsOverdueOnly(false);
+    }
+  }, [txStatusFilter, isOverdueOnly]);
+
+  useEffect(() => {
+    if (selectedCurrencyFilter !== 'ALL' && !availableCurrencies.includes(selectedCurrencyFilter)) {
+      setSelectedCurrencyFilter('ALL');
+    }
+  }, [availableCurrencies, selectedCurrencyFilter]);
 
   // Filtered transactions (excluding archived transactions)
   const filteredTransactions = useMemo(() => {
@@ -648,6 +712,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   // Dynamic net balance for filtered results
   const filteredNetBalance = useMemo(() => {
     return filteredTransactions.reduce((acc, tx) => {
+      if (tx.status === 'REJECTED') return acc;
       if (isDebtTx(tx) || hasDueDate(tx)) {
         if (isTransactionSettled(tx)) return acc;
         const rem = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount || 0));
@@ -851,8 +916,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         </div>
       </div>
 
-      {/* Direction & Flow Filter Pills with Clean Categories (No duplicates) */}
+      {/* Direction & Flow Filter Pills (Transaction Type) */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+        <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 flex-shrink-0 px-1">
+          {isArabic ? 'النوع:' : 'Type:'}
+        </span>
         {/* الكل */}
         <button
           onClick={() => handleSelectFilter('ALL')}
@@ -934,8 +1002,91 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
       </div>
 
-      {/* Sub-Filter Toolbar: Comprehensive Combinations (Direct, Requests, Dated, Undated, Settled) */}
+      {/* Sub-Filter Toolbar: Status (Pending, Confirmed, Rejected), Source, Due Date, Settlement */}
       <div className="flex items-center gap-2 pt-1 pb-0.5 flex-wrap animate-in fade-in slide-in-from-top-1 duration-150">
+        {/* 0. Transaction Approval Status Filter (معلقة، مؤكدة، مرفوضة) - Hidden in Direct mode */}
+        {isTxStatusFilterVisible && (
+        <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-[#161B26] p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800 flex-wrap">
+          <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 px-1.5">
+            {isArabic ? 'الحالة:' : 'Status:'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setTxStatusFilter('ALL')}
+            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              txStatusFilter === 'ALL'
+                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-xs font-bold border border-slate-200/80 dark:border-zinc-700'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <span>{isArabic ? 'الكل' : 'All'}</span>
+            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+              txStatusFilter === 'ALL'
+                ? 'bg-slate-100 dark:bg-zinc-700 text-slate-700 dark:text-zinc-200'
+                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+            }`}>
+              ({statusCounts.all})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTxStatusFilter('PENDING')}
+            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              txStatusFilter === 'PENDING'
+                ? 'bg-white dark:bg-zinc-800 text-amber-700 dark:text-amber-300 shadow-xs font-bold border border-amber-200/80 dark:border-amber-800/60 ring-1 ring-amber-500/20'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+            <span>{isArabic ? 'معلقة' : 'Pending'}</span>
+            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+              txStatusFilter === 'PENDING'
+                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+            }`}>
+              ({statusCounts.pending})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTxStatusFilter('CONFIRMED')}
+            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              txStatusFilter === 'CONFIRMED'
+                ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-xs font-bold border border-emerald-200/80 dark:border-emerald-800/60 ring-1 ring-emerald-500/20'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+            <span>{isArabic ? 'مؤكدة' : 'Confirmed'}</span>
+            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+              txStatusFilter === 'CONFIRMED'
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+            }`}>
+              ({statusCounts.confirmed})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTxStatusFilter('REJECTED')}
+            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer ${
+              txStatusFilter === 'REJECTED'
+                ? 'bg-white dark:bg-zinc-800 text-rose-700 dark:text-rose-300 shadow-xs font-bold border border-rose-200/80 dark:border-rose-800/60 ring-1 ring-rose-500/20'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <XCircle className="w-3 h-3 text-rose-600 dark:text-rose-400" />
+            <span>{isArabic ? 'مرفوضة' : 'Rejected'}</span>
+            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded font-bold ${
+              txStatusFilter === 'REJECTED'
+                ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
+                : 'bg-slate-200/60 dark:bg-zinc-800/80 text-slate-500 dark:text-zinc-400'
+            }`}>
+              ({statusCounts.rejected})
+            </span>
+          </button>
+        </div>
+        )}
         {/* 1. Source Filter (مباشر vs طلبات) - Online Mode */}
         {activeSyncMode === 'ONLINE' && (
           <div className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-[#161B26] p-0.5 rounded-xl border border-slate-200/90 dark:border-zinc-800">
@@ -1135,8 +1286,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           </div>
         )}
 
-        {/* 4. Overdue Toggle: Appears below ONLY when 'بأجل' is selected */}
-        {timingFilter === 'DATED' && (
+        {/* 4. Overdue Toggle: Appears below ONLY when 'بأجل' is selected and status is not REJECTED */}
+        {timingFilter === 'DATED' && txStatusFilter !== 'REJECTED' && (
           <button
             type="button"
             onClick={() => setIsOverdueOnly((prev) => !prev)}
@@ -1160,7 +1311,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       </div>
 
       {/* Dynamic Filter Results Summary Bar */}
-      {(filterType !== 'ALL' || (activeSyncMode === 'ONLINE' && sourceFilter !== 'ALL') || timingFilter !== 'ALL' || (isSettlementFilterVisible && debtSettlementFilter !== 'ALL') || isOverdueOnly || selectedCurrencyFilter !== 'ALL' || searchQuery.trim()) && (
+      {(filterType !== 'ALL' || (isTxStatusFilterVisible && txStatusFilter !== 'ALL') || (activeSyncMode === 'ONLINE' && sourceFilter !== 'ALL') || timingFilter !== 'ALL' || (isSettlementFilterVisible && debtSettlementFilter !== 'ALL') || isOverdueOnly || selectedCurrencyFilter !== 'ALL' || searchQuery.trim()) && (
         <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#161B26] border border-slate-200 dark:border-zinc-800/80 flex items-center justify-between text-xs animate-in fade-in flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <Filter className="w-3.5 h-3.5 text-emerald-500" />
