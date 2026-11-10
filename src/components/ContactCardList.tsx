@@ -317,7 +317,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 title={isArabic ? 'إضافة جهة اتصال محلية في سجلات الأونلاين' : 'Add Local Online Contact'}
               >
                 <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
-                <span>{isArabic ? '+ جهة اتصال محلية' : '+ Local Contact'}</span>
+                <span>{isArabic ? 'جهة اتصال محلية' : 'Local Contact'}</span>
               </button>
             </>
           ) : (

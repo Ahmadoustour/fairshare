@@ -1025,7 +1025,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       }}
                       className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-0.5 rounded-md transition-colors cursor-pointer flex items-center gap-1"
                     >
-                      <span>{isArabic ? '+ إضافة جهة اتصال' : '+ Add Contact'}</span>
+                      <Plus className="w-3 h-3 stroke-[2.5]" />
+                      <span>{isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}</span>
                     </button>
                   ) : null}
                 </div>
@@ -1186,7 +1187,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                               }}
                               className="w-full px-4 py-2.5 flex items-center justify-center gap-1.5 text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 border-t border-slate-100 dark:border-zinc-800/60 transition-colors cursor-pointer"
                             >
-                              <span>{isArabic ? '+ إضافة جهة اتصال جديدة' : '+ Add New Contact'}</span>
+                              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                              <span>{isArabic ? 'إضافة جهة اتصال جديدة' : 'Add New Contact'}</span>
                             </button>
                           )}
                         </>
