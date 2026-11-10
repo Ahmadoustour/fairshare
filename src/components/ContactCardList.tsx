@@ -648,7 +648,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                             <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-zinc-300">
                               <span className="flex items-center gap-1.5">
                                 <Scale className="w-3.5 h-3.5 text-amber-500" />
-                                <span>{isArabic ? 'الديون القائمة (يتم التصفير عند السداد)' : 'Active Debts (Zeroed upon settlement)'}</span>
+                                <span>{isArabic ? 'الديون القائمة' : 'Active Debts'}</span>
                               </span>
                               {isDebtSettled && (
                                 <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded-md">
