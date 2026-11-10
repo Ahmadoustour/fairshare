@@ -1590,7 +1590,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <div className="space-y-1">
                   <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    {isArabic ? 'الهاتف (اختياري 7-15 رقماً)' : 'Phone (opt 7-15 digits)'}
+                    {isArabic ? 'الهاتف (اختياري)' : 'Phone (optional)'}
                   </label>
                   <input
                     type="tel"
@@ -1605,7 +1605,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
                 <div className="space-y-1">
                   <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    {isArabic ? 'العمر (اختياري 8-100)' : 'Age (opt 8-100)'}
+                    {isArabic ? 'العمر (اختياري)' : 'Age (optional)'}
                   </label>
                   <input
                     type="number"

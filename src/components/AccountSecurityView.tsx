@@ -1610,7 +1610,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {isArabic ? 'رقم الهاتف (7-15 رقماً)' : 'Phone (7-15 digits)'}
+                      {isArabic ? 'رقم الهاتف' : 'Phone'}
                     </label>
                     <input
                       type="tel"
@@ -1624,7 +1624,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {isArabic ? 'العمر (8-100)' : 'Age (8-100)'}
+                      {isArabic ? 'العمر' : 'Age'}
                     </label>
                     <input
                       type="number"
