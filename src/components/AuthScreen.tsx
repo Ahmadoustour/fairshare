@@ -903,13 +903,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <h2 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
             {isModal
               ? (isArabic ? 'نظام الحسابات (Auth)' : 'Account System (Auth)')
-              : (isArabic ? 'تطبيق فيرشير FairShare' : 'FairShare App')}
+              : 'FairShare'}
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {isModal
-              ? (isArabic ? 'تسجيل الدخول بحساب موجود أو إنشاء حساب جديد' : 'Sign in to existing account or create new account')
-              : (isArabic ? 'نظام الحسابات المالية والديون الموثقة' : 'Smart Accounts & Verified Debt Ledger')}
-          </p>
+          {isModal && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {isArabic ? 'تسجيل الدخول بحساب موجود أو إنشاء حساب جديد' : 'Sign in to existing account or create new account'}
+            </p>
+          )}
 
           {/* Mode Switcher Buttons (only shown when not in OTP verification step) */}
           {authMode !== 'VERIFY_OTP' ? (
@@ -1673,7 +1673,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 ) : (
                   <>
                     <UserPlus className="w-4 h-4" />
-                    <span>{isArabic ? 'إنشاء الحساب والدخول مباشرة' : 'Create Account & Enter'}</span>
+                    <span>{isArabic ? 'إنشاء الحساب' : 'Create Account'}</span>
                   </>
                 )}
               </button>

@@ -470,6 +470,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك': 'Account already exists. Please login instead.',
     'الحساب مسجل مسبقاً، يرجى تسجيل الدخول بدلاً من ذلك': 'Account already exists. Please login instead.',
     'تم تسجيل الدخول بنجاح!': 'Signed in successfully!',
+    'تم إنشاء الحساب بنجاح!': 'Account created successfully!',
     'تم إنشاء الحساب بنجاح والدخول مباشرة!': 'Account created successfully! Signed in directly.',
     'تم تغيير كلمة المرور بنجاح ✓': 'Password changed successfully ✓',
     'تم إعادة تعيين كلمة المرور بنجاح ✓': 'Password reset successfully ✓',
