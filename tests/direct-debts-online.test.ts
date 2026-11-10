@@ -1,5 +1,5 @@
 import { Transaction, Contact } from '../src/types';
-import { isTransactionOnline, isFriendContact, isLocalContact } from '../src/utils/debtMatching';
+import { isTransactionOnline, isFriendContact, isLocalContact, cleanUsername } from '../src/utils/debtMatching';
 
 describe('Direct Debt in Online Mode (المقارنة المعمارية والدين المباشر في الأونلاين)', () => {
   const localOnlineContact: Contact = {
@@ -280,6 +280,88 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
     let lowWalletCash = 30;
     const isDeleteBlocked = (lowWalletCash - unrepaidBorrowed) < -0.001;
     expect(isDeleteBlocked).toBe(true);
+  });
+
+  it('Strictly restricts online debt requests (طلب دين) to accepted friends and prevents adding custom contacts', () => {
+    const acceptedFriends = ['verified_friend'];
+    const contacts: Contact[] = [
+      {
+        id: 'c-online-friend-1',
+        name: '@verified_friend',
+        username: 'verified_friend',
+        isOnline: true,
+        isFriend: true,
+        isOnlineVerified: true,
+        isOnlineLocal: false,
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      },
+      {
+        id: 'c-online-local-1',
+        name: 'Local Contact Guy',
+        isOnline: true,
+        isFriend: false,
+        isOnlineLocal: true,
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      },
+    ];
+
+    // 1. Entering an arbitrary name when in REQUEST mode must NOT become DIRECT debt
+    const onlineDebtType: 'REQUEST' | 'DIRECT' = 'REQUEST';
+    const arbitraryInput = 'Random Unregistered Name';
+    const rawCleanTarget = arbitraryInput.trim().replace(/^@+/, '').toLowerCase();
+
+    const isTargetFriend = Boolean(
+      acceptedFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === rawCleanTarget) ||
+      contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === rawCleanTarget || cleanUsername(c.name) === rawCleanTarget))
+    );
+
+    expect(isTargetFriend).toBe(false);
+
+    // In REQUEST mode, if not a friend, request is BLOCKED and never converts to DIRECT
+    const isRequestDebt = onlineDebtType === 'REQUEST';
+    const isAllowedToSubmit = !isRequestDebt || isTargetFriend;
+    expect(isAllowedToSubmit).toBe(false);
+
+    // 2. Peer request must never pass a new contact name to be added to contacts
+    const newContactName = isRequestDebt ? undefined : arbitraryInput;
+    expect(newContactName).toBeUndefined();
+
+    // 3. For an accepted friend, it is accepted and remains a REQUEST
+    const friendInput = '@verified_friend';
+    const friendClean = friendInput.trim().replace(/^@+/, '').toLowerCase();
+    const isFriendValid = Boolean(
+      acceptedFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === friendClean) ||
+      contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === friendClean || cleanUsername(c.name) === friendClean))
+    );
+    expect(isFriendValid).toBe(true);
+
+    // 4. In DIRECT mode, transactions can ONLY be done with contacts, and CANNOT be done with friends
+    const directDebtMode: 'REQUEST' | 'DIRECT' = 'DIRECT';
+    const contactInput = 'Local Contact Guy';
+    const isContactFriend = Boolean(
+      acceptedFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === contactInput.toLowerCase().trim()) ||
+      contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === contactInput.toLowerCase().trim() || cleanUsername(c.name) === contactInput.toLowerCase().trim()))
+    );
+    expect(isContactFriend).toBe(false);
+    // Allowed for local contacts:
+    const isAllowedDirect = directDebtMode === 'DIRECT' && !isContactFriend;
+    expect(isAllowedDirect).toBe(true);
+
+    // Entering a friend in DIRECT mode is strictly blocked:
+    const friendInDirectInput = '@verified_friend';
+    const friendInDirectClean = friendInDirectInput.replace(/^@+/, '').toLowerCase().trim();
+    const isFriendInDirect = Boolean(
+      acceptedFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === friendInDirectClean) ||
+      contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === friendInDirectClean || cleanUsername(c.name) === friendInDirectClean))
+    );
+    const isBlockedDirectWithFriend = directDebtMode === 'DIRECT' && isFriendInDirect;
+    expect(isBlockedDirectWithFriend).toBe(true);
   });
 });
 

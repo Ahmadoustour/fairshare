@@ -36,6 +36,7 @@ import {
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { apiService } from '../services/apiService';
 import { CooldownStorage } from '../utils/cooldown';
+import { isFriendContact, isLocalContact, cleanUsername } from '../utils/debtMatching';
 
 interface QuickInputModalProps {
   isOpen: boolean;
@@ -198,7 +199,18 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               if (parsed.onlineDebtType === 'REQUEST' || parsed.onlineDebtType === 'DIRECT') {
                 setOnlineDebtType(parsed.onlineDebtType);
               }
-              setContactInput(parsed.contactInput || '');
+              const draftTarget = (parsed.contactInput || '').trim().toLowerCase().replace(/^@+/, '');
+              const isFriendInDraft =
+                !draftTarget ||
+                onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === draftTarget) ||
+                acceptedFriends?.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === draftTarget) ||
+                contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === draftTarget || cleanUsername(c.name) === draftTarget));
+              if (parsed.onlineDebtType === 'REQUEST' && !isFriendInDraft) {
+                setContactInput('');
+                setSelectedContact(null);
+              } else {
+                setContactInput(parsed.contactInput || '');
+              }
               setAmountSign(parsed.amountSign || initialSign);
               setRawAmountValue(parsed.rawAmountValue || '');
               setTxCurrency(parsed.txCurrency || currencyCode);
@@ -294,11 +306,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   };
 
   const filteredContacts = useMemo(() => {
-    if (!contactInput.trim()) return contacts;
-    return contacts.filter((c) =>
+    const baseContacts = activeSyncMode === 'ONLINE'
+      ? contacts.filter((c) => isLocalContact(c) && !c.isArchived)
+      : contacts.filter((c) => !c.isArchived);
+
+    if (!contactInput.trim()) return baseContacts;
+    return baseContacts.filter((c) =>
       c.name.toLowerCase().includes(contactInput.toLowerCase().trim())
     );
-  }, [contacts, contactInput]);
+  }, [contacts, contactInput, activeSyncMode]);
 
   const filteredFriends = useMemo(() => {
     const curSession = apiService.getCurrentSession();
@@ -437,16 +453,16 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
     const rawCleanTarget = contactInput.trim().replace(/^@+/, '').toLowerCase();
     const isTargetFriend = Boolean(
-      (selectedContact && (selectedContact.isFriend || selectedContact.isOnlineVerified || selectedContact.name.startsWith('@'))) ||
-      (contactInput.trim().startsWith('@') && onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '') === rawCleanTarget))
+      (selectedContact && (selectedContact.isFriend || selectedContact.isOnlineVerified || isFriendContact(selectedContact))) ||
+      (onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === rawCleanTarget)) ||
+      (acceptedFriends?.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === rawCleanTarget)) ||
+      (contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === rawCleanTarget || cleanUsername(c.name) === rawCleanTarget)))
     );
-    const effectiveOnlineDebtType =
-      entryMode === 'DEBT' && activeSyncMode === 'ONLINE' && !isTargetFriend
-        ? 'DIRECT'
-        : onlineDebtType;
 
+    const isRequestDebt = entryMode === 'DEBT' && activeSyncMode === 'ONLINE' && onlineDebtType === 'REQUEST';
     const isRequestCashflow = entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'REQUEST';
-    const isDirectDebt = entryMode === 'DEBT' && effectiveOnlineDebtType === 'DIRECT';
+    const isPeerRequest = isRequestDebt || isRequestCashflow;
+    const isDirectDebt = entryMode === 'DEBT' && (activeSyncMode !== 'ONLINE' || onlineDebtType === 'DIRECT');
     const isDirectCashflow = entryMode === 'DIRECT' && !isRequestCashflow;
     const isDirect = isDirectCashflow || isDirectDebt;
     const fallbackDirectName = amountSign === '+'
@@ -455,11 +471,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const name = contactInput.trim() || (isDirectCashflow ? fallbackDirectName : '');
 
     if (!name) {
-      if (isRequestCashflow || (entryMode === 'DEBT' && effectiveOnlineDebtType === 'REQUEST')) {
+      if (isPeerRequest) {
         setDuplicateWarning(
           isArabic
-            ? 'يرجى اختيار أو كتابة معرف الصديق المقبول (@username) لإرسال الطلب إليه.'
-            : 'Please select or enter an accepted friend username (@username).'
+            ? 'يرجى اختيار صديق مقبول (@username) لإرسال الطلب إليه.'
+            : 'Please select an accepted friend username (@username).'
         );
       } else {
         setDuplicateWarning(
@@ -468,6 +484,38 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             : 'Please enter a contact name for the direct debt.'
         );
       }
+      return;
+    }
+
+    // Strict Guard for Debt Requests (دين لك / دين عليك):
+    // Cannot add custom names or contacts from yourself; can ONLY send to accepted friends!
+    if (isRequestDebt && !isTargetFriend) {
+      setDuplicateWarning(
+        isArabic
+          ? '⚠️ في طلب الدين (لك أو عليك)، لا يُسمح بإضافة أسماء أو جهات اتصال جديدة. يمكنك فقط إرسال طلب للأصدقاء المقبولين.'
+          : '⚠️ In debt requests (lent or borrowed), adding custom contacts is not permitted. You can only send requests to accepted friends.'
+      );
+      return;
+    }
+
+    if (isRequestCashflow && !isTargetFriend) {
+      setDuplicateWarning(
+        isArabic
+          ? '⚠️ لا يمكن إرسال طلب المعاملة إلا للأصدقاء المقبولين فقط.'
+          : '⚠️ Transaction requests can only be sent to accepted friends.'
+      );
+      return;
+    }
+
+    // Strict Guard for Direct Transactions in ONLINE mode:
+    // Direct transactions (دين شخصي مباشر / عوائد ومصاريف مباشرة) can ONLY be done with contacts, NOT friends!
+    if (activeSyncMode === 'ONLINE' && isDirect && isTargetFriend) {
+      setDuplicateWarning(
+        isArabic
+          ? '⚠️ المعاملات المباشرة مخصصة لجهات الاتصال فقط. المعاملات مع الأصدقاء (@username) تتم حصراً عبر خيار «طلب دين من صديق» لاعتمادها.'
+          : '⚠️ Direct transactions are restricted to contacts. Transactions with friends must be sent as requests.'
+      );
+      setIsSubmitting(false);
       return;
     }
 
@@ -529,6 +577,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         });
         if (match) {
           contactId = match.id;
+        } else if (isPeerRequest) {
+          contactId = `c-online-${cleanInputName}`;
+          newContactName = undefined;
         } else {
           contactId = `c-${Date.now()}`;
           newContactName = name.trim();
@@ -693,7 +744,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           status: 'PENDING_APPROVAL',
           isImmutable: false,
         },
-        `@${finalTargetUser}`
+        undefined
       );
     } else {
       onAddTransaction(
@@ -720,7 +771,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           status: isDirectDebt ? 'CONFIRMED' : (activeSyncMode === 'ONLINE' && !isDirect ? 'PENDING_APPROVAL' : 'CONFIRMED'),
           isImmutable: false,
         },
-        newContactName || (entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'LOCAL' && name.trim() ? name.trim() : (isDirectDebt && name.trim() ? name.trim() : undefined))
+        isDirect ? (newContactName || (entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'LOCAL' && name.trim() ? name.trim() : (isDirectDebt && name.trim() ? name.trim() : undefined))) : undefined
       );
     }
 
@@ -935,6 +986,20 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => {
                     setOnlineDebtType('REQUEST');
                     setDuplicateWarning(null);
+                    if (selectedContact && !isFriendContact(selectedContact)) {
+                      setSelectedContact(null);
+                      setContactInput('');
+                    } else if (contactInput.trim()) {
+                      const clean = contactInput.trim().toLowerCase().replace(/^@+/, '');
+                      const isFriend =
+                        onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === clean) ||
+                        acceptedFriends?.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === clean) ||
+                        contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === clean || cleanUsername(c.name) === clean));
+                      if (!isFriend) {
+                        setSelectedContact(null);
+                        setContactInput('');
+                      }
+                    }
                   }}
                   className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border cursor-pointer ${
                     onlineDebtType === 'REQUEST'
@@ -974,8 +1039,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 ) : (
                   <p className="text-blue-800 dark:text-blue-300 font-medium">
                     {isArabic
-                      ? '💡 طلب دين من صديق: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ويتطلب موافقته لاعتماده في الدفتر.'
-                      : '💡 Friend Request: Sent to accepted friends only (@username) requiring peer confirmation.'}
+                      ? '💡 طلب دين من صديق: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ولا يمكن إضافة أسماء أو جهات اتصال من عندك.'
+                      : '💡 Friend Request: Sent to accepted friends only (@username). Adding custom names or contacts is not allowed.'}
                   </p>
                 )}
               </div>
@@ -1078,11 +1143,38 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     {isFriendTargetRequired ? (
                       filteredFriends.length === 0 ? (
                         <div className="p-3 text-xs text-slate-500 dark:text-zinc-400 text-center">
-                          {onlineFriends.length === 0
-                            ? (isArabic
-                                ? 'لا يوجد أصدقاء مقبولون بعد. أرسل طلب صداقة وانتظر الموافقة أولاً.'
-                                : 'No accepted friends yet. Send a friend request and await acceptance first.')
-                            : (isArabic ? 'لا يوجد صديق مقبول بهذا المعرف' : 'No accepted friend matches this username')}
+                          {onlineFriends.length === 0 ? (
+                            <div className="space-y-2">
+                              <p>
+                                {isArabic
+                                  ? 'لا يوجد أصدقاء مقبولون بعد. أرسل طلب صداقة وانتظر الموافقة أولاً لإرسال طلب دين.'
+                                  : 'No accepted friends yet. Send a friend request and await acceptance first.'}
+                              </p>
+                              {onOpenFriendRequests && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClose();
+                                    onOpenFriendRequests();
+                                  }}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                                >
+                                  <span>{isArabic ? 'إدارة طلبات الصداقة' : 'Manage Friend Requests'}</span>
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <div>
+                              <p className="text-amber-600 dark:text-amber-400 font-semibold mb-1">
+                                {isArabic ? '⚠️ لا يوجد صديق مقبول بهذا المعرف' : '⚠️ No accepted friend matches this username'}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                                {isArabic
+                                  ? 'في طلب الدين، لا يُسمح بإضافة أسماء من عندك. اختر صديقاً من القائمة.'
+                                  : 'In debt requests, adding custom names is not permitted. Choose from the list.'}
+                              </p>
+                            </div>
+                          )}
                         </div>
                       ) : (
                         filteredFriends.map((friend) => {
@@ -1154,9 +1246,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                                 setContactInput(contact.name);
                                 setSelectedContact(contact);
                                 setShowDropdown(false);
+                                setDuplicateWarning(null);
                                 if (activeSyncMode === 'ONLINE' && entryMode === 'DEBT') {
-                                  const isFriend = Boolean(contact.isFriend || contact.isOnlineVerified || contact.name.startsWith('@'));
-                                  setOnlineDebtType(isFriend ? 'REQUEST' : 'DIRECT');
+                                  setOnlineDebtType('DIRECT');
                                 }
                               }}
                               className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"

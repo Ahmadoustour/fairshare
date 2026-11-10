@@ -2143,12 +2143,32 @@ export default function App() {
         return;
       }
       const normalizedAccepted = acceptedFriends.map((f) => f.toLowerCase().replace(/^@+/, '').trim());
-      const isAllowedFriend = normalizedAccepted.includes(targetUserClean);
+      const isAllowedFriend =
+        normalizedAccepted.includes(targetUserClean) ||
+        contacts.some((c) => isFriendContact(c) && cleanUsername(c.username || c.name) === targetUserClean);
       if (!targetUserClean || !isAllowedFriend) {
         showToast(
           isArabic
-            ? '⚠️ لا يمكن إضافة أو طلب معاملة إلا مع الأشخاص الذين وافقوا على طلب الصداقة فقط'
-            : '⚠️ Requests can only be added with accepted friends'
+            ? '⚠️ في طلب الدين، لا يُسمح بإضافة أسماء أو جهات اتصال جديدة. يمكنك فقط إرسال طلب للأصدقاء المقبولين.'
+            : '⚠️ In debt requests, adding custom contacts is not permitted. You can only send requests to accepted friends.'
+        );
+        return;
+      }
+    }
+
+    // Protection 1c: Direct transactions in Online mode can ONLY be done with contacts (never with online friends!)
+    if (isDirect && isOnline) {
+      const contactNameClean = (txData.contactName || '').trim().replace(/^@+/, '').toLowerCase();
+      const isTargetFriend =
+        Boolean(txData.contactName && txData.contactName.trim().startsWith('@')) ||
+        acceptedFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === contactNameClean) ||
+        contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === contactNameClean || cleanUsername(c.name) === contactNameClean));
+
+      if (isTargetFriend) {
+        showToast(
+          isArabic
+            ? '⚠️ المعاملات المباشرة مخصصة لجهات الاتصال فقط. المعاملات مع الأصدقاء (@username) تتم حصراً عبر خيار «طلب دين من صديق» لاعتمادها.'
+            : '⚠️ Direct transactions are restricted to contacts. Transactions with friends must be sent as requests.'
         );
         return;
       }
@@ -2243,7 +2263,10 @@ export default function App() {
     }
     let currentContacts = [...contacts];
 
-    if (newContactName) {
+    // Peer requests in online mode strictly rely on accepted friends and NEVER create new contacts!
+    const isPeerRequest = isOnline && (!isDirect && !isDirectDebt);
+
+    if (newContactName && !isPeerRequest) {
       const isPeerFriend = newContactName.startsWith('@');
       const contactExists = currentContacts.some(
         (c) =>
@@ -2311,13 +2334,14 @@ export default function App() {
 
     const matchedContact = currentContacts.find(
       (c) => (newContactName ? c.name.toLowerCase() === newContactName.toLowerCase() : false) ||
-             Boolean(txData.contactId && c.id === txData.contactId)
+             Boolean(txData.contactId && c.id === txData.contactId) ||
+             Boolean(targetUserClean && isFriendContact(c) && (cleanUsername(c.username) === targetUserClean || cleanUsername(c.name) === targetUserClean))
     );
 
     const newTx: Transaction = {
       ...txData,
       id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      contactId: txData.contactId || matchedContact?.id,
+      contactId: matchedContact?.id || txData.contactId,
       mode: 'ONLINE',
       status: ((!isDirect || isRequestCashflow) && !isDirectDebt) ? 'PENDING_APPROVAL' : 'CONFIRMED',
       initiatedBy: activeAccount.name,
