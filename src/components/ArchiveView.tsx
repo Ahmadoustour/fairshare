@@ -7,13 +7,16 @@ import {
   ChevronDown,
   ChevronUp,
   Lock,
+  Users,
+  User,
+  X,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates';
 import { formatLocalDate } from '../utils/dateUtils';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { matchesContact } from '../utils/searchUtils';
-import { isTransactionOnline } from '../utils/debtMatching';
+import { isTransactionOnline, isFriendContact, isLocalContact, isTransactionAssociatedWithContact } from '../utils/debtMatching';
 
 interface ArchiveViewProps {
   archivedContacts: Contact[];
@@ -37,15 +40,40 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedContactId, setExpandedContactId] = useState<string | null>(null);
+  const [viewCategory, setViewCategory] = useState<'FRIENDS' | 'CONTACTS'>(() => {
+    try {
+      const saved = localStorage.getItem('fairshare_archive_view_tab_v1');
+      if (saved === 'FRIENDS' || saved === 'CONTACTS') return saved;
+    } catch {}
+    return 'FRIENDS';
+  });
+
+  const handleSelectCategory = (cat: 'FRIENDS' | 'CONTACTS') => {
+    setViewCategory(cat);
+    try {
+      localStorage.setItem('fairshare_archive_view_tab_v1', cat);
+    } catch {}
+  };
 
   const effectiveTransactions = useMemo(() => {
     return (transactions || []).filter(isTransactionOnline);
   }, [transactions]);
 
+  const friendsCount = useMemo(() => {
+    return archivedContacts.filter(isFriendContact).length;
+  }, [archivedContacts]);
+
+  const localContactsCount = useMemo(() => {
+    return archivedContacts.filter(isLocalContact).length;
+  }, [archivedContacts]);
+
   const filteredContacts = useMemo(() => {
-    if (!searchQuery.trim()) return archivedContacts;
-    return archivedContacts.filter((c) => matchesContact(c, searchQuery));
-  }, [archivedContacts, searchQuery]);
+    const categoryList = archivedContacts.filter((c) =>
+      viewCategory === 'FRIENDS' ? isFriendContact(c) : isLocalContact(c)
+    );
+    if (!searchQuery.trim()) return categoryList;
+    return categoryList.filter((c) => matchesContact(c, searchQuery));
+  }, [archivedContacts, viewCategory, searchQuery]);
 
   // Total archived transactions
   const totalArchivedTxsCount = useMemo(() => {
@@ -106,18 +134,79 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         </div>
       </div>
 
-      {/* Search Bar */}
+      {/* Category View Filter: Friends Only vs Contacts Only */}
+      <div className="bg-slate-100/90 dark:bg-[#121721] p-1.5 rounded-2xl border border-slate-200/90 dark:border-zinc-800 grid grid-cols-2 gap-1.5 shadow-xs">
+        <button
+          type="button"
+          onClick={() => handleSelectCategory('FRIENDS')}
+          className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            viewCategory === 'FRIENDS'
+              ? 'bg-white dark:bg-zinc-800 text-teal-700 dark:text-teal-300 shadow-sm border border-slate-200/60 dark:border-zinc-700'
+              : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+          }`}
+        >
+          <Users className="w-4 h-4 flex-shrink-0" />
+          <span className="truncate">{isArabic ? 'الأصدقاء' : 'Friends'}</span>
+          <span
+            className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
+              viewCategory === 'FRIENDS'
+                ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
+            }`}
+          >
+            {friendsCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSelectCategory('CONTACTS')}
+          className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            viewCategory === 'CONTACTS'
+              ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-sm border border-slate-200/60 dark:border-zinc-700'
+              : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+          }`}
+        >
+          <User className="w-4 h-4 flex-shrink-0" />
+          <span className="truncate">{isArabic ? 'جهات الاتصال' : 'Contacts'}</span>
+          <span
+            className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
+              viewCategory === 'CONTACTS'
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
+            }`}
+          >
+            {localContactsCount}
+          </span>
+        </button>
+      </div>
+
+      {/* Search Bar (Scoped strictly to selected category tab) */}
       <div className="relative">
         <Search className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-zinc-400`} />
         <input
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder={isArabic ? 'بحث في الأرشيف بالاسم أو الملاحظات أو الهاتف...' : 'Search archive by name, phone or notes...'}
+          placeholder={
+            viewCategory === 'FRIENDS'
+              ? (isArabic ? 'بحث في الأصدقاء المؤرشفين بالاسم أو الملاحظات...' : 'Search archived friends by name or notes...')
+              : (isArabic ? 'بحث في جهات الاتصال المؤرشفة بالاسم أو الهاتف...' : 'Search archived contacts by name or phone...')
+          }
           className={`w-full py-2.5 bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-zinc-100 focus:outline-none focus:border-amber-500 shadow-xs placeholder-slate-400 font-medium ${
-            isArabic ? 'pr-10 pl-4 text-right' : 'pl-10 pr-4 text-left'
+            isArabic ? 'pr-10 pl-9 text-right' : 'pl-10 pr-9 text-left'
           }`}
         />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            className={`absolute ${isArabic ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer`}
+            title={isArabic ? 'مسح البحث' : 'Clear search'}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       {/* Archived Contacts List */}
@@ -128,19 +217,29 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               <Archive className="w-8 h-8 stroke-[1.8]" />
             </div>
             <h4 className="text-sm sm:text-base font-bold text-slate-800 dark:text-zinc-200">
-              {isArabic ? 'لا توجد جهات اتصال مؤرشفة حالياً' : 'No archived contacts found'}
+              {searchQuery.trim()
+                ? viewCategory === 'FRIENDS'
+                  ? (isArabic ? 'لا توجد نتائج مطابقة في الأصدقاء المؤرشفين' : 'No matching archived friends found')
+                  : (isArabic ? 'لا توجد نتائج مطابقة في جهات الاتصال المؤرشفة' : 'No matching archived contacts found')
+                : viewCategory === 'FRIENDS'
+                  ? (isArabic ? 'لا يوجد أصدقاء مؤرشفون حالياً' : 'No archived friends found')
+                  : (isArabic ? 'لا توجد جهات اتصال مؤرشفة حالياً' : 'No archived contacts found')}
             </h4>
             <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto leading-relaxed">
-              {isArabic
-                ? 'عند أرشفة أي جهة اتصال مسوّاة الحساب، ستنتقل هي وجميع معاملاتها إلى هنا تلقائياً، لحفظ ونظافة شاشتك الرئيسية، ويمكنك استعادتها في أي لحظة.'
-                : 'When you archive any settled contact, they and all their transactions will be safely kept here to keep your main dashboard clean. You can restore them anytime.'}
+              {searchQuery.trim()
+                ? (isArabic
+                    ? 'البحث مقتصر على الخانة المختارة حالياً. جرّب التبديل بين خانة الأصدقاء وجهات الاتصال أو تغيير عبارة البحث.'
+                    : 'Search is scoped to the selected tab. Try switching between Friends and Contacts or changing your query.')
+                : (isArabic
+                    ? 'عند أرشفة أي شخص مسوّى الحساب، سينتقل هو وجميع معاملاته إلى هنا تلقائياً، لحفظ ونظافة شاشتك الرئيسية، ويمكنك استعادته في أي لحظة.'
+                    : 'When you archive any settled person, they and all their transactions will be safely kept here to keep your main dashboard clean. You can restore them anytime.')}
             </p>
           </div>
         ) : (
           filteredContacts.map((contact) => {
             const isExpanded = expandedContactId === contact.id;
             const contactTxs = effectiveTransactions.filter(
-              (tx) => tx.contactId === contact.id || tx.contactName.toLowerCase() === contact.name.toLowerCase()
+              (tx) => isTransactionAssociatedWithContact(tx, contact)
             );
             const netBalance = contact.netBalanceUSD || 0;
             const formattedNet = formatCurrencyValue(Math.abs(netBalance), currencyCode, isArabic);
