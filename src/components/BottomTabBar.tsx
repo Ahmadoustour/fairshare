@@ -291,7 +291,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
       <div className="rounded-3xl bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800/80 shadow-xs dark:shadow-md p-4 space-y-4">
         {/* Brand Identity */}
         <div className="flex items-center gap-3 pb-3 border-b border-slate-100 dark:border-slate-800/80">
-          <div className="w-10 h-10 rounded-xl bg-[linear-gradient(135deg,#3b82f6_0%,#1d4ed8_50%,#10b981_50%,#047857_100%)] border border-white/20 flex items-center justify-center text-yellow-300 flex-shrink-0 shadow-sm">
+          <div className="w-10 h-10 rounded-xl bg-[linear-gradient(135deg,#3b82f6_0%,#1d4ed8_50%,#10b981_50%,#047857_100%)] flex items-center justify-center text-yellow-300 flex-shrink-0 shadow-sm overflow-hidden">
             <Scale className="w-5 h-5 stroke-[2.3] drop-shadow-[0_1px_1.5px_rgba(15,23,42,0.45)]" />
           </div>
           <div className="min-w-0">

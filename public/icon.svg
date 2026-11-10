@@ -26,9 +26,6 @@
     <polygon points="0,0 512,0 0,512" fill="url(#blueHalfGrad)" />
   </g>
 
-  <!-- Subtle Outer Rim -->
-  <rect x="6" y="6" width="500" height="500" rx="124" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-opacity="0.16" />
-
   <!-- Subtle Drop Shadow Layer for Scale Contrast -->
   <g transform="translate(0, 7)" fill="none" stroke="#0F172A" stroke-opacity="0.26" stroke-linecap="round" stroke-linejoin="round">
     <line x1="256" y1="138" x2="256" y2="362" stroke-width="20" />
