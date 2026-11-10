@@ -29,6 +29,7 @@ import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
 import { AntiBotChallenge } from './AntiBotChallenge';
 import { UserAccount } from '../types';
+import { getAvatarBgClass } from '../utils/avatarColors';
 
 interface AuthScreenProps {
   onSuccess: (user: AuthUser, isNewRegistration?: boolean) => void;
@@ -998,7 +999,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           className="w-full p-2 rounded-xl flex items-center justify-between text-left rtl:text-right bg-white dark:bg-[#1C2333] hover:border-emerald-500 border border-slate-200/70 dark:border-slate-800 transition-all cursor-pointer group shadow-2xs"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <div className={`w-7 h-7 rounded-lg bg-gradient-to-br ${acc.avatarColor || 'from-emerald-500 to-teal-600'} flex items-center justify-center text-white text-[11px] font-bold shadow-xs shrink-0 overflow-hidden`}>
+                            <div className={`w-7 h-7 rounded-lg ${getAvatarBgClass(acc.avatarColor)} flex items-center justify-center text-white text-[11px] font-bold shadow-xs shrink-0 overflow-hidden`}>
                               {acc.avatarImage ? (
                                 <img src={acc.avatarImage} alt={acc.name} className="w-full h-full object-cover" />
                               ) : (

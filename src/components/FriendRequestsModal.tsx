@@ -14,6 +14,7 @@ import {
 import { FriendRequest } from '../types';
 import { Language, TRANSLATIONS, translateServerMessage } from '../utils/translations';
 import { apiService } from '../services/apiService';
+import { DEFAULT_AVATAR_COLOR, getAvatarBgClass } from '../utils/avatarColors';
 
 interface FriendRequestsModalProps {
   isOpen: boolean;
@@ -305,7 +306,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           onFriendAccepted?.({
             id: `c-online-${cleanTarget}`,
             name: `@${cleanTarget}`,
-            avatarColor: 'bg-emerald-500',
+            avatarColor: DEFAULT_AVATAR_COLOR,
             notes: isArabic ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
             isOnline: true,
             username: cleanTarget,
@@ -418,9 +419,10 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2.5">
                         <div
-                          className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-xs shadow-xs overflow-hidden ${
-                            req.senderAvatar || 'bg-emerald-500'
-                          }`}
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-xs shadow-xs overflow-hidden ${getAvatarBgClass(
+                            req.senderAvatar || req.senderAvatarColor,
+                            DEFAULT_AVATAR_COLOR
+                          )}`}
                         >
                           {req.senderAvatarImage ? (
                             <img src={req.senderAvatarImage} alt={req.senderUsername} className="w-full h-full object-cover" />

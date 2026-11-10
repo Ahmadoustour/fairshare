@@ -30,6 +30,7 @@ import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
 import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact } from '../utils/debtMatching';
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
+import { DEFAULT_AVATAR_COLOR, getAvatarBgClass } from '../utils/avatarColors';
 
 interface ContactCardListProps {
   contacts: Contact[];
@@ -168,7 +169,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             id: `c-online-${peer}`,
             name: `@${peer}`,
             username: peer,
-            avatarColor: existingMatch?.avatarColor || 'from-emerald-500 to-teal-600',
+            avatarColor: existingMatch?.avatarColor || DEFAULT_AVATAR_COLOR,
             avatarImage: existingMatch?.avatarImage,
             createdAt: tx.date || new Date().toISOString(),
             netBalanceUSD: 0,
@@ -516,15 +517,12 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       const prof = contact.username || contact.name ? storageService.getUserProfile(contact.username || contact.name) : null;
                       const effImg = contact.avatarImage || prof?.avatarImage;
                       const effColor = contact.avatarColor || prof?.avatarColor;
-                      const isGrad = effColor && (effColor.includes('gradient') || effColor.includes('from-'));
 
                       return (
                         <div
                           className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border border-slate-200/50 dark:border-zinc-750 overflow-hidden ${
                             effColor
-                              ? (isGrad
-                                  ? `bg-gradient-to-tr ${effColor} text-white`
-                                  : `${effColor} ${effColor.includes('text-') ? '' : 'text-white'}`)
+                              ? `${getAvatarBgClass(effColor)} ${effColor.includes('text-') ? '' : 'text-white'}`
                               : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-zinc-850 dark:border-zinc-750 dark:text-zinc-200'
                           }`}
                         >

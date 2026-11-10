@@ -3,6 +3,12 @@ import { X, User, Phone, FileText, Check, Palette, Plus } from 'lucide-react';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { AppSyncMode } from '../types';
 import { isSelfAccountName, cleanUsername } from '../utils/debtMatching';
+import {
+  UNIFIED_AVATAR_COLORS,
+  DEFAULT_AVATAR_COLOR,
+  getAvatarBgClass,
+  isAvatarColorSelected,
+} from '../utils/avatarColors';
 
 interface AddContactModalProps {
   isOpen: boolean;
@@ -24,17 +30,6 @@ interface AddContactModalProps {
   currentUserId?: string;
 }
 
-const AVATAR_COLORS = [
-  { name: 'Emerald', bg: 'bg-emerald-600', ring: 'ring-emerald-500' },
-  { name: 'Violet', bg: 'bg-violet-600', ring: 'ring-violet-500' },
-  { name: 'Amber', bg: 'bg-amber-600', ring: 'ring-amber-500' },
-  { name: 'Rose', bg: 'bg-rose-600', ring: 'ring-rose-500' },
-  { name: 'Blue', bg: 'bg-blue-600', ring: 'ring-blue-500' },
-  { name: 'Teal', bg: 'bg-teal-600', ring: 'ring-teal-500' },
-  { name: 'Orange', bg: 'bg-orange-600', ring: 'ring-orange-500' },
-  { name: 'Indigo', bg: 'bg-indigo-600', ring: 'ring-indigo-500' },
-];
-
 export const AddContactModal: React.FC<AddContactModalProps> = ({
   isOpen,
   onClose,
@@ -54,7 +49,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
   const [name, setName] = useState(initialName);
   const [phone, setPhone] = useState('');
   const [notes, setNotes] = useState('');
-  const [selectedColor, setSelectedColor] = useState('bg-emerald-600');
+  const [selectedColor, setSelectedColor] = useState(DEFAULT_AVATAR_COLOR);
   const [avatarImage, setAvatarImage] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
 
@@ -64,7 +59,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
       setPhone('');
       setNotes('');
       setAvatarImage(undefined);
-      setSelectedColor('bg-emerald-600');
+      setSelectedColor(DEFAULT_AVATAR_COLOR);
       setError(null);
     }
   }, [isOpen, initialName]);
@@ -119,7 +114,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
     setPhone('');
     setNotes('');
     setAvatarImage(undefined);
-    setSelectedColor('bg-emerald-600');
+    setSelectedColor(DEFAULT_AVATAR_COLOR);
     setError(null);
     onClose();
   };
@@ -139,7 +134,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
-            <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs overflow-hidden ${selectedColor}`}>
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs overflow-hidden ${getAvatarBgClass(selectedColor)}`}>
               {avatarImage ? (
                 <img src={avatarImage} alt={name} className="w-full h-full object-cover rounded-xl" />
               ) : name.trim() ? (
@@ -267,21 +262,29 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                 </label>
               </div>
             </div>
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              {AVATAR_COLORS.map((col) => (
-                <button
-                  key={col.name}
-                  type="button"
-                  onClick={() => setSelectedColor(col.bg)}
-                  className={`w-7 h-7 rounded-xl ${col.bg} transition-all flex items-center justify-center flex-shrink-0 cursor-pointer ${
-                    !avatarImage && selectedColor === col.bg
-                      ? 'ring-2 ring-slate-900 dark:ring-white scale-110 shadow-sm'
-                      : 'opacity-70 hover:opacity-100'
-                  }`}
-                >
-                  {!avatarImage && selectedColor === col.bg && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
-                </button>
-              ))}
+            <div className="flex items-center gap-2 flex-wrap p-0.5">
+              {UNIFIED_AVATAR_COLORS.map((col) => {
+                const isSelected = !avatarImage && isAvatarColorSelected(selectedColor, col);
+                return (
+                  <button
+                    key={col.id}
+                    type="button"
+                    title={isArabic ? col.labelAr : col.labelEn}
+                    aria-label={isArabic ? col.labelAr : col.labelEn}
+                    onClick={() => {
+                      setSelectedColor(col.bg);
+                      setAvatarImage(undefined);
+                    }}
+                    className={`w-7 h-7 rounded-xl bg-gradient-to-br ${col.bg} transition-all flex items-center justify-center flex-shrink-0 cursor-pointer ${
+                      isSelected
+                        ? 'ring-2 ring-slate-900 dark:ring-white scale-110 shadow-sm'
+                        : 'opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    {isSelected && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

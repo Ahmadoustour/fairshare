@@ -10,6 +10,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { Language, TRANSLATIONS, formatAccountName } from '../utils/translations';
+import { getAvatarBgClass } from '../utils/avatarColors';
 
 export type MainTab = 'CONTACTS' | 'FEED' | 'ARCHIVE' | 'ACCOUNT_SECURITY';
 
@@ -417,9 +418,9 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                 <img src={accountAvatarImage} alt={displayName} className="w-full h-full object-cover" />
               ) : (
                 <div
-                  className={`w-full h-full bg-gradient-to-br ${
-                    accountAvatarColor || 'from-emerald-500 to-teal-600'
-                  } flex items-center justify-center text-white text-sm font-black`}
+                  className={`w-full h-full ${getAvatarBgClass(
+                    accountAvatarColor
+                  )} flex items-center justify-center text-white text-sm font-black`}
                 >
                   {displayName.charAt(0).toUpperCase()}
                 </div>

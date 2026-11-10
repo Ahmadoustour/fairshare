@@ -4,6 +4,12 @@ import { Contact } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { isFriendContact, isSelfAccountName, cleanUsername } from '../utils/debtMatching';
 import { storageService } from '../services/storageService';
+import {
+  UNIFIED_AVATAR_COLORS,
+  DEFAULT_AVATAR_COLOR,
+  getAvatarBgClass,
+  isAvatarColorSelected,
+} from '../utils/avatarColors';
 
 interface EditContactModalProps {
   isOpen: boolean;
@@ -18,23 +24,6 @@ interface EditContactModalProps {
   currentUserEmail?: string;
   currentUserId?: string;
 }
-
-const AVATAR_COLORS = [
-  { name: 'Emerald Gradient', bg: 'from-emerald-500 to-teal-600' },
-  { name: 'Blue Gradient', bg: 'from-blue-500 to-indigo-600' },
-  { name: 'Violet Gradient', bg: 'from-violet-500 to-purple-600' },
-  { name: 'Amber Gradient', bg: 'from-amber-500 to-orange-600' },
-  { name: 'Rose Gradient', bg: 'from-rose-500 to-pink-600' },
-  { name: 'Cyan Gradient', bg: 'from-cyan-500 to-sky-600' },
-  { name: 'Emerald', bg: 'bg-emerald-600' },
-  { name: 'Violet', bg: 'bg-violet-600' },
-  { name: 'Amber', bg: 'bg-amber-600' },
-  { name: 'Rose', bg: 'bg-rose-600' },
-  { name: 'Blue', bg: 'bg-blue-600' },
-  { name: 'Teal', bg: 'bg-teal-600' },
-  { name: 'Orange', bg: 'bg-orange-600' },
-  { name: 'Indigo', bg: 'bg-indigo-600' },
-];
 
 export const EditContactModal: React.FC<EditContactModalProps> = ({
   isOpen,
@@ -55,7 +44,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   const [name, setName] = useState(contact?.name || '');
   const [phone, setPhone] = useState(contact?.phone || '');
   const [notes, setNotes] = useState(contact?.notes || '');
-  const [selectedColor, setSelectedColor] = useState(contact?.avatarColor || 'from-emerald-500 to-teal-600');
+  const [selectedColor, setSelectedColor] = useState(contact?.avatarColor || DEFAULT_AVATAR_COLOR);
   const [avatarImage, setAvatarImage] = useState<string | undefined>(contact?.avatarImage);
   const [error, setError] = useState<string | null>(null);
   const isOnline = activeSyncMode === 'ONLINE';
@@ -65,7 +54,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
       setName(contact.name);
       setPhone(contact.phone || '');
       setNotes(contact.notes || '');
-      setSelectedColor(contact.avatarColor || 'from-emerald-500 to-teal-600');
+      setSelectedColor(contact.avatarColor || DEFAULT_AVATAR_COLOR);
       const prof = contact.username || contact.name ? storageService.getUserProfile(contact.username || contact.name) : null;
       setAvatarImage(contact.avatarImage || prof?.avatarImage);
       setError(null);
@@ -132,9 +121,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
-            <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs overflow-hidden ${
-              selectedColor.includes('from-') ? `bg-gradient-to-br ${selectedColor}` : selectedColor
-            }`}>
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs overflow-hidden ${getAvatarBgClass(selectedColor)}`}>
               {avatarImage ? (
                 <img src={avatarImage} alt={name} className="w-full h-full object-cover rounded-xl" />
               ) : (
@@ -270,24 +257,23 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                 </label>
               )}
             </div>
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              {AVATAR_COLORS.map((col) => {
-                const isGrad = col.bg.includes('from-');
-                const isSelected = !avatarImage && (selectedColor === col.bg || (isGrad && selectedColor.includes(col.bg)));
+            <div className="flex items-center gap-2 flex-wrap p-0.5">
+              {UNIFIED_AVATAR_COLORS.map((col) => {
+                const isSelected = !avatarImage && isAvatarColorSelected(selectedColor, col);
                 return (
                   <button
-                    key={col.name}
+                    key={col.id}
                     type="button"
+                    title={isArabic ? col.labelAr : col.labelEn}
+                    aria-label={isArabic ? col.labelAr : col.labelEn}
                     onClick={() => {
                       setSelectedColor(col.bg);
                       setAvatarImage(undefined);
                     }}
-                    className={`w-7 h-7 rounded-xl ${
-                      isGrad ? `bg-gradient-to-br ${col.bg}` : col.bg
-                    } transition-all flex items-center justify-center flex-shrink-0 cursor-pointer ${
+                    className={`w-7 h-7 rounded-xl bg-gradient-to-br ${col.bg} transition-all flex items-center justify-center flex-shrink-0 cursor-pointer ${
                       isSelected
                         ? 'ring-2 ring-slate-900 dark:ring-white scale-110 shadow-sm'
-                        : 'opacity-70 hover:opacity-100'
+                        : 'opacity-75 hover:opacity-100'
                     }`}
                   >
                     {isSelected && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}

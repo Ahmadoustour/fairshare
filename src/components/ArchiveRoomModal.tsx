@@ -14,6 +14,7 @@ import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates
 import { formatLocalDate } from '../utils/dateUtils';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { matchesContact } from '../utils/searchUtils';
+import { getAvatarBgClass } from '../utils/avatarColors';
 
 interface ArchiveRoomModalProps {
   isOpen: boolean;
@@ -134,11 +135,16 @@ export const ArchiveRoomModal: React.FC<ArchiveRoomModalProps> = ({
                   <div className="p-4 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <div
-                        className={`w-10 h-10 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs flex-shrink-0 ${
-                          contact.avatarColor || 'bg-slate-500'
-                        }`}
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs flex-shrink-0 overflow-hidden ${getAvatarBgClass(
+                          contact.avatarColor,
+                          'bg-slate-500'
+                        )}`}
                       >
-                        {contact.name.charAt(0).toUpperCase()}
+                        {contact.avatarImage ? (
+                          <img src={contact.avatarImage} alt={contact.name} className="w-full h-full object-cover rounded-xl" />
+                        ) : (
+                          contact.name.charAt(0).toUpperCase()
+                        )}
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">

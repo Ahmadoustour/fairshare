@@ -43,6 +43,7 @@ import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries,
 import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, isSelfAccountName } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
+import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
 import { areEmailsEqual } from './utils/canonicalEmail';
 
 const broadcastRealtimeSync = () => {
@@ -629,7 +630,7 @@ export default function App() {
                     id: `c-online-${friendName}`,
                     name: `@${friendName}`,
                     username: friendName,
-                    avatarColor: prof?.avatarColor || 'bg-emerald-500',
+                    avatarColor: prof?.avatarColor || DEFAULT_AVATAR_COLOR,
                     avatarImage: prof?.avatarImage,
                     notes: isArabic ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
                     createdAt: new Date().toISOString(),
@@ -2282,7 +2283,7 @@ export default function App() {
           id: txData.contactId || (isOnline ? (isOnlineLocalContact ? `c-online-local-${Date.now()}` : `c-online-${targetUserClean || Date.now()}`) : `c-${Date.now()}`),
           name: newContactName,
           username: isPeerFriend ? (targetUserClean || cleanUsername(newContactName)) : undefined,
-          avatarColor: 'bg-emerald-600',
+          avatarColor: DEFAULT_AVATAR_COLOR,
           createdAt: new Date().toISOString(),
           // For direct expenses/incomes and request cashflows, initial debt balance is 0. For confirmed direct debts, balance starts immediately!
           netBalanceUSD: !isDirectCashflow && !isRequestCashflow && isDirectDebt ? txData.signedAmount : 0,
@@ -3880,7 +3881,7 @@ export default function App() {
       name: cleanName,
       phone: newContactData.phone?.trim() || undefined,
       notes: newContactData.notes?.trim() || undefined,
-      avatarColor: newContactData.avatarColor || 'bg-emerald-600',
+      avatarColor: newContactData.avatarColor || DEFAULT_AVATAR_COLOR,
       avatarImage: newContactData.avatarImage,
       customColorSet: Boolean(newContactData.avatarImage || newContactData.avatarColor),
       createdAt: new Date().toISOString(),
@@ -7323,7 +7324,7 @@ export default function App() {
                 username: cleanFriendUser,
                 phone: friendContact.phone || undefined,
                 notes: friendContact.notes || undefined,
-                avatarColor: friendContact.avatarColor || 'bg-emerald-500',
+                avatarColor: friendContact.avatarColor || DEFAULT_AVATAR_COLOR,
                 avatarImage: friendContact.avatarImage,
                 createdAt: new Date().toISOString(),
                 isOnline: true,

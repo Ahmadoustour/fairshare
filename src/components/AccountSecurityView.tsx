@@ -46,6 +46,12 @@ import { LogoutConfirmModal } from './LogoutConfirmModal';
 import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
 import { AntiBotChallenge } from './AntiBotChallenge';
+import {
+  UNIFIED_AVATAR_COLORS,
+  DEFAULT_AVATAR_COLOR,
+  getAvatarBgClass,
+  isAvatarColorSelected,
+} from '../utils/avatarColors';
 
 interface AccountSecurityViewProps {
   authUser: AuthUser | null;
@@ -68,15 +74,6 @@ interface AccountSecurityViewProps {
   lang: Language;
   autoOpenVerifyEmail?: boolean;
 }
-
-const AVATAR_COLORS = [
-  'from-emerald-500 to-teal-600',
-  'from-blue-500 to-indigo-600',
-  'from-violet-500 to-purple-600',
-  'from-amber-500 to-orange-600',
-  'from-rose-500 to-pink-600',
-  'from-cyan-500 to-sky-600',
-];
 
 export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   authUser,
@@ -111,7 +108,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [name, setName] = useState(activeAccount.name || '');
   const [phone, setPhone] = useState(activeAccount.phone || '');
   const [age, setAge] = useState<string>(activeAccount.age ? String(activeAccount.age) : '');
-  const [avatarColor, setAvatarColor] = useState(activeAccount.avatarColor || AVATAR_COLORS[0]);
+  const [avatarColor, setAvatarColor] = useState(activeAccount.avatarColor || DEFAULT_AVATAR_COLOR);
   const [avatarImage, setAvatarImage] = useState<string | undefined>(activeAccount.avatarImage);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
@@ -248,7 +245,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setName(activeAccount.name || '');
     setPhone(activeAccount.phone || '');
     setAge(activeAccount.age ? String(activeAccount.age) : '');
-    setAvatarColor(activeAccount.avatarColor || AVATAR_COLORS[0]);
+    setAvatarColor(activeAccount.avatarColor || DEFAULT_AVATAR_COLOR);
     setAvatarImage(activeAccount.avatarImage);
   }, [activeAccount.id, activeAccount.name, activeAccount.phone, activeAccount.age, activeAccount.avatarColor, activeAccount.avatarImage]);
 
@@ -1380,9 +1377,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   />
                 ) : (
                   <div
-                    className={`w-full h-full rounded-[14px] bg-gradient-to-br ${
-                      activeAccount.avatarColor || AVATAR_COLORS[0]
-                    } flex items-center justify-center text-white text-xl sm:text-2xl font-black shadow-inner`}
+                    className={`w-full h-full rounded-[14px] ${getAvatarBgClass(
+                      activeAccount.avatarColor
+                    )} flex items-center justify-center text-white text-xl sm:text-2xl font-black shadow-inner`}
                   >
                     {formatAccountName(activeAccount.name, lang).charAt(0).toUpperCase()}
                   </div>
@@ -1511,7 +1508,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     setName(activeAccount.name);
                     setPhone(activeAccount.phone || '');
                     setAge(activeAccount.age ? String(activeAccount.age) : '');
-                    setAvatarColor(activeAccount.avatarColor || AVATAR_COLORS[0]);
+                    setAvatarColor(activeAccount.avatarColor || DEFAULT_AVATAR_COLOR);
                     setIsEditingProfile(true);
                   }}
                   className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 transition-all cursor-pointer"
@@ -1539,9 +1536,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         />
                       ) : (
                         <div
-                          className={`w-full h-full rounded-[14px] bg-gradient-to-br ${
-                            avatarColor || AVATAR_COLORS[0]
-                          } flex items-center justify-center text-white text-xl font-black shadow-inner`}
+                          className={`w-full h-full rounded-[14px] ${getAvatarBgClass(
+                            avatarColor
+                          )} flex items-center justify-center text-white text-xl font-black shadow-inner`}
                         >
                           {name ? name.charAt(0).toUpperCase() : 'U'}
                         </div>
@@ -1577,17 +1574,26 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
                       {isArabic ? 'لون الرمز الافتراضي' : 'Default Color Theme'}
                     </label>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {AVATAR_COLORS.map((col) => (
-                        <button
-                          key={col}
-                          type="button"
-                          onClick={() => setAvatarColor(col)}
-                          className={`w-7 h-7 rounded-xl bg-gradient-to-br ${col} cursor-pointer transition-transform ${
-                            avatarColor === col ? 'scale-115 ring-2 ring-emerald-500' : 'opacity-70 hover:opacity-100'
-                          }`}
-                        />
-                      ))}
+                    <div className="flex items-center gap-2 flex-wrap p-0.5">
+                      {UNIFIED_AVATAR_COLORS.map((col) => {
+                        const isSelected = isAvatarColorSelected(avatarColor, col);
+                        return (
+                          <button
+                            key={col.id}
+                            type="button"
+                            title={isArabic ? col.labelAr : col.labelEn}
+                            aria-label={isArabic ? col.labelAr : col.labelEn}
+                            onClick={() => setAvatarColor(col.bg)}
+                            className={`w-7 h-7 rounded-xl bg-gradient-to-br ${col.bg} cursor-pointer transition-all flex items-center justify-center flex-shrink-0 ${
+                              isSelected
+                                ? 'ring-2 ring-slate-900 dark:ring-white scale-110 shadow-sm'
+                                : 'opacity-75 hover:opacity-100'
+                            }`}
+                          >
+                            {isSelected && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -2435,9 +2441,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         <img src={acc.avatarImage} alt={acc.name} className="w-full h-full object-cover rounded-xl" />
                       ) : (
                         <div
-                          className={`w-full h-full rounded-xl bg-gradient-to-br ${
-                            acc.avatarColor || AVATAR_COLORS[0]
-                          } flex items-center justify-center`}
+                          className={`w-full h-full rounded-xl ${getAvatarBgClass(
+                            acc.avatarColor
+                          )} flex items-center justify-center`}
                         >
                           {formatAccountName(acc.name, lang).charAt(0).toUpperCase()}
                         </div>

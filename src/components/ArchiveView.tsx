@@ -17,6 +17,7 @@ import { formatLocalDate } from '../utils/dateUtils';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { matchesContact } from '../utils/searchUtils';
 import { isTransactionOnline, isFriendContact, isLocalContact, isTransactionAssociatedWithContact } from '../utils/debtMatching';
+import { getAvatarBgClass } from '../utils/avatarColors';
 
 interface ArchiveViewProps {
   archivedContacts: Contact[];
@@ -267,9 +268,10 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div
-                      className={`w-11 h-11 rounded-2xl flex items-center justify-center text-white font-black text-base shadow-xs flex-shrink-0 overflow-hidden ${
-                        contact.avatarColor || 'bg-slate-500'
-                      }`}
+                      className={`w-11 h-11 rounded-2xl flex items-center justify-center text-white font-black text-base shadow-xs flex-shrink-0 overflow-hidden ${getAvatarBgClass(
+                        contact.avatarColor,
+                        'bg-slate-500'
+                      )}`}
                     >
                       {contact.avatarImage ? (
                         <img src={contact.avatarImage} alt={contact.name} className="w-full h-full object-cover rounded-2xl" />

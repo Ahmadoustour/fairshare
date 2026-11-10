@@ -37,6 +37,7 @@ import { Language, TRANSLATIONS } from '../utils/translations';
 import { apiService } from '../services/apiService';
 import { CooldownStorage } from '../utils/cooldown';
 import { isFriendContact, isLocalContact, cleanUsername } from '../utils/debtMatching';
+import { DEFAULT_AVATAR_COLOR, getAvatarBgClass } from '../utils/avatarColors';
 
 interface QuickInputModalProps {
   isOpen: boolean;
@@ -1250,7 +1251,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                               className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
                             >
                               <div className="flex items-center gap-2">
-                                <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] text-white font-bold overflow-hidden ${contact.avatarColor || 'bg-emerald-600'}`}>
+                                <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] text-white font-bold overflow-hidden ${getAvatarBgClass(contact.avatarColor, DEFAULT_AVATAR_COLOR)}`}>
                                   {contact.avatarImage ? (
                                     <img src={contact.avatarImage} alt={contact.name} className="w-full h-full object-cover" />
                                   ) : (
