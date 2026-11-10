@@ -892,21 +892,21 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <p className="text-blue-800 dark:text-blue-300 font-medium">
                     {amountSign === '+'
                       ? (isArabic
-                          ? '💡 طلب عائد من صديق: يُرسل كطلب للطرف الآخر (@username) ويتطلب موافقته • قابل للتعديل والإلغاء قبل القبول فقط.'
-                          : '💡 Revenue Request: Sent to friend (@username) requiring approval. Editable/cancellable before approval only.')
+                          ? '💡 طلب عائد من صديق: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ويتطلب موافقته لاعتماده في الدفتر.'
+                          : '💡 Revenue Request: Sent to accepted friends only (@username) requiring peer confirmation.')
                       : (isArabic
-                          ? '💡 طلب سداد المصروف: يُرسل كطلب للطرف الآخر (@username) ويتطلب موافقته • قابل للتعديل والإلغاء قبل القبول فقط.'
-                          : '💡 Expense Request: Sent to friend (@username) requiring approval. Editable/cancellable before approval only.')}
+                          ? '💡 طلب سداد المصروف: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ويتطلب موافقته لاعتماده في الدفتر.'
+                          : '💡 Expense Request: Sent to accepted friends only (@username) requiring peer confirmation.')}
                   </p>
                 ) : (
                   <p className="text-emerald-800 dark:text-emerald-300 font-medium">
                     {amountSign === '+'
                       ? (isArabic
-                          ? '💡 عائد شخصي مباشر: يُضاف لمحفظتك النقدية مباشرة لحسابك الخاص دون إرسال طلب لأي صديق • لا يتطلب موافقة أحد • يمكنك تعديله أو حذفه بحرية تامة.'
-                          : '💡 Direct Personal Revenue: Added directly to your wallet for yourself without sending requests. Editable/deletable freely.')
+                          ? '💡 عائد شخصي مباشر: يُسجل فوراً بدون انتظار موافقة طرف آخر.'
+                          : '💡 Direct Personal Revenue: Recorded immediately without peer confirmation.')
                       : (isArabic
-                          ? '💡 مصروف شخصي مباشر: يُخصم من محفظتك النقدية مباشرة لحسابك الخاص دون إرسال طلب لأي صديق • لا يتطلب موافقة أحد • يمكنك تعديله أو حذفه بحرية تامة.'
-                          : '💡 Direct Personal Expense: Deducted directly from your wallet for yourself without sending requests. Editable/deletable freely.')}
+                          ? '💡 مصروف شخصي مباشر: يُسجل فوراً بدون انتظار موافقة طرف آخر.'
+                          : '💡 Direct Personal Expense: Recorded immediately without peer confirmation.')}
                   </p>
                 )}
               </div>
@@ -968,8 +968,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 {onlineDebtType === 'DIRECT' ? (
                   <p className="text-emerald-800 dark:text-emerald-300 font-medium">
                     {isArabic
-                      ? '💡 دين شخصي مباشر: يُسجل فوراً لجهة الاتصال بدون انتظار موافقة طرف آخر، ويؤثر على كاش المحفظة لحظياً (غير مقيد بكوتا المعاملات).'
-                      : '💡 Direct Personal Debt: Recorded immediately for contact without peer confirmation, updates wallet cash instantly (unlimited transactions).'}
+                      ? '💡 دين شخصي مباشر: يُسجل فوراً لجهة الاتصال بدون انتظار موافقة طرف آخر.'
+                      : '💡 Direct Personal Debt: Recorded immediately for contact without peer confirmation.'}
                   </p>
                 ) : (
                   <p className="text-blue-800 dark:text-blue-300 font-medium">
