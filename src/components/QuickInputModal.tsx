@@ -830,8 +830,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="flex items-center justify-between text-[11px] px-1 font-semibold text-slate-600 dark:text-zinc-400">
                 <span>
                   {amountSign === '+'
-                    ? (isArabic ? 'نوع تسجيل العوائد في الأونلاين:' : 'Online Revenue Entry Type:')
-                    : (isArabic ? 'نوع تسجيل المصاريف في الأونلاين:' : 'Online Expense Entry Type:')}
+                    ? (isArabic ? 'نوع تسجيل العوائد:' : 'Revenue Entry Type:')
+                    : (isArabic ? 'نوع تسجيل المصاريف:' : 'Expense Entry Type:')}
                 </span>
                 <span className={`text-[10px] font-mono font-bold ${onlineCashflowType === 'REQUEST' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                   {onlineCashflowType === 'REQUEST'
@@ -919,8 +919,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="flex items-center justify-between text-[11px] px-1 font-semibold text-slate-600 dark:text-zinc-400">
                 <span>
                   {amountSign === '+'
-                    ? (isArabic ? 'نوع تسجيل الدين (عليك) في الأونلاين:' : 'Online Borrowed Debt Entry Type:')
-                    : (isArabic ? 'نوع تسجيل الدين (لك) في الأونلاين:' : 'Online Lent Debt Entry Type:')}
+                    ? (isArabic ? 'نوع تسجيل الدين عليك:' : 'Borrowed Debt Entry Type:')
+                    : (isArabic ? 'نوع تسجيل الدين لك:' : 'Lent Debt Entry Type:')}
                 </span>
                 <span className={`text-[10px] font-mono font-bold ${onlineDebtType === 'REQUEST' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                   {onlineDebtType === 'REQUEST'
