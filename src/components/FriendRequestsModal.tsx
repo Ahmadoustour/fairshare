@@ -338,7 +338,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shadow-xs">
+            <div className="w-9 h-9 rounded-2xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shadow-xs">
               <Users className="w-4 h-4 stroke-[2.2]" />
             </div>
             <div>
@@ -371,7 +371,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           >
             <span>{isArabic ? 'الواردة' : 'Incoming'}</span>
             {incomingRequests.length > 0 && (
-              <span className="w-5 h-5 rounded-full bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-center font-mono">
+              <span className="w-5 h-5 rounded-full bg-blue-500 text-white text-[10px] font-bold flex items-center justify-center font-mono">
                 {incomingRequests.length}
               </span>
             )}
@@ -386,7 +386,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                 : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <UserPlus className="w-3.5 h-3.5 text-emerald-500" />
+            <UserPlus className="w-3.5 h-3.5 text-blue-500" />
             <span>{isArabic ? 'إرسال طلب' : 'Send New'}</span>
           </button>
         </div>
@@ -469,7 +469,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                         type="button"
                         disabled={actionLoadingId === req.id}
                         onClick={() => handleRespond(req.id, 'ACCEPT')}
-                        className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-98 disabled:opacity-50"
+                        className="py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-98 disabled:opacity-50"
                       >
                         <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                         <span>{isArabic ? 'قبول الصداقة' : 'Accept Friend'}</span>
@@ -509,7 +509,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                       onChange={(e) => setTargetUsernameInput(e.target.value)}
                       placeholder="username"
                       disabled={isSending || quotaStatus.isBanned}
-                      className="w-full pl-8 pr-3 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs font-mono focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                      className="w-full pl-8 pr-3 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs font-mono focus:outline-none focus:border-blue-500 disabled:opacity-50"
                       required
                     />
                   </div>
@@ -528,7 +528,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                   <div
                     className={`p-3 rounded-xl border text-xs font-medium ${
                       sendResult.success
-                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
+                        ? 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/20'
                         : 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/20'
                     }`}
                   >
@@ -539,7 +539,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                 <button
                   type="submit"
                   disabled={isSending || quotaStatus.isBanned || !targetUsernameInput.trim()}
-                  className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold text-xs border border-slate-900 dark:border-zinc-200 transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-98 disabled:opacity-50"
+                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-98 disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>{isSending ? (isArabic ? 'جاري الإرسال...' : 'Sending...') : (isArabic ? 'إرسال طلب الصداقة' : 'Send Friend Request')}</span>
