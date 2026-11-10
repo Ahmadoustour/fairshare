@@ -55,8 +55,8 @@ export const TRANSLATIONS = {
     totalPaid: 'إجمالي ما دفعته (- كاش خرج من جيبك)',
     
     // Quick Input Modes
-    tabDebt: 'معاملة شخص / دين',
-    tabDirect: 'مصاريف وعوائد نقدية',
+    tabDebt: 'معاملة دين',
+    tabDirect: 'معاملة عوائد او مصاريف',
     quickInputTitle: 'إدخال ذكي سريع',
     quickInputSubtitle: 'تسجيل دين مع شخص أو مصاريف وعوائد مرتبطة برصيدك مباشرة',
     contactName: 'اسم المعرف (@username)',
