@@ -283,13 +283,13 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
               {onOpenFriendRequests && (
                 <button
                   onClick={onOpenFriendRequests}
-                  className="relative px-3 py-2 rounded-xl bg-teal-500/10 hover:bg-teal-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/25 text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
+                  className="relative px-3 py-2 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/25 text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
                   title={isArabic ? 'طلبات الصداقة' : 'Friend Requests'}
                 >
-                  <Plus className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300 stroke-[2.5]" />
+                  <Plus className="w-3.5 h-3.5 text-blue-700 dark:text-blue-300 stroke-[2.5]" />
                   <span>{isArabic ? 'طلبات الصداقة' : 'Friend Requests'}</span>
                   {friendRequestsCount > 0 && (
-                    <span className="w-5 h-5 rounded-full bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center font-mono animate-pulse">
+                    <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center font-mono animate-pulse">
                       {friendRequestsCount}
                     </span>
                   )}
@@ -304,10 +304,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                     setIsAddContactOpen(true);
                   }
                 }}
-                className="relative px-3 py-2 rounded-xl bg-white hover:bg-slate-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-800 dark:text-zinc-100 border border-slate-300/80 dark:border-zinc-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
+                className="relative px-3 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
                 title={isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}
               >
-                <Plus className="w-3.5 h-3.5 text-slate-800 dark:text-zinc-100 stroke-[2.5]" />
+                <Plus className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300 stroke-[2.5]" />
                 <span>{isArabic ? 'جهة اتصال' : 'Contact'}</span>
               </button>
             </>
@@ -321,10 +321,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                   setIsAddContactOpen(true);
                 }
               }}
-              className="relative px-3 py-2 rounded-xl bg-white hover:bg-slate-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-800 dark:text-zinc-100 border border-slate-300/80 dark:border-zinc-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
+              className="relative px-3 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs whitespace-nowrap active:scale-95 cursor-pointer"
               title={isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}
             >
-              <Plus className="w-3.5 h-3.5 text-slate-800 dark:text-zinc-100 stroke-[2.5]" />
+              <Plus className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300 stroke-[2.5]" />
               <span>{isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}</span>
             </button>
           )}
@@ -338,8 +338,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             onClick={() => handleSelectCategory('FRIENDS')}
             className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               viewCategory === 'FRIENDS'
-                ? 'bg-teal-500/10 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 shadow-sm border border-teal-500/25'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-teal-700 dark:hover:text-teal-300'
+                ? 'bg-blue-500/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 shadow-sm border border-blue-500/25'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-blue-700 dark:hover:text-blue-300'
             }`}
           >
             <Users className="w-4 h-4 flex-shrink-0" />
@@ -347,7 +347,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             <span
               className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
                 viewCategory === 'FRIENDS'
-                  ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                  ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
                   : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
               }`}
             >
@@ -360,8 +360,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             onClick={() => handleSelectCategory('CONTACTS')}
             className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               viewCategory === 'CONTACTS'
-                ? 'bg-white dark:bg-zinc-800 text-slate-800 dark:text-zinc-100 shadow-sm border border-slate-300/80 dark:border-zinc-700'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                ? 'bg-emerald-500/10 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shadow-sm border border-emerald-500/25'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-300'
             }`}
           >
             <User className="w-4 h-4 flex-shrink-0" />
@@ -369,7 +369,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             <span
               className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
                 viewCategory === 'CONTACTS'
-                  ? 'bg-slate-200/90 dark:bg-zinc-700 text-slate-800 dark:text-zinc-100'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                   : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
               }`}
             >
@@ -387,7 +387,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           value={contactSearchQuery}
           onChange={(e) => setContactSearchQuery(e.target.value)}
           placeholder={t.searchContactsPlaceholder}
-          className={`w-full ${isArabic ? 'pr-10 pl-4' : 'pl-10 pr-4'} py-2.5 bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-zinc-800 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-emerald-500 shadow-xs`}
+          className={`w-full ${isArabic ? 'pr-10 pl-4' : 'pl-10 pr-4'} py-2.5 bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-zinc-800 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none ${
+            viewCategory === 'FRIENDS' ? 'focus:border-blue-500' : 'focus:border-emerald-500'
+          } shadow-xs`}
         />
         {contactSearchQuery && (
           <button
@@ -418,9 +420,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         setIsAddContactOpen(true);
                       }
                     }}
-                    className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-800 dark:text-zinc-100 border border-slate-300/80 dark:border-zinc-700 text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                    className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
                   >
-                    <Plus className="w-3.5 h-3.5 text-slate-800 dark:text-zinc-100 stroke-[2.5]" />
+                    <Plus className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300 stroke-[2.5]" />
                     <span>{isArabic ? `إضافة "${contactSearchQuery.trim()}" كجهة اتصال` : `Add "${contactSearchQuery.trim()}" as Contact`}</span>
                   </button>
                 )}
@@ -428,7 +430,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             ) : activeSyncMode === 'ONLINE' && viewCategory === 'FRIENDS' ? (
               // Empty State for Friends View Tab in ONLINE mode
               <>
-                <Users className="w-8 h-8 text-teal-500/70 dark:text-teal-400/70 mx-auto mb-2 stroke-[1.5]" />
+                <Users className="w-8 h-8 text-blue-500/70 dark:text-blue-400/70 mx-auto mb-2 stroke-[1.5]" />
                 <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
                   {isArabic ? 'لا يوجد أصدقاء موثقون بعد' : 'No verified friends yet'}
                 </p>
@@ -441,7 +443,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                   <button
                     type="button"
                     onClick={onOpenFriendRequests}
-                    className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                    className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
                   >
                     <Users className="w-3.5 h-3.5 text-white stroke-[2.2]" />
                     <span>{isArabic ? 'فتح طلبات الصداقة والبحث' : 'Open Friend Requests & Search'}</span>
@@ -451,7 +453,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             ) : (
               // Empty State for Contacts
               <>
-                <User className="w-8 h-8 text-slate-400 dark:text-zinc-400 mx-auto mb-2 stroke-[1.5]" />
+                <User className="w-8 h-8 text-emerald-500/70 dark:text-emerald-400/70 mx-auto mb-2 stroke-[1.5]" />
                 <p className="text-sm font-semibold text-slate-800 dark:text-zinc-300">
                   {isArabic ? 'لا توجد جهات اتصال بعد' : 'No contacts yet'}
                 </p>
@@ -469,9 +471,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       setIsAddContactOpen(true);
                     }
                   }}
-                  className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-800 dark:text-zinc-100 border border-slate-300/80 dark:border-zinc-700 text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                  className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
                 >
-                  <Plus className="w-3.5 h-3.5 text-slate-800 dark:text-zinc-100 stroke-[2.5]" />
+                  <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
                   <span>{isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}</span>
                 </button>
               </>
@@ -535,11 +537,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       <h4 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5 truncate">
                         <span className="truncate">{contact.name}</span>
                         {isFriendContact(contact) ? (
-                          <span className="text-[10px] font-bold text-teal-700 dark:text-teal-300 bg-teal-500/10 border border-teal-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
+                          <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-500/10 border border-blue-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
                             {isArabic ? '👥 صديق' : 'Friend'}
                           </span>
                         ) : (
-                          <span className="text-[10px] font-bold text-slate-700 dark:text-zinc-300 bg-slate-500/10 border border-slate-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
+                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
                             {isArabic ? '👤 جهة اتصال' : 'Contact'}
                           </span>
                         )}

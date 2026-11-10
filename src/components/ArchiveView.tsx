@@ -141,8 +141,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           onClick={() => handleSelectCategory('FRIENDS')}
           className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
             viewCategory === 'FRIENDS'
-              ? 'bg-white dark:bg-zinc-800 text-teal-700 dark:text-teal-300 shadow-sm border border-slate-200/60 dark:border-zinc-700'
-              : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              ? 'bg-blue-500/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 shadow-sm border border-blue-500/25'
+              : 'text-slate-600 dark:text-zinc-400 hover:text-blue-700 dark:hover:text-blue-300'
           }`}
         >
           <Users className="w-4 h-4 flex-shrink-0" />
@@ -150,7 +150,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           <span
             className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
               viewCategory === 'FRIENDS'
-                ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
                 : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
             }`}
           >
@@ -163,8 +163,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           onClick={() => handleSelectCategory('CONTACTS')}
           className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
             viewCategory === 'CONTACTS'
-              ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-sm border border-slate-200/60 dark:border-zinc-700'
-              : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              ? 'bg-emerald-500/10 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shadow-sm border border-emerald-500/25'
+              : 'text-slate-600 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-300'
           }`}
         >
           <User className="w-4 h-4 flex-shrink-0" />
@@ -193,7 +193,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               ? (isArabic ? 'بحث في الأصدقاء المؤرشفين بالاسم أو الملاحظات...' : 'Search archived friends by name or notes...')
               : (isArabic ? 'بحث في جهات الاتصال المؤرشفة بالاسم أو الهاتف...' : 'Search archived contacts by name or phone...')
           }
-          className={`w-full py-2.5 bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-zinc-100 focus:outline-none focus:border-amber-500 shadow-xs placeholder-slate-400 font-medium ${
+          className={`w-full py-2.5 bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-zinc-100 focus:outline-none ${
+            viewCategory === 'FRIENDS' ? 'focus:border-blue-500' : 'focus:border-emerald-500'
+          } shadow-xs placeholder-slate-400 font-medium ${
             isArabic ? 'pr-10 pl-9 text-right' : 'pl-10 pr-9 text-left'
           }`}
         />
@@ -213,8 +215,18 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       <div className="space-y-2.5">
         {filteredContacts.length === 0 ? (
           <div className="p-8 sm:p-12 text-center rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 space-y-3 shadow-xs">
-            <div className="w-16 h-16 rounded-3xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center mx-auto text-amber-600 dark:text-amber-400">
-              <Archive className="w-8 h-8 stroke-[1.8]" />
+            <div
+              className={`w-16 h-16 rounded-3xl flex items-center justify-center mx-auto border ${
+                viewCategory === 'FRIENDS'
+                  ? 'bg-blue-500/10 border-blue-500/20 text-blue-600 dark:text-blue-400'
+                  : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {viewCategory === 'FRIENDS' ? (
+                <Users className="w-8 h-8 stroke-[1.8]" />
+              ) : (
+                <User className="w-8 h-8 stroke-[1.8]" />
+              )}
             </div>
             <h4 className="text-sm sm:text-base font-bold text-slate-800 dark:text-zinc-200">
               {searchQuery.trim()
@@ -263,11 +275,20 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                       )}
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
                           {contact.name}
                         </h4>
-                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/25">
+                        {isFriendContact(contact) ? (
+                          <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-500/10 border border-blue-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
+                            {isArabic ? '👥 صديق' : 'Friend'}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 rounded-md flex-shrink-0">
+                            {isArabic ? '👤 جهة اتصال' : 'Contact'}
+                          </span>
+                        )}
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/25 flex-shrink-0">
                           {isArabic ? 'مؤرشف' : 'Archived'}
                         </span>
                       </div>
