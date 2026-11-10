@@ -34,7 +34,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in-50 duration-150">
       <div className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4">
-        <div className={`w-10 h-10 rounded-xl ${isBlocked ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400' : 'bg-rose-50 dark:bg-zinc-850 border-rose-200 dark:border-zinc-750 text-rose-600 dark:text-rose-400'} border flex items-center justify-center mx-auto`}>
+        <div className={`w-10 h-10 rounded-xl ${isBlocked ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400' : 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/20 text-rose-600 dark:text-rose-400'} border flex items-center justify-center mx-auto`}>
           <AlertTriangle className="w-5 h-5 stroke-[2.2]" />
         </div>
 
@@ -66,7 +66,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
             className={`py-2.5 px-4 rounded-xl font-semibold text-xs transition-colors border ${
               isBlocked
                 ? 'col-span-2 bg-slate-900 hover:bg-slate-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900'
-                : 'bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-750 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700/60'
+                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
             } disabled:opacity-50`}
           >
             {isBlocked ? (lang === 'ar' ? 'فهمت ذلك (إغلاق)' : 'Understood (Close)') : t.cancel}

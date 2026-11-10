@@ -398,7 +398,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
             <div className="space-y-2.5">
               {incomingRequests.length === 0 ? (
                 <div className="py-12 text-center space-y-2">
-                  <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-zinc-850 flex items-center justify-center mx-auto text-slate-400 dark:text-zinc-500">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-zinc-800 flex items-center justify-center mx-auto text-slate-400 dark:text-zinc-500">
                     <UserCheck className="w-6 h-6 stroke-[1.8]" />
                   </div>
                   <h4 className="text-sm font-bold text-slate-700 dark:text-zinc-300">
@@ -459,7 +459,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                         type="button"
                         disabled={actionLoadingId === req.id}
                         onClick={() => handleRespond(req.id, 'REJECT')}
-                        className="py-2 px-3 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-zinc-800 dark:hover:bg-zinc-750 text-slate-700 dark:text-zinc-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                        className="py-2 px-3 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <X className="w-3.5 h-3.5" />
                         <span>{isArabic ? 'تجاهل' : 'Dismiss'}</span>

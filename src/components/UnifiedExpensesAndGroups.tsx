@@ -1386,7 +1386,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-500">
                   {dateLabel}
                 </span>
-                <div className="flex-1 h-px bg-slate-200 dark:bg-zinc-850" />
+                <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
                 <span className="text-[10px] text-slate-500 dark:text-zinc-500 font-mono">
                   {items.length} {t.transactionsCount}
                 </span>
@@ -1446,10 +1446,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <div
                               className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border ${
                                 isIncome
-                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-600 dark:bg-zinc-850 dark:border-zinc-750 dark:text-emerald-400'
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-600 dark:bg-emerald-500/10 dark:border-emerald-500/20 dark:text-emerald-400'
                                   : isExpense
-                                  ? 'bg-rose-50 border-rose-200 text-rose-600 dark:bg-zinc-850 dark:border-zinc-750 dark:text-rose-400'
-                                  : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-zinc-850 dark:border-zinc-750 dark:text-zinc-200'
+                                  ? 'bg-rose-50 border-rose-200 text-rose-600 dark:bg-rose-500/10 dark:border-rose-500/20 dark:text-rose-400'
+                                  : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
                               }`}
                             >
                               {isIncome ? (
@@ -1559,8 +1559,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           <span
                             className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md font-semibold border ${
                               isCredit
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-zinc-850 dark:text-emerald-400 dark:border-zinc-750'
-                                : 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-zinc-850 dark:text-rose-400 dark:border-zinc-750'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
+                                : 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                             }`}
                           >
                             {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
@@ -1570,9 +1570,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [tx.category]).map((tag, idx) => (
                             <span
                               key={idx}
-                              className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-850 text-slate-600 dark:text-zinc-400 font-medium border border-slate-200 dark:border-zinc-800"
+                              className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium border border-slate-200 dark:border-slate-700"
                             >
-                              <Tag className="w-2.5 h-2.5 text-slate-500 dark:text-zinc-500" />
+                              <Tag className="w-2.5 h-2.5 text-slate-500 dark:text-slate-400" />
                               <span>{translateCategory(tag, lang)}</span>
                             </span>
                           ))}
@@ -2571,7 +2571,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   }}
                                   className={`p-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs ${
                                     isDeleteDisabled
-                                      ? 'opacity-40 cursor-not-allowed bg-slate-100 text-slate-400 dark:bg-zinc-850 dark:text-zinc-600 border border-slate-200 dark:border-zinc-800'
+                                      ? 'opacity-40 cursor-not-allowed bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500 border border-slate-200 dark:border-slate-700'
                                       : 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 cursor-pointer active:scale-95'
                                   }`}
                                   title={deleteTooltip}

@@ -406,7 +406,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
                     {/* Permanent protection badge in Online mode */}
                     {activeSyncMode === 'ONLINE' && (
-                      <div className="pt-2 border-t border-slate-200/80 dark:border-zinc-850 flex items-center justify-between text-[11px]">
+                      <div className="pt-2 border-t border-slate-200/80 dark:border-zinc-800 flex items-center justify-between text-[11px]">
                         <span className="flex items-center gap-1.5 text-amber-700 dark:text-amber-400 font-medium">
                           <Lock className="w-3 h-3" />
                           {isArabic

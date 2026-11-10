@@ -509,7 +509,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 {/* Card Header: Guaranteed Arrow Positioning & Mobile-Fitted Width */}
                 <div
                   onClick={() => toggleExpand(contact.id)}
-                  className="p-3 sm:p-3.5 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-50/80 dark:hover:bg-zinc-850/40 transition-colors select-none"
+                  className="p-3 sm:p-3.5 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors select-none"
                 >
                   {/* Left: Avatar & Names (Strict min-w-0 flex-1 so right side never overflows) */}
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -520,10 +520,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
                       return (
                         <div
-                          className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border border-slate-200/50 dark:border-zinc-750 overflow-hidden ${
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border border-slate-200/50 dark:border-slate-700/60 overflow-hidden ${
                             effColor
                               ? `${getAvatarBgClass(effColor)} ${effColor.includes('text-') ? '' : 'text-white'}`
-                              : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-zinc-850 dark:border-zinc-750 dark:text-zinc-200'
+                              : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
                           }`}
                         >
                           {effImg ? (
@@ -564,12 +564,12 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'
                           : isOwesYou
                           ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'
-                          : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-zinc-850 dark:text-zinc-400 dark:border-zinc-750'
+                          : 'bg-emerald-500/10 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/25'
                       }`}
                     >
                       {isYouOwe && <ArrowUpRight className="w-3 h-3 text-amber-600 dark:text-amber-400 stroke-[2.2]" />}
                       {isOwesYou && <ArrowDownLeft className="w-3 h-3 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />}
-                      {isSettled && <CheckCircle className="w-3 h-3 text-slate-500 dark:text-zinc-400" />}
+                      {isSettled && <CheckCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />}
                       <span>{hideBalances ? '••••' : net.shortSummary}</span>
                     </div>
 
@@ -714,7 +714,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => onOpenQuickInputForContact(contact.name, '+')}
-                          className="py-1 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-850 dark:hover:bg-zinc-800 text-emerald-700 dark:text-emerald-400 border border-slate-200 dark:border-zinc-750 text-xs font-semibold transition-colors flex items-center gap-1"
+                          className="py-1 px-2.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
                         >
                           <span>+</span>
                           <span>{isArabic ? 'استلمت (+)' : 'Got (+)'}</span>
@@ -722,7 +722,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
                         <button
                           onClick={() => onOpenQuickInputForContact(contact.name, '-')}
-                          className="py-1 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-850 dark:hover:bg-zinc-800 text-rose-700 dark:text-rose-400 border border-slate-200 dark:border-zinc-750 text-xs font-semibold transition-colors flex items-center gap-1"
+                          className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 border border-rose-500/25 dark:border-rose-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
                         >
                           <span>-</span>
                           <span>{isArabic ? 'دفعت (-)' : 'Paid (-)'}</span>
@@ -733,19 +733,19 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         {/* Edit Person Button */}
                         <button
                           onClick={() => setContactToEdit(contact)}
-                          className="py-1 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-zinc-850 dark:hover:bg-zinc-800 dark:text-zinc-300 border border-slate-200 dark:border-zinc-750 text-xs font-medium flex items-center gap-1 transition-colors"
+                          className="py-1 px-2 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/25 dark:border-blue-500/30 text-xs font-medium flex items-center gap-1 transition-colors shadow-xs active:scale-95 cursor-pointer"
                           title={t.editContact}
                         >
-                          <Edit2 className="w-3 h-3 text-slate-500 dark:text-zinc-400" />
+                          <Edit2 className="w-3 h-3 text-blue-600 dark:text-blue-400" />
                           <span>{t.editPersonBtn}</span>
                         </button>
 
                         <button
                           onClick={() => onShareWhatsApp(contact, net)}
-                          className="py-1 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-zinc-850 dark:hover:bg-zinc-800 dark:text-zinc-300 border border-slate-200 dark:border-zinc-750 text-xs font-medium flex items-center gap-1 transition-colors"
+                          className="py-1 px-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-medium flex items-center gap-1 transition-colors shadow-xs active:scale-95 cursor-pointer"
                           title={t.whatsappShare}
                         >
-                          <Share2 className="w-3 h-3 text-slate-500 dark:text-zinc-400" />
+                          <Share2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                           <span>{isArabic ? 'واتساب' : 'WhatsApp'}</span>
                         </button>
 
@@ -775,7 +775,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                               return (
                                 <button
                                   onClick={() => setSettleTarget({ contact, netBalance: net })}
-                                  className="py-1 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold border border-slate-900 dark:border-zinc-200 text-xs flex items-center gap-1 transition-colors shadow-xs"
+                                  className="py-1 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold border border-emerald-600 text-xs flex items-center gap-1 transition-colors shadow-xs active:scale-95 cursor-pointer"
                                 >
                                   <CheckCircle className="w-3 h-3 stroke-[2.5]" />
                                   <span>{t.settleBtn}</span>
@@ -849,8 +849,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                       <span
                                         className={`text-[9px] px-1.5 py-0.5 rounded font-medium border ${
                                           isCredit
-                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70 dark:bg-zinc-850 dark:text-emerald-400 dark:border-zinc-750'
-                                            : 'bg-rose-50 text-rose-700 border-rose-200/70 dark:bg-zinc-850 dark:text-rose-400 dark:border-zinc-750'
+                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
+                                            : 'bg-rose-50 text-rose-700 border-rose-200/70 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                                         }`}
                                       >
                                         {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}

@@ -511,7 +511,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* SMART REAL-RATE SECONDARY CURRENCY COUNTER (Calculates what this exact cash is worth in another currency via real web rate!) */}
-          <div className="mt-3 p-2.5 rounded-xl bg-slate-50/80 dark:bg-zinc-950/70 border border-slate-200/90 dark:border-zinc-850 space-y-1.5">
+          <div className="mt-3 p-2.5 rounded-xl bg-slate-50/80 dark:bg-zinc-950/70 border border-slate-200/90 dark:border-zinc-800 space-y-1.5">
             <div className="flex items-center justify-between gap-1 text-[11px]">
               <span className="font-medium text-slate-700 dark:text-zinc-300 flex items-center gap-1">
                 <TrendingUp className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400 flex-shrink-0" />
@@ -566,7 +566,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* Cash flow indicators (Expenses & Returns) */}
-          <div className="grid grid-cols-2 gap-2 pt-2.5 mt-2 border-t border-slate-100 dark:border-zinc-850 text-[11px]">
+          <div className="grid grid-cols-2 gap-2 pt-2.5 mt-2 border-t border-slate-100 dark:border-zinc-800 text-[11px]">
             <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
               <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
               <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'العوائد (دخل المحفظة):' : 'Returns:'}</span>
@@ -612,7 +612,7 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
 
             {/* 2 Debt Indicators (Zeroed upon settlement) */}
-            <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-slate-100 dark:border-zinc-850 text-[11px]">
+            <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-slate-100 dark:border-zinc-800 text-[11px]">
               <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
                 <ArrowUpRight className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 flex-shrink-0" />
                 <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'عليك (أخذت منهم):' : 'You owe:'}</span>
@@ -644,7 +644,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* Bottom stats: True Liquid Net Worth */}
-          <div className="pt-2.5 mt-2 border-t border-slate-100 dark:border-zinc-850 text-[11px] flex items-center justify-between text-slate-700 dark:text-zinc-300">
+          <div className="pt-2.5 mt-2 border-t border-slate-100 dark:border-zinc-800 text-[11px] flex items-center justify-between text-slate-700 dark:text-zinc-300">
             <span className="text-slate-500 dark:text-zinc-400">{t.netWorthTitle}:</span>
             <span className="font-bold text-slate-900 dark:text-zinc-100 font-mono tabular-nums">
               {hideBalances ? '••••••' : formatCurrencyValue(trueNetWorthUSD, currentCurrency, isArabic)}
