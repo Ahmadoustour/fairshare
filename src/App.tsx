@@ -18,7 +18,7 @@ import {
 import { TRANSLATIONS, formatAccountName, translateServerMessage } from './utils/translations';
 
 import { Header } from './components/Header';
-import { BottomTabBar, MainTab } from './components/BottomTabBar';
+import { BottomTabBar, TabletNavBar, DesktopSidebar, MainTab } from './components/BottomTabBar';
 import { QuickInputModal } from './components/QuickInputModal';
 import { UnifiedExpensesAndGroups } from './components/UnifiedExpensesAndGroups';
 import { ContactCardList } from './components/ContactCardList';
@@ -6836,7 +6836,7 @@ export default function App() {
     return (
       <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
         {toastMessage && (
-          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2 duration-200 w-11/12 max-w-sm pointer-events-none">
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2 duration-200 w-11/12 max-w-sm md:max-w-md pointer-events-none">
             <div className="px-4 py-2.5 rounded-xl bg-white/95 dark:bg-[#121721]/95 border border-slate-200/90 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-semibold text-xs shadow-xl dark:shadow-2xl flex items-center gap-2 backdrop-blur-md justify-center text-center">
               <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400 flex-shrink-0" />
               <span>{toastMessage}</span>
@@ -6864,7 +6864,7 @@ export default function App() {
     <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
       {/* Toast Notification Banner */}
       {toastMessage && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2 duration-200 w-11/12 max-w-sm pointer-events-none">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2 duration-200 w-11/12 max-w-sm md:max-w-md pointer-events-none">
           <div className="px-4 py-2.5 rounded-xl bg-white/95 dark:bg-[#121721]/95 border border-slate-200/90 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-semibold text-xs shadow-xl dark:shadow-2xl flex items-center gap-2 backdrop-blur-md justify-center text-center">
             <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400 flex-shrink-0" />
             <span>{toastMessage}</span>
@@ -6872,50 +6872,101 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Container */}
-      <div className="w-full max-w-md mx-auto px-3.5 pt-3 pb-28 sm:py-5 flex flex-col gap-4 sm:gap-5">
-        {/* Header with Exact Wallet Cash and Net Debts */}
-        <Header
-          currentCurrency={currencyCode}
-          onCurrencyChange={handleCurrencyChange}
-          walletCurrency={settings.walletCurrency || 'USD'}
-          onWalletCurrencyChange={handleWalletCurrencyChange}
-          secondaryCurrency={settings.secondaryCurrency || 'LBP'}
-          onSecondaryCurrencyChange={handleSecondaryCurrencyChange}
-          lang={lang}
-          onLanguageChange={handleLanguageChange}
-          theme={settings.theme || 'dark'}
-          onToggleTheme={handleToggleTheme}
-          transactions={transactions}
-          contacts={contacts}
-          currentWalletCashUSD={settings.currentWalletCashUSD ?? 0}
-          onUpdateWalletCash={handleUpdateWalletCash}
-          onShowToast={showToast}
-          hideBalances={!!settings.security?.hideBalances}
-          onToggleHideBalances={handleToggleHideBalances}
-          showBalanceCards={activeTab === 'CONTACTS'}
-          unreadNotificationsCount={notifications.filter((n) => !n.read).length}
-          onOpenNotifications={() => setIsNotificationCenterOpen(true)}
-          activeAccount={activeAccount}
-          accounts={accounts}
-          onSwitchAccount={handleSwitchAccount}
-          onOpenAddAccount={(mode) => {
-            setAuthModalMode(mode || 'LOGIN');
-            setIsAuthModalOpen(true);
-          }}
-          onNavigateToAccountSecurity={() => setActiveTab('ACCOUNT_SECURITY')}
-          onOpenAddContact={() => {
+      {/* Main Responsive Workspace Container: Mobile (<768px), Tablet (768px-1023px), Desktop (1024px+) */}
+      <div className="w-full max-w-md md:max-w-4xl lg:max-w-7xl mx-auto px-3.5 md:px-6 lg:px-8 pt-3 md:pt-5 pb-28 md:pb-10 flex flex-col lg:flex-row lg:items-start gap-4 sm:gap-5 lg:gap-7">
+        {/* Desktop Persistent Sticky Sidebar (1024px+) */}
+        <DesktopSidebar
+          activeTab={activeTab}
+          onTabChange={(tab) => setActiveTab(tab)}
+          onOpenQuickInput={() => {
             setQuickInputPrefill({ contactName: '', sign: '+' });
-            setIsAddContactModalOpen(true);
+            setIsQuickInputOpen(true);
           }}
-          onOpenFriendRequests={
-            activeAccount.mode === 'ONLINE' && authUser?.username
-              ? () => setIsFriendRequestsOpen(true)
-              : undefined
-          }
-          friendRequestsCount={activeAccount.mode === 'ONLINE' ? friendRequestsCount : 0}
-          currentUsername={authUser?.username || activeAccount?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : undefined)}
+          archivedCount={archivedContacts.length}
+          lang={lang}
+          pendingCount={incomingPendingCount}
+          accountName={activeAccount?.name}
+          accountUsername={authUser?.username || activeAccount?.username}
+          accountAvatarImage={activeAccount?.avatarImage}
+          accountAvatarColor={activeAccount?.avatarColor}
         />
+
+        {/* Workspace Content Column */}
+        <div className="flex-1 min-w-0 w-full flex flex-col gap-4 sm:gap-5">
+          {/* Header with Exact Wallet Cash and Net Debts */}
+          <Header
+            currentCurrency={currencyCode}
+            onCurrencyChange={handleCurrencyChange}
+            walletCurrency={settings.walletCurrency || 'USD'}
+            onWalletCurrencyChange={handleWalletCurrencyChange}
+            secondaryCurrency={settings.secondaryCurrency || 'LBP'}
+            onSecondaryCurrencyChange={handleSecondaryCurrencyChange}
+            lang={lang}
+            onLanguageChange={handleLanguageChange}
+            theme={settings.theme || 'dark'}
+            onToggleTheme={handleToggleTheme}
+            transactions={transactions}
+            contacts={contacts}
+            currentWalletCashUSD={settings.currentWalletCashUSD ?? 0}
+            onUpdateWalletCash={handleUpdateWalletCash}
+            onShowToast={showToast}
+            hideBalances={!!settings.security?.hideBalances}
+            onToggleHideBalances={handleToggleHideBalances}
+            showBalanceCards={activeTab === 'CONTACTS'}
+            unreadNotificationsCount={notifications.filter((n) => !n.read).length}
+            onOpenNotifications={() => setIsNotificationCenterOpen(true)}
+            activeAccount={activeAccount}
+            accounts={accounts}
+            onSwitchAccount={handleSwitchAccount}
+            onOpenAddAccount={(mode) => {
+              setAuthModalMode(mode || 'LOGIN');
+              setIsAuthModalOpen(true);
+            }}
+            onNavigateToAccountSecurity={() => setActiveTab('ACCOUNT_SECURITY')}
+            onOpenAddContact={() => {
+              setQuickInputPrefill({ contactName: '', sign: '+' });
+              setIsAddContactModalOpen(true);
+            }}
+            onOpenFriendRequests={
+              activeAccount.mode === 'ONLINE' && authUser?.username
+                ? () => setIsFriendRequestsOpen(true)
+                : undefined
+            }
+            friendRequestsCount={activeAccount.mode === 'ONLINE' ? friendRequestsCount : 0}
+            currentUsername={authUser?.username || activeAccount?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : undefined)}
+            hideBrandOnDesktop
+            desktopTitle={
+              activeTab === 'CONTACTS'
+                ? t.contactsAndNet
+                : activeTab === 'FEED'
+                ? t.activityLog
+                : activeTab === 'ARCHIVE'
+                ? (isArabic ? 'غرفة الأرشيف المالي' : 'Financial Archive Room')
+                : (isArabic ? 'الحساب والأمان' : 'Account & Security')
+            }
+            desktopSubtitle={
+              activeTab === 'CONTACTS'
+                ? t.contactsSubtitle
+                : activeTab === 'FEED'
+                ? (isArabic ? 'متابعة العمليات النقدية، الديون، والطلبات المعلقة' : 'Track cashflows, debts & pending requests')
+                : activeTab === 'ARCHIVE'
+                ? (isArabic ? 'سجلات الأشخاص والمعاملات المسوّاة' : 'Archived settled persons & records')
+                : (isArabic ? 'إدارة الحساب، كلمة المرور، وأمان الجهاز' : 'Manage profile, credentials & device lock')
+            }
+            tabletNav={
+              <TabletNavBar
+                activeTab={activeTab}
+                onTabChange={(tab) => setActiveTab(tab)}
+                onOpenQuickInput={() => {
+                  setQuickInputPrefill({ contactName: '', sign: '+' });
+                  setIsQuickInputOpen(true);
+                }}
+                archivedCount={archivedContacts.length}
+                lang={lang}
+                pendingCount={incomingPendingCount}
+              />
+            }
+          />
 
         {/* Unverified Account Warning Banner */}
         {authUser && !authUser.emailVerified && (
@@ -7148,7 +7199,8 @@ export default function App() {
               autoOpenVerifyEmail={autoOpenVerifyEmail}
             />
           )}
-        </main>
+          </main>
+        </div>
       </div>
 
       {/* Floating PWA Install Banner */}

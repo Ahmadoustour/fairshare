@@ -1491,8 +1491,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       {/* SECTION 1: PROFILE */}
       {activeSection === 'PROFILE' && (
         <div className="space-y-4">
-          {/* Personal Info Card */}
-          <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-4">
+          <div className={`grid grid-cols-1 ${authUser ? 'lg:grid-cols-2' : ''} gap-4 items-start`}>
+            {/* Personal Info Card */}
+            <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-4">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -1688,11 +1689,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
             <div className="space-y-3">
               {/* 1. Email Management Card */}
               <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Mail className="w-4 h-4 text-emerald-500" />
-                    <div>
-                      <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Mail className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <h4 className="text-xs font-bold text-slate-900 dark:text-white">
                           {isArabic ? 'البريد الإلكتروني للحساب' : 'Account Email'}
                         </h4>
@@ -1708,7 +1709,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                      <p className="text-[11px] text-slate-500 font-mono mt-0.5 break-all">
                         {activeAccount?.email || authUser?.email || (isArabic ? 'لم يتم ربط بريد إلكتروني' : 'No email linked')}
                       </p>
                     </div>
@@ -2043,9 +2044,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
               {/* 2. Password Management Card (2 Methods) */}
               <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <KeyRound className="w-4 h-4 text-emerald-500" />
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <KeyRound className="w-4 h-4 text-emerald-500 flex-shrink-0" />
                     <div>
                       <h4 className="text-xs font-bold text-slate-900 dark:text-white">
                         {isArabic ? 'كلمة المرور' : 'Password Security'}
@@ -2359,16 +2360,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               </div>
             </div>
           )}
+          </div>
 
           {/* Logout Button */}
-          <button
-            type="button"
-            onClick={() => setShowLogoutModal(true)}
-            className="w-full py-2.5 rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>{isArabic ? 'تسجيل الخروج من الحساب' : 'Logout of Account'}</span>
-          </button>
+          <div className="flex justify-center md:justify-start">
+            <button
+              type="button"
+              onClick={() => setShowLogoutModal(true)}
+              className="w-full md:w-auto md:min-w-[260px] py-2.5 px-6 rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>{isArabic ? 'تسجيل الخروج من الحساب' : 'Logout of Account'}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -2402,7 +2406,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           </div>
 
           {/* Accounts List */}
-          <div className="space-y-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3">
             {(accounts || [])
               .filter((acc): acc is UserAccount => Boolean(acc && acc.id))
               .map((acc) => {

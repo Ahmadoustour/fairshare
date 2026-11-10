@@ -796,7 +796,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-sm transition-all duration-200">
       <div
-        className="w-full max-w-lg bg-white dark:bg-[#12151D] border border-slate-200/90 dark:border-zinc-800 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-in slide-in-from-bottom duration-250 text-slate-900 dark:text-zinc-100"
+        className="w-full max-w-lg md:max-w-xl bg-white dark:bg-[#12151D] border border-slate-200/90 dark:border-zinc-800 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-in slide-in-from-bottom duration-250 text-slate-900 dark:text-zinc-100"
         role="dialog"
       >
         <div className="w-12 h-1.5 bg-slate-300 dark:bg-zinc-750 rounded-full mx-auto mt-3 mb-1 sm:hidden" />

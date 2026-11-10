@@ -237,8 +237,8 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
         </span>
       </div>
 
-      {/* Vertical list: Cards arranged strictly one under another (تحت بعضها من الأحدث إلى الأقدم) */}
-      <div className="flex flex-col gap-3">
+      {/* Cards container: Single column on mobile, 2-column balanced grid on tablet/desktop when multiple requests exist */}
+      <div className={`grid gap-3 items-start ${allPendingItems.length > 1 ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
         {allPendingItems.map(({ kind, tx, timestamp }) => {
           const timeBadge = formatRelativeTime(timestamp, isArabic);
           const isHighlighted = Boolean(

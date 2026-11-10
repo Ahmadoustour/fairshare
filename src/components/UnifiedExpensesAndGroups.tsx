@@ -1036,6 +1036,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           </button>
         </div>
 
+        {/* 2-5. Secondary Filters Grid (Stacked on Mobile/Tablet, 2x2 Grid on Desktop) */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
         {/* 2. Transaction Approval Status Filter (معلقة، مؤكدة، مرفوضة) - Hidden in Direct mode */}
         {isTxStatusFilterVisible && (
           <div className="w-full flex items-center gap-1 bg-slate-100/90 dark:bg-[#161B26] p-1 rounded-xl border border-slate-200/90 dark:border-zinc-800 overflow-x-auto no-scrollbar">
@@ -1318,6 +1320,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
             </button>
           </div>
         )}
+        </div>
 
         {/* 4. Overdue Toggle: Appears below ONLY when 'بأجل' is selected and status is not REJECTED */}
         {timingFilter === 'DATED' && txStatusFilter !== 'REJECTED' && (
@@ -1389,7 +1392,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                 </span>
               </div>
 
-              <div className="space-y-2">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3 items-start">
                 {items.map((tx) => {
                   const interp = interpretTransaction(
                     tx.contactName,

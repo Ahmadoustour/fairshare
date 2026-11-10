@@ -61,6 +61,10 @@ interface HeaderProps {
   onOpenFriendRequests?: () => void;
   friendRequestsCount?: number;
   currentUsername?: string;
+  desktopTitle?: string;
+  desktopSubtitle?: string;
+  hideBrandOnDesktop?: boolean;
+  tabletNav?: React.ReactNode;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -93,6 +97,10 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenFriendRequests,
   friendRequestsCount = 0,
   currentUsername,
+  desktopTitle,
+  desktopSubtitle,
+  hideBrandOnDesktop = false,
+  tabletNav,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -329,9 +337,9 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="space-y-4">
       {/* Top Navbar */}
-      <div className="flex items-center justify-between gap-1 sm:gap-2 pb-1.5 border-b border-slate-200/80 dark:border-slate-800/80">
-        {/* Brand Logo & Name */}
-        <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0 min-w-0">
+      <div className="flex items-center justify-between gap-1 sm:gap-2 pb-1.5 md:pb-2.5 border-b border-slate-200/80 dark:border-slate-800/80">
+        {/* Brand Logo & Name (Mobile & Tablet, or Desktop when sidebar is absent) */}
+        <div className={`flex items-center gap-1.5 sm:gap-2 flex-shrink-0 min-w-0 ${hideBrandOnDesktop ? 'lg:hidden' : ''}`}>
           <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-xl bg-[linear-gradient(135deg,#3b82f6_0%,#1d4ed8_50%,#10b981_50%,#047857_100%)] border border-white/20 flex items-center justify-center text-yellow-300 flex-shrink-0 shadow-xs">
             <Scale className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.3] drop-shadow-[0_1px_1.5px_rgba(15,23,42,0.45)]" />
           </div>
@@ -345,8 +353,22 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
+        {/* Desktop Active Section Heading (Replaces duplicate logo when sidebar is visible) */}
+        {hideBrandOnDesktop && (
+          <div className="hidden lg:flex flex-col min-w-0">
+            <h1 className="text-lg xl:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight truncate">
+              {desktopTitle || t.appName}
+            </h1>
+            {desktopSubtitle && (
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium truncate">
+                {desktopSubtitle}
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Right Controls: Notification Bell, Privacy Eye, Theme, Language & Currency */}
-        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 flex-shrink-0">
           {/* Notification Bell Button */}
           {onOpenNotifications && (
             <button
@@ -441,11 +463,14 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
+      {/* Tablet Horizontal Navigation Slot (768px - 1023px) */}
+      {tabletNav}
+
       {/* Financial Overview Cards Grid - Only rendered on Contacts & Balances page! */}
       {showBalanceCards && (
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 md:gap-4">
         {/* CARD 1: ACTIVE WALLET CASH (Physical cash in pocket that NEVER changes when switching app currency) */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800/80 shadow-xs dark:shadow-md flex flex-col justify-between relative overflow-hidden transition-colors">
+        <div className="p-4 md:p-5 rounded-2xl bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800/80 shadow-xs dark:shadow-md flex flex-col justify-between relative overflow-hidden transition-colors">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
@@ -560,7 +585,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* CARD 2: OUTSTANDING NET DEBTS */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800/80 shadow-xs dark:shadow-md flex flex-col justify-between transition-colors">
+        <div className="p-4 md:p-5 rounded-2xl bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800/80 shadow-xs dark:shadow-md flex flex-col justify-between transition-colors">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-1.5">

@@ -49,7 +49,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang }) => {
   return (
     <>
       {/* Floating Bottom Card / Banner above the Navigation Bar */}
-      <div className="fixed bottom-22 left-1/2 -translate-x-1/2 z-40 w-[92%] max-w-md animate-in fade-in slide-in-from-bottom-3 duration-300">
+      <div className="fixed bottom-22 md:bottom-6 left-1/2 -translate-x-1/2 z-40 w-[92%] max-w-md md:max-w-lg animate-in fade-in slide-in-from-bottom-3 duration-300">
         <div className="relative overflow-hidden rounded-2xl bg-white/95 dark:bg-[#121620]/95 backdrop-blur-md border border-emerald-500/25 dark:border-emerald-500/20 shadow-xl shadow-slate-900/10 dark:shadow-emerald-950/20 p-3 sm:p-3.5 flex items-center justify-between gap-3">
           {/* Subtle decorative glow */}
           <div className="absolute -top-12 -right-12 w-28 h-28 bg-emerald-500/10 rounded-full blur-2xl pointer-events-none" />

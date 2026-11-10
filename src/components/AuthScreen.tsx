@@ -863,7 +863,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/85 backdrop-blur-md"
     >
       <div className="min-h-full flex items-center justify-center p-4 py-8">
-        <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden relative shrink-0">
+        <div className="w-full max-w-sm md:max-w-md rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden relative shrink-0">
         {/* Brand Header */}
         <div className="relative p-6 text-center border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-[#151A27]/60">
           {/* Close Modal Button */}

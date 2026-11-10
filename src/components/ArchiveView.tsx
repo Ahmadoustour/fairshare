@@ -88,9 +88,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   }, [archivedContacts, effectiveTransactions]);
 
   return (
-    <div className="space-y-4 pb-24 animate-in fade-in duration-200">
+    <div className="space-y-4 pb-24 md:pb-6 animate-in fade-in duration-200">
       {/* Top Header Card */}
-      <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-3">
+      <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3 md:gap-4">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400 shadow-xs flex-shrink-0">
             <Archive className="w-5 h-5 stroke-[2.2]" />
@@ -113,106 +113,109 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         </div>
 
         {/* Quick Stat Highlights */}
-        <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/80">
-          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/70 dark:border-slate-800/60 flex items-center justify-between">
+        <div className="grid grid-cols-2 gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-800/80 md:min-w-[300px]">
+          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/70 dark:border-slate-800/60 flex items-center justify-between gap-2">
             <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium">
               {isArabic ? 'الأشخاص المؤرشفون' : 'Archived Persons'}
             </span>
-            <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
+            <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 dark:text-white tabular-nums">
               {archivedContacts.length}
             </span>
           </div>
 
-          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/70 dark:border-slate-800/60 flex items-center justify-between">
+          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/70 dark:border-slate-800/60 flex items-center justify-between gap-2">
             <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium">
               {isArabic ? 'المعاملات المؤرشفة' : 'Archived Records'}
             </span>
-            <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
+            <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 dark:text-white tabular-nums">
               {totalArchivedTxsCount}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Category View Filter: Friends Only vs Contacts Only */}
-      <div className="bg-slate-100/90 dark:bg-[#121721] p-1.5 rounded-2xl border border-slate-200/90 dark:border-zinc-800 grid grid-cols-2 gap-1.5 shadow-xs">
-        <button
-          type="button"
-          onClick={() => handleSelectCategory('FRIENDS')}
-          className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-            viewCategory === 'FRIENDS'
-              ? 'bg-blue-500/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 shadow-sm border border-blue-500/25'
-              : 'text-slate-600 dark:text-zinc-400 hover:text-blue-700 dark:hover:text-blue-300'
-          }`}
-        >
-          <Users className="w-4 h-4 flex-shrink-0" />
-          <span className="truncate">{isArabic ? 'الأصدقاء' : 'Friends'}</span>
-          <span
-            className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
-              viewCategory === 'FRIENDS'
-                ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
-            }`}
-          >
-            {friendsCount}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleSelectCategory('CONTACTS')}
-          className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-            viewCategory === 'CONTACTS'
-              ? 'bg-emerald-500/10 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shadow-sm border border-emerald-500/25'
-              : 'text-slate-600 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-300'
-          }`}
-        >
-          <User className="w-4 h-4 flex-shrink-0" />
-          <span className="truncate">{isArabic ? 'جهات الاتصال' : 'Contacts'}</span>
-          <span
-            className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
-              viewCategory === 'CONTACTS'
-                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
-            }`}
-          >
-            {localContactsCount}
-          </span>
-        </button>
-      </div>
-
-      {/* Search Bar (Scoped strictly to selected category tab) */}
-      <div className="relative">
-        <Search className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-zinc-400`} />
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder={
-            viewCategory === 'FRIENDS'
-              ? (isArabic ? 'بحث في الأصدقاء المؤرشفين بالاسم أو الملاحظات...' : 'Search archived friends by name or notes...')
-              : (isArabic ? 'بحث في جهات الاتصال المؤرشفة بالاسم أو الهاتف...' : 'Search archived contacts by name or phone...')
-          }
-          className={`w-full py-2.5 bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-zinc-100 focus:outline-none ${
-            viewCategory === 'FRIENDS' ? 'focus:border-blue-500' : 'focus:border-emerald-500'
-          } shadow-xs placeholder-slate-400 font-medium ${
-            isArabic ? 'pr-10 pl-9 text-right' : 'pl-10 pr-9 text-left'
-          }`}
-        />
-        {searchQuery && (
+      {/* Category Filter + Search Bar Row (Stacked on Mobile, Side-by-Side on Tablet/Desktop) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3 items-center">
+        {/* Category View Filter: Friends Only vs Contacts Only */}
+        <div className="bg-slate-100/90 dark:bg-[#121721] p-1.5 rounded-2xl border border-slate-200/90 dark:border-zinc-800 grid grid-cols-2 gap-1.5 shadow-xs">
           <button
             type="button"
-            onClick={() => setSearchQuery('')}
-            className={`absolute ${isArabic ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer`}
-            title={isArabic ? 'مسح البحث' : 'Clear search'}
+            onClick={() => handleSelectCategory('FRIENDS')}
+            className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              viewCategory === 'FRIENDS'
+                ? 'bg-blue-500/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 shadow-sm border border-blue-500/25'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-blue-700 dark:hover:text-blue-300'
+            }`}
           >
-            <X className="w-3.5 h-3.5" />
+            <Users className="w-4 h-4 flex-shrink-0" />
+            <span className="truncate">{isArabic ? 'الأصدقاء' : 'Friends'}</span>
+            <span
+              className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
+                viewCategory === 'FRIENDS'
+                  ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                  : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
+              }`}
+            >
+              {friendsCount}
+            </span>
           </button>
-        )}
+
+          <button
+            type="button"
+            onClick={() => handleSelectCategory('CONTACTS')}
+            className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              viewCategory === 'CONTACTS'
+                ? 'bg-emerald-500/10 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shadow-sm border border-emerald-500/25'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-300'
+            }`}
+          >
+            <User className="w-4 h-4 flex-shrink-0" />
+            <span className="truncate">{isArabic ? 'جهات الاتصال' : 'Contacts'}</span>
+            <span
+              className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
+                viewCategory === 'CONTACTS'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
+              }`}
+            >
+              {localContactsCount}
+            </span>
+          </button>
+        </div>
+
+        {/* Search Bar (Scoped strictly to selected category tab) */}
+        <div className="relative">
+          <Search className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-zinc-400`} />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={
+              viewCategory === 'FRIENDS'
+                ? (isArabic ? 'بحث في الأصدقاء المؤرشفين بالاسم أو الملاحظات...' : 'Search archived friends by name or notes...')
+                : (isArabic ? 'بحث في جهات الاتصال المؤرشفة بالاسم أو الهاتف...' : 'Search archived contacts by name or phone...')
+            }
+            className={`w-full py-2.5 bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-zinc-100 focus:outline-none ${
+              viewCategory === 'FRIENDS' ? 'focus:border-blue-500' : 'focus:border-emerald-500'
+            } shadow-xs placeholder-slate-400 font-medium ${
+              isArabic ? 'pr-10 pl-9 text-right' : 'pl-10 pr-9 text-left'
+            }`}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className={`absolute ${isArabic ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer`}
+              title={isArabic ? 'مسح البحث' : 'Clear search'}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Archived Contacts List */}
-      <div className="space-y-2.5">
+      <div className={filteredContacts.length === 0 ? '' : 'grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3.5 items-start'}>
         {filteredContacts.length === 0 ? (
           <div className="p-8 sm:p-12 text-center rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 space-y-3 shadow-xs">
             <div
