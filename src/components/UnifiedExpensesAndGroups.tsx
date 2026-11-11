@@ -822,29 +822,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       }
     }
 
-    const originalDueInput = toLocalDatetimeInputString(editingPendingTx.dueDate);
-    if (!isDirectEdit && editDueDate && editDueDate !== originalDueInput) {
-      const chosenDueTime = new Date(editDueDate).getTime();
-      const minDueAllowed = Date.now() + 3 * 3600 * 1000 - 60000;
-      if (isNaN(chosenDueTime) || chosenDueTime < minDueAllowed) {
-        setEditError(
-          isArabic
-            ? 'يجب أن يكون أجل سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي.'
-            : 'Debt due date must be at least 3 hours into the future.'
-        );
-        return;
-      }
-    }
-
     onEditPendingTransaction?.(editingPendingTx, {
       newAmount: numAmt,
       newCurrency: editCurrency,
       newNote: editNote.trim(),
-      newDueDate: !isDirectEdit && editDueDate ? new Date(editDueDate).toISOString() : undefined,
       newReasons: editReasons.length > 0 ? editReasons : [editingPendingTx.category],
       ...(isDirectEdit
         ? {
-            newContactName: editContactName,
+            newContactName: editingPendingTx.contactName,
             newFlowType: editFlowType,
           }
         : {}),
@@ -2793,49 +2778,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                   </div>
                 )}
 
-                {isEditingDirect && (
-                  <>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1.5">
-                        {isArabic ? 'نوع المعاملة النقدية (ثابت لا يمكن عكسه):' : 'Cashflow Type (Fixed):'}
-                      </label>
-                      <div className={`py-2 px-3 rounded-xl text-xs font-bold border flex items-center justify-center gap-2 select-none ${
-                        editFlowType === 'INCOME'
-                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                          : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'
-                      }`}>
-                        {editFlowType === 'INCOME' ? (
-                          <>
-                            <ArrowDownLeft className="w-4 h-4 text-emerald-500 stroke-[2.5]" />
-                            <span>{isArabic ? 'عوائد نقدية (+) (دخل ثابت)' : 'Cash Income (+) (Fixed Inflow)'}</span>
-                          </>
-                        ) : (
-                          <>
-                            <ArrowUpRight className="w-4 h-4 text-rose-500 stroke-[2.5]" />
-                            <span>{isArabic ? 'مصاريف نقدية (-) (خرج ثابت)' : 'Cash Expense (-) (Fixed Outflow)'}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
 
-                    <div>
-                      <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1">
-                        {isArabic ? 'اسم جهة الاتصال أو المصدر (يبقى في قائمة الأصدقاء):' : 'Contact Name / Source (Stays in Friends list):'}
-                      </label>
-                      <input
-                        type="text"
-                        value={editContactName}
-                        onChange={(e) => setEditContactName(e.target.value)}
-                        placeholder={
-                          editFlowType === 'INCOME'
-                            ? (isArabic ? 'مثال: راتب، مكافأة، عوائد نقدية...' : 'e.g., Salary, Bonus, Cash Income...')
-                            : (isArabic ? 'مثال: سوبرماركت، وقود، مصاريف نقدية...' : 'e.g., Supermarket, Fuel, Cash Expense...')
-                        }
-                        className="w-full px-3 py-2 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-                  </>
-                )}
 
                 <div>
                   <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1">
@@ -2947,23 +2890,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                   />
                 </div>
 
-                {!isEditingDirect && (
-                  <div>
-                    <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1">
-                      {isArabic ? 'تاريخ الاستحقاق (أجل السداد):' : 'Due Date:'}
-                    </label>
-                    <input
-                      type="datetime-local"
-                      value={editDueDate}
-                      min={new Date(Date.now() + 3 * 3600 * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}
-                      onChange={(e) => {
-                        setEditDueDate(e.target.value);
-                        setEditError(null);
-                      }}
-                      className="w-full px-3 py-2 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                )}
+
 
                 {editError && (
                   <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold">

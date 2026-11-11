@@ -4245,14 +4245,7 @@ export default function App() {
 
       const baseUsd = convertToBase(newAmt, targetCurrency);
       const nextSignedAmount = nextFlowType === 'EXPENSE' ? -Math.abs(baseUsd) : Math.abs(baseUsd);
-      const defaultDirectLabel =
-        nextFlowType === 'INCOME'
-          ? (isArabic ? 'عوائد نقدية' : 'Cash Income')
-          : (isArabic ? 'مصاريف نقدية' : 'Cash Expense');
-      const nextContactName =
-        updates.newContactName !== undefined
-          ? (updates.newContactName.trim() || defaultDirectLabel)
-          : tx.contactName;
+      const nextContactName = tx.contactName;
       const updatedReasons =
         Array.isArray(updates.newReasons) && updates.newReasons.length > 0
           ? updates.newReasons
