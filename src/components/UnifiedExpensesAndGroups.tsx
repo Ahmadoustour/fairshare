@@ -32,6 +32,7 @@ import {
   formatCurrencyValue,
   formatRawInCurrency,
   getPaymentMethodPhrase,
+  getTransactionTermBadge,
   formatTransactionInCurrency,
   convertToBase,
   convertFromBase,
@@ -1541,7 +1542,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 : 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                             }`}
                           >
-                            {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
+                            {getTransactionTermBadge(tx, isArabic)}
                           </span>
 
                           {/* Category tag */}
@@ -1939,15 +1940,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </div>
                           )}
 
-                          {/* Currency & Payment status row */}
-                          <div className="flex items-center justify-between text-xs py-1.5 px-3 rounded-xl bg-white dark:bg-[#13161F]/70 border border-slate-200 dark:border-zinc-800/70 shadow-xs">
-                            <span className="text-slate-500 dark:text-zinc-400 font-medium">
-                              {isArabic ? 'العملة وطريقة الدفع:' : 'Currency & Payment:'}
-                            </span>
-                            <span className="font-bold text-emerald-600 dark:text-emerald-400 font-mono">
-                              {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
-                            </span>
-                          </div>
 
                           {/* Multi-Currency Settlement Agreement Detail (Point 6) */}
                           {tx.settlementRateType && (
