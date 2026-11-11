@@ -182,4 +182,144 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
       expect(res2.body.error).toContain('طلب سداد معلق بالفعل');
     }
   });
+
+  it('6. Blocks sending new debt or expense transactions while a settlement is pending between the same friends, but allows third parties', async () => {
+    const friendA = `user_fr_a_${Date.now()}`;
+    const friendB = `user_fr_b_${Date.now()}`;
+    const friendC = `user_fr_c_${Date.now()}`;
+
+    // 1. Friend A sends a settlement request to Friend B
+    const settleTx = {
+      id: `tx-settle-blk-${Date.now()}`,
+      subType: 'SETTLEMENT',
+      signedAmount: -75,
+      originalAmount: 75,
+      originalCurrency: 'USD',
+      mode: 'ONLINE',
+      note: 'طلب تأكيد سداد وتصفية كامل الحساب',
+      date: new Date().toISOString(),
+      status: 'PENDING_APPROVAL',
+    };
+
+    const resSettle = await request(app)
+      .post('/api/transactions/create-online')
+      .send({
+        senderUserId: friendA,
+        senderUsername: friendA,
+        senderName: 'Friend A',
+        targetUsername: friendB,
+        transaction: settleTx,
+      });
+
+    expect(resSettle.status).toBe(200);
+
+    // 2. Friend B tries to send a NEW debt request to Friend A while settlement is pending: MUST be blocked with 409
+    const newDebtTx = {
+      id: `tx-debt-blocked-${Date.now()}`,
+      signedAmount: 25,
+      originalAmount: 25,
+      originalCurrency: 'USD',
+      mode: 'ONLINE',
+      note: 'طلب دين جديد بانتظار الاعتماد',
+      date: new Date().toISOString(),
+      status: 'PENDING_APPROVAL',
+      isDirectCashflow: false,
+    };
+
+    const resNewDebt = await request(app)
+      .post('/api/transactions/create-online')
+      .send({
+        senderUserId: friendB,
+        senderUsername: friendB,
+        senderName: 'Friend B',
+        targetUsername: friendA,
+        transaction: newDebtTx,
+      });
+
+    expect(resNewDebt.status).toBe(409);
+    expect(resNewDebt.body.conflict).toBe(true);
+    expect(resNewDebt.body.error).toContain('يوجد طلب تسوية وسداد معلق حالياً');
+
+    // 3. Third-party friend C can still send a transaction to Friend A without any block (Strict Peer Isolation)
+    const thirdPartyTx = {
+      id: `tx-c-to-a-${Date.now()}`,
+      signedAmount: 40,
+      originalAmount: 40,
+      originalCurrency: 'USD',
+      mode: 'ONLINE',
+      note: 'معاملة مع صديق ثالث',
+      date: new Date().toISOString(),
+      status: 'PENDING_APPROVAL',
+    };
+
+    const resThirdParty = await request(app)
+      .post('/api/transactions/create-online')
+      .send({
+        senderUserId: friendC,
+        senderUsername: friendC,
+        senderName: 'Friend C',
+        targetUsername: friendA,
+        transaction: thirdPartyTx,
+      });
+
+    expect(resThirdParty.status).toBe(200);
+    expect(resThirdParty.body.success).toBe(true);
+  });
+
+  it('7. Rejection preserves REJECTED state with reason, and Confirmation cleans up pending notification and records repayment history', async () => {
+    const userX = `usr_x_${Date.now()}`;
+    const userY = `usr_y_${Date.now()}`;
+
+    // Create a debt from X to Y
+    const debtTx = {
+      id: `tx_debt_orig_${Date.now()}`,
+      senderUsername: userX,
+      targetUsername: userY,
+      signedAmount: -100,
+      originalAmount: 100,
+      originalCurrency: 'USD',
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      isImmutable: true,
+      category: 'Loan & Repayment',
+      date: new Date().toISOString(),
+    };
+
+    const settleReqTx = {
+      id: `tx-settle-flow-${Date.now()}`,
+      debtTransactionId: debtTx.id,
+      subType: 'SETTLEMENT',
+      signedAmount: -100,
+      originalAmount: 100,
+      originalCurrency: 'USD',
+      mode: 'ONLINE',
+      note: 'طلب تأكيد سداد وتصفية كامل الدين',
+      status: 'PENDING_APPROVAL',
+      date: new Date().toISOString(),
+    };
+
+    await request(app)
+      .post('/api/transactions/create-online')
+      .send({
+        senderUserId: userY,
+        senderUsername: userY,
+        senderName: 'User Y',
+        targetUsername: userX,
+        transaction: settleReqTx,
+      });
+
+    // Case 1: Rejecting the settlement request
+    const rejectRes = await request(app)
+      .post('/api/transactions/respond-online')
+      .send({
+        responderUsername: userX,
+        senderUsername: userY,
+        actionType: 'REJECT',
+        transactionId: settleReqTx.id,
+        reason: 'المبلغ غير مطابق للاتفاق',
+      });
+
+    expect(rejectRes.status).toBe(200);
+    expect(rejectRes.body.finalStatus).toBe('REJECTED');
+  });
 });

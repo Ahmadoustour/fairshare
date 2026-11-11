@@ -10606,40 +10606,46 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       (transaction.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(transaction.note))
     );
 
-    if (isNewSettlementReq) {
-      const ledgers = getLedgers();
-      let hasActiveSettlementBetweenPeers = false;
-      for (const entry of Object.values(ledgers)) {
-        if (!Array.isArray(entry.transactions)) continue;
-        for (const t of entry.transactions) {
-          if (t.status !== 'PENDING_APPROVAL') continue;
-          const s = sanitizeUsername(t.senderUsername || '');
-          const tgt = sanitizeUsername(t.targetUsername || t.contactName || '');
-          const isBetweenPeers =
-            (s === cleanSenderUser && tgt === cleanTargetUser) ||
-            (s === cleanTargetUser && tgt === cleanSenderUser);
-          if (!isBetweenPeers) continue;
+    const ledgers = getLedgers();
+    let hasActiveSettlementBetweenPeers = false;
+    for (const entry of Object.values(ledgers)) {
+      if (!Array.isArray(entry.transactions)) continue;
+      for (const t of entry.transactions) {
+        if (t.status !== 'PENDING_APPROVAL') continue;
+        const s = sanitizeUsername(t.senderUsername || '');
+        const tgt = sanitizeUsername(t.targetUsername || t.contactName || '');
+        const isBetweenPeers =
+          (s === cleanSenderUser && tgt === cleanTargetUser) ||
+          (s === cleanTargetUser && tgt === cleanSenderUser);
+        if (!isBetweenPeers) continue;
 
-          const isSettlement = Boolean(
-            t.subType === 'SETTLEMENT' ||
-            String(t.id || '').startsWith('tx-settle-') ||
-            (t.originalTxId && String(t.originalTxId).startsWith('tx-settle-')) ||
-            (t.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(t.note)) ||
-            t.pendingSettlement?.status === 'PENDING'
-          );
-          if (isSettlement) {
-            hasActiveSettlementBetweenPeers = true;
-            break;
-          }
+        const isSettlement = Boolean(
+          t.subType === 'SETTLEMENT' ||
+          String(t.id || '').startsWith('tx-settle-') ||
+          (t.originalTxId && String(t.originalTxId).startsWith('tx-settle-')) ||
+          (t.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(t.note)) ||
+          t.pendingSettlement?.status === 'PENDING'
+        );
+        if (isSettlement) {
+          hasActiveSettlementBetweenPeers = true;
+          break;
         }
-        if (hasActiveSettlementBetweenPeers) break;
       }
+      if (hasActiveSettlementBetweenPeers) break;
+    }
 
-      if (hasActiveSettlementBetweenPeers) {
+    if (hasActiveSettlementBetweenPeers) {
+      if (isNewSettlementReq) {
         return res.status(409).json({
           success: false,
           conflict: true,
           error: 'يوجد طلب سداد معلق بالفعل بين هذين الحسابين وبانتظار البت فيه (إما القبول أو الرفض). لا يمكن إرسال طلب سداد جديد في نفس الوقت.',
+        });
+      } else if (transaction.mode === 'ONLINE' && !transaction.isDirectCashflow) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'يوجد طلب تسوية وسداد معلق حالياً بين هذين الحسابين وبانتظار اعتماده. لا يمكن إرسال معاملات أو ديون جديدة حتى يتم البت في طلب التسوية أولاً لمنع تضارب الحسابات.',
         });
       }
     }
@@ -11098,7 +11104,10 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       const txCurr = transaction.originalCurrency || 'USD';
       let notifTitle = '📩 معاملة جديدة بانتظار موافقتك!';
       let notifMsg = `أرسل لك @${cleanSenderUser} معاملة جديدة بمبلغ (${txAmt} ${txCurr}). يرجى المراجعة والقبول أو الرفض.`;
-      if (transaction.isRequestCashflow || transaction.flowType === 'EXPENSE' || transaction.flowType === 'INCOME') {
+      if (isNewSettlementReq) {
+        notifTitle = '🤝 طلب تسوية وتصفية حساب بانتظار موافقتك!';
+        notifMsg = `أرسل لك @${cleanSenderUser} طلب تسوية وتصفية ديون بمبلغ (${txAmt} ${txCurr})${transaction.note ? ` [${transaction.note}]` : ''}. يرجى المراجعة والاعتماد أو الرفض.`;
+      } else if (transaction.isRequestCashflow || transaction.flowType === 'EXPENSE' || transaction.flowType === 'INCOME') {
         if (transaction.flowType === 'EXPENSE') {
           notifTitle = '🧾 طلب تسجيل مصروف بانتظار موافقتك!';
           notifMsg = `أرسل لك @${cleanSenderUser} طلب تسجيل مصروف بمبلغ (${txAmt} ${txCurr}) (لا يعتبر ديناً). يرجى المراجعة والقبول أو الرفض.`;
@@ -12034,6 +12043,38 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       saveLedgers(ledgers);
       saveUsers(users);
 
+      // Clean up any pending notification for this transaction so the pending request message is removed for both parties
+      try {
+        const notifStore = getNotificationsStore();
+        let notifStoreChanged = false;
+        const pendingNotifIds = new Set([
+          `txpend_${cleanTxId}`,
+          foundTargetTx?.id ? `txpend_${foundTargetTx.id}` : '',
+          foundTargetTx?.originalTxId ? `txpend_${foundTargetTx.originalTxId}` : '',
+        ].filter(Boolean));
+
+        for (const [uKey, items] of Object.entries(notifStore.itemsByUser)) {
+          if (!Array.isArray(items)) continue;
+          const prevLen = items.length;
+          notifStore.itemsByUser[uKey] = items.filter((item) => {
+            if (!item) return false;
+            const matchesId = pendingNotifIds.has(item.id);
+            const matchesTx = item.transactionId && (
+              item.transactionId === cleanTxId ||
+              item.transactionId === foundTargetTx?.id ||
+              item.transactionId === foundTargetTx?.originalTxId
+            );
+            return !(item.type === 'TRANSACTION_PENDING' && (matchesId || matchesTx));
+          });
+          if (notifStore.itemsByUser[uKey].length !== prevLen) {
+            notifStoreChanged = true;
+          }
+        }
+        if (notifStoreChanged) {
+          saveNotificationsStore(notifStore);
+        }
+      } catch {}
+
       // Push persistent in-app notification to counterparty (zero emails)
       const notifyTarget = isCancelledBySender
         ? String(foundTargetTx?.targetUsername || '').trim().toLowerCase().replace(/^@+/, '')
@@ -12043,13 +12084,34 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         const respCurr = currency || foundTargetTx?.originalCurrency || 'USD';
         const canonicalNotifyTxKey = foundTargetTx?.originalTxId || foundTargetTx?.id || cleanTxId;
         const respSuffix = isConfirmed ? 'CONFIRMED' : (isCancelledBySender ? 'CANCELLED' : 'REJECTED');
+
+        const isSettlementTarget = Boolean(
+          foundTargetTx?.debtTransactionId ||
+          cleanTxId.startsWith('tx-settle-') ||
+          foundTargetTx?.subType === 'SETTLEMENT' ||
+          (foundTargetTx?.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل/i.test(foundTargetTx.note))
+        );
+
+        let finalNotifTitle = isConfirmed ? '✓ تم تأكيد المعاملة!' : (isCancelledBySender ? '✕ تم إلغاء المعاملة المعلقة' : '✕ تم رفض المعاملة');
+        let finalNotifMsg = isConfirmed
+          ? `قام @${cleanResponder} بالموافقة على المعاملة (${respAmt} ${respCurr}) وتم اعتمادها في السجل.`
+          : `قام @${cleanResponder} بـ${isCancelledBySender ? 'إلغاء' : 'رفض'} المعاملة (${respAmt} ${respCurr}).`;
+
+        if (isSettlementTarget) {
+          if (isConfirmed) {
+            finalNotifTitle = '🤝 ✓ تم اعتماد سداد وتصفية الحساب!';
+            finalNotifMsg = `قام @${cleanResponder} بالموافقة على طلب السداد (${respAmt} ${respCurr}) وتمت تصفية المعاملات بنجاح ✓`;
+          } else if (!isCancelledBySender) {
+            finalNotifTitle = '✕ تم رفض طلب تسوية الحساب';
+            finalNotifMsg = `قام @${cleanResponder} برفض طلب تسوية الحساب (${respAmt} ${respCurr}). ستبقى المعاملة مسجلة كـ مرفوضة.`;
+          }
+        }
+
         pushServerNotification(notifyTarget, {
           id: `txresp_${canonicalNotifyTxKey}_${respSuffix}`,
           type: isConfirmed ? 'TRANSACTION_CONFIRMED' : 'TRANSACTION_REJECTED',
-          title: isConfirmed ? '✓ تم تأكيد المعاملة!' : (isCancelledBySender ? '✕ تم إلغاء المعاملة المعلقة' : '✕ تم رفض المعاملة'),
-          message: isConfirmed
-            ? `قام @${cleanResponder} بالموافقة على المعاملة (${respAmt} ${respCurr}) وتم اعتمادها في السجل.`
-            : `قام @${cleanResponder} بـ${isCancelledBySender ? 'إلغاء' : 'رفض'} المعاملة (${respAmt} ${respCurr}).`,
+          title: finalNotifTitle,
+          message: finalNotifMsg,
           transactionId: canonicalNotifyTxKey,
           meta: {
             amount: respAmt,
