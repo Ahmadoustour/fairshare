@@ -2020,34 +2020,62 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               )}
 
                               {/* Debt Action Buttons: Extend Time & Professional Reminder & Creditor Actions */}
-                              {!tx.settled && tx.status !== 'REJECTED' && !isTxPending(tx) && (
-                                <div className="grid grid-cols-2 gap-2">
-                                  {tx.pendingExtension?.status === 'PENDING' && tx.signedAmount > 0 ? (
-                                    <div className="py-2 px-3 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-bold text-[11px] flex items-center justify-center gap-1.5 opacity-80 cursor-not-allowed select-none">
-                                      <Clock className="w-3.5 h-3.5" />
-                                      <span>{isArabic ? 'طلب تمديد قيد الانتظار ⏳' : 'Extension Pending ⏳'}</span>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onOpenExtendModal?.(tx);
-                                      }}
-                                      className="py-2 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
-                                    >
-                                      <Calendar className="w-3.5 h-3.5" />
-                                      <span>
-                                        {tx.signedAmount < 0
-                                          ? (isArabic ? 'تمديد المهلة (مباشر)' : 'Extend Time (Direct)')
-                                          : (isArabic ? 'طلب تمديد المهلة' : 'Request Extension')}
-                                      </span>
-                                    </button>
-                                  )}
+                              {!tx.settled && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
+                                const isDirectTx = Boolean(
+                                  tx.isDirectDebt ||
+                                  tx.isDirectCashflow ||
+                                  tx.flowType === 'INCOME' ||
+                                  tx.flowType === 'EXPENSE' ||
+                                  !tx.targetUsername ||
+                                  tx.contactId?.startsWith('c-local-') ||
+                                  tx.contactId?.startsWith('c-online-local-')
+                                );
 
-                                  {/* Professional Repayment Reminder */}
-                                  {true && (
-                                    tx.signedAmount < 0 ? (() => {
+                                if (isDirectTx) {
+                                  return (
+                                    <div className="pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onOpenExtendModal?.(tx);
+                                        }}
+                                        className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                      >
+                                        <Calendar className="w-3.5 h-3.5" />
+                                        <span>{isArabic ? 'تمديد المهلة' : 'Extend Deadline'}</span>
+                                      </button>
+                                    </div>
+                                  );
+                                }
+
+                                return (
+                                  <div className="grid grid-cols-2 gap-2">
+                                    {tx.pendingExtension?.status === 'PENDING' && tx.signedAmount > 0 ? (
+                                      <div className="py-2 px-3 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-bold text-[11px] flex items-center justify-center gap-1.5 opacity-80 cursor-not-allowed select-none">
+                                        <Clock className="w-3.5 h-3.5" />
+                                        <span>{isArabic ? 'طلب تمديد قيد الانتظار ⏳' : 'Extension Pending ⏳'}</span>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onOpenExtendModal?.(tx);
+                                        }}
+                                        className="py-2 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                      >
+                                        <Calendar className="w-3.5 h-3.5" />
+                                        <span>
+                                          {tx.signedAmount < 0
+                                            ? (isArabic ? 'تمديد المهلة' : 'Extend Deadline')
+                                            : (isArabic ? 'طلب تمديد المهلة' : 'Request Extension')}
+                                        </span>
+                                      </button>
+                                    )}
+
+                                    {/* Professional Repayment Reminder for Bilateral Friend Debts */}
+                                    {tx.signedAmount < 0 ? (() => {
                                       const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
                                       const cooldownMs = 24 * 60 * 60 * 1000;
                                       const isUnderCooldown = lastSent > 0 && Date.now() - lastSent < cooldownMs;
@@ -2086,66 +2114,62 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           </span>
                                         </button>
                                       );
-                                    })() : (
-                                      <div className="text-[11px] text-slate-400 flex items-center justify-center font-medium">
-                                        {isArabic ? 'مدين للمعاملة' : 'Debtor on entry'}
-                                      </div>
-                                    )
-                                  )}
+                                    })() : null}
 
-                                  {/* Creditor Unilateral Action: Forgive / Reduce Debt */}
-                                  {tx.signedAmount < 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onOpenDebtReductionModal?.(tx);
-                                      }}
-                                      className="col-span-2 py-2.5 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
-                                    >
-                                      <HeartHandshake className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                                      <span>{isArabic ? 'إجراءات الدائن: التنازل أو التخفيض 🤝' : 'Creditor: Forgive / Reduce Debt 🤝'}</span>
-                                    </button>
-                                  )}
+                                    {/* Creditor Unilateral Action: Forgive / Reduce Debt (Bilateral Friend Debts only) */}
+                                    {tx.signedAmount < 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onOpenDebtReductionModal?.(tx);
+                                        }}
+                                        className="col-span-2 py-2.5 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                      >
+                                        <HeartHandshake className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                                        <span>{isArabic ? 'إجراءات الدائن: التنازل أو التخفيض 🤝' : 'Creditor: Forgive / Reduce Debt 🤝'}</span>
+                                      </button>
+                                    )}
 
-                                  {/* Debt Amount Edit / Negotiation Button for Confirmed Debts (Strict Bilateral Max 3 Rounds Cap per 24 hours) */}
-                                  {tx.status !== 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
-                                    const negRounds = getNegotiationCountInLast24Hours(tx);
-                                    const isMaxNegotiations = negRounds >= 3;
+                                    {/* Debt Amount Edit / Negotiation Button for Bilateral Friend Debts */}
+                                    {tx.status !== 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
+                                      const negRounds = getNegotiationCountInLast24Hours(tx);
+                                      const isMaxNegotiations = negRounds >= 3;
 
-                                    return (
-                                      <div className="col-span-2 pt-1">
-                                        <button
-                                          type="button"
-                                          disabled={isMaxNegotiations}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            if (isMaxNegotiations) return;
-                                            if (onOpenNegotiateModal) {
-                                              onOpenNegotiateModal(tx);
-                                            } else {
-                                              handleStartEditPending(tx);
-                                            }
-                                          }}
-                                          title={isMaxNegotiations ? (isArabic ? 'تم استنفاد جولات التفاوض والتعديل (3/3 خلال 24 ساعة)' : 'Max negotiation rounds reached (3/3 in 24h)') : undefined}
-                                          className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
-                                            isMaxNegotiations
-                                              ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
-                                              : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
-                                          }`}
-                                        >
-                                          <Scale className="w-3.5 h-3.5" />
-                                          <span>
-                                            {isMaxNegotiations
-                                              ? (isArabic ? 'تم استنفاد جولات التفاوض (3/3 خلال 24 ساعة)' : 'Max negotiations reached (3/3 in 24h)')
-                                              : (isArabic ? `تعديل / مفاوضة على المبلغ (${negRounds}/3)` : `Modify / Negotiate Amount (${negRounds}/3)`)}
-                                          </span>
-                                        </button>
-                                      </div>
-                                    );
-                                  })()}
-                                </div>
-                              )}
+                                      return (
+                                        <div className="col-span-2 pt-1">
+                                          <button
+                                            type="button"
+                                            disabled={isMaxNegotiations}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              if (isMaxNegotiations) return;
+                                              if (onOpenNegotiateModal) {
+                                                onOpenNegotiateModal(tx);
+                                              } else {
+                                                handleStartEditPending(tx);
+                                              }
+                                            }}
+                                            title={isMaxNegotiations ? (isArabic ? 'تم استنفاد جولات التفاوض والتعديل (3/3 خلال 24 ساعة)' : 'Max negotiation rounds reached (3/3 in 24h)') : undefined}
+                                            className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                                              isMaxNegotiations
+                                                ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
+                                                : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
+                                            }`}
+                                          >
+                                            <Scale className="w-3.5 h-3.5" />
+                                            <span>
+                                              {isMaxNegotiations
+                                                ? (isArabic ? 'تم استنفاد جولات التفاوض (3/3 خلال 24 ساعة)' : 'Max negotiations reached (3/3 in 24h)')
+                                                : (isArabic ? `تعديل / مفاوضة على المبلغ (${negRounds}/3)` : `Modify / Negotiate Amount (${negRounds}/3)`)}
+                                            </span>
+                                          </button>
+                                        </div>
+                                      );
+                                    })()}
+                                  </div>
+                                );
+                              })()}
 
                               {/* Amount Modification History if any */}
                               {tx.amountModificationHistory && tx.amountModificationHistory.length > 0 && (

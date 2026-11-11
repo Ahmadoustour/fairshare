@@ -55,10 +55,13 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
   if (!isOpen || !transaction) return null;
 
   const isDirect = Boolean(
+    transaction.isDirectDebt ||
     transaction.isDirectCashflow ||
     transaction.flowType === 'EXPENSE' ||
     transaction.flowType === 'INCOME' ||
-    (!transaction.targetUsername && !transaction.senderUsername)
+    (!transaction.targetUsername && !transaction.senderUsername) ||
+    transaction.contactId?.startsWith('c-local-') ||
+    transaction.contactId?.startsWith('c-online-local-')
   );
   const isCreditor = transaction.signedAmount < 0; // they owe you -> YOU are the creditor
   const isDebtor = transaction.signedAmount > 0; // you owe them -> YOU are the debtor
@@ -174,18 +177,14 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 {isDirect
-                  ? (transaction.flowType === 'EXPENSE' || (transaction.isDirectCashflow && transaction.signedAmount < 0)
-                      ? (isArabic ? 'تمديد مهلة المصروف' : 'Extend Expense Due Date')
-                      : transaction.flowType === 'INCOME' || (transaction.isDirectCashflow && transaction.signedAmount > 0)
-                      ? (isArabic ? 'تمديد موعد استلام العائد' : 'Extend Income Due Date')
-                      : (isArabic ? 'تمديد مهلة الدين' : 'Extend Debt Due Date'))
+                  ? (isArabic ? 'تمديد المهلة' : 'Extend Deadline')
                   : isCreditor
-                  ? (isArabic ? 'تمديد مهلة الدين (مباشر)' : 'Extend Debt Due Date (Direct)')
+                  ? (isArabic ? 'تمديد المهلة' : 'Extend Deadline')
                   : (isArabic ? 'طلب تمديد مهلة الدين' : 'Request Debt Extension')}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isDirect
-                  ? (isArabic ? 'تحديد موعد استحقاق جديد' : 'Set a new due date')
+                  ? (isArabic ? 'تحديد موعد استحقاق جديد للمعاملة المباشرة' : 'Set a new due date')
                   : isCreditor
                   ? (isArabic ? 'بصفتك الدائن: يمكنك تمديد الأجل مباشرة دون الحاجة لموافقة' : 'As creditor: you can extend directly')
                   : (isArabic ? 'بصفتك المدين: سيتم إرسال الطلب للدائن للموافقة عليه' : 'As debtor: request will be sent to creditor for approval')}
