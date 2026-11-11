@@ -6861,6 +6861,18 @@ export default function App() {
     );
   }
 
+  const handleOpenFriendRequests = () => {
+    if (!authUser?.emailVerified) {
+      showToast(
+        isArabic
+          ? '⚠️ لا يمكنك إرسال طلبات صداقة جديدة حتى توثق حسابك بالبريد الإلكتروني.'
+          : '⚠️ You cannot send new friend requests until your account is verified with your email address.'
+      );
+      return;
+    }
+    setIsFriendRequestsOpen(true);
+  };
+
   return (
     <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
       {/* Toast Notification Banner */}
@@ -6930,7 +6942,7 @@ export default function App() {
             }}
             onOpenFriendRequests={
               activeAccount.mode === 'ONLINE' && authUser?.username
-                ? () => setIsFriendRequestsOpen(true)
+                ? handleOpenFriendRequests
                 : undefined
             }
             friendRequestsCount={activeAccount.mode === 'ONLINE' ? friendRequestsCount : 0}
@@ -7063,7 +7075,7 @@ export default function App() {
               onDeleteContact={handleDeleteContact}
               onOpenFriendRequests={
                 activeAccount.mode === 'ONLINE' && authUser?.username
-                  ? () => setIsFriendRequestsOpen(true)
+                  ? handleOpenFriendRequests
                   : undefined
               }
               friendRequestsCount={activeAccount.mode === 'ONLINE' ? friendRequestsCount : 0}
@@ -7239,7 +7251,7 @@ export default function App() {
           activeAccount.mode === 'ONLINE' && authUser?.username
             ? () => {
                 setIsQuickInputOpen(false);
-                setIsFriendRequestsOpen(true);
+                handleOpenFriendRequests();
               }
             : undefined
         }
@@ -7420,7 +7432,7 @@ export default function App() {
           activeAccount.mode === 'ONLINE' && authUser?.username
             ? () => {
                 setIsNotificationCenterOpen(false);
-                setIsFriendRequestsOpen(true);
+                handleOpenFriendRequests();
               }
             : undefined
         }
