@@ -20,8 +20,10 @@ export const PatternLock: React.FC<PatternLockProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [selectedDots, setSelectedDots] = useState<number[]>([]);
+  const selectedDotsRef = useRef<number[]>([]);
   const [currentPos, setCurrentPos] = useState<Point | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
+  const isDrawingRef = useRef(false);
 
   // Calculate 9 dot centers based on size
   const padding = size * 0.16;
@@ -58,14 +60,18 @@ export const PatternLock: React.FC<PatternLockProps> = ({
 
   const handleStart = (clientX: number, clientY: number) => {
     if (disabled) return;
+    isDrawingRef.current = true;
     setIsDrawing(true);
+
     const dot = getDotUnderPosition(clientX, clientY);
     if (dot !== null) {
+      selectedDotsRef.current = [dot];
       setSelectedDots([dot]);
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
         navigator.vibrate(12);
       }
     } else {
+      selectedDotsRef.current = [];
       setSelectedDots([]);
     }
 
@@ -76,7 +82,7 @@ export const PatternLock: React.FC<PatternLockProps> = ({
   };
 
   const handleMove = (clientX: number, clientY: number) => {
-    if (!isDrawing || disabled) return;
+    if (!isDrawingRef.current || disabled) return;
 
     if (containerRef.current) {
       const rect = containerRef.current.getBoundingClientRect();
@@ -84,8 +90,9 @@ export const PatternLock: React.FC<PatternLockProps> = ({
     }
 
     const dot = getDotUnderPosition(clientX, clientY);
-    if (dot !== null && !selectedDots.includes(dot)) {
-      const nextDots = [...selectedDots, dot];
+    if (dot !== null && !selectedDotsRef.current.includes(dot)) {
+      const nextDots = [...selectedDotsRef.current, dot];
+      selectedDotsRef.current = nextDots;
       setSelectedDots(nextDots);
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
         navigator.vibrate(15);
@@ -94,12 +101,22 @@ export const PatternLock: React.FC<PatternLockProps> = ({
   };
 
   const handleEnd = () => {
-    if (!isDrawing) return;
+    if (!isDrawingRef.current) return;
+    isDrawingRef.current = false;
     setIsDrawing(false);
     setCurrentPos(null);
 
-    if (selectedDots.length > 0) {
-      onComplete(selectedDots);
+    const completed = [...selectedDotsRef.current];
+    if (completed.length > 0) {
+      onComplete(completed);
+      // Immediately reset internal drawn dots so no frozen lines remain on screen
+      setTimeout(() => {
+        selectedDotsRef.current = [];
+        setSelectedDots([]);
+      }, 150);
+    } else {
+      selectedDotsRef.current = [];
+      setSelectedDots([]);
     }
   };
 
@@ -111,6 +128,14 @@ export const PatternLock: React.FC<PatternLockProps> = ({
   const onTouchMove = (e: React.TouchEvent) => {
     const touch = e.touches[0];
     handleMove(touch.clientX, touch.clientY);
+  };
+
+  const onTouchCancel = () => {
+    isDrawingRef.current = false;
+    setIsDrawing(false);
+    setCurrentPos(null);
+    selectedDotsRef.current = [];
+    setSelectedDots([]);
   };
 
   const onMouseDown = (e: React.MouseEvent) => {
@@ -125,8 +150,9 @@ export const PatternLock: React.FC<PatternLockProps> = ({
   useEffect(() => {
     if (isError) {
       const timer = setTimeout(() => {
+        selectedDotsRef.current = [];
         setSelectedDots([]);
-      }, 700);
+      }, 500);
       return () => clearTimeout(timer);
     }
   }, [isError]);
@@ -143,6 +169,7 @@ export const PatternLock: React.FC<PatternLockProps> = ({
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={handleEnd}
+      onTouchCancel={onTouchCancel}
       onMouseDown={onMouseDown}
       onMouseMove={onMouseMove}
       onMouseUp={handleEnd}

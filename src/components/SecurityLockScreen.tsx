@@ -127,25 +127,17 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
           </div>
         </div>
 
-        {/* Security Indicator Pill */}
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700/60 text-[11px] font-semibold text-slate-300 mb-2 shadow-xs">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="font-mono tracking-wider">FAIRSHARE</span>
-          <span className="text-slate-500">•</span>
-          <span>{isArabic ? 'أمان وقفل الحساب' : 'Account Security'}</span>
-        </div>
-
         <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white mb-1">
           {isArabic ? 'حسابك مقفل بأمان' : 'Account Securely Locked'}
         </h2>
         <p className="text-xs text-slate-400 font-medium max-w-xs leading-relaxed">
           {security.method === 'pattern'
             ? isArabic
-              ? 'ارسم نمط القفل لفتح سجلاتك ومعاملاتك'
-              : 'Draw your pattern to unlock records'
+              ? 'ارسم النمط لفتح حسابك'
+              : 'Draw pattern to open your account'
             : isArabic
-            ? 'أدخل رمز PIN المكون من 4 أرقام للمتابعة'
-            : 'Enter your 4-digit PIN to continue'}
+            ? 'اكتب الكود لفتح حسابك'
+            : 'Enter code to open your account'}
         </p>
 
         {/* Error Feedback */}

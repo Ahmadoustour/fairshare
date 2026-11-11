@@ -1325,6 +1325,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (!isConfirmingPattern) {
       setPatternInput(points);
       setIsConfirmingPattern(true);
+      setPatternAttemptKey((k) => k + 1);
     } else {
       const match =
         points.length === patternInput.length &&
