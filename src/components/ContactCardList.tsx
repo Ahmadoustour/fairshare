@@ -18,7 +18,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
-import { formatCurrencyValue, formatRawInCurrency, getPaymentMethodPhrase, convertToBase } from '../utils/currencyRates';
+import { formatCurrencyValue, formatRawInCurrency, getPaymentMethodPhrase, getTransactionTermBadge, convertToBase } from '../utils/currencyRates';
 import { getRemainingTimeText } from '../services/notificationService';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { SettleConfirmModal, RepaymentPaymentMeta } from './SettleConfirmModal';
@@ -649,7 +649,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                             <div className="grid grid-cols-2 gap-2">
                               <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
                                 <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
-                                  {isArabic ? 'كم أعطاك (أخذت منه):' : 'What he gave you (took from him):'}
+                                  {isArabic ? 'دين عليك' : 'Debt You Owe'}
                                 </span>
                                 <span className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
                                   {hideBalances ? '••••' : `+${formatCurrencyValue(activeDebtGiven, currencyCode, isArabic)}`}
@@ -658,7 +658,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
                               <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
                                 <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
-                                  {isArabic ? 'كم دفعت له (أخذ منك):' : 'What you paid him (took from you):'}
+                                  {isArabic ? 'دين لك' : 'Debt Owed to You'}
                                 </span>
                                 <span className="text-xs sm:text-sm font-bold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
                                   {hideBalances ? '••••' : `-${formatCurrencyValue(activeDebtPaid, currencyCode, isArabic)}`}
@@ -678,7 +678,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                             <div className="grid grid-cols-2 gap-2">
                               <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
                                 <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
-                                  {isArabic ? 'العوائد (دخل المحفظة):' : 'Returns (Cash Inflow):'}
+                                  {isArabic ? 'عوائد' : 'Income'}
                                 </span>
                                 <span className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
                                   {hideBalances ? '••••' : `+${formatCurrencyValue(cashflowIn, currencyCode, isArabic)}`}
@@ -687,7 +687,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
                               <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 shadow-xs">
                                 <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
-                                  {isArabic ? 'المصاريف (خرج من المحفظة):' : 'Expenses (Cash Outflow):'}
+                                  {isArabic ? 'مصاريف' : 'Expenses'}
                                 </span>
                                 <span className="text-xs sm:text-sm font-bold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
                                   {hideBalances ? '••••' : `-${formatCurrencyValue(cashflowOut, currencyCode, isArabic)}`}
@@ -830,20 +830,20 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                     {tx.note || translatedCat}
                                   </span>
                                   <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                                    {tx.settled ? (
+                                    <span
+                                      className={`text-[9px] px-1.5 py-0.5 rounded font-medium border ${
+                                        isCredit
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
+                                          : 'bg-rose-50 text-rose-700 border-rose-200/70 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
+                                      }`}
+                                    >
+                                      {getTransactionTermBadge(tx, isArabic)}
+                                    </span>
+
+                                    {tx.settled && (
                                       <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-emerald-500/10 text-emerald-700 border-emerald-500/30 dark:text-emerald-300">
                                         <CheckCircle className="w-2.5 h-2.5 stroke-[2.5]" />
                                         <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled ✓'}</span>
-                                      </span>
-                                    ) : (
-                                      <span
-                                        className={`text-[9px] px-1.5 py-0.5 rounded font-medium border ${
-                                          isCredit
-                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
-                                            : 'bg-rose-50 text-rose-700 border-rose-200/70 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
-                                        }`}
-                                      >
-                                        {getPaymentMethodPhrase(tx.flowType || isCredit, tx.originalCurrency || 'USD', isArabic)}
                                       </span>
                                     )}
 

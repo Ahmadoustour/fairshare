@@ -415,6 +415,50 @@ export function getPaymentMethodPhrase(
 }
 
 /**
+ * Returns formatted transaction type with term status:
+ * - دين لك (بأجل / من دون أجل)
+ * - دين عليك (بأجل / من دون أجل)
+ * - مصاريف (بأجل / من دون أجل)
+ * - عوائد (بأجل / من دون أجل)
+ */
+export function getTransactionTermBadge(
+  tx: { flowType?: string; isDirectCashflow?: boolean; signedAmount?: number; dueDate?: string | null; type?: string },
+  isArabic: boolean = true
+): string {
+  const isExpense = tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && (tx.signedAmount ?? 0) < 0);
+  const isIncome = tx.flowType === 'INCOME' || (tx.isDirectCashflow && (tx.signedAmount ?? 0) > 0);
+  const isLent = !isExpense && !isIncome && (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
+  const hasTerm = Boolean(tx.dueDate);
+
+  if (isExpense) {
+    if (isArabic) {
+      return hasTerm ? 'مصاريف بأجل' : 'مصاريف من دون أجل';
+    }
+    return hasTerm ? 'Expenses (Dated)' : 'Expenses (Undated)';
+  }
+
+  if (isIncome) {
+    if (isArabic) {
+      return hasTerm ? 'عوائد بأجل' : 'عوائد من دون أجل';
+    }
+    return hasTerm ? 'Income (Dated)' : 'Income (Undated)';
+  }
+
+  if (isLent) {
+    if (isArabic) {
+      return hasTerm ? 'دين لك بأجل' : 'دين لك من دون أجل';
+    }
+    return hasTerm ? 'Debt Owed to You (Dated)' : 'Debt Owed to You (Undated)';
+  }
+
+  if (isArabic) {
+    return hasTerm ? 'دين عليك بأجل' : 'دين عليك من دون أجل';
+  }
+  return hasTerm ? 'Debt You Owe (Dated)' : 'Debt You Owe (Undated)';
+}
+
+
+/**
  * Calculates a transaction's value in a given target currency.
  * CRITICAL IMMUTABILITY RULE:
  * If targetCurrency matches tx.originalCurrency, returns the exact originalAmount!

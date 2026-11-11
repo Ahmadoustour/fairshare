@@ -1447,11 +1447,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium flex-shrink-0">
                                   {isDirect
                                     ? (isIncome
-                                        ? (hasDueDate(tx) ? (isArabic ? '• عائد بأجل ⏳' : '• Dated Income ⏳') : (isArabic ? '• عوائد كاش (+)' : '• Cash Income (+)'))
-                                        : (hasDueDate(tx) ? (isArabic ? '• مصروف بأجل ⏳' : '• Dated Expense ⏳') : (isArabic ? '• مصاريف كاش (-)' : '• Cash Expense (-)')))
+                                        ? (hasDueDate(tx) ? (isArabic ? '• عوائد بأجل ⏳' : '• Dated Income ⏳') : (isArabic ? '• عوائد من دون أجل' : '• Income (Undated)'))
+                                        : (hasDueDate(tx) ? (isArabic ? '• مصاريف بأجل ⏳' : '• Dated Expense ⏳') : (isArabic ? '• مصاريف من دون أجل' : '• Expenses (Undated)')))
                                     : (isCredit
-                                        ? (hasDueDate(tx) ? (isArabic ? '• دين عليك بأجل ⏳' : '• Dated Debt (Owe) ⏳') : (isArabic ? '• أعطاك (أنت مدين له)' : '• Gave you (You owe)'))
-                                        : (hasDueDate(tx) ? (isArabic ? '• دين لك بأجل ⏳' : '• Dated Debt (Owed) ⏳') : (isArabic ? '• دفعت له (هو مدين لك)' : '• You paid (Owes you)')))}
+                                        ? (hasDueDate(tx) ? (isArabic ? '• دين عليك بأجل ⏳' : '• Dated Debt (Owe) ⏳') : (isArabic ? '• دين عليك من دون أجل' : '• Debt You Owe (Undated)'))
+                                        : (hasDueDate(tx) ? (isArabic ? '• دين لك بأجل ⏳' : '• Dated Debt (Owed) ⏳') : (isArabic ? '• دين لك من دون أجل' : '• Debt Owed to You (Undated)')))}
                                 </span>
                               </div>
 
