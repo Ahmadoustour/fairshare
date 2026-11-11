@@ -32,7 +32,6 @@ import {
   formatCurrencyValue,
   formatRawInCurrency,
   getPaymentMethodPhrase,
-  getTransactionTermBadge,
   formatTransactionInCurrency,
   convertToBase,
   convertFromBase,
@@ -1446,8 +1445,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <bdi>{tx.contactName}</bdi>
                                 </span>
                                 <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium flex-shrink-0">
-                                  {isDirect
-                                    ? (isIncome
+                                  {isDirect || isIncome || isExpense
+                                    ? ((isIncome || (isDirect && isCredit))
                                         ? (hasDueDate(tx) ? (isArabic ? '• عوائد بأجل ⏳' : '• Dated Income ⏳') : (isArabic ? '• عوائد من دون أجل' : '• Income (Undated)'))
                                         : (hasDueDate(tx) ? (isArabic ? '• مصاريف بأجل ⏳' : '• Dated Expense ⏳') : (isArabic ? '• مصاريف من دون أجل' : '• Expenses (Undated)')))
                                     : (isCredit
@@ -1534,17 +1533,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                         {/* Badges Row - Clean, spaced, wrap naturally */}
                         <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400 flex-wrap pt-0.5">
-                          {/* Currency / Payment method */}
-                          <span
-                            className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md font-semibold border ${
-                              isCredit
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
-                                : 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
-                            }`}
-                          >
-                            {getTransactionTermBadge(tx, isArabic)}
-                          </span>
-
                           {/* Category tag */}
                           {(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [tx.category]).map((tag, idx) => (
                             <span
@@ -1588,12 +1576,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <span>{isArabic ? 'بانتظار التأكيد' : 'Pending'}</span>
                                 </span>
                               )}
-                              {tx.isDirectDebt && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-teal-700 dark:text-teal-300 bg-teal-500/15 border border-teal-500/30 px-2 py-0.5 rounded-md">
-                                  <span>🤝</span>
-                                  <span>{isArabic ? 'دين مباشر' : 'Direct Debt'}</span>
-                                </span>
-                              )}
                               {tx.status === 'CONFIRMED' && !tx.isDirectDebt && !tx.isDirectCashflow && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                                   <ShieldCheck className="w-2.5 h-2.5" />
@@ -1604,12 +1586,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-500/15 border border-blue-500/30 px-2 py-0.5 rounded-md">
                                   <span>📩</span>
                                   <span>{isArabic ? 'طلب متبادل (غير دين)' : 'Peer Request'}</span>
-                                </span>
-                              )}
-                              {tx.isDirectCashflow && !tx.isRequestCashflow && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded-md">
-                                  <span>👤</span>
-                                  <span>{isArabic ? 'محلي أونلاين' : 'Local Online'}</span>
                                 </span>
                               )}
                             </>

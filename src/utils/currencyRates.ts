@@ -432,29 +432,29 @@ export function getTransactionTermBadge(
 
   if (isExpense) {
     if (isArabic) {
-      return hasTerm ? 'مصاريف بأجل' : 'مصاريف من دون أجل';
+      return hasTerm ? 'مصاريف بأجل ⏳' : 'مصاريف من دون أجل';
     }
-    return hasTerm ? 'Expenses (Dated)' : 'Expenses (Undated)';
+    return hasTerm ? 'Expenses (Dated) ⏳' : 'Expenses (Undated)';
   }
 
   if (isIncome) {
     if (isArabic) {
-      return hasTerm ? 'عوائد بأجل' : 'عوائد من دون أجل';
+      return hasTerm ? 'عوائد بأجل ⏳' : 'عوائد من دون أجل';
     }
-    return hasTerm ? 'Income (Dated)' : 'Income (Undated)';
+    return hasTerm ? 'Income (Dated) ⏳' : 'Income (Undated)';
   }
 
   if (isLent) {
     if (isArabic) {
-      return hasTerm ? 'دين لك بأجل' : 'دين لك من دون أجل';
+      return hasTerm ? 'دين لك بأجل ⏳' : 'دين لك من دون أجل';
     }
-    return hasTerm ? 'Debt Owed to You (Dated)' : 'Debt Owed to You (Undated)';
+    return hasTerm ? 'Debt Owed to You (Dated) ⏳' : 'Debt Owed to You (Undated)';
   }
 
   if (isArabic) {
-    return hasTerm ? 'دين عليك بأجل' : 'دين عليك من دون أجل';
+    return hasTerm ? 'دين عليك بأجل ⏳' : 'دين عليك من دون أجل';
   }
-  return hasTerm ? 'Debt You Owe (Dated)' : 'Debt You Owe (Undated)';
+  return hasTerm ? 'Debt You Owe (Dated) ⏳' : 'Debt You Owe (Undated)';
 }
 
 
