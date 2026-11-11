@@ -11,6 +11,18 @@ interface PinKeypadProps {
   isError?: boolean;
 }
 
+const KEYPAD_BUTTONS = [
+  { digit: '1', sub: '•' },
+  { digit: '2', sub: 'ABC' },
+  { digit: '3', sub: 'DEF' },
+  { digit: '4', sub: 'GHI' },
+  { digit: '5', sub: 'JKL' },
+  { digit: '6', sub: 'MNO' },
+  { digit: '7', sub: 'PQRS' },
+  { digit: '8', sub: 'TUV' },
+  { digit: '9', sub: 'WXYZ' },
+];
+
 export const PinKeypad: React.FC<PinKeypadProps> = ({
   pin,
   maxDigits = 4,
@@ -20,8 +32,6 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
   showBiometric = false,
   isError = false,
 }) => {
-  const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
-
   const handleDigit = (digit: string) => {
     if (pin.length < maxDigits) {
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
@@ -39,40 +49,46 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
   };
 
   return (
-    <div className="w-full max-w-[280px] mx-auto flex flex-col items-center gap-6">
+    <div className="w-full max-w-[280px] sm:max-w-[300px] mx-auto flex flex-col items-center gap-7 select-none">
       {/* PIN Dots Indicator */}
       <div
-        className={`flex items-center justify-center gap-4 transition-transform duration-200 ${
-          isError ? 'animate-bounce text-rose-500' : ''
+        className={`flex items-center justify-center gap-4.5 py-1 transition-transform duration-200 ${
+          isError ? 'animate-bounce' : ''
         }`}
+        dir="ltr"
       >
         {Array.from({ length: maxDigits }).map((_, i) => {
           const isFilled = i < pin.length;
           return (
             <div
               key={i}
-              className={`w-4 h-4 rounded-full transition-all duration-150 ${
+              className={`w-4 h-4 rounded-full transition-all duration-200 ${
                 isFilled
                   ? isError
-                    ? 'bg-rose-500 scale-125 shadow-md shadow-rose-500/50'
-                    : 'bg-emerald-500 scale-125 shadow-md shadow-emerald-500/50'
-                  : 'bg-slate-200 dark:bg-slate-700/80 border border-slate-300 dark:border-slate-600'
+                    ? 'bg-rose-500 scale-125 shadow-lg shadow-rose-500/60 ring-4 ring-rose-500/20'
+                    : 'bg-emerald-400 scale-125 shadow-lg shadow-emerald-400/60 ring-4 ring-emerald-400/20'
+                  : 'bg-slate-800/80 border-2 border-slate-600/70'
               }`}
             />
           );
         })}
       </div>
 
-      {/* Numeric Grid (3x4) */}
-      <div className="grid grid-cols-3 gap-3.5 w-full">
-        {digits.map((digit) => (
+      {/* Numeric Grid (3x4 strictly LTR like iOS/Android hardware keypads) */}
+      <div className="grid grid-cols-3 gap-3.5 sm:gap-4 w-full" dir="ltr">
+        {KEYPAD_BUTTONS.map(({ digit, sub }) => (
           <button
             key={digit}
             type="button"
             onClick={() => handleDigit(digit)}
-            className="w-16 h-16 sm:w-18 sm:h-18 mx-auto rounded-2xl bg-white dark:bg-[#161B26] hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800 text-xl font-bold text-slate-800 dark:text-slate-100 shadow-sm active:scale-95 transition-all flex items-center justify-center cursor-pointer select-none"
+            className="w-17 h-17 sm:w-19 sm:h-19 mx-auto rounded-full bg-slate-800/70 hover:bg-slate-700/80 active:bg-slate-600/90 active:scale-95 border border-slate-700/70 text-slate-100 shadow-md backdrop-blur-md flex flex-col items-center justify-center transition-all cursor-pointer select-none group"
           >
-            {digit}
+            <span className="text-xl sm:text-2xl font-bold tracking-tight leading-none text-white group-hover:text-emerald-300 transition-colors">
+              {digit}
+            </span>
+            <span className="text-[9px] tracking-widest text-slate-400/80 font-mono font-medium mt-0.5 uppercase">
+              {sub}
+            </span>
           </button>
         ))}
 
@@ -83,21 +99,26 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
               type="button"
               onClick={onBiometric}
               title="بصمة الإصبع"
-              className="w-16 h-16 sm:w-18 sm:h-18 rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+              className="w-17 h-17 sm:w-19 sm:h-19 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center active:scale-95 transition-all cursor-pointer shadow-sm shadow-emerald-500/10"
             >
-              <Fingerprint className="w-7 h-7 stroke-[2]" />
+              <Fingerprint className="w-7 h-7 stroke-[2.2]" />
             </button>
           ) : (
-            <div className="w-16 h-16 sm:w-18 sm:h-18" />
+            <div className="w-17 h-17 sm:w-19 sm:h-19" />
           )}
         </div>
 
         <button
           type="button"
           onClick={() => handleDigit('0')}
-          className="w-16 h-16 sm:w-18 sm:h-18 mx-auto rounded-2xl bg-white dark:bg-[#161B26] hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800 text-xl font-bold text-slate-800 dark:text-slate-100 shadow-sm active:scale-95 transition-all flex items-center justify-center cursor-pointer select-none"
+          className="w-17 h-17 sm:w-19 sm:h-19 mx-auto rounded-full bg-slate-800/70 hover:bg-slate-700/80 active:bg-slate-600/90 active:scale-95 border border-slate-700/70 text-slate-100 shadow-md backdrop-blur-md flex flex-col items-center justify-center transition-all cursor-pointer select-none group"
         >
-          0
+          <span className="text-xl sm:text-2xl font-bold tracking-tight leading-none text-white group-hover:text-emerald-300 transition-colors">
+            0
+          </span>
+          <span className="text-[9px] tracking-widest text-slate-400/80 font-mono font-medium mt-0.5">
+            +
+          </span>
         </button>
 
         <button
@@ -105,10 +126,10 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
           onClick={handleDelete}
           aria-label="حذف"
           disabled={pin.length === 0}
-          className={`w-16 h-16 sm:w-18 sm:h-18 mx-auto rounded-2xl flex items-center justify-center active:scale-95 transition-all select-none ${
+          className={`w-17 h-17 sm:w-19 sm:h-19 mx-auto rounded-full flex items-center justify-center active:scale-95 transition-all select-none ${
             pin.length > 0
-              ? 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'
-              : 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+              ? 'text-slate-300 hover:text-white hover:bg-slate-800/50 cursor-pointer active:bg-slate-700/60'
+              : 'text-slate-600/40 cursor-not-allowed'
           }`}
         >
           <Delete className="w-6 h-6 stroke-[2]" />

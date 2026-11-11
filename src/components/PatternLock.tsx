@@ -24,7 +24,7 @@ export const PatternLock: React.FC<PatternLockProps> = ({
   const [isDrawing, setIsDrawing] = useState(false);
 
   // Calculate 9 dot centers based on size
-  const padding = size * 0.15;
+  const padding = size * 0.16;
   const gridStep = (size - 2 * padding) / 2;
 
   const dotCenters: Point[] = Array.from({ length: 9 }, (_, index) => {
@@ -103,7 +103,6 @@ export const PatternLock: React.FC<PatternLockProps> = ({
     }
   };
 
-  // Touch event handlers
   const onTouchStart = (e: React.TouchEvent) => {
     const touch = e.touches[0];
     handleStart(touch.clientX, touch.clientY);
@@ -114,7 +113,6 @@ export const PatternLock: React.FC<PatternLockProps> = ({
     handleMove(touch.clientX, touch.clientY);
   };
 
-  // Mouse event handlers
   const onMouseDown = (e: React.MouseEvent) => {
     handleStart(e.clientX, e.clientY);
   };
@@ -133,10 +131,14 @@ export const PatternLock: React.FC<PatternLockProps> = ({
     }
   }, [isError]);
 
+  const strokeColor = isError ? '#EF4444' : '#10B981';
+
   return (
     <div
       ref={containerRef}
-      className="relative select-none touch-none mx-auto cursor-pointer"
+      className={`relative select-none touch-none mx-auto cursor-pointer rounded-3xl p-2 transition-all duration-200 ${
+        isError ? 'animate-shake' : ''
+      }`}
       style={{ width: size, height: size }}
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
@@ -146,12 +148,19 @@ export const PatternLock: React.FC<PatternLockProps> = ({
       onMouseUp={handleEnd}
       onMouseLeave={handleEnd}
     >
-      {/* SVG Connecting Lines */}
+      {/* SVG Connecting Lines with glowing filter */}
       <svg
         className="absolute inset-0 pointer-events-none"
         width={size}
         height={size}
       >
+        <defs>
+          <filter id="lineGlow" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="3" result="blur" />
+            <feComposite in="SourceGraphic" in2="blur" operator="over" />
+          </filter>
+        </defs>
+
         {/* Lines between connected dots */}
         {selectedDots.map((dotIndex, i) => {
           if (i === 0) return null;
@@ -164,15 +173,16 @@ export const PatternLock: React.FC<PatternLockProps> = ({
               y1={prev.y}
               x2={curr.x}
               y2={curr.y}
-              stroke={isError ? '#EF4444' : '#10B981'}
+              stroke={strokeColor}
               strokeWidth="4"
               strokeLinecap="round"
+              filter="url(#lineGlow)"
               className="transition-colors duration-200"
             />
           );
         })}
 
-        {/* Dynamic active line from last dot to current finger/mouse */}
+        {/* Dynamic active line from last dot to current pointer */}
         {isDrawing && selectedDots.length > 0 && currentPos && !isError && (
           <line
             x1={dotCenters[selectedDots[selectedDots.length - 1]].x}
@@ -182,7 +192,8 @@ export const PatternLock: React.FC<PatternLockProps> = ({
             stroke="#10B981"
             strokeWidth="3.5"
             strokeLinecap="round"
-            opacity="0.8"
+            opacity="0.85"
+            filter="url(#lineGlow)"
           />
         )}
       </svg>
@@ -197,8 +208,8 @@ export const PatternLock: React.FC<PatternLockProps> = ({
             style={{
               left: center.x,
               top: center.y,
-              width: gridStep * 0.7,
-              height: gridStep * 0.7,
+              width: gridStep * 0.72,
+              height: gridStep * 0.72,
             }}
           >
             {/* Outer halo when active */}
@@ -206,8 +217,8 @@ export const PatternLock: React.FC<PatternLockProps> = ({
               className={`w-full h-full rounded-full transition-all duration-200 flex items-center justify-center ${
                 isSelected
                   ? isError
-                    ? 'bg-rose-500/20 scale-100'
-                    : 'bg-emerald-500/20 scale-100 ring-2 ring-emerald-500/40'
+                    ? 'bg-rose-500/20 scale-100 ring-2 ring-rose-500/50 shadow-lg shadow-rose-500/30'
+                    : 'bg-emerald-500/20 scale-100 ring-2 ring-emerald-400/50 shadow-lg shadow-emerald-500/30'
                   : 'scale-75'
               }`}
             >
@@ -216,9 +227,9 @@ export const PatternLock: React.FC<PatternLockProps> = ({
                 className={`rounded-full transition-all duration-150 ${
                   isSelected
                     ? isError
-                      ? 'w-4 h-4 bg-rose-500 shadow-md shadow-rose-500/50 scale-110'
-                      : 'w-4 h-4 bg-emerald-500 shadow-md shadow-emerald-500/50 scale-110'
-                    : 'w-3.5 h-3.5 bg-slate-300 dark:bg-slate-700'
+                      ? 'w-4 h-4 bg-rose-500 shadow-md shadow-rose-500/60 scale-110'
+                      : 'w-4 h-4 bg-emerald-400 shadow-md shadow-emerald-400/60 scale-110'
+                    : 'w-3.5 h-3.5 bg-slate-500/70 dark:bg-slate-600/80'
                 }`}
               />
             </div>
