@@ -541,11 +541,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           ({contactTxs.length})
                         </span>
                       </h4>
-                      {Boolean(net.humanReadableText) && (
-                        <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
-                          {hideBalances ? '••••••' : net.humanReadableText}
-                        </p>
-                      )}
                     </div>
                   </div>
 

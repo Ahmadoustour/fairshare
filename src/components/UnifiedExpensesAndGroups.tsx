@@ -1444,15 +1444,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <span className="text-sm font-bold text-slate-900 dark:text-zinc-100 break-words">
                                   <bdi>{tx.contactName}</bdi>
                                 </span>
-                                <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium flex-shrink-0">
-                                  {isDirect || isIncome || isExpense
-                                    ? ((isIncome || (isDirect && isCredit))
-                                        ? (hasDueDate(tx) ? (isArabic ? '• عوائد بأجل ⏳' : '• Dated Income ⏳') : (isArabic ? '• عوائد من دون أجل' : '• Income (Undated)'))
-                                        : (hasDueDate(tx) ? (isArabic ? '• مصاريف بأجل ⏳' : '• Dated Expense ⏳') : (isArabic ? '• مصاريف من دون أجل' : '• Expenses (Undated)')))
-                                    : (isCredit
-                                        ? (hasDueDate(tx) ? (isArabic ? '• دين عليك بأجل ⏳' : '• Dated Debt (Owe) ⏳') : (isArabic ? '• دين عليك من دون أجل' : '• Debt You Owe (Undated)'))
-                                        : (hasDueDate(tx) ? (isArabic ? '• دين لك بأجل ⏳' : '• Dated Debt (Owed) ⏳') : (isArabic ? '• دين لك من دون أجل' : '• Debt Owed to You (Undated)')))}
-                                </span>
                               </div>
 
                               {tx.note && !isExpanded && (
@@ -1533,6 +1524,77 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                         {/* Badges Row - Clean, spaced, wrap naturally */}
                         <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400 flex-wrap pt-0.5">
+                          {/* Comprehensive Transaction Type Badge (Direct vs Request, Dated vs Undated) */}
+                          {(() => {
+                            const isDirectCashflow = !!tx.isDirectCashflow;
+                            const isDirectDebt = !!tx.isDirectDebt;
+                            const isRequestCashflow = !!tx.isRequestCashflow;
+                            const hasTargetUser = Boolean(tx.targetUsername && tx.targetUsername.trim().length > 0);
+                            const isFriend = !isDirectCashflow && !isDirectDebt && (hasTargetUser || isRequestCashflow || (tx.contactName && tx.contactName.startsWith('@')));
+
+                            const isIncome = tx.flowType === 'INCOME' || (isDirectCashflow && tx.signedAmount > 0);
+                            const isExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && tx.signedAmount < 0);
+                            const hasTerm = typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0;
+
+                            let badgeText = '';
+                            let badgeColor = '';
+
+                            if (isExpense) {
+                              badgeColor = 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
+                              if (isFriend) {
+                                badgeText = isArabic
+                                  ? (hasTerm ? 'طلب سداد المصروف بأجل ⏳' : 'طلب سداد المصروف')
+                                  : (hasTerm ? 'Expense Request (Dated) ⏳' : 'Expense Request');
+                              } else {
+                                badgeText = isArabic
+                                  ? (hasTerm ? 'مصروف مباشر بأجل ⏳' : 'مصروف مباشر من دون أجل')
+                                  : (hasTerm ? 'Direct Expense (Dated) ⏳' : 'Direct Expense (Undated)');
+                              }
+                            } else if (isIncome) {
+                              badgeColor = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+                              if (isFriend) {
+                                badgeText = isArabic
+                                  ? (hasTerm ? 'طلب استلام عائد بأجل ⏳' : 'طلب استلام عائد')
+                                  : (hasTerm ? 'Income Request (Dated) ⏳' : 'Income Request');
+                              } else {
+                                badgeText = isArabic
+                                  ? (hasTerm ? 'عائد مباشر بأجل ⏳' : 'عائد مباشر من دون أجل')
+                                  : (hasTerm ? 'Direct Income (Dated) ⏳' : 'Direct Income (Undated)');
+                              }
+                            } else if (!isCredit) {
+                              // دين لك (أنت أقرضت)
+                              badgeColor = 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30';
+                              if (isFriend) {
+                                badgeText = isArabic
+                                  ? (hasTerm ? 'طلب دين لك بأجل ⏳' : 'طلب دين لك من دون أجل')
+                                  : (hasTerm ? 'Debt Request (Owed to You) ⏳' : 'Debt Request (Owed to You)');
+                              } else {
+                                badgeText = isArabic
+                                  ? (hasTerm ? 'دين مباشر لك بأجل ⏳' : 'دين مباشر لك من دون أجل')
+                                  : (hasTerm ? 'Direct Debt (Owed to You) ⏳' : 'Direct Debt (Owed to You)');
+                              }
+                            } else {
+                              // دين عليك (أنت استدنت)
+                              badgeColor = 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
+                              if (isFriend) {
+                                badgeText = isArabic
+                                  ? (hasTerm ? 'طلب دين عليك بأجل ⏳' : 'طلب دين عليك من دون أجل')
+                                  : (hasTerm ? 'Debt Request (You Owe) ⏳' : 'Debt Request (You Owe)');
+                              } else {
+                                badgeText = isArabic
+                                  ? (hasTerm ? 'دين مباشر عليك بأجل ⏳' : 'دين مباشر عليك من دون أجل')
+                                  : (hasTerm ? 'Direct Debt (You Owe) ⏳' : 'Direct Debt (You Owe)');
+                              }
+                            }
+
+                            return (
+                              <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border shadow-2xs ${badgeColor}`}>
+                                {hasTerm && <Clock className="w-2.5 h-2.5" />}
+                                <span>{badgeText}</span>
+                              </span>
+                            );
+                          })()}
+
                           {/* Category tag */}
                           {(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [tx.category]).map((tag, idx) => (
                             <span
@@ -1605,21 +1667,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               <Coins className="w-2.5 h-2.5" />
                               <span>{isArabic ? 'سداد جزئي' : 'Partially Repaid'}</span>
                             </span>
-                          )}
-
-                          {/* Dated Expense and Dated Income specific badges */}
-                          {tx.dueDate && !tx.settled && tx.status !== 'REJECTED' && (
-                            tx.flowType === 'EXPENSE' || (isDirect && tx.signedAmount < 0) ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
-                                <Clock className="w-2.5 h-2.5" />
-                                <span>{isArabic ? 'مصروف بأجل ⏳' : 'Dated Expense ⏳'}</span>
-                              </span>
-                            ) : tx.flowType === 'INCOME' || (isDirect && tx.signedAmount > 0) ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
-                                <Clock className="w-2.5 h-2.5" />
-                                <span>{isArabic ? 'عائد بأجل ⏳' : 'Dated Revenue ⏳'}</span>
-                              </span>
-                            ) : null
                           )}
 
                           {tx.status === 'REJECTED' && (() => {
