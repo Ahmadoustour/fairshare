@@ -4183,15 +4183,17 @@ export default function App() {
     }
   ) => {
     const isRequestCashflow = Boolean(tx.isRequestCashflow);
-    const isConfirmedRequest = Boolean(
-      isRequestCashflow &&
-      (tx.status === 'CONFIRMED' || tx.isImmutable)
+    const isFullySettled = Boolean(
+      tx.settled === true || (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0)
     );
-    if (isConfirmedRequest) {
+    const isDatedRequest = Boolean(isRequestCashflow && tx.dueDate);
+
+    // Rule: Impossible to modify after full settlement (سداد كامل). Before settlement or partial settlement is allowed for dated requests!
+    if (isRequestCashflow && (isFullySettled || !isDatedRequest)) {
       showToast(
         isArabic
-          ? '⛔ لا يمكن تعديل معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر لحماية الحقوق والنزاهة المالية.'
-          : '⛔ Confirmed request transactions cannot be edited after peer approval.'
+          ? '⛔ لا يمكن تعديل معاملات الطلب بعد سدادها بالكامل لحماية النزاهة المالية والحقوق.'
+          : '⛔ Fully settled request transactions cannot be modified.'
       );
       return;
     }
@@ -4227,6 +4229,20 @@ export default function App() {
         return;
       }
 
+      // If there are partial repayments on this dated transaction, new amount cannot be less than already repaid!
+      const actualRepaid = Array.isArray(tx.repaymentHistory)
+        ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
+        : 0;
+
+      if (actualRepaid > 0 && newAmt < actualRepaid - 0.0001) {
+        showToast(
+          isArabic
+            ? `⛔ لا يمكن تعديل مبلغ المعاملة إلى (${formatRawInCurrency(newAmt, targetCurrency, true)}) لأنه أقل من مجموع المبالغ المسددة جزئياً (${formatRawInCurrency(actualRepaid, targetCurrency, true)}).`
+            : `⛔ Cannot modify transaction amount to (${formatRawInCurrency(newAmt, targetCurrency, false)}) because it is less than already repaid amount (${formatRawInCurrency(actualRepaid, targetCurrency, false)}).`
+        );
+        return;
+      }
+
       const baseUsd = convertToBase(newAmt, targetCurrency);
       const nextSignedAmount = nextFlowType === 'EXPENSE' ? -Math.abs(baseUsd) : Math.abs(baseUsd);
       const defaultDirectLabel =
@@ -4243,17 +4259,21 @@ export default function App() {
           : tx.reasons;
       const nextCategory = updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : tx.category;
       const nextNote = updates.newNote !== undefined ? (updates.newNote.trim() || undefined) : tx.note;
+      const nextDueDate = updates.newDueDate !== undefined ? updates.newDueDate : tx.dueDate;
 
       // Recalculate Wallet Cash accurately (reverse old delta + apply new delta)
       const walletCurr = settings.walletCurrency || 'USD';
-      const oldCashDelta =
-        tx.originalCurrency === walletCurr && tx.originalAmount !== undefined
-          ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
-          : convertFromBase(tx.signedAmount, walletCurr);
-      const newCashDelta =
-        targetCurrency === walletCurr
-          ? (nextFlowType === 'EXPENSE' ? -Math.abs(newAmt) : Math.abs(newAmt))
-          : convertFromBase(nextSignedAmount, walletCurr);
+      const isCashMoved = !tx.dueDate || Boolean(tx.settled);
+      const oldCashDelta = !isCashMoved
+        ? 0
+        : (tx.originalCurrency === walletCurr && tx.originalAmount !== undefined
+            ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
+            : convertFromBase(tx.signedAmount, walletCurr));
+      const newCashDelta = !isCashMoved
+        ? 0
+        : (targetCurrency === walletCurr
+            ? (nextFlowType === 'EXPENSE' ? -Math.abs(newAmt) : Math.abs(newAmt))
+            : convertFromBase(nextSignedAmount, walletCurr));
       const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
       const rawNextCash = currentCash - oldCashDelta + newCashDelta;
       if (rawNextCash < -0.001) {
@@ -4277,6 +4297,13 @@ export default function App() {
 
       const updatedTxs = transactions.map((t) => {
         if (t.id === tx.id) {
+          const nextRemaining = tx.dueDate
+            ? Math.max(0, Math.round((newAmt - actualRepaid) * 100) / 100)
+            : t.remainingAmount;
+          const nextSettled = tx.dueDate
+            ? (nextRemaining !== undefined && nextRemaining <= 0)
+            : Boolean(t.settled);
+
           return {
             ...t,
             contactName: isRequestCashflow ? t.contactName : nextContactName,
@@ -4284,12 +4311,15 @@ export default function App() {
             isDirectCashflow: !isRequestCashflow,
             isRequestCashflow: isRequestCashflow,
             requestCashflowKind: isRequestCashflow ? nextFlowType : t.requestCashflowKind,
-            status: isRequestCashflow ? 'PENDING_APPROVAL' : t.status,
-            isImmutable: false,
+            status: isRequestCashflow ? t.status : t.status,
+            isImmutable: isRequestCashflow ? nextSettled : false,
             originalAmount: newAmt,
+            remainingAmount: nextRemaining,
+            settled: nextSettled,
             signedAmount: nextSignedAmount,
             originalCurrency: targetCurrency,
             note: nextNote,
+            dueDate: nextDueDate,
             reasons: updatedReasons,
             category: nextCategory,
           };

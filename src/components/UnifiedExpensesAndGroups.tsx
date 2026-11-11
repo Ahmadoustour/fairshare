@@ -2470,20 +2470,35 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </div>
                           )}
 
-                          {/* Edit Button for Direct Cashflow or Direct Debt Transactions (Hidden permanently after settlement or if confirmed request transaction) */}
+                          {/* Edit Button for Transactions (Hidden permanently after full settlement, or if confirmed undated request) */}
                           {(() => {
-                            const isConfirmedRequest = Boolean(tx.isRequestCashflow && (tx.status === 'CONFIRMED' || tx.isImmutable));
-                            if (isConfirmedRequest || tx.settled) return null;
+                            const isFullySettled = Boolean(
+                              tx.settled === true || (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0)
+                            );
+                            if (isFullySettled) return null;
+
+                            const isConfirmedUndatedRequest = Boolean(
+                              tx.isRequestCashflow &&
+                              !tx.dueDate &&
+                              (tx.status === 'CONFIRMED' || tx.isImmutable)
+                            );
+                            if (isConfirmedUndatedRequest) return null;
 
                             const isPendingRequestCashflow = Boolean(tx.isRequestCashflow && tx.status === 'PENDING_APPROVAL');
                             const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
                             const isSenderOfPending = isPendingRequestCashflow && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean);
+                            const isUnsettledDatedRequest = Boolean(
+                              tx.isRequestCashflow &&
+                              tx.dueDate &&
+                              !isFullySettled
+                            );
 
                             const canEditDirect = Boolean(
                               (tx.isDirectCashflow && !tx.isRequestCashflow) ||
                               ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow) ||
                               Boolean(tx.isDirectDebt) ||
-                              isSenderOfPending
+                              isSenderOfPending ||
+                              isUnsettledDatedRequest
                             );
                             if (!canEditDirect) return null;
 

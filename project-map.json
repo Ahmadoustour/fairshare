@@ -94,6 +94,16 @@
     "server-data/pending_email_verifications.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (pending_email_verifications) على الخادم.",
     "server-data/pending_password_resets.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (pending_password_resets) على الخادم.",
     "tests/contact-archive-delete-lifecycle.test.ts": "حزمة اختبارات وتحقق مؤتمتة (contact-archive-delete-lifecycle.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
-    "tests/wallet-lifecycle-and-sufficiency.test.ts": "حزمة اختبارات وتحقق مؤتمتة (wallet-lifecycle-and-sufficiency.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
+    "tests/wallet-lifecycle-and-sufficiency.test.ts": "حزمة اختبارات وتحقق مؤتمتة (wallet-lifecycle-and-sufficiency.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "scripts/test-all-financial-modes.mjs": "سكريبت تشغيلي لأتمتة مهام التطوير والفحص والبناء (test-all-financial-modes.mjs).",
+    "scripts/verify-financial-invariants-live.mjs": "سكريبت تشغيلي لأتمتة مهام التطوير والفحص والبناء (verify-financial-invariants-live.mjs).",
+    "scripts/verify-modifications-and-bilateral-live.mjs": "سكريبت تشغيلي لأتمتة مهام التطوير والفحص والبناء (verify-modifications-and-bilateral-live.mjs).",
+    "src/utils/avatarColors.ts": "دوال وأدوات مساعدة حسابية ومنطقية (avatarColors).",
+    "src/utils/searchUtils.ts": "دوال وأدوات مساعدة حسابية ومنطقية (searchUtils).",
+    "tests/avatar-colors.test.ts": "حزمة اختبارات وتحقق مؤتمتة (avatar-colors.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/direct-debts-online.test.ts": "حزمة اختبارات وتحقق مؤتمتة (direct-debts-online.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/filters-and-contacts-search-isolation.test.ts": "حزمة اختبارات وتحقق مؤتمتة (filters-and-contacts-search-isolation.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/search-exact-and-contact-edit-lifecycle.test.ts": "حزمة اختبارات وتحقق مؤتمتة (search-exact-and-contact-edit-lifecycle.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/self-contact-prevention.test.ts": "حزمة اختبارات وتحقق مؤتمتة (self-contact-prevention.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
   }
 }

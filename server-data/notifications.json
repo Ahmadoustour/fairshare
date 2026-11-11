@@ -3035,6 +3035,386 @@
           "counterUsername": "p_deb_124280"
         }
       }
+    ],
+    "user_b_518556": [
+      {
+        "id": "txresp_tx-settle-claim-1794407518556_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @user_a_518556 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-11T14:31:58.853Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-1794407518556",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_a_518556",
+          "counterUsername": "user_a_518556"
+        }
+      },
+      {
+        "id": "txpend_tx-peer-debt-1794407518556",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @user_a_518556 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-11T14:31:58.708Z",
+        "read": false,
+        "transactionId": "tx-peer-debt-1794407518556",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_a_518556",
+          "counterUsername": "user_a_518556"
+        }
+      },
+      {
+        "id": "freq_freq_1794407518662_i3w7ys",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@user_a_518556)",
+        "createdAt": "2026-11-11T14:31:58.662Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "user_a_518556",
+          "contactName": "@user_a_518556"
+        }
+      }
+    ],
+    "usr_1794407518654_z7sa": [
+      {
+        "id": "txresp_tx-settle-claim-1794407518556_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @user_a_518556 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-11T14:31:58.853Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-1794407518556",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_a_518556",
+          "counterUsername": "user_a_518556"
+        }
+      },
+      {
+        "id": "txpend_tx-peer-debt-1794407518556",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @user_a_518556 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-11T14:31:58.708Z",
+        "read": false,
+        "transactionId": "tx-peer-debt-1794407518556",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_a_518556",
+          "counterUsername": "user_a_518556"
+        }
+      },
+      {
+        "id": "freq_freq_1794407518662_i3w7ys",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@user_a_518556)",
+        "createdAt": "2026-11-11T14:31:58.662Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "user_a_518556",
+          "contactName": "@user_a_518556"
+        }
+      }
+    ],
+    "user_a_518556": [
+      {
+        "id": "txpend_tx-settle-claim-1794407518556",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @user_b_518556 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-11T14:31:58.795Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-1794407518556",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_b_518556",
+          "counterUsername": "user_b_518556"
+        }
+      },
+      {
+        "id": "txresp_tx-peer-debt-1794407518556_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @user_b_518556 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-11T14:31:58.779Z",
+        "read": false,
+        "transactionId": "tx-peer-debt-1794407518556",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_b_518556",
+          "counterUsername": "user_b_518556"
+        }
+      },
+      {
+        "id": "freq_acc_freq_1794407518662_i3w7ys",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @user_b_518556 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-11T14:31:58.681Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "user_b_518556",
+          "contactName": "@user_b_518556"
+        }
+      }
+    ],
+    "usr_1794407518638_5hqm": [
+      {
+        "id": "txpend_tx-settle-claim-1794407518556",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @user_b_518556 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-11T14:31:58.795Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-1794407518556",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_b_518556",
+          "counterUsername": "user_b_518556"
+        }
+      },
+      {
+        "id": "txresp_tx-peer-debt-1794407518556_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @user_b_518556 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-11T14:31:58.779Z",
+        "read": false,
+        "transactionId": "tx-peer-debt-1794407518556",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_b_518556",
+          "counterUsername": "user_b_518556"
+        }
+      },
+      {
+        "id": "freq_acc_freq_1794407518662_i3w7ys",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @user_b_518556 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-11T14:31:58.681Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "user_b_518556",
+          "contactName": "@user_b_518556"
+        }
+      }
+    ],
+    "user_b_529094": [
+      {
+        "id": "txpend_tx-rev-1794407529094",
+        "type": "TRANSACTION_PENDING",
+        "title": "💰 طلب تسجيل عوائد بانتظار موافقتك!",
+        "message": "أرسل لك @user_a_529094 طلب تسجيل عوائد بمبلغ (80 USD) (لا يعتبر ديناً). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-11T14:32:09.314Z",
+        "read": false,
+        "transactionId": "tx-rev-1794407529094",
+        "meta": {
+          "amount": 80,
+          "currency": "USD",
+          "contactName": "@user_a_529094",
+          "counterUsername": "user_a_529094"
+        }
+      },
+      {
+        "id": "txpend_tx-loan-1794407529094",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @user_a_529094 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-11T14:32:09.214Z",
+        "read": false,
+        "transactionId": "tx-loan-1794407529094",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_a_529094",
+          "counterUsername": "user_a_529094"
+        }
+      },
+      {
+        "id": "freq_freq_1794407529188_85cr5f",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@user_a_529094)",
+        "createdAt": "2026-11-11T14:32:09.188Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "user_a_529094",
+          "contactName": "@user_a_529094"
+        }
+      }
+    ],
+    "usr_1794407529181_3cqc": [
+      {
+        "id": "txpend_tx-rev-1794407529094",
+        "type": "TRANSACTION_PENDING",
+        "title": "💰 طلب تسجيل عوائد بانتظار موافقتك!",
+        "message": "أرسل لك @user_a_529094 طلب تسجيل عوائد بمبلغ (80 USD) (لا يعتبر ديناً). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-11T14:32:09.314Z",
+        "read": false,
+        "transactionId": "tx-rev-1794407529094",
+        "meta": {
+          "amount": 80,
+          "currency": "USD",
+          "contactName": "@user_a_529094",
+          "counterUsername": "user_a_529094"
+        }
+      },
+      {
+        "id": "txpend_tx-loan-1794407529094",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 معاملة جديدة بانتظار موافقتك!",
+        "message": "أرسل لك @user_a_529094 معاملة جديدة بمبلغ (100 USD). يرجى المراجعة والقبول أو الرفض.",
+        "createdAt": "2026-11-11T14:32:09.214Z",
+        "read": false,
+        "transactionId": "tx-loan-1794407529094",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_a_529094",
+          "counterUsername": "user_a_529094"
+        }
+      },
+      {
+        "id": "freq_freq_1794407529188_85cr5f",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام أحد بطلب صداقتك (@user_a_529094)",
+        "createdAt": "2026-11-11T14:32:09.188Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "user_a_529094",
+          "contactName": "@user_a_529094"
+        }
+      }
+    ],
+    "user_a_529094": [
+      {
+        "id": "mod_direct_tx-loan-1794407529094_1794407529425",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "📉 تم تخفيض مبلغ الدين مباشرة",
+        "message": "قام الدائن (@user_b_529094) بتخفيض مبلغ الدين من 100 إلى 60 USD.",
+        "createdAt": "2026-11-11T14:32:09.425Z",
+        "read": false,
+        "transactionId": "tx-loan-1794407529094",
+        "meta": {
+          "amount": 60,
+          "currency": "USD",
+          "contactName": "@user_b_529094"
+        }
+      },
+      {
+        "id": "txresp_tx-rev-1794407529094_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @user_b_529094 بالموافقة على المعاملة (80 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-11T14:32:09.383Z",
+        "read": false,
+        "transactionId": "tx-rev-1794407529094",
+        "meta": {
+          "amount": 80,
+          "currency": "USD",
+          "contactName": "@user_b_529094",
+          "counterUsername": "user_b_529094"
+        }
+      },
+      {
+        "id": "txresp_tx-loan-1794407529094_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @user_b_529094 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-11T14:32:09.286Z",
+        "read": false,
+        "transactionId": "tx-loan-1794407529094",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_b_529094",
+          "counterUsername": "user_b_529094"
+        }
+      },
+      {
+        "id": "freq_acc_freq_1794407529188_85cr5f",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @user_b_529094 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-11T14:32:09.204Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "user_b_529094",
+          "contactName": "@user_b_529094"
+        }
+      }
+    ],
+    "usr_1794407529166_l2nt": [
+      {
+        "id": "mod_direct_tx-loan-1794407529094_1794407529425",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "📉 تم تخفيض مبلغ الدين مباشرة",
+        "message": "قام الدائن (@user_b_529094) بتخفيض مبلغ الدين من 100 إلى 60 USD.",
+        "createdAt": "2026-11-11T14:32:09.425Z",
+        "read": false,
+        "transactionId": "tx-loan-1794407529094",
+        "meta": {
+          "amount": 60,
+          "currency": "USD",
+          "contactName": "@user_b_529094"
+        }
+      },
+      {
+        "id": "txresp_tx-rev-1794407529094_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @user_b_529094 بالموافقة على المعاملة (80 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-11T14:32:09.383Z",
+        "read": false,
+        "transactionId": "tx-rev-1794407529094",
+        "meta": {
+          "amount": 80,
+          "currency": "USD",
+          "contactName": "@user_b_529094",
+          "counterUsername": "user_b_529094"
+        }
+      },
+      {
+        "id": "txresp_tx-loan-1794407529094_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✓ تم تأكيد المعاملة!",
+        "message": "قام @user_b_529094 بالموافقة على المعاملة (100 USD) وتم اعتمادها في السجل.",
+        "createdAt": "2026-11-11T14:32:09.286Z",
+        "read": false,
+        "transactionId": "tx-loan-1794407529094",
+        "meta": {
+          "amount": 100,
+          "currency": "USD",
+          "contactName": "@user_b_529094",
+          "counterUsername": "user_b_529094"
+        }
+      },
+      {
+        "id": "freq_acc_freq_1794407529188_85cr5f",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @user_b_529094 على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.",
+        "createdAt": "2026-11-11T14:32:09.204Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "user_b_529094",
+          "contactName": "@user_b_529094"
+        }
+      }
     ]
   },
   "deletedIdsByUser": {}

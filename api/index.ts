@@ -12907,15 +12907,20 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
     }
 
     if (locatedTx) {
-      const isConfirmedRequestCashflow = Boolean(
+      const isFullySettledRequest = Boolean(
         locatedTx.isRequestCashflow &&
+        (locatedTx.settled === true || (typeof locatedTx.remainingAmount === 'number' && locatedTx.remainingAmount <= 0))
+      );
+      const isUndatedConfirmedRequest = Boolean(
+        locatedTx.isRequestCashflow &&
+        !locatedTx.dueDate &&
         (locatedTx.status === 'CONFIRMED' || locatedTx.isImmutable)
       );
-      if (isConfirmedRequestCashflow) {
+      if (isFullySettledRequest || isUndatedConfirmedRequest) {
         return res.status(403).json({
           success: false,
           immutableError: true,
-          error: 'لا يمكن تعديل معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر لحماية الحقوق والنزاهة المالية',
+          error: 'لا يمكن تعديل معاملات الطلب بعد سدادها بالكامل لحماية الحقوق والنزاهة المالية',
         });
       }
 
@@ -12979,7 +12984,18 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
             tx.isDirectCashflow = true;
           }
         }
-        if (updates.originalAmount !== undefined) tx.originalAmount = Number(updates.originalAmount);
+        if (updates.originalAmount !== undefined) {
+          const numAmt = Number(updates.originalAmount);
+          tx.originalAmount = numAmt;
+          if (tx.dueDate) {
+            const actualRepaid = Array.isArray(tx.repaymentHistory)
+              ? tx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
+              : 0;
+            tx.remainingAmount = Math.max(0, Math.round((numAmt - actualRepaid) * 100) / 100);
+            tx.settled = tx.remainingAmount <= 0;
+          }
+        }
+        if (updates.dueDate !== undefined) tx.dueDate = updates.dueDate;
         if (updates.signedAmount !== undefined) tx.signedAmount = Number(updates.signedAmount);
         if (updates.originalCurrency) tx.originalCurrency = String(updates.originalCurrency).toUpperCase();
         if (updates.note !== undefined) tx.note = updates.note ? String(updates.note) : undefined;
@@ -12989,7 +13005,11 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
         } else if (updates.category) {
           tx.category = updates.category;
         }
-        if (!tx.isRequestCashflow) {
+        if (tx.isRequestCashflow) {
+          if (tx.dueDate && tx.remainingAmount !== undefined) {
+            tx.isImmutable = tx.remainingAmount <= 0;
+          }
+        } else {
           tx.isImmutable = false;
         }
         tx.updatedAt = nowIso;
@@ -13021,7 +13041,18 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
         let peerModified = false;
         for (const tx of entry.transactions) {
           if (!tx || (tx.id !== cleanTxId && tx.originalTxId !== cleanTxId)) continue;
-          if (updates.originalAmount !== undefined) tx.originalAmount = Number(updates.originalAmount);
+          if (updates.originalAmount !== undefined) {
+            const numAmt = Number(updates.originalAmount);
+            tx.originalAmount = numAmt;
+            if (tx.dueDate) {
+              const actualRepaid = Array.isArray(tx.repaymentHistory)
+                ? tx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
+                : 0;
+              tx.remainingAmount = Math.max(0, Math.round((numAmt - actualRepaid) * 100) / 100);
+              tx.settled = tx.remainingAmount <= 0;
+            }
+          }
+          if (updates.dueDate !== undefined) tx.dueDate = updates.dueDate;
           if (updates.signedAmount !== undefined) tx.signedAmount = -Number(updates.signedAmount);
           if (updates.originalCurrency) tx.originalCurrency = String(updates.originalCurrency).toUpperCase();
           if (updates.flowType === 'INCOME' || updates.flowType === 'EXPENSE') {
@@ -13035,6 +13066,9 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
             tx.category = updates.category || updates.reasons[0];
           } else if (updates.category) {
             tx.category = updates.category;
+          }
+          if (tx.dueDate && tx.remainingAmount !== undefined) {
+            tx.isImmutable = tx.remainingAmount <= 0;
           }
           tx.updatedAt = nowIso;
           peerModified = true;

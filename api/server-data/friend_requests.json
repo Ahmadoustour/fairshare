@@ -226,5 +226,29 @@
     "createdAt": "2026-11-11T13:19:05.470Z",
     "expiresAt": "2026-11-13T13:19:05.470Z",
     "status": "PENDING"
+  },
+  {
+    "id": "freq_1794407518662_i3w7ys",
+    "senderId": "user_a_518556",
+    "senderUsername": "user_a_518556",
+    "senderName": "user_a_518556",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "user_b_518556",
+    "targetUserId": "usr_1794407518654_z7sa",
+    "createdAt": "2026-11-11T14:31:58.662Z",
+    "expiresAt": "2026-11-13T14:31:58.662Z",
+    "status": "ACCEPTED"
+  },
+  {
+    "id": "freq_1794407529188_85cr5f",
+    "senderId": "user_a_529094",
+    "senderUsername": "user_a_529094",
+    "senderName": "user_a_529094",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "user_b_529094",
+    "targetUserId": "usr_1794407529181_3cqc",
+    "createdAt": "2026-11-11T14:32:09.188Z",
+    "expiresAt": "2026-11-13T14:32:09.188Z",
+    "status": "ACCEPTED"
   }
 ]
