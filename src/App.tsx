@@ -7046,8 +7046,8 @@ export default function App() {
                 </p>
                 <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 leading-snug">
                   {isArabic
-                    ? 'سيتم حذف الحساب تلقائياً بعد 7 أيام إذا لم يتم توثيقه. وثّق بريدك لحماية حسابك وتفعيل المزامنة ومشاركة المعاملات.'
-                    : 'Your account will be automatically deleted after 7 days if not verified. Verify your email to keep your account and enable sync & sharing.'}
+                    ? 'سيتم حذف الحساب تلقائياً بعد 7 أيام إذا لم يتم توثيقه. وثّق بريدك لحماية حسابك وتفعيل طلبات الصداقة ومزامنة المعاملات.'
+                    : 'Your account will be automatically deleted after 7 days if not verified. Verify your email to protect your account and enable friend requests & transaction sync.'}
                 </p>
               </div>
             </div>
