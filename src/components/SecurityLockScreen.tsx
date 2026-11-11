@@ -24,6 +24,7 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
   const [isError, setIsError] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [patternAttemptKey, setPatternAttemptKey] = useState(0);
 
   // Trigger Biometrics automatically on open if enabled
   useEffect(() => {
@@ -80,6 +81,20 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
     setIsError(false);
     setErrorMessage('');
 
+    if (pattern.length < 4) {
+      setIsError(true);
+      setErrorMessage(isArabic ? 'النمط يجب أن يحتوي على 4 نقاط على الأقل' : 'Connect at least 4 dots');
+      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+        navigator.vibrate([40, 60, 40]);
+      }
+      setTimeout(() => {
+        setIsError(false);
+        setErrorMessage('');
+        setPatternAttemptKey((k) => k + 1);
+      }, 750);
+      return;
+    }
+
     const savedPattern = security.patternPath || [];
     const isMatch =
       pattern.length === savedPattern.length &&
@@ -95,12 +110,16 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
       }
       setTimeout(() => {
         setIsError(false);
-      }, 800);
+        setErrorMessage('');
+        setPatternAttemptKey((k) => k + 1);
+      }, 750);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-between p-6 sm:p-8 bg-[#090C15] text-white select-none overflow-y-auto">
+    <div className={`fixed inset-0 z-50 flex flex-col items-center justify-between p-6 sm:p-8 bg-[#090C15] text-white select-none ${
+      security.method === 'pattern' ? 'touch-none overflow-hidden' : 'overflow-y-auto'
+    }`}>
       {/* Background Ambient Multi-color Glow */}
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[340px] sm:w-[460px] h-[340px] sm:h-[460px] bg-gradient-to-tr from-emerald-500/10 via-blue-500/10 to-teal-500/5 rounded-full blur-[110px] pointer-events-none" />
 
@@ -155,7 +174,12 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
       <div className="w-full max-w-sm flex flex-col items-center my-auto z-10 py-3">
         {security.method === 'pattern' ? (
           <div className="space-y-4">
-            <PatternLock onComplete={handlePatternComplete} isError={isError} size={280} />
+            <PatternLock
+              key={`lock-pattern-${patternAttemptKey}`}
+              onComplete={handlePatternComplete}
+              isError={isError}
+              size={280}
+            />
             {security.biometricsEnabled && (
               <div className="text-center pt-2">
                 <button

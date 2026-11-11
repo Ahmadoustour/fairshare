@@ -1319,6 +1319,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const handlePatternComplete = (points: number[]) => {
     if (points.length < 4) {
       setErrorMsg(isArabic ? 'النمط يجب أن يحتوي على 4 نقاط على الأقل' : 'Connect at least 4 dots');
+      setPatternAttemptKey((k) => k + 1);
       return;
     }
     setErrorMsg('');

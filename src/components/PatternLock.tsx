@@ -12,6 +12,19 @@ interface Point {
   y: number;
 }
 
+// Android Pattern Lock Intermediate Bridge Table (3x3 grid)
+// When swiping across two collinear nodes, automatically bridges the center node if not already selected
+const INTERMEDIATE_BRIDGES: Record<string, number> = {
+  '0-2': 1, '2-0': 1,
+  '0-6': 3, '6-0': 3,
+  '0-8': 4, '8-0': 4,
+  '2-6': 4, '6-2': 4,
+  '2-8': 5, '8-2': 5,
+  '6-8': 7, '8-6': 7,
+  '1-7': 4, '7-1': 4,
+  '3-5': 4, '5-3': 4,
+};
+
 export const PatternLock: React.FC<PatternLockProps> = ({
   onComplete,
   isError = false,
@@ -25,9 +38,9 @@ export const PatternLock: React.FC<PatternLockProps> = ({
   const [isDrawing, setIsDrawing] = useState(false);
   const isDrawingRef = useRef(false);
 
-  // Calculate 9 dot centers based on size
-  const padding = size * 0.16;
-  const gridStep = (size - 2 * padding) / 2;
+  // Exact 3x3 layout with balanced padding
+  const padding = size * 0.18; // ~50.4px on 280px
+  const gridStep = (size - 2 * padding) / 2; // ~89.6px on 280px
 
   const dotCenters: Point[] = Array.from({ length: 9 }, (_, index) => {
     const row = Math.floor(index / 3);
@@ -38,14 +51,11 @@ export const PatternLock: React.FC<PatternLockProps> = ({
     };
   });
 
-  const getDotUnderPosition = useCallback(
-    (clientX: number, clientY: number): number | null => {
-      if (!containerRef.current) return null;
-      const rect = containerRef.current.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
+  // Strict hit radius: 24px radius leaves a 41px deadzone between nodes
+  const hitRadius = 24;
 
-      const hitRadius = gridStep * 0.45;
+  const getDotAt = useCallback(
+    (x: number, y: number): number | null => {
       for (let i = 0; i < dotCenters.length; i++) {
         const dot = dotCenters[i];
         const dist = Math.hypot(dot.x - x, dot.y - y);
@@ -55,134 +65,195 @@ export const PatternLock: React.FC<PatternLockProps> = ({
       }
       return null;
     },
-    [dotCenters, gridStep]
+    [dotCenters, hitRadius]
   );
 
-  const handleStart = (clientX: number, clientY: number) => {
-    if (disabled) return;
-    isDrawingRef.current = true;
-    setIsDrawing(true);
-
-    const dot = getDotUnderPosition(clientX, clientY);
-    if (dot !== null) {
-      selectedDotsRef.current = [dot];
-      setSelectedDots([dot]);
-      if (typeof navigator !== 'undefined' && navigator.vibrate) {
-        navigator.vibrate(12);
-      }
-    } else {
-      selectedDotsRef.current = [];
-      setSelectedDots([]);
-    }
-
-    if (containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      setCurrentPos({ x: clientX - rect.left, y: clientY - rect.top });
+  const vibrate = (ms: number) => {
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      try {
+        navigator.vibrate(ms);
+      } catch {}
     }
   };
 
-  const handleMove = (clientX: number, clientY: number) => {
-    if (!isDrawingRef.current || disabled) return;
-
-    if (containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      setCurrentPos({ x: clientX - rect.left, y: clientY - rect.top });
-    }
-
-    const dot = getDotUnderPosition(clientX, clientY);
-    if (dot !== null && !selectedDotsRef.current.includes(dot)) {
-      const nextDots = [...selectedDotsRef.current, dot];
-      selectedDotsRef.current = nextDots;
-      setSelectedDots(nextDots);
-      if (typeof navigator !== 'undefined' && navigator.vibrate) {
-        navigator.vibrate(15);
-      }
-    }
-  };
-
-  const handleEnd = () => {
-    if (!isDrawingRef.current) return;
-    isDrawingRef.current = false;
-    setIsDrawing(false);
-    setCurrentPos(null);
-
-    const completed = [...selectedDotsRef.current];
-    if (completed.length > 0) {
-      onComplete(completed);
-      // Immediately reset internal drawn dots so no frozen lines remain on screen
-      setTimeout(() => {
-        selectedDotsRef.current = [];
-        setSelectedDots([]);
-      }, 150);
-    } else {
-      selectedDotsRef.current = [];
-      setSelectedDots([]);
-    }
-  };
-
-  const onTouchStart = (e: React.TouchEvent) => {
-    const touch = e.touches[0];
-    handleStart(touch.clientX, touch.clientY);
-  };
-
-  const onTouchMove = (e: React.TouchEvent) => {
-    const touch = e.touches[0];
-    handleMove(touch.clientX, touch.clientY);
-  };
-
-  const onTouchCancel = () => {
-    isDrawingRef.current = false;
-    setIsDrawing(false);
-    setCurrentPos(null);
-    selectedDotsRef.current = [];
-    setSelectedDots([]);
-  };
-
-  const onMouseDown = (e: React.MouseEvent) => {
-    handleStart(e.clientX, e.clientY);
-  };
-
-  const onMouseMove = (e: React.MouseEvent) => {
-    handleMove(e.clientX, e.clientY);
-  };
-
-  // Clear on unmount or after error
+  // Clear when error state is cleared or on explicit error
   useEffect(() => {
     if (isError) {
       const timer = setTimeout(() => {
         selectedDotsRef.current = [];
         setSelectedDots([]);
-      }, 500);
+        setCurrentPos(null);
+      }, 700);
       return () => clearTimeout(timer);
     }
   }, [isError]);
+
+  // Keep ref in sync with latest props
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+
+  // Rock-solid Native Touch & Pointer Event Handlers attached to window during drag
+  // This guarantees that touch-up / pointer-up is NEVER swallowed by mobile Chrome/Brave.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const getRelativeCoords = (clientX: number, clientY: number): Point | null => {
+      if (!containerRef.current) return null;
+      const rect = containerRef.current.getBoundingClientRect();
+      return {
+        x: clientX - rect.left,
+        y: clientY - rect.top,
+      };
+    };
+
+    const handleStart = (clientX: number, clientY: number, e: Event) => {
+      if (disabledRef.current) return;
+      if (e.cancelable) e.preventDefault();
+
+      const coords = getRelativeCoords(clientX, clientY);
+      if (!coords) return;
+
+      isDrawingRef.current = true;
+      setIsDrawing(true);
+      selectedDotsRef.current = [];
+      setSelectedDots([]);
+      setCurrentPos(coords);
+
+      const dot = getDotAt(coords.x, coords.y);
+      if (dot !== null) {
+        selectedDotsRef.current = [dot];
+        setSelectedDots([dot]);
+        vibrate(12);
+      }
+    };
+
+    const handleMove = (clientX: number, clientY: number, e: Event) => {
+      if (!isDrawingRef.current || disabledRef.current) return;
+      if (e.cancelable) e.preventDefault();
+
+      const coords = getRelativeCoords(clientX, clientY);
+      if (!coords) return;
+      setCurrentPos(coords);
+
+      const dot = getDotAt(coords.x, coords.y);
+      if (dot !== null && !selectedDotsRef.current.includes(dot)) {
+        const lastDot =
+          selectedDotsRef.current.length > 0
+            ? selectedDotsRef.current[selectedDotsRef.current.length - 1]
+            : null;
+
+        let next = [...selectedDotsRef.current];
+
+        // Check if an intermediate collinear dot should be bridged automatically
+        if (lastDot !== null) {
+          const bridgeKey = `${lastDot}-${dot}`;
+          const intermediate = INTERMEDIATE_BRIDGES[bridgeKey];
+          if (intermediate !== undefined && !next.includes(intermediate)) {
+            next.push(intermediate);
+          }
+        }
+
+        next.push(dot);
+        selectedDotsRef.current = next;
+        setSelectedDots(next);
+        vibrate(15);
+      }
+    };
+
+    const handleEnd = (e: Event) => {
+      if (!isDrawingRef.current) return;
+      if (e.cancelable) e.preventDefault();
+
+      isDrawingRef.current = false;
+      setIsDrawing(false);
+      setCurrentPos(null);
+
+      const completed = [...selectedDotsRef.current];
+      if (completed.length > 0) {
+        onCompleteRef.current(completed);
+      }
+    };
+
+    // Native Touch Listeners with non-passive preventDefault
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length > 0) {
+        const t = e.touches[0];
+        handleStart(t.clientX, t.clientY, e);
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length > 0) {
+        const t = e.touches[0];
+        handleMove(t.clientX, t.clientY, e);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      handleEnd(e);
+    };
+
+    const onTouchCancel = (e: TouchEvent) => {
+      handleEnd(e);
+    };
+
+    // Native Mouse Listeners (for desktop interaction)
+    const onMouseDown = (e: MouseEvent) => {
+      handleStart(e.clientX, e.clientY, e);
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      handleMove(e.clientX, e.clientY, e);
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      handleEnd(e);
+    };
+
+    // Attach start listener directly to container with passive: false
+    container.addEventListener('touchstart', onTouchStart, { passive: false });
+    container.addEventListener('mousedown', onMouseDown);
+
+    // Attach move & end to window so dragging or releasing outside the container is 100% captured
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onTouchEnd, { passive: false });
+    window.addEventListener('touchcancel', onTouchCancel, { passive: false });
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+
+    return () => {
+      container.removeEventListener('touchstart', onTouchStart);
+      container.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchCancel);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [getDotAt]);
 
   const strokeColor = isError ? '#EF4444' : '#10B981';
 
   return (
     <div
       ref={containerRef}
-      className={`relative select-none touch-none mx-auto cursor-pointer rounded-3xl p-2 transition-all duration-200 ${
+      className={`relative select-none touch-none mx-auto cursor-pointer rounded-3xl p-0 transition-all duration-200 ${
         isError ? 'animate-shake' : ''
       }`}
-      style={{ width: size, height: size }}
-      onTouchStart={onTouchStart}
-      onTouchMove={onTouchMove}
-      onTouchEnd={handleEnd}
-      onTouchCancel={onTouchCancel}
-      onMouseDown={onMouseDown}
-      onMouseMove={onMouseMove}
-      onMouseUp={handleEnd}
-      onMouseLeave={handleEnd}
+      style={{ width: size, height: size, touchAction: 'none' }}
     >
       {/* SVG Connecting Lines with glowing filter */}
       <svg
         className="absolute inset-0 pointer-events-none"
         width={size}
         height={size}
+        style={{ pointerEvents: 'none' }}
       >
         <defs>
-          <filter id="lineGlow" x="-20%" y="-20%" width="140%" height="140%">
+          <filter id="patternGlow" x="-20%" y="-20%" width="140%" height="140%">
             <feGaussianBlur stdDeviation="3" result="blur" />
             <feComposite in="SourceGraphic" in2="blur" operator="over" />
           </filter>
@@ -203,7 +274,7 @@ export const PatternLock: React.FC<PatternLockProps> = ({
               stroke={strokeColor}
               strokeWidth="4"
               strokeLinecap="round"
-              filter="url(#lineGlow)"
+              filter="url(#patternGlow)"
               className="transition-colors duration-200"
             />
           );
@@ -220,7 +291,7 @@ export const PatternLock: React.FC<PatternLockProps> = ({
             strokeWidth="3.5"
             strokeLinecap="round"
             opacity="0.85"
-            filter="url(#lineGlow)"
+            filter="url(#patternGlow)"
           />
         )}
       </svg>
@@ -235,13 +306,13 @@ export const PatternLock: React.FC<PatternLockProps> = ({
             style={{
               left: center.x,
               top: center.y,
-              width: gridStep * 0.72,
-              height: gridStep * 0.72,
+              width: 52,
+              height: 52,
             }}
           >
             {/* Outer halo when active */}
             <div
-              className={`w-full h-full rounded-full transition-all duration-200 flex items-center justify-center ${
+              className={`w-full h-full rounded-full transition-all duration-150 flex items-center justify-center ${
                 isSelected
                   ? isError
                     ? 'bg-rose-500/20 scale-100 ring-2 ring-rose-500/50 shadow-lg shadow-rose-500/30'
@@ -256,7 +327,7 @@ export const PatternLock: React.FC<PatternLockProps> = ({
                     ? isError
                       ? 'w-4 h-4 bg-rose-500 shadow-md shadow-rose-500/60 scale-110'
                       : 'w-4 h-4 bg-emerald-400 shadow-md shadow-emerald-400/60 scale-110'
-                    : 'w-3.5 h-3.5 bg-slate-500/70 dark:bg-slate-600/80'
+                    : 'w-3 h-3 bg-slate-500/70 dark:bg-slate-600/80'
                 }`}
               />
             </div>
