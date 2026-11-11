@@ -102,7 +102,8 @@ export function isTransactionForContact(
   myId?: string | null
 ): boolean {
   if (!tx || !contact) return false;
-  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return false;
+  const isDated = Boolean(tx.dueDate && String(tx.dueDate).trim().length > 0);
+  if (!isDated && (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')) return false;
 
   const rawCName = String(contact.name || '').trim();
   const rawCUser = String(contact.username || '').trim();

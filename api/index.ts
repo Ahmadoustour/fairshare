@@ -11217,6 +11217,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       }
     }
 
+    // Guard against nonexistent or cross-worker phantom transactions in race conditions
     if (!foundTargetTx) {
       activeResolvingTransactions.delete(cleanTxId);
       if (isRaceOrConcurrent || recentlyResolvedTransactions.has(cleanTxId)) {
@@ -11227,6 +11228,60 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         });
       }
       return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
+    }
+
+    const originalTargetStatus = String(foundTargetTx?.status || 'PENDING_APPROVAL');
+
+    // Outflow Wallet Sufficiency Guard for Responder on Confirmation:
+    // If the responder is confirming a transaction where the responder is the one paying or lending money:
+    // Responder MUST have sufficient wallet cash!
+    if (isConfirmed && foundTargetTx && originalTargetStatus === 'PENDING_APPROVAL') {
+      const isSettlement = Boolean(
+        foundTargetTx.debtTransactionId ||
+        cleanTxId.startsWith('tx-settle-') ||
+        foundTargetTx.subType === 'SETTLEMENT' ||
+        (foundTargetTx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل/i.test(foundTargetTx.note))
+      );
+      if (!isSettlement) {
+        // Check responder's copy in responder's ledger to determine outflow perspective accurately
+        let responderCopy: any = null;
+        for (const [key, entry] of Object.entries(ledgers)) {
+          if (!Array.isArray(entry.transactions)) continue;
+          const isRespLedger = (responderUser && key.startsWith(`${responderUser.id}_`)) || key.toLowerCase().startsWith(`${cleanResponder}_`);
+          if (isRespLedger) {
+            const foundInResp = entry.transactions.find((tx: any) =>
+              tx.id === cleanTxId || tx.originalTxId === cleanTxId ||
+              (foundTargetTx?.id && (tx.id === foundTargetTx.id || tx.originalTxId === foundTargetTx.id)) ||
+              (foundTargetTx?.originalTxId && (tx.id === foundTargetTx.originalTxId || tx.originalTxId === foundTargetTx.originalTxId))
+            );
+            if (foundInResp) {
+              responderCopy = foundInResp;
+              break;
+            }
+          }
+        }
+
+        const isOutflowForResponder = responderCopy
+          ? ((responderCopy.signedAmount || 0) < 0 || responderCopy.flowType === 'YOU_PAID_THEM' || responderCopy.flowType === 'EXPENSE')
+          : ((foundTargetTx.signedAmount || 0) > 0 || foundTargetTx.flowType === 'THEY_GAVE_YOU' || foundTargetTx.flowType === 'INCOME');
+
+        if (isOutflowForResponder) {
+          const reqAmt = serverConvertBetweenCurrencies(
+            foundTargetTx.originalAmount || Math.abs(foundTargetTx.signedAmount || 0),
+            foundTargetTx.originalCurrency || 'USD',
+            responderUser?.walletCurrency || responderUser?.preferredCurrency || 'USD'
+          );
+          const currentRespCash = typeof responderUser?.walletCash === 'number' ? responderUser.walletCash : 0;
+          if (currentRespCash < reqAmt) {
+            activeResolvingTransactions.delete(cleanTxId);
+            return res.status(400).json({
+              success: false,
+              insufficientWalletCash: true,
+              error: `⚠️ رصيد المحفظة غير كافٍ للموافقة على هذه المعاملة (${currentRespCash}). المبلغ المطلوب: ${reqAmt}`,
+            });
+          }
+        }
+      }
     }
 
     // Cross-Serverless Distributed Cloud Lock (Cloudflare KV when configured)
@@ -11367,9 +11422,6 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       note: `تم تأكيد استلام سداد وتصفية كامل الدين${isCross ? ` (${paidAmt} ${payCurrency} = ${origDebtAmt} ${debtCurrency})` : ''} بواسطة @${cleanResponder} ✓`,
                     });
                     debtTx.updatedAt = new Date().toISOString();
-                    if (debtTx.signedAmount < 0) {
-                      entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + origDebtAmt) * 100) / 100;
-                    }
                   }
                 }
               } else {
@@ -11419,25 +11471,37 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       note: `تم تأكيد استلام سداد بقيمة ${paidAmt} ${payCurrency}${isCross ? ` (يعادل ${settleAmt} ${debtCurrency})` : ''} بواسطة @${cleanResponder} ✓`,
                     });
                     debtTx.updatedAt = new Date().toISOString();
-
-                    if (debtTx.signedAmount < 0) {
-                      entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + settleAmt) * 100) / 100;
-                    }
                     if (isDirectDebtMatch) break;
                   }
                 }
               }
             }
 
-            // When a NEW debt is confirmed (borrower receiving borrowed funds / استدانة من شخص):
-            // Add the borrowed cash directly to the borrower's wallet cash!
-            if (isConfirmed && !isSettlement && tx.signedAmount > 0 && foundTargetTx?.status === 'PENDING_APPROVAL') {
-              const borrowedAmt = serverConvertBetweenCurrencies(
+            // When a NEW debt or revenue is confirmed:
+            // Symmetrically update both parties' wallet cash:
+            // Receiver (signedAmount > 0) gets cash added to their wallet.
+            // Responder payer/lender (signedAmount < 0) gets cash deducted from their wallet upon confirmation.
+            if (isConfirmed && !isSettlement && (originalTargetStatus === 'PENDING_APPROVAL' || foundTargetTx?.status === 'PENDING_APPROVAL')) {
+              const deltaAmt = serverConvertBetweenCurrencies(
                 tx.originalAmount || Math.abs(tx.signedAmount || 0),
                 tx.originalCurrency || 'USD',
                 entry.walletCurrency || entry.currency || 'USD'
               );
-              entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + borrowedAmt) * 100) / 100;
+              if (tx.signedAmount > 0) {
+                entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + deltaAmt) * 100) / 100;
+                const entryOwner = users.find((u) => u.id === entry.userId || (entry.userId && u.id.toLowerCase() === entry.userId.toLowerCase()));
+                if (entryOwner) {
+                  entryOwner.walletCash = entry.walletCash;
+                }
+              } else if (tx.signedAmount < 0) {
+                const isRespLedger = (responderUser && entry.userId === responderUser.id) || (entry.userId && entry.userId.toLowerCase().includes(cleanResponder));
+                if (isRespLedger) {
+                  entry.walletCash = Math.max(0, Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) - deltaAmt) * 100) / 100);
+                  if (responderUser) {
+                    responderUser.walletCash = entry.walletCash;
+                  }
+                }
+              }
             }
 
             if (!isConfirmed) {
@@ -11785,6 +11849,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         const debtTargetId = foundTargetTx.debtTransactionId || (String(foundTargetTx.id).startsWith('tx-settle-') ? foundTargetTx.originalTxId : null);
         const payerUser = cleanSender;
         const recipientUser = cleanResponder;
+        const payerObj = users.find((u) => u.username.toLowerCase() === payerUser || u.id === payerUser);
+        const recipientObj = users.find((u) => u.username.toLowerCase() === recipientUser || u.id === recipientUser);
+        const payerId = payerObj?.id?.toLowerCase();
+        const recipientId = recipientObj?.id?.toLowerCase();
 
         if (debtTargetId) {
           for (const [lKey, entry] of Object.entries(ledgers)) {
@@ -11826,11 +11894,22 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             if (isConfirmed) {
               const entryUser = sanitizeUsername(entry.userId);
               const lKeyLower = lKey.toLowerCase();
-              if (lKeyLower.startsWith(`${recipientUser}_`) || entryUser === recipientUser) {
+              const isRecipient = Boolean(
+                (recipientUser && (lKeyLower.startsWith(`${recipientUser}_`) || entryUser === recipientUser)) ||
+                (recipientId && (lKeyLower.startsWith(`${recipientId}_`) || entryUser === recipientId))
+              );
+              const isPayer = Boolean(
+                (payerUser && (lKeyLower.startsWith(`${payerUser}_`) || entryUser === payerUser)) ||
+                (payerId && (lKeyLower.startsWith(`${payerId}_`) || entryUser === payerId))
+              );
+
+              if (isRecipient) {
                 entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + settleAmt) * 100) / 100;
+                if (recipientObj) recipientObj.walletCash = entry.walletCash;
                 entryModified = true;
-              } else if (lKeyLower.startsWith(`${payerUser}_`) || entryUser === payerUser) {
+              } else if (isPayer) {
                 entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) - settleAmt) * 100) / 100;
+                if (payerObj) payerObj.walletCash = entry.walletCash;
                 entryModified = true;
               }
             }
@@ -11843,6 +11922,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       }
 
       saveLedgers(ledgers);
+      saveUsers(users);
 
       // Push persistent in-app notification to counterparty (zero emails)
       const notifyTarget = isCancelledBySender

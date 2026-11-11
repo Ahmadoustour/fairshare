@@ -226,5 +226,88 @@
     "createdAt": "2026-11-09T21:27:41.510Z",
     "expiresAt": "2026-11-11T21:27:41.510Z",
     "status": "PENDING"
+  },
+  {
+    "id": "freq_1794397066212_h9k8l2",
+    "senderId": "user_a_066035",
+    "senderUsername": "user_a_066035",
+    "senderName": "user_a_066035",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "user_b_066035",
+    "targetUserId": "usr_1794397066200_gcyc",
+    "createdAt": "2026-11-11T11:37:46.212Z",
+    "expiresAt": "2026-11-13T11:37:46.212Z",
+    "status": "ACCEPTED"
+  },
+  {
+    "id": "freq_1794397222469_9tma46",
+    "senderId": "user_a_222302",
+    "senderUsername": "user_a_222302",
+    "senderName": "user_a_222302",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "user_b_222302",
+    "targetUserId": "usr_1794397222459_453q",
+    "createdAt": "2026-11-11T11:40:22.469Z",
+    "expiresAt": "2026-11-13T11:40:22.469Z",
+    "status": "ACCEPTED"
+  },
+  {
+    "id": "freq_1794397250465_16kwxv",
+    "senderId": "user_a_250297",
+    "senderUsername": "user_a_250297",
+    "senderName": "user_a_250297",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "user_b_250297",
+    "targetUserId": "usr_1794397250457_d8j9",
+    "createdAt": "2026-11-11T11:40:50.465Z",
+    "expiresAt": "2026-11-13T11:40:50.465Z",
+    "status": "ACCEPTED"
+  },
+  {
+    "id": "freq_1794397305347_bovqjk",
+    "senderId": "user_a_305155",
+    "senderUsername": "user_a_305155",
+    "senderName": "user_a_305155",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "user_b_305155",
+    "targetUserId": "usr_1794397305336_p03o",
+    "createdAt": "2026-11-11T11:41:45.347Z",
+    "expiresAt": "2026-11-13T11:41:45.347Z",
+    "status": "ACCEPTED"
+  },
+  {
+    "id": "freq_1794397387723_11woit",
+    "senderId": "user_a_387516",
+    "senderUsername": "user_a_387516",
+    "senderName": "user_a_387516",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "user_b_387516",
+    "targetUserId": "usr_1794397387708_3zzn",
+    "createdAt": "2026-11-11T11:43:07.723Z",
+    "expiresAt": "2026-11-13T11:43:07.723Z",
+    "status": "ACCEPTED"
+  },
+  {
+    "id": "freq_1794397984343_ncjmyi",
+    "senderId": "user_a_984174",
+    "senderUsername": "user_a_984174",
+    "senderName": "user_a_984174",
+    "senderAvatar": "bg-emerald-500",
+    "targetUsername": "user_b_984174",
+    "targetUserId": "usr_1794397984332_gh63",
+    "createdAt": "2026-11-11T11:53:04.343Z",
+    "expiresAt": "2026-11-13T11:53:04.343Z",
+    "status": "ACCEPTED"
+  },
+  {
+    "id": "fr_phantom_1794399302259_knkmv",
+    "senderId": "test-id",
+    "senderUsername": "bot_test_a",
+    "senderName": "bot_test_a",
+    "targetUsername": "bot_test_b",
+    "createdAt": "2026-11-11T12:15:02.259Z",
+    "expiresAt": "2026-11-13T12:15:02.258Z",
+    "status": "PENDING",
+    "isPhantom": true
   }
 ]

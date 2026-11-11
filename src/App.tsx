@@ -5371,6 +5371,28 @@ export default function App() {
         setSettings(updatedSettings);
         storageService.saveSettings(updatedSettings);
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+      } else if (targetTx && targetTx.signedAmount < 0) {
+        // User confirmed an outflow request (paying revenue to someone, or lending to someone who requested a loan)!
+        const outflowAmt = targetTx.originalCurrency && targetTx.originalAmount
+          ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
+          : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
+        const currentCash = settings.currentWalletCashUSD ?? 0;
+        if (currentCash < outflowAmt) {
+          showToast(
+            isArabic
+              ? `⚠️ رصيد المحفظة غير كافٍ للموافقة (${formatRawInCurrency(currentCash, walletCurr, true)}). المبلغ المطلوب: ${formatRawInCurrency(outflowAmt, walletCurr, true)}`
+              : `⚠️ Insufficient wallet balance (${formatRawInCurrency(currentCash, walletCurr, false)}). Required: ${formatRawInCurrency(outflowAmt, walletCurr, false)}`
+          );
+          return;
+        }
+        nextWalletCash = Math.max(0, Math.round((currentCash - outflowAmt) * 100) / 100);
+        const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+        currentWalletCashRef.current = nextWalletCash;
+        lastLocalWalletCashMutationRef.current = Date.now();
+        mutationCooldownUntilRef.current = Date.now() + 4000;
+        setSettings(updatedSettings);
+        storageService.saveSettings(updatedSettings);
+        storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
       }
     }
 
@@ -7385,6 +7407,8 @@ export default function App() {
         onExecute={handleExecuteVerification}
         currencyCode={currencyCode}
         lang={lang}
+        currentWalletCash={typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0)}
+        walletCurrency={settings.walletCurrency || currencyCode}
       />
 
       {/* Single Debt Transaction Settle Confirm Modal */}

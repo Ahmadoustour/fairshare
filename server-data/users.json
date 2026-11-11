@@ -1,1 +1,54 @@
-[]
+[
+  {
+    "id": "usr_1794399273111_v5dm",
+    "username": "bot_mod_a_1794399273087",
+    "email": "bot_mod_a_1794399273087@test.com",
+    "passwordHash": "SecretP@ss123",
+    "passwordHistory": [
+      "SecretP@ss123"
+    ],
+    "name": "المستخدم أ",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:14:33.111Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794399273126_8hbb",
+    "username": "bot_mod_b_1794399273087",
+    "email": "bot_mod_b_1794399273087@test.com",
+    "passwordHash": "SecretP@ss123",
+    "passwordHistory": [
+      "SecretP@ss123"
+    ],
+    "name": "المستخدم ب",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:14:33.126Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794399288848_506p",
+    "username": "bot_mod_a_1794399288824",
+    "email": "bot_mod_a_1794399288824@test.com",
+    "passwordHash": "SecretP@ss123",
+    "passwordHistory": [
+      "SecretP@ss123"
+    ],
+    "name": "المستخدم أ",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:14:48.848Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794399288862_d01j",
+    "username": "bot_mod_b_1794399288824",
+    "email": "bot_mod_b_1794399288824@test.com",
+    "passwordHash": "SecretP@ss123",
+    "passwordHistory": [
+      "SecretP@ss123"
+    ],
+    "name": "المستخدم ب",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:14:48.862Z",
+    "emailVerified": false
+  }
+]

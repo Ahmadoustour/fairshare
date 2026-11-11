@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatTransactionInCurrency } from '../utils/currencyRates';
+import { formatTransactionInCurrency, convertBetweenCurrencies, formatRawInCurrency } from '../utils/currencyRates';
 import { Language } from '../utils/translations';
 
 interface VerificationConfirmModalProps {
@@ -22,6 +22,8 @@ interface VerificationConfirmModalProps {
   onExecute: (transactionId: string, actionType: 'CONFIRM' | 'REJECT', reason?: string) => void;
   currencyCode: CurrencyCode;
   lang: Language;
+  currentWalletCash?: number;
+  walletCurrency?: CurrencyCode;
 }
 
 export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> = ({
@@ -32,6 +34,8 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
   onExecute,
   currencyCode,
   lang,
+  currentWalletCash,
+  walletCurrency,
 }) => {
   const [rejectReason, setRejectReason] = useState('');
   const [isDoubleConfirmed, setIsDoubleConfirmed] = useState(false);
@@ -40,8 +44,19 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
   if (!isOpen || !transaction) return null;
 
   const isConfirm = actionType === 'CONFIRM';
+  const effWalletCurr = walletCurrency || currencyCode;
+  const isOutflow = isConfirm && (transaction.signedAmount < 0 || transaction.flowType === 'YOU_PAID_THEM');
+  const outflowInWallet = isOutflow && typeof currentWalletCash === 'number'
+    ? convertBetweenCurrencies(
+        transaction.originalAmount !== undefined ? transaction.originalAmount : Math.abs(transaction.signedAmount),
+        transaction.originalCurrency || currencyCode,
+        effWalletCurr
+      )
+    : 0;
+  const isInsufficientFunds = isOutflow && typeof currentWalletCash === 'number' && currentWalletCash < outflowInWallet;
 
   const handleFinalSubmit = () => {
+    if (isConfirm && isInsufficientFunds) return;
     onExecute(transaction.id, actionType, rejectReason);
     onClose();
   };
@@ -164,6 +179,21 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
             </div>
           )}
 
+          {/* Insufficient Funds Warning Banner for Outflow Confirmation */}
+          {isInsufficientFunds && (
+            <div className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-800 dark:text-rose-300 text-xs space-y-1">
+              <div className="flex items-center gap-1.5 font-bold">
+                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
+                <span>{isArabic ? '⛔ رصيد المحفظة غير كافٍ للموافقة:' : '⛔ Insufficient Wallet Balance:'}</span>
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                {isArabic
+                  ? `رصيد محفظتك الحالي هو (${formatRawInCurrency(currentWalletCash ?? 0, effWalletCurr, true)}) بينما المبلغ المطلوب دفعه/إقراضه هو (${formatRawInCurrency(outflowInWallet, effWalletCurr, true)}). لا يمكنك اعتماد دفع أو إقراض أموال لا تملكها في محفظتك.`
+                  : `Your current wallet balance is (${formatRawInCurrency(currentWalletCash ?? 0, effWalletCurr, false)}), but the required outflow is (${formatRawInCurrency(outflowInWallet, effWalletCurr, false)}). You cannot confirm lending or paying money you do not have in your wallet.`}
+              </p>
+            </div>
+          )}
+
           {/* Double Confirmation Checkbox (Explicit safety check requested by user) */}
           <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-slate-100/80 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 cursor-pointer select-none">
             <input
@@ -188,10 +218,10 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
         <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
           <button
             type="button"
-            disabled={!isDoubleConfirmed}
+            disabled={!isDoubleConfirmed || (isConfirm && isInsufficientFunds)}
             onClick={handleFinalSubmit}
             className={`flex-1 py-3 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all active:scale-[0.98] ${
-              !isDoubleConfirmed
+              !isDoubleConfirmed || (isConfirm && isInsufficientFunds)
                 ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                 : isConfirm
                 ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer shadow-emerald-600/25'
