@@ -2725,7 +2725,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                       ? (isArabic ? 'تعديل المعاملة في سجلات الأونلاين' : 'Edit Online Record Entry')
                       : isConfirmedDebtEdit
                       ? (isArabic ? 'تعديل مبلغ الدين القائم' : 'Modify Active Debt Amount')
-                      : (isArabic ? 'تعديل المعاملة المعلقة والوسوم' : 'Edit Pending Entry & Tags')}
+                      : (isArabic ? 'تعديل المعاملة المعلقة' : 'Edit Pending Entry')}
                   </h3>
                 </div>
                 <button
@@ -2855,7 +2855,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                 {/* Multi-Tags & Reasons Editor */}
                 <div>
                   <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1">
-                    {isArabic ? 'الوسوم والأسباب:' : 'Tags & Reasons:'}
+                    {isArabic ? 'الأسباب:' : 'Categories:'}
                   </label>
                   <div className="flex flex-wrap gap-1 mb-1.5 max-h-24 overflow-y-auto">
                     {editReasons.map((r, i) => (

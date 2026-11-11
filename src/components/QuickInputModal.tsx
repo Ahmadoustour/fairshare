@@ -473,8 +473,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       } else {
         setDuplicateWarning(
           isArabic
-            ? 'يرجى اختيار أو كتابة اسم جهة الاتصال للدين المباشر.'
-            : 'Please enter a contact name for the direct debt.'
+            ? 'يرجى اختيار أو كتابة اسم جهة الاتصال.'
+            : 'Please enter or select a contact name.'
         );
       }
       return;
@@ -1050,13 +1050,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
                     {isFriendTargetRequired
                       ? (isArabic ? 'اسم المعرف (@username)' : 'Username (@username)')
-                      : (activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && onlineDebtType === 'DIRECT')
-                      ? (isArabic ? 'اسم جهة الاتصال (دين مباشر)' : 'Contact Name (Direct Debt)')
-                      : isLocalOnline
-                      ? (isArabic ? 'اسم المصدر أو الجهة (مثل: متجر، مطعم، عمل)' : 'Source or Place Name (e.g. Store, Restaurant, Work)')
-                      : entryMode === 'DIRECT'
-                      ? t.sourceOrPlace
-                      : (isArabic ? 'اسم الشخص أو جهة الاتصال' : 'Person or Contact Name')}
+                      : (isArabic ? 'اسم جهة الاتصال' : 'Contact Name')}
                   </label>
                   {isFriendTargetRequired && onOpenFriendRequests ? (
                     <button
@@ -1105,13 +1099,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     placeholder={
                       isFriendTargetRequired
                         ? (isArabic ? 'اختر من الأصدقاء المقبولين (@username)...' : 'Select accepted friend (@username)...')
-                        : (activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && onlineDebtType === 'DIRECT')
-                        ? (isArabic ? 'اختر أو اكتب اسم جهة الاتصال للدين المباشر...' : 'Select or enter contact name for direct debt...')
-                        : isLocalOnline
-                        ? (isArabic ? 'اسم جهة الاتصال أو المصدر (محلي أونلاين)...' : 'Contact name, place or source (local online)...')
-                        : entryMode === 'DIRECT'
-                        ? (isArabic ? 'اسم الشخص، المصدر أو الجهة...' : 'Person, source or place...')
-                        : (isArabic ? 'اختر أو اكتب اسم الشخص...' : 'Select or enter person name...')
+                        : (isArabic ? 'اختر أو اكتب اسم جهة الاتصال...' : 'Select or enter contact name...')
                     }
                     className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none transition-all font-medium ${
                       isRequestMode ? 'focus:border-blue-500 dark:focus:border-blue-400' : 'focus:border-emerald-500 dark:focus:border-zinc-700'
@@ -1330,14 +1318,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               </button>
             </div>
 
-            {/* Reassuring note for Direct flow (Requirement 4) */}
-            {entryMode === 'DIRECT' && (
-              <div className="mb-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-[11px] text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
-                <Coins className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400 flex-shrink-0" />
-                <span>{amountSign === '+' ? t.directNoticeIncome : t.directNoticeExpense}</span>
-              </div>
-            )}
-
             {/* Amount Input with Integrated Transaction Currency Selector */}
             <div className="relative flex items-center">
               <span
@@ -1479,7 +1459,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 flex items-center gap-1.5">
                 <Tag className="w-3.5 h-3.5" />
-                <span>{isArabic ? 'الأسباب والوسوم (تعدد الأسباب)' : 'Tags & Categories'}</span>
+                <span>{isArabic ? 'الأسباب' : 'Categories'}</span>
               </label>
               <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
                 isRequestMode

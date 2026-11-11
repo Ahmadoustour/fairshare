@@ -319,7 +319,7 @@ export function processQuickInput(
   if (!name) {
     return {
       success: false,
-      errorMessage: isArabic ? 'يرجى كتابة اسم الشخص' : 'Contact name is required',
+      errorMessage: isArabic ? 'يرجى كتابة اسم جهة الاتصال' : 'Contact name is required',
     };
   }
 
