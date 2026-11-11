@@ -50,5 +50,631 @@
     "avatarColor": "from-emerald-500 to-teal-600",
     "createdAt": "2026-11-11T12:14:48.862Z",
     "emailVerified": false
+  },
+  {
+    "id": "usr_1794400056033_0vef",
+    "username": "user_a_055880",
+    "email": "user_a_055880@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم أ",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:27:36.033Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794400056053_zwuo",
+    "username": "user_b_055880",
+    "email": "user_b_055880@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم ب",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:27:36.053Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794400351233_6xac",
+    "username": "user_a_351089",
+    "email": "user_a_351089@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم أ",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:32:31.233Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794400351257_4se7",
+    "username": "user_b_351089",
+    "email": "user_b_351089@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم ب",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:32:31.257Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794400387891_atwn",
+    "username": "user_a_387762",
+    "email": "user_a_387762@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم أ",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:33:07.891Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794400387913_pmn5",
+    "username": "user_b_387762",
+    "email": "user_b_387762@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم ب",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:33:07.913Z",
+    "emailVerified": false,
+    "walletCash": 150
+  },
+  {
+    "id": "usr_1794400445651_t7dl",
+    "username": "user_a_445519",
+    "email": "user_a_445519@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم أ",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:34:05.651Z",
+    "emailVerified": false,
+    "walletCash": 100
+  },
+  {
+    "id": "usr_1794400445674_0yym",
+    "username": "user_b_445519",
+    "email": "user_b_445519@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم ب",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:34:05.674Z",
+    "emailVerified": false,
+    "walletCash": 150
+  },
+  {
+    "id": "usr_1794400581759_rggk",
+    "username": "user_a_581630",
+    "email": "user_a_581630@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم أ",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:36:21.759Z",
+    "emailVerified": false,
+    "walletCash": 80,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794400581785_jw42",
+    "username": "user_b_581630",
+    "email": "user_b_581630@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم ب",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:36:21.785Z",
+    "emailVerified": false,
+    "walletCash": 70
+  },
+  {
+    "id": "usr_1794400595639_ouvl",
+    "username": "user_a_595527",
+    "email": "user_a_595527@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:36:35.639Z",
+    "emailVerified": false,
+    "walletCash": 335,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794400595662_u0mo",
+    "username": "user_b_595527",
+    "email": "user_b_595527@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:36:35.662Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794400616643_0bva",
+    "username": "user_a_616534",
+    "email": "user_a_616534@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:36:56.643Z",
+    "emailVerified": false,
+    "walletCash": 335,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794400616662_ayya",
+    "username": "user_b_616534",
+    "email": "user_b_616534@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:36:56.662Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794400625601_68w6",
+    "username": "user_a_625490",
+    "email": "user_a_625490@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:37:05.601Z",
+    "emailVerified": false,
+    "walletCash": 335,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794400625618_fqeh",
+    "username": "user_b_625490",
+    "email": "user_b_625490@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:37:05.618Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794400658595_92ju",
+    "username": "user_a_658462",
+    "email": "user_a_658462@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:37:38.595Z",
+    "emailVerified": false,
+    "walletCash": 335,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794400658628_oy69",
+    "username": "user_b_658462",
+    "email": "user_b_658462@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:37:38.628Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794400788052_39vu",
+    "username": "user_a_787915",
+    "email": "user_a_787915@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:39:48.052Z",
+    "emailVerified": false,
+    "walletCash": 335,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794400788077_1dk9",
+    "username": "user_b_787915",
+    "email": "user_b_787915@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:39:48.077Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794400834464_qozm",
+    "username": "user_a_834333",
+    "email": "user_a_834333@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:40:34.464Z",
+    "emailVerified": false,
+    "walletCash": 335,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794400834487_9jk0",
+    "username": "user_b_834333",
+    "email": "user_b_834333@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:40:34.487Z",
+    "emailVerified": false,
+    "walletCash": 100,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794400880554_559p",
+    "username": "user_a_880412",
+    "email": "user_a_880412@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:41:20.554Z",
+    "emailVerified": false,
+    "walletCash": 335,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794400880577_8wqx",
+    "username": "user_b_880412",
+    "email": "user_b_880412@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:41:20.577Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794400943569_ew8q",
+    "username": "user_a_943413",
+    "email": "user_a_943413@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:42:23.569Z",
+    "emailVerified": false,
+    "walletCash": 335,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794400943593_8min",
+    "username": "user_b_943413",
+    "email": "user_b_943413@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:42:23.593Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794401050625_kw1h",
+    "username": "user_a_050514",
+    "email": "user_a_050514@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:44:10.625Z",
+    "emailVerified": false,
+    "walletCash": 335,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794401050645_elhw",
+    "username": "user_b_050514",
+    "email": "user_b_050514@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:44:10.645Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794401221502_66fl",
+    "username": "user_a_221368",
+    "email": "user_a_221368@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:47:01.502Z",
+    "emailVerified": false,
+    "walletCash": 435,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794401221524_m20u",
+    "username": "user_b_221368",
+    "email": "user_b_221368@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:47:01.524Z",
+    "emailVerified": false
+  },
+  {
+    "id": "usr_1794401246381_tfp3",
+    "username": "user_a_246251",
+    "email": "user_a_246251@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:47:26.381Z",
+    "emailVerified": false,
+    "walletCash": 335,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794401246404_w8ys",
+    "username": "user_b_246251",
+    "email": "user_b_246251@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:47:26.404Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794401386095_eyfs",
+    "username": "user_a_385944",
+    "email": "user_a_385944@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:49:46.095Z",
+    "emailVerified": false,
+    "walletCash": 435,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794401386125_8ynh",
+    "username": "user_b_385944",
+    "email": "user_b_385944@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:49:46.125Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794401396482_geu6",
+    "username": "user_a_396366",
+    "email": "user_a_396366@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم أ",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:49:56.482Z",
+    "emailVerified": false,
+    "walletCash": 80,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794401396499_17r2",
+    "username": "user_b_396366",
+    "email": "user_b_396366@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم ب",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:49:56.499Z",
+    "emailVerified": false,
+    "walletCash": 70
+  },
+  {
+    "id": "usr_1794401437575_sg4w",
+    "username": "user_a_437438",
+    "email": "user_a_437438@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الأول (أ)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:50:37.575Z",
+    "emailVerified": false,
+    "walletCash": 435,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794401437599_cwic",
+    "username": "user_b_437438",
+    "email": "user_b_437438@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم الثاني (ب)",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:50:37.599Z",
+    "emailVerified": false,
+    "walletCash": 0,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD"
+  },
+  {
+    "id": "usr_1794401438124_5ncl",
+    "username": "user_a_438022",
+    "email": "user_a_438022@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم أ",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:50:38.124Z",
+    "emailVerified": false,
+    "walletCash": 80,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794401438142_5yzk",
+    "username": "user_b_438022",
+    "email": "user_b_438022@test.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "المستخدم ب",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-11T12:50:38.142Z",
+    "emailVerified": false,
+    "walletCash": 70
   }
 ]

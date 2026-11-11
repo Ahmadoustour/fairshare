@@ -227,6 +227,7 @@ async function runLiveVerification() {
     actionType: 'CONFIRM',
     transactionId: peerDebtTxId,
   });
+  console.log('confirmPeerRes:', confirmPeerRes.status, confirmPeerRes.body);
   assert(confirmPeerRes.status === 200, 'User B successfully confirmed the debt request');
 
   // Check User B wallet cash after confirmation: server adds borrowed cash (+100$)!

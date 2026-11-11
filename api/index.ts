@@ -8151,7 +8151,7 @@ function isTransactionOnlineServer(tx: any): boolean {
 // 3. BACKUP / SYNC TO SERVER
 // Explicit requirement: Transactions, Contacts, Net Debts, and Wallet Balance are synced to the server to prevent loss.
 // Security lock (PIN / Pattern) is NEVER transferred or stored here!
-app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledgers', '/api/save-ledger', '/save-ledger'], (req, res) => {
+app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledgers', '/api/save-ledger', '/save-ledger', '/api/ledger/sync-backup', '/ledger/sync-backup'], (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
@@ -8639,7 +8639,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 });
 
 // 3.1 DIRECT WALLET CASH SYNC (Ultra-fast synchronization of pocket cash balance)
-app.post(['/api/sync/wallet-cash', '/sync/wallet-cash'], (req, res) => {
+app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet-cash', '/ledger/sync-wallet-cash'], (req, res) => {
   try {
     const { userId, walletCash, currency, walletCurrency, secondaryCurrency } = req.body || {};
     if (!userId || typeof walletCash !== 'number') {
@@ -8708,7 +8708,7 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash'], (req, res) => {
 });
 
 // 4. RESTORE / PULL FROM SERVER
-app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '/api/pull-ledgers', '/pull-ledgers', '/api/ledgers/get', '/ledgers/get', '/api/sync-ledgers', '/sync-ledgers'], (req, res) => {
+app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '/api/pull-ledgers', '/pull-ledgers', '/api/ledgers/get', '/ledgers/get', '/api/sync-ledgers', '/sync-ledgers', '/api/ledger/restore', '/ledger/restore'], (req, res) => {
   try {
     const rawUserId = String(req.body?.userId || req.query?.userId || '').trim();
     const rawAccountId = String(req.body?.accountId || req.query?.accountId || '').trim();
@@ -10652,15 +10652,19 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       });
     }
 
-    const txType = String(transaction.type || transaction.flowType || '').toUpperCase();
-    if ((txType.includes('GIVE') || txType.includes('THEY_GAVE_YOU')) && signedAmt < 0) {
+    const explicitType = String(transaction.type || '').toUpperCase();
+    const flowType = String(transaction.flowType || '').toUpperCase();
+
+    // Protection 1: Inversion Attack Detection
+    if ((explicitType === 'GIVE' || flowType === 'THEY_GAVE_YOU') && signedAmt < 0) {
       return res.status(400).json({
         success: false,
         inversionAttackDetected: true,
         error: 'محاولة تلاعب: لا يمكن تسجيل معاملة إعطاء (GIVE) بقيمة سالبة لعكس الدين (Signed Amount Inversion Attack Rejected)',
       });
     }
-    if ((txType.includes('TAKE') || txType.includes('YOU_PAID_THEM') || txType.includes('PAID')) && signedAmt > 0) {
+
+    if ((flowType === 'YOU_PAID_THEM' || explicitType === 'PAID' || explicitType === 'YOU_PAID_THEM') && signedAmt > 0) {
       return res.status(400).json({
         success: false,
         inversionAttackDetected: true,
@@ -10910,7 +10914,16 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         senderUsername: cleanSenderUser,
         targetUsername: cleanTargetUser,
         signedAmount: -transaction.signedAmount,
-        flowType: transaction.flowType === 'INCOME' ? 'EXPENSE' : (transaction.flowType === 'EXPENSE' ? 'INCOME' : transaction.flowType),
+        flowType:
+          transaction.flowType === 'INCOME'
+            ? 'EXPENSE'
+            : transaction.flowType === 'EXPENSE'
+            ? 'INCOME'
+            : transaction.flowType === 'YOU_PAID_THEM'
+            ? 'THEY_GAVE_YOU'
+            : transaction.flowType === 'THEY_GAVE_YOU'
+            ? 'YOU_PAID_THEM'
+            : transaction.flowType,
         isRequestCashflow: Boolean(transaction.isRequestCashflow),
         settled: Boolean(transaction.settled),
         status: transaction.status || 'PENDING_APPROVAL',
@@ -11263,7 +11276,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
         const isOutflowForResponder = responderCopy
           ? ((responderCopy.signedAmount || 0) < 0 || responderCopy.flowType === 'YOU_PAID_THEM' || responderCopy.flowType === 'EXPENSE')
-          : ((foundTargetTx.signedAmount || 0) > 0 || foundTargetTx.flowType === 'THEY_GAVE_YOU' || foundTargetTx.flowType === 'INCOME');
+          : (
+              foundTargetTx.isRequestCashflow
+                ? (foundTargetTx.requestCashflowKind === 'INCOME' || foundTargetTx.flowType === 'INCOME')
+                : (foundTargetTx.flowType === 'THEY_GAVE_YOU' || String(foundTargetTx.type || '').toUpperCase().includes('TAKE'))
+            );
 
         if (isOutflowForResponder) {
           const reqAmt = serverConvertBetweenCurrencies(
@@ -11489,16 +11506,19 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               );
               if (tx.signedAmount > 0) {
                 entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + deltaAmt) * 100) / 100;
-                const entryOwner = users.find((u) => u.id === entry.userId || (entry.userId && u.id.toLowerCase() === entry.userId.toLowerCase()));
-                if (entryOwner) {
-                  entryOwner.walletCash = entry.walletCash;
+                const targetUserObj = userObj || (isSender ? senderUser : responderUser);
+                if (targetUserObj) {
+                  targetUserObj.walletCash = entry.walletCash;
                 }
               } else if (tx.signedAmount < 0) {
-                const isRespLedger = (responderUser && entry.userId === responderUser.id) || (entry.userId && entry.userId.toLowerCase().includes(cleanResponder));
-                if (isRespLedger) {
+                // If sender initiated a YOU_PAID_THEM / GIVE_ONLINE transaction, the sender already disbursed the cash upon creation (client-side deduction).
+                // Do not deduct cash a second time from the sender upon confirmation!
+                // Only deduct cash when the responder is the one paying out (i.e. !isSender or confirming an inbound request).
+                if (!isSender || (tx.flowType !== 'YOU_PAID_THEM' && tx.type !== 'GIVE_ONLINE')) {
                   entry.walletCash = Math.max(0, Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) - deltaAmt) * 100) / 100);
-                  if (responderUser) {
-                    responderUser.walletCash = entry.walletCash;
+                  const targetUserObj = userObj || (!isSender ? responderUser : senderUser);
+                  if (targetUserObj) {
+                    targetUserObj.walletCash = entry.walletCash;
                   }
                 }
               }
@@ -11733,10 +11753,6 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                     note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة @${cleanResponder} ✓`,
                   });
                   debtTx.updatedAt = new Date().toISOString();
-
-                  if (debtTx.signedAmount < 0) {
-                    entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + settleAmt) * 100) / 100;
-                  }
                   if (isDirectDebtMatch) break;
                 }
               }
@@ -11839,26 +11855,65 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         foundTargetTx && (
           foundTargetTx.debtTransactionId ||
           foundTargetTx.type === 'SETTLEMENT' ||
+          foundTargetTx.subType === 'SETTLEMENT' ||
           foundTargetTx.isSettlementClaim ||
-          (foundTargetTx.id && String(foundTargetTx.id).startsWith('tx-settle-'))
+          (foundTargetTx.id && (String(foundTargetTx.id).startsWith('tx-settle-') || String(foundTargetTx.id).includes('settle'))) ||
+          (cleanTxId && (cleanTxId.startsWith('tx-settle-') || cleanTxId.includes('settle'))) ||
+          (foundTargetTx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل|سداد كامل/i.test(foundTargetTx.note))
         )
       );
 
       if (isSettlementConfirmation) {
         const settleAmt = Math.abs(Number(amount || foundTargetTx.originalAmount || foundTargetTx.signedAmount || 0));
-        const debtTargetId = foundTargetTx.debtTransactionId || (String(foundTargetTx.id).startsWith('tx-settle-') ? foundTargetTx.originalTxId : null);
+        const debtTargetId = foundTargetTx.debtTransactionId || (cleanTxId.includes('settle') ? foundTargetTx.originalTxId : null) || foundTargetTx.originalTxId;
         const payerUser = cleanSender;
         const recipientUser = cleanResponder;
-        const payerObj = users.find((u) => u.username.toLowerCase() === payerUser || u.id === payerUser);
-        const recipientObj = users.find((u) => u.username.toLowerCase() === recipientUser || u.id === recipientUser);
-        const payerId = payerObj?.id?.toLowerCase();
-        const recipientId = recipientObj?.id?.toLowerCase();
+        const payerObj = users.find((u) => {
+          const uName = String(u.username || '').toLowerCase().replace(/^@+/, '');
+          return uName === payerUser || u.id.toLowerCase() === payerUser;
+        });
+        const recipientObj = users.find((u) => {
+          const uName = String(u.username || '').toLowerCase().replace(/^@+/, '');
+          return uName === recipientUser || u.id.toLowerCase() === recipientUser;
+        });
+        const payerId = payerObj?.id?.toLowerCase() || payerUser;
+        const recipientId = recipientObj?.id?.toLowerCase() || recipientUser;
 
-        if (debtTargetId) {
-          for (const [lKey, entry] of Object.entries(ledgers)) {
-            if (!Array.isArray(entry.transactions)) continue;
-            let entryModified = false;
+        if (isConfirmed) {
+          if (recipientObj) {
+            let curRecCash = typeof recipientObj.walletCash === 'number' ? recipientObj.walletCash : undefined;
+            if (curRecCash === undefined) {
+              for (const [k, e] of Object.entries(ledgers)) {
+                const kLow = k.toLowerCase();
+                if ((kLow.startsWith(`${recipientId}_`) || kLow.startsWith(`${recipientUser}_`)) && typeof e.walletCash === 'number') {
+                  curRecCash = e.walletCash;
+                  break;
+                }
+              }
+            }
+            recipientObj.walletCash = Math.round(((curRecCash || 0) + settleAmt) * 100) / 100;
+          }
 
+          if (payerObj) {
+            let curPayCash = typeof payerObj.walletCash === 'number' ? payerObj.walletCash : undefined;
+            if (curPayCash === undefined) {
+              for (const [k, e] of Object.entries(ledgers)) {
+                const kLow = k.toLowerCase();
+                if ((kLow.startsWith(`${payerId}_`) || kLow.startsWith(`${payerUser}_`)) && typeof e.walletCash === 'number') {
+                  curPayCash = e.walletCash;
+                  break;
+                }
+              }
+            }
+            payerObj.walletCash = Math.max(0, Math.round(((curPayCash || 0) - settleAmt) * 100) / 100);
+          }
+        }
+
+        for (const [lKey, entry] of Object.entries(ledgers)) {
+          if (!Array.isArray(entry.transactions)) continue;
+          let entryModified = false;
+
+          if (debtTargetId) {
             for (const dTx of entry.transactions) {
               const matchesDebt =
                 dTx.id !== cleanTxId &&
@@ -11890,33 +11945,31 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 entryModified = true;
               }
             }
+          }
 
-            if (isConfirmed) {
-              const entryUser = sanitizeUsername(entry.userId);
-              const lKeyLower = lKey.toLowerCase();
-              const isRecipient = Boolean(
-                (recipientUser && (lKeyLower.startsWith(`${recipientUser}_`) || entryUser === recipientUser)) ||
-                (recipientId && (lKeyLower.startsWith(`${recipientId}_`) || entryUser === recipientId))
-              );
-              const isPayer = Boolean(
-                (payerUser && (lKeyLower.startsWith(`${payerUser}_`) || entryUser === payerUser)) ||
-                (payerId && (lKeyLower.startsWith(`${payerId}_`) || entryUser === payerId))
-              );
+          if (isConfirmed) {
+            const entryUser = sanitizeUsername(entry.userId);
+            const lKeyLower = lKey.toLowerCase();
+            const isRecipient = Boolean(
+              (recipientUser && (lKeyLower.startsWith(`${recipientUser}_`) || entryUser === recipientUser)) ||
+              (recipientId && (lKeyLower.startsWith(`${recipientId}_`) || entryUser === recipientId))
+            );
+            const isPayer = Boolean(
+              (payerUser && (lKeyLower.startsWith(`${payerUser}_`) || entryUser === payerUser)) ||
+              (payerId && (lKeyLower.startsWith(`${payerId}_`) || entryUser === payerId))
+            );
 
-              if (isRecipient) {
-                entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + settleAmt) * 100) / 100;
-                if (recipientObj) recipientObj.walletCash = entry.walletCash;
-                entryModified = true;
-              } else if (isPayer) {
-                entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) - settleAmt) * 100) / 100;
-                if (payerObj) payerObj.walletCash = entry.walletCash;
-                entryModified = true;
-              }
+            if (isRecipient && recipientObj) {
+              entry.walletCash = recipientObj.walletCash;
+              entryModified = true;
+            } else if (isPayer && payerObj) {
+              entry.walletCash = payerObj.walletCash;
+              entryModified = true;
             }
+          }
 
-            if (entryModified) {
-              entry.updatedAt = new Date().toISOString();
-            }
+          if (entryModified) {
+            entry.updatedAt = new Date().toISOString();
           }
         }
       }
