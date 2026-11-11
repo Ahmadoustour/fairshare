@@ -5073,7 +5073,14 @@ export default function App() {
     setSettings(updated);
     storageService.saveSettings(updated);
     setIsLocked(false);
-    showToast(isArabic ? 'تم إلغاء وإعادة تعيين القفل' : 'Security lock reset');
+
+    // Full logout and immediate redirect to login modal
+    handleLogout();
+    setAuthModalMode('LOGIN');
+    setAuthInitialMode('LOGIN');
+    setIsAuthModalOpen(true);
+
+    showToast(isArabic ? 'تم إلغاء القفل وتسجيل الخروج. يرجى تسجيل الدخول مجدداً.' : 'Lock reset and logged out. Please sign in to your account.');
   };
 
   const handleProposeNegotiation = async (
@@ -7009,7 +7016,7 @@ export default function App() {
                 ? (isArabic ? 'متابعة العمليات النقدية، الديون، والطلبات المعلقة' : 'Track cashflows, debts & pending requests')
                 : activeTab === 'ARCHIVE'
                 ? (isArabic ? 'سجلات الأشخاص والمعاملات المسوّاة' : 'Archived settled persons & records')
-                : (isArabic ? 'إدارة الحساب، كلمة المرور، وأمان الجهاز' : 'Manage profile, credentials & device lock')
+                : (isArabic ? 'إدارة الحساب، كلمة المرور، وأمان الحساب' : 'Manage profile, credentials & account lock')
             }
             tabletNav={
               <TabletNavBar

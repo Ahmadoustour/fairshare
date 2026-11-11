@@ -118,11 +118,6 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
                   : 'text-slate-400 dark:text-zinc-500'
               }`}
             />
-            {archivedCount > 0 && (
-              <span className="absolute -top-1.5 -right-2 px-1.5 py-0.2 min-w-4 h-4 rounded-full bg-amber-500 text-[9px] font-bold text-slate-950 flex items-center justify-center border-2 border-white dark:border-[#0E1117]">
-                {archivedCount}
-              </span>
-            )}
           </div>
           <span className="text-[10px] sm:text-[11px] tracking-tight whitespace-nowrap">
             {isArabic ? 'الأرشيف' : 'Archive'}
@@ -231,11 +226,6 @@ export const TabletNavBar: React.FC<BottomTabBarProps> = ({
       >
         <Archive className="w-4 h-4 flex-shrink-0" />
         <span>{isArabic ? 'الأرشيف' : 'Archive'}</span>
-        {archivedCount > 0 && (
-          <span className="px-1.5 py-0.2 min-w-4.5 h-4.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[10px] font-bold flex items-center justify-center font-mono">
-            {archivedCount}
-          </span>
-        )}
       </button>
 
       {/* Tab 4: Account & Security */}
@@ -376,11 +366,6 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
               />
               <span className="truncate">{isArabic ? 'الأرشيف' : 'Archive'}</span>
             </span>
-            {archivedCount > 0 && (
-              <span className="px-2 py-0.5 min-w-5 h-5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[11px] font-bold flex items-center justify-center font-mono">
-                {archivedCount}
-              </span>
-            )}
           </button>
 
           <button

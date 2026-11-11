@@ -1224,7 +1224,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {isArabic ? 'كلمة المرور الجديدة (6 أحرف على الأقل)' : 'New Password (6+ chars)'}
+                      {isArabic ? 'كلمة المرور الجديدة' : 'New Password'}
                     </label>
                     <div className="relative">
                       <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />

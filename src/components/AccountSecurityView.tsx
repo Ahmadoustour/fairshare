@@ -401,6 +401,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   const [patternInput, setPatternInput] = useState<number[]>([]);
   const [isConfirmingPattern, setIsConfirmingPattern] = useState(false);
+  const [patternAttemptKey, setPatternAttemptKey] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
 
   // Save Profile Changes
@@ -1336,9 +1337,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           patternPath: patternInput,
         });
         setSecurityStep('main');
+        setIsConfirmingPattern(false);
+        setPatternInput([]);
+        setPatternAttemptKey(0);
         onShowToast(isArabic ? 'تم تفعيل قفل النمط بنجاح' : 'Pattern lock active');
       } else {
         setErrorMsg(isArabic ? 'النمط غير متطابق، حاول مجدداً' : 'Pattern does not match');
+        setPatternAttemptKey((k) => k + 1);
       }
     }
   };
@@ -1481,7 +1486,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           }`}
         >
           <Shield className="w-3.5 h-3.5" />
-          <span>{isArabic ? 'أمان الهاتف' : 'Security'}</span>
+          <span>{isArabic ? 'أمان وقفل الحساب' : 'Account Security & Lock'}</span>
         </button>
       </div>
 
@@ -2148,7 +2153,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
                         <div className="space-y-1">
                           <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                            {isArabic ? 'كلمة المرور الجديدة (6 أحرف على الأقل)' : 'New Password (6+ chars)'}
+                            {isArabic ? 'كلمة المرور الجديدة' : 'New Password'}
                           </label>
                           <div className="relative">
                             <input
@@ -2289,7 +2294,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
                             <div className="space-y-1">
                               <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                                {isArabic ? 'كلمة المرور الجديدة (6 أحرف على الأقل)' : 'New Password (6+ chars)'}
+                                {isArabic ? 'كلمة المرور الجديدة' : 'New Password'}
                               </label>
                               <div className="relative">
                                 <input
@@ -2549,7 +2554,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {isArabic ? 'أمان وقفل الهاتف' : 'Device Passcode & Lock'}
+                {isArabic ? 'أمان وقفل الحساب' : 'Account Passcode & Lock'}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isArabic
@@ -2632,16 +2637,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       <span>{isArabic ? 'نمط النقاط (Pattern)' : 'Pattern Dots'}</span>
                     </button>
                   </div>
-
-                  {/* Immediate Lock Action */}
-                  <button
-                    type="button"
-                    onClick={onLockNow}
-                    className="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-xs"
-                  >
-                    <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>{isArabic ? 'قفل التطبيق الآن وتجربة الفتح' : 'Lock App Immediately'}</span>
-                  </button>
                 </>
               )}
             </div>
@@ -2653,19 +2648,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   : isArabic ? 'أعد إدخال رمز PIN للتأكيد' : 'Confirm 4-Digit PIN'}
               </h4>
 
-              <div className="flex justify-center gap-3 my-2">
-                {[0, 1, 2, 3].map((i) => {
-                  const val = !isConfirmingPin ? pinInput[i] : pinConfirm[i];
-                  return (
-                    <div
-                      key={i}
-                      className={`w-3.5 h-3.5 rounded-full transition-all ${
-                        val ? 'bg-emerald-500 scale-110' : 'bg-slate-300 dark:bg-slate-700'
-                      }`}
-                    />
-                  );
-                })}
-              </div>
+
 
               {errorMsg && (
                 <p className="text-xs text-rose-500 font-semibold">{errorMsg}</p>
@@ -2708,6 +2691,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
               <div className="flex justify-center my-2">
                 <PatternLock
+                  key={`${isConfirmingPattern ? 'pattern-confirm' : 'pattern-setup'}-${patternAttemptKey}`}
                   onComplete={handlePatternComplete}
                   disabled={false}
                 />
@@ -2715,7 +2699,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => setSecurityStep('main')}
+                onClick={() => {
+                  setSecurityStep('main');
+                  setIsConfirmingPattern(false);
+                  setPatternInput([]);
+                  setPatternAttemptKey(0);
+                  setErrorMsg('');
+                }}
                 className="text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
               >
                 {isArabic ? 'إلغاء' : 'Cancel'}

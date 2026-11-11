@@ -106,8 +106,17 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
 
       {/* Top Header */}
       <div className="w-full max-w-sm flex flex-col items-center pt-8 z-10 text-center">
-        <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white shadow-xl shadow-emerald-500/30 mb-4 animate-in zoom-in-95 duration-200">
-          <Lock className="w-8 h-8 stroke-[2.2]" />
+        <div className="relative w-18 h-18 rounded-2xl overflow-hidden shadow-2xl shadow-rose-500/15 mb-4 animate-in zoom-in-95 duration-200 border border-white/10 flex items-center justify-center">
+          {/* Diagonally split background identical to app logo without scale */}
+          <div className="absolute inset-0 bg-gradient-to-br from-emerald-500 to-emerald-700" />
+          <div
+            className="absolute inset-0 bg-gradient-to-br from-blue-500 to-blue-700"
+            style={{ clipPath: 'polygon(0 0, 100% 0, 0 100%)' }}
+          />
+          {/* Red Lock Icon */}
+          <div className="relative z-10 flex items-center justify-center drop-shadow-md">
+            <Lock className="w-9 h-9 text-rose-500 stroke-[2.5]" />
+          </div>
         </div>
         <h2 className="text-xl font-bold tracking-tight text-white mb-1">
           {isArabic ? 'تطبيق FairShare مقفل' : 'FairShare is Locked'}
@@ -169,29 +178,32 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
           <button
             type="button"
             onClick={() => setShowResetConfirm(true)}
-            className="text-xs text-slate-500 hover:text-slate-300 transition-colors py-2"
+            className="text-xs text-slate-500 hover:text-slate-300 transition-colors py-2 cursor-pointer"
           >
             {isArabic ? 'هل نسيت الرمز أو النمط؟' : 'Forgot PIN or pattern?'}
           </button>
         ) : (
-          <div className="w-full bg-slate-800/90 border border-slate-700 rounded-2xl p-4 space-y-3 animate-in fade-in duration-200">
-            <p className="text-xs text-slate-300 leading-relaxed">
+          <div className="w-full bg-slate-800/95 border border-slate-700/80 rounded-2xl p-4 space-y-3 animate-in fade-in duration-200 text-center shadow-xl">
+            <div className="w-9 h-9 rounded-full bg-rose-500/15 text-rose-400 mx-auto flex items-center justify-center">
+              <AlertCircle className="w-5 h-5" />
+            </div>
+            <p className="text-xs text-slate-200 leading-relaxed font-medium">
               {isArabic
-                ? 'إلغاء القفل سيعيد تعيين حماية التطبيق. هل تريد المتابعة؟'
-                : 'Resetting security lock will disable the passcode. Continue?'}
+                ? 'لإلغاء قفل الحساب، يجب تسجيل الخروج من الحساب كلياً وإعادة تسجيل الدخول ببياناتك (البريد الإلكتروني وكلمة المرور).'
+                : 'To reset account lock, you will be logged out completely and redirected to the login page to verify your credentials.'}
             </p>
-            <div className="flex items-center gap-2 justify-center">
+            <div className="flex items-center gap-2 justify-center pt-1">
               <button
                 type="button"
                 onClick={onResetSecurity}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-all"
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-all cursor-pointer shadow-xs"
               >
-                {isArabic ? 'نعم، إعادة ضبط القفل' : 'Reset Lock'}
+                {isArabic ? 'تسجيل الخروج والانتقال للدخول' : 'Log Out & Proceed to Login'}
               </button>
               <button
                 type="button"
                 onClick={() => setShowResetConfirm(false)}
-                className="px-4 py-2 rounded-xl bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-all"
+                className="px-4 py-2 rounded-xl bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-all cursor-pointer"
               >
                 {isArabic ? 'إلغاء' : 'Cancel'}
               </button>

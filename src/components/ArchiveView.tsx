@@ -100,9 +100,6 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight">
                 {isArabic ? 'غرفة الأرشيف المالي' : 'Financial Archive Room'}
               </h2>
-              <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-mono">
-                {archivedContacts.length}
-              </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
               {isArabic
