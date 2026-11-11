@@ -550,13 +550,13 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       <div
                         className={`px-2 py-1 rounded-xl text-[11px] font-bold border flex items-center gap-1 font-mono whitespace-nowrap shadow-xs tabular-nums ${
                           isYouOwe
-                            ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                             : isOwesYou
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
                             : 'bg-emerald-500/10 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/25'
                         }`}
                       >
-                        {isYouOwe && <ArrowUpRight className="w-3 h-3 text-amber-600 dark:text-amber-400 stroke-[2.2]" />}
+                        {isYouOwe && <ArrowUpRight className="w-3 h-3 text-rose-600 dark:text-rose-400 stroke-[2.2]" />}
                         {isOwesYou && <ArrowDownLeft className="w-3 h-3 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />}
                         {isSettled && <CheckCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />}
                         <span>{hideBalances ? '••••' : net.shortSummary}</span>
@@ -646,8 +646,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                 <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
                                   {isArabic ? 'دين عليك' : 'Debt You Owe'}
                                 </span>
-                                <span className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
-                                  {hideBalances ? '••••' : `+${formatCurrencyValue(activeDebtGiven, currencyCode, isArabic)}`}
+                                <span className="text-xs sm:text-sm font-bold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
+                                  {hideBalances ? '••••' : `-${formatCurrencyValue(activeDebtGiven, currencyCode, isArabic)}`}
                                 </span>
                               </div>
 
@@ -655,8 +655,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                 <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 block mb-0.5 truncate">
                                   {isArabic ? 'دين لك' : 'Debt Owed to You'}
                                 </span>
-                                <span className="text-xs sm:text-sm font-bold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
-                                  {hideBalances ? '••••' : `-${formatCurrencyValue(activeDebtPaid, currencyCode, isArabic)}`}
+                                <span className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                                  {hideBalances ? '••••' : `+${formatCurrencyValue(activeDebtPaid, currencyCode, isArabic)}`}
                                 </span>
                               </div>
                             </div>
@@ -813,6 +813,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         <div className="space-y-1.5">
                           {contactTxs.slice(0, 4).map((tx) => {
                             const isCredit = tx.signedAmount >= 0;
+                            const isDirectCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
+                            const isActualExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && (tx.signedAmount ?? 0) < 0);
+                            const isActualIncome = tx.flowType === 'INCOME' || (isDirectCashflow && (tx.signedAmount ?? 0) > 0);
+                            const isLentDebt = !isActualExpense && !isActualIncome && (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
+                            const isGreenItem = isActualIncome || isLentDebt;
                             const translatedCat = translateCategory(tx.category, lang);
 
                             return (
@@ -827,7 +832,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                   <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                                     <span
                                       className={`text-[9px] px-1.5 py-0.5 rounded font-medium border ${
-                                        isCredit
+                                        isGreenItem
                                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
                                           : 'bg-rose-50 text-rose-700 border-rose-200/70 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                                       }`}
@@ -902,12 +907,12 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                     className={`font-mono font-bold text-xs tabular-nums ${
                                       tx.settled
                                         ? 'text-slate-400 dark:text-zinc-500 line-through'
-                                        : isCredit
+                                        : isGreenItem
                                         ? 'text-emerald-600 dark:text-emerald-400'
                                         : 'text-rose-600 dark:text-rose-400'
                                     }`}
                                   >
-                                    {isCredit ? '+' : '-'}
+                                    {isGreenItem ? '+' : '-'}
                                     {tx.originalAmount && tx.originalCurrency
                                       ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
                                       : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}

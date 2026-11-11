@@ -422,9 +422,25 @@ export function getPaymentMethodPhrase(
  * - عوائد (بأجل / من دون أجل)
  */
 export function getTransactionTermBadge(
-  tx: { flowType?: string; isDirectCashflow?: boolean; signedAmount?: number; dueDate?: string | null; type?: string },
+  tx: {
+    flowType?: string;
+    isDirectCashflow?: boolean;
+    isDirectDebt?: boolean;
+    isRequestCashflow?: boolean;
+    targetUsername?: string;
+    contactName?: string;
+    signedAmount?: number;
+    dueDate?: string | null;
+    type?: string;
+  },
   isArabic: boolean = true
 ): string {
+  const isDirectCashflow = Boolean(tx.isDirectCashflow);
+  const isDirectDebt = Boolean(tx.isDirectDebt);
+  const isRequestCashflow = Boolean(tx.isRequestCashflow);
+  const hasTargetUser = Boolean(tx.targetUsername && tx.targetUsername.trim().length > 0);
+  const isFriend = !isDirectCashflow && !isDirectDebt && (hasTargetUser || isRequestCashflow || (tx.contactName && tx.contactName.startsWith('@')));
+
   const isExpense = tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && (tx.signedAmount ?? 0) < 0);
   const isIncome = tx.flowType === 'INCOME' || (tx.isDirectCashflow && (tx.signedAmount ?? 0) > 0);
   const isLent = !isExpense && !isIncome && (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
@@ -432,29 +448,49 @@ export function getTransactionTermBadge(
 
   if (isExpense) {
     if (isArabic) {
+      if (isFriend) {
+        return hasTerm ? 'طلب سداد المصروف بأجل ⏳' : 'طلب سداد المصروف من دون أجل';
+      }
       return hasTerm ? 'مصاريف بأجل ⏳' : 'مصاريف من دون أجل';
     }
-    return hasTerm ? 'Expenses (Dated) ⏳' : 'Expenses (Undated)';
+    return hasTerm
+      ? (isFriend ? 'Expense Request (Dated) ⏳' : 'Expenses (Dated) ⏳')
+      : (isFriend ? 'Expense Request (Undated)' : 'Expenses (Undated)');
   }
 
   if (isIncome) {
     if (isArabic) {
+      if (isFriend) {
+        return hasTerm ? 'طلب استلام عائد بأجل ⏳' : 'طلب استلام عائد من دون أجل';
+      }
       return hasTerm ? 'عوائد بأجل ⏳' : 'عوائد من دون أجل';
     }
-    return hasTerm ? 'Income (Dated) ⏳' : 'Income (Undated)';
+    return hasTerm
+      ? (isFriend ? 'Income Request (Dated) ⏳' : 'Income (Dated) ⏳')
+      : (isFriend ? 'Income Request (Undated)' : 'Income (Undated)');
   }
 
   if (isLent) {
     if (isArabic) {
+      if (isFriend) {
+        return hasTerm ? 'طلب دين لك بأجل ⏳' : 'طلب دين لك من دون أجل';
+      }
       return hasTerm ? 'دين لك بأجل ⏳' : 'دين لك من دون أجل';
     }
-    return hasTerm ? 'Debt Owed to You (Dated) ⏳' : 'Debt Owed to You (Undated)';
+    return hasTerm
+      ? (isFriend ? 'Debt Request (Owed to You) ⏳' : 'Debt Owed to You (Dated) ⏳')
+      : (isFriend ? 'Debt Request (Owed to You - Undated)' : 'Debt Owed to You (Undated)');
   }
 
   if (isArabic) {
+    if (isFriend) {
+      return hasTerm ? 'طلب دين عليك بأجل ⏳' : 'طلب دين عليك من دون أجل';
+    }
     return hasTerm ? 'دين عليك بأجل ⏳' : 'دين عليك من دون أجل';
   }
-  return hasTerm ? 'Debt You Owe (Dated) ⏳' : 'Debt You Owe (Undated)';
+  return hasTerm
+    ? (isFriend ? 'Debt Request (You Owe) ⏳' : 'Debt You Owe (Dated) ⏳')
+    : (isFriend ? 'Debt Request (You Owe - Undated)' : 'Debt You Owe (Undated)');
 }
 
 

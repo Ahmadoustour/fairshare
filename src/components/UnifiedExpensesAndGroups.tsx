@@ -1384,6 +1384,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                   const isDirect = !!tx.isDirectCashflow;
                   const isIncome = tx.flowType === 'INCOME';
                   const isExpense = tx.flowType === 'EXPENSE';
+                  const isDirectCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
+                  const isActualExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && (tx.signedAmount ?? 0) < 0);
+                  const isActualIncome = tx.flowType === 'INCOME' || (isDirectCashflow && (tx.signedAmount ?? 0) > 0);
+                  const isLentDebt = !isActualExpense && !isActualIncome && (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
+                  const isGreenItem = isActualIncome || isLentDebt;
 
                   const formattedDate = formatLocalDate(
                     tx.date,
@@ -1463,14 +1468,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     ? 'bg-slate-100 text-slate-400 border-slate-200 line-through dark:bg-slate-800 dark:text-slate-500'
                                     : tx.settled
                                     ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:text-emerald-400 dark:border-emerald-500/30'
-                                    : isCredit
+                                    : isGreenItem
                                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
                                     : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                                 }`}
                               >
                                 {tx.settled ? (
                                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                                ) : isCredit ? (
+                                ) : isGreenItem ? (
                                   <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
                                 ) : (
                                   <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
@@ -1478,7 +1483,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <span>
                                   {hideBalances
                                     ? '••••'
-                                    : `${isCredit ? '+' : '-'}${formatTransactionInCurrency(tx, currencyCode, isArabic)}`}
+                                    : `${isGreenItem ? '+' : '-'}${formatTransactionInCurrency(tx, currencyCode, isArabic)}`}
                                 </span>
                               </div>
                               {tx.settled && (
@@ -1543,8 +1548,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               badgeColor = 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
                               if (isFriend) {
                                 badgeText = isArabic
-                                  ? (hasTerm ? 'طلب سداد المصروف بأجل ⏳' : 'طلب سداد المصروف')
-                                  : (hasTerm ? 'Expense Request (Dated) ⏳' : 'Expense Request');
+                                  ? (hasTerm ? 'طلب سداد المصروف بأجل ⏳' : 'طلب سداد المصروف من دون أجل')
+                                  : (hasTerm ? 'Expense Request (Dated) ⏳' : 'Expense Request (Undated)');
                               } else {
                                 badgeText = isArabic
                                   ? (hasTerm ? 'مصروف مباشر بأجل ⏳' : 'مصروف مباشر من دون أجل')
@@ -1554,16 +1559,16 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               badgeColor = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
                               if (isFriend) {
                                 badgeText = isArabic
-                                  ? (hasTerm ? 'طلب استلام عائد بأجل ⏳' : 'طلب استلام عائد')
-                                  : (hasTerm ? 'Income Request (Dated) ⏳' : 'Income Request');
+                                  ? (hasTerm ? 'طلب استلام عائد بأجل ⏳' : 'طلب استلام عائد من دون أجل')
+                                  : (hasTerm ? 'Income Request (Dated) ⏳' : 'Income Request (Undated)');
                               } else {
                                 badgeText = isArabic
                                   ? (hasTerm ? 'عائد مباشر بأجل ⏳' : 'عائد مباشر من دون أجل')
                                   : (hasTerm ? 'Direct Income (Dated) ⏳' : 'Direct Income (Undated)');
                               }
                             } else if (!isCredit) {
-                              // دين لك (أنت أقرضت)
-                              badgeColor = 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30';
+                              // دين لك (أنت أقرضت) - أخضر
+                              badgeColor = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
                               if (isFriend) {
                                 badgeText = isArabic
                                   ? (hasTerm ? 'طلب دين لك بأجل ⏳' : 'طلب دين لك من دون أجل')
@@ -1574,8 +1579,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   : (hasTerm ? 'Direct Debt (Owed to You) ⏳' : 'Direct Debt (Owed to You)');
                               }
                             } else {
-                              // دين عليك (أنت استدنت)
-                              badgeColor = 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
+                              // دين عليك (أنت استدنت) - أحمر
+                              badgeColor = 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
                               if (isFriend) {
                                 badgeText = isArabic
                                   ? (hasTerm ? 'طلب دين عليك بأجل ⏳' : 'طلب دين عليك من دون أجل')

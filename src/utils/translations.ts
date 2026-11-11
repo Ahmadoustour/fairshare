@@ -34,7 +34,7 @@ export const TRANSLATIONS = {
     editWallet: 'تعديل الكاش',
     saveWallet: 'حفظ الرصيد',
     enterWalletAmount: 'أدخل المبلغ المتوفر في جيبك/محفظتك حالياً',
-    netWorthTitle: 'صافي ثروتك الحقيقي (بعد تصفية الديون)',
+    netWorthTitle: 'صافي أموالك بعد تصفية الديون والمصاريف',
     netWorthSub: 'الكاش الفعلي في جيبك - الديون المعلقة',
 
     // Smart Multi-Currency Features
