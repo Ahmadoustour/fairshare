@@ -114,21 +114,13 @@ export const Header: React.FC<HeaderProps> = ({
   const effectiveContacts = (contacts || []).filter(isContactOnline);
   const effectiveTransactions = (transactions || []).filter(isTransactionOnline);
 
-  // 1. Calculate persistent Net Debt Position from contacts (debts only!)
+  // 1. Calculate persistent Net Debt Position from active confirmed debts
   let netDebtPositionUSD = 0; // Positive = you owe people; Negative = people owe you
-  const seenContactNames = new Set<string>();
-  effectiveContacts.forEach((c) => {
-    const cClean = cleanUsername(c.name || c.username);
-    if (cClean && seenContactNames.has(cClean)) return;
-    if (cClean) seenContactNames.add(cClean);
-    netDebtPositionUSD += (c.netBalanceUSD ?? 0);
-  });
-
-  // Reconcile with active confirmed debt transactions to guarantee exact net debt even while contacts sync
   let directConfirmedNetUSD = 0;
   let totalDebtYouOweUSD = 0;
   let totalDebtOwedToYouUSD = 0;
   const seenDirectConfirmed = new Set<string>();
+
   effectiveTransactions.forEach((tx) => {
     if (tx.status !== 'CONFIRMED' || tx.settled) return;
     const isDatedExpense = (tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && tx.signedAmount < 0)) && Boolean(tx.dueDate);
@@ -159,8 +151,21 @@ export const Header: React.FC<HeaderProps> = ({
     }
   });
 
-  if (seenDirectConfirmed.size > 0) {
+  if (effectiveTransactions.length > 0) {
+    // When transactions are present, directConfirmedNetUSD is the single authoritative source of truth.
+    // If all debts/dated obligations are settled, directConfirmedNetUSD is exactly 0.00!
     netDebtPositionUSD = Math.round(directConfirmedNetUSD * 100) / 100;
+  } else {
+    // Fallback only if no transactions exist in ledger yet
+    let fallbackContactNet = 0;
+    const seenContactNames = new Set<string>();
+    effectiveContacts.forEach((c) => {
+      const cClean = cleanUsername(c.name || c.username);
+      if (cClean && seenContactNames.has(cClean)) return;
+      if (cClean) seenContactNames.add(cClean);
+      fallbackContactNet += (c.netBalanceUSD ?? 0);
+    });
+    netDebtPositionUSD = Math.round(fallbackContactNet * 100) / 100;
   }
 
   // Calculate pending net debts waiting for confirmation/approval (strictly deduplicated so multiple revisions never accumulate)

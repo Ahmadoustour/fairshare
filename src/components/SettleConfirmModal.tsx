@@ -2,9 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { CheckCircle2, ShieldCheck, ArrowRightLeft, AlertTriangle } from 'lucide-react';
 import { Contact, NetBalance, CurrencyCode, Transaction } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
-import { formatRawInCurrency, convertFromBase, convertBetweenCurrencies, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning } from '../utils/currencyRates';
+import { formatRawInCurrency, convertFromBase, convertToBase, convertBetweenCurrencies, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning } from '../utils/currencyRates';
 import { parseSignedAmount } from '../utils/smartParser';
-import { getNormalizedSignedAmount } from '../utils/debtMatching';
+import { getNormalizedSignedAmount, isTransactionForContact, isTransactionAssociatedWithContact } from '../utils/debtMatching';
 
 export interface RepaymentPaymentMeta {
   paidAmount: number;
@@ -18,6 +18,7 @@ interface SettleConfirmModalProps {
   contact?: Contact | null;
   netBalance?: NetBalance | null;
   transaction?: Transaction | null;
+  transactions?: Transaction[];
   currencyCode: CurrencyCode;
   lang: Language;
   currentUsername?: string;
@@ -33,6 +34,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   contact,
   netBalance,
   transaction,
+  transactions = [],
   currencyCode,
   lang,
   currentUsername,
@@ -135,10 +137,38 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
     ? Math.round(convertBetweenCurrencies(excessInDebt, debtCurrency, paymentCurrency) * 100) / 100
     : 0;
 
+  const hasOpposingDebts = !isSingleTx && contact ? (() => {
+    const contactActiveDebts = (transactions || []).filter((t) => {
+      if (!t || t.settled || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+      const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);
+      if (!isMatch) return false;
+      const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+      const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+      const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+      return isRegularDebt || isDatedExpense || isDatedIncome;
+    });
+
+    let sumYouOweBase = 0;
+    let sumOwedToYouBase = 0;
+    contactActiveDebts.forEach((t) => {
+      const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+      const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+      const norm = isDatedExpense ? 1 : isDatedIncome ? -1 : getNormalizedSignedAmount(t, myClean);
+      const rem = typeof t.remainingAmount === 'number' ? t.remainingAmount : (t.originalAmount || Math.abs(t.signedAmount || 0));
+      const base = convertToBase(rem, t.originalCurrency || 'USD');
+      if (norm < 0 || isDatedIncome) {
+        sumOwedToYouBase += base;
+      } else {
+        sumYouOweBase += base;
+      }
+    });
+    return sumYouOweBase > 0.005 && sumOwedToYouBase > 0.005;
+  })() : false;
+
   const effWalletCurr = walletCurrency || 'USD';
   const requiredCashInWallet = convertBetweenCurrencies(validPayAmt, paymentCurrency, effWalletCurr);
-  const isDirectOutflow = isExpense;
-  const isInsufficientWallet = isDirectOutflow && typeof walletCash === 'number' && validPayAmt > 0 && (walletCash - requiredCashInWallet < -0.001);
+  const isDirectOutflow = isExpense || (!isSingleTx && isYouOwe && !hasOpposingDebts);
+  const isInsufficientWallet = !hasOpposingDebts && isDirectOutflow && typeof walletCash === 'number' && validPayAmt > 0 && (walletCash - requiredCashInWallet < -0.001);
 
   const formattedRawAmount = formatRawInCurrency(rawAmount, debtCurrency, isArabic);
   const formattedEnteredPay = formatRawInCurrency(validPayAmt, paymentCurrency, isArabic);
@@ -215,6 +245,21 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               </span>
             )}
           </p>
+
+          {/* Stage 1 Mutual Offset Banner */}
+          {hasOpposingDebts && (
+            <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/25 text-blue-900 dark:text-blue-300 text-xs space-y-1 text-right" dir={isArabic ? 'rtl' : 'ltr'}>
+              <div className="font-bold flex items-center gap-1.5 justify-start">
+                <ArrowRightLeft className="w-4 h-4 text-blue-600 dark:text-blue-400 flex-shrink-0" />
+                <span>{isArabic ? 'المرحلة الأولى: مقاصة وتنقيص المعاملات المتضادة' : 'Stage 1: Internal Mutual Offset'}</span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-blue-800 dark:text-blue-200">
+                {isArabic
+                  ? 'يوجد معاملات متعارضة (لك وعليك). الضغط على تأكيد سيقوم أولاً بإجراء مقاصة وتنقيص المعاملات من بعضها دون أي خصم من محفظتك.'
+                  : 'Opposing transactions exist (owed to you & you owe). Confirming will first offset counter-debts against each other without affecting your wallet.'}
+              </p>
+            </div>
+          )}
 
           {/* Amount Input & Currency Picker */}
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 mt-2 space-y-2 text-right" dir={isArabic ? 'rtl' : 'ltr'}>
@@ -396,6 +441,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
             <span>
               {isSubmitting
                 ? (isArabic ? 'جاري التنفيذ...' : 'Processing...')
+                : hasOpposingDebts
+                ? (isArabic ? 'إجراء المقاصة وتنقيص المعاملات المتضادة ✓' : 'Execute Mutual Offset ✓')
                 : isArabic
                 ? isInsufficientWallet
                   ? 'رصيد المحفظة غير كافٍ للسداد'
@@ -414,6 +461,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   : isYouOwe
                   ? 'إرسال طلب السداد للدائن'
                   : 'تأكيد الاستلام وإغلاق الدين'
+                : hasOpposingDebts
+                ? 'Execute Mutual Offset ✓'
                 : isInsufficientWallet
                 ? 'Insufficient Wallet Funds'
                 : isOver

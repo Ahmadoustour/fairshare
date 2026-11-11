@@ -2816,10 +2816,213 @@ export default function App() {
     customAmount?: number,
     paymentMeta?: RepaymentPaymentMeta
   ) => {
+    const isOnline = activeAccount.mode === 'ONLINE';
+    const isPeerFriend = isFriendContact(contact) || Boolean(contact.isFriend || contact.isOnlineVerified || (contact.name && contact.name.startsWith('@')));
+    const displayCurr: CurrencyCode = settings.currency || 'USD';
+    const myUserClean = (authUser?.username || activeAccount.username || activeAccount.name || '').replace(/^@+/, '').trim().toLowerCase();
+
+    // =========================================================================
+    // 1. Strictly isolate active transactions for this contact without exception
+    // =========================================================================
+    const contactActiveTxs = transactions.filter((t) => {
+      if (!t || t.settled || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+      const isMatch =
+        isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
+        isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id);
+      if (!isMatch) return false;
+
+      const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+      const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+      const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+
+      return isRegularDebt || isDatedExpense || isDatedIncome;
+    });
+
+    const txsOwedToYou: Transaction[] = [];
+    const txsYouOwe: Transaction[] = [];
+
+    contactActiveTxs.forEach((t) => {
+      const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+      const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+      const norm = isDatedExpense ? 1 : isDatedIncome ? -1 : getNormalizedSignedAmount(t, myUserClean);
+
+      if (norm < 0 || isDatedIncome) {
+        txsOwedToYou.push(t);
+      } else {
+        txsYouOwe.push(t);
+      }
+    });
+
+    const sumUSD = (list: Transaction[]) => {
+      const seen = new Set<string>();
+      let sum = 0;
+      for (const t of list) {
+        const k = t.originalTxId || t.id;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const curr = t.originalCurrency || 'USD';
+        const orig = t.originalAmount !== undefined ? t.originalAmount : Math.abs(t.signedAmount || 0);
+        const rem = typeof t.remainingAmount === 'number' ? t.remainingAmount : orig;
+        sum += convertToBase(rem, curr);
+      }
+      return sum;
+    };
+
+    const totalOwedToYouUSD = sumUSD(txsOwedToYou);
+    const totalYouOweUSD = sumUSD(txsYouOwe);
+
+    // =========================================================================
+    // STAGE 1: MUTUAL INTERNAL OFFSET (المقاصة التبادلية وتنقيص المعاملات المتضادة)
+    // If there are opposing transactions (owed to you vs you owe):
+    // Offset transactions against each other properly without touching wallet cash!
+    // And for online requests: without requiring counterparty approval!
+    // =========================================================================
+    const hasOpposingDebts = totalOwedToYouUSD > 0.005 && totalYouOweUSD > 0.005;
+
+    if (hasOpposingDebts) {
+      const offsetUSD = Math.min(totalOwedToYouUSD, totalYouOweUSD);
+      const nowIso = new Date().toISOString();
+      const txUpdates = new Map<string, Transaction>();
+      const offsetSettledIds: string[] = [];
+
+      const applyOffset = (list: Transaction[], amountDeductUSD: number, isDebtYouOwe: boolean) => {
+        let remDeductUSD = amountDeductUSD;
+        const sorted = [...list].sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
+
+        for (const t of sorted) {
+          if (remDeductUSD <= 0.0001) break;
+          const curr = t.originalCurrency || 'USD';
+          const orig = t.originalAmount !== undefined ? t.originalAmount : Math.abs(t.signedAmount || 0);
+          const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : orig;
+          const curRemUSD = convertToBase(curRem, curr);
+          if (curRemUSD <= 0) continue;
+
+          const deductUSD = Math.min(remDeductUSD, curRemUSD);
+          remDeductUSD = Math.max(0, remDeductUSD - deductUSD);
+          const newRemUSD = Math.max(0, curRemUSD - deductUSD);
+          const newRemOrig = ['LBP', 'IQD'].includes(curr)
+            ? Math.round(convertFromBase(newRemUSD, curr))
+            : Math.round(convertFromBase(newRemUSD, curr) * 100) / 100;
+          const isDone = newRemOrig <= 0.01;
+
+          const deductOrig = ['LBP', 'IQD'].includes(curr)
+            ? Math.round(convertFromBase(deductUSD, curr))
+            : Math.round(convertFromBase(deductUSD, curr) * 100) / 100;
+
+          offsetSettledIds.push(t.id);
+
+          const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
+          history.push({
+            repaymentId: `rep_offset_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            payerUsername: isDebtYouOwe ? activeAccount.name : contact.name,
+            amount: deductOrig,
+            paidAmount: deductOrig,
+            paymentCurrency: curr,
+            debtCurrency: curr,
+            exchangeRate: 1,
+            date: nowIso,
+            note: isArabic
+              ? (isDone
+                  ? `مقاصة تبادلية وتسوية كامل المعاملة مقابل معاملات متضادة (${formatRawInCurrency(deductOrig, curr, isArabic)}) ✓`
+                  : `مقاصة تبادلية وخصم جزئي مقابل معاملات متضادة بقيمة ${formatRawInCurrency(deductOrig, curr, isArabic)}`)
+              : (isDone
+                  ? `Mutual offset: transaction fully settled against counter-debts (${formatRawInCurrency(deductOrig, curr, false)}) ✓`
+                  : `Mutual offset: partial deduction of ${formatRawInCurrency(deductOrig, curr, false)} against counter-debts`),
+          });
+
+          const updatedT: Transaction = {
+            ...t,
+            originalAmount: orig,
+            remainingAmount: isDone ? 0 : newRemOrig,
+            settled: isDone,
+            settledAt: isDone ? (t.settledAt || nowIso) : t.settledAt,
+            repaymentHistory: history,
+            updatedAt: nowIso,
+          };
+          if (isDone) {
+            delete updatedT.pendingExtension;
+            delete updatedT.pendingSettlement;
+          }
+          txUpdates.set(t.id, updatedT);
+        }
+      };
+
+      applyOffset(txsYouOwe, offsetUSD, true);
+      applyOffset(txsOwedToYou, offsetUSD, false);
+
+      const updatedExistingTxs = transactions.map((t) => txUpdates.get(t.id) || t);
+      const dedupedUpdatedTxs = deduplicateLedgerTransactions(updatedExistingTxs);
+
+      const remainingYouOwe = Math.max(0, totalYouOweUSD - offsetUSD);
+      const remainingOwedToYou = Math.max(0, totalOwedToYouUSD - offsetUSD);
+      const postNetUSD = Math.round((remainingYouOwe - remainingOwedToYou) * 100) / 100;
+      const finalNet = Math.abs(postNetUSD) <= 0.01 ? 0 : postNetUSD;
+
+      const updatedContacts = contacts.map((c) => {
+        const isTarget =
+          isTransactionForContact({ ...c, signedAmount: 0 } as any, contact, authUser?.username, authUser?.id) ||
+          (c.id ? c.id === contact.id : c.name.toLowerCase() === contact.name.toLowerCase());
+        if (isTarget) {
+          return {
+            ...c,
+            netBalanceUSD: finalNet,
+            totalPaidUSD: (c.totalPaidUSD || 0) + offsetUSD,
+            totalGivenUSD: (c.totalGivenUSD || 0) + offsetUSD,
+          };
+        }
+        return c;
+      });
+
+      setTransactions(dedupedUpdatedTxs);
+      storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
+      setContacts(updatedContacts);
+      storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
+      // CRITICAL: Wallet cash is NOT modified in Stage 1 mutual offset!
+      syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, settings.currentWalletCashUSD ?? 0, settings);
+
+      if (isOnline && authUser && isPeerFriend) {
+        runTrackedMutation(
+          apiService.performBilateralNetting({
+            userA: authUser.username,
+            userB: contact.name.replace(/^@/, ''),
+            mode: activeAccount.mode,
+            debtTransactionIds: offsetSettledIds,
+          })
+        ).catch(() => {});
+      }
+
+      if (finalNet === 0) {
+        showToast(
+          isArabic
+            ? '✓ تمت المقاصة التبادلية بنجاح وتسوية جميع المعاملات بالكامل (الرصيد 0.00)'
+            : '✓ Mutual offset complete: all opposing transactions fully settled (Balance 0.00)'
+        );
+      } else if (finalNet < 0) {
+        const remDisplay = formatRawInCurrency(convertFromBase(Math.abs(finalNet), displayCurr), displayCurr, isArabic);
+        showToast(
+          isArabic
+            ? `✓ تمت المقاصة وسداد المعاملات التي عليك بالكامل. يتبقى لك ${remDisplay} (اضغط تسوية مرة أخرى للتحصيل إلى المحفظة)`
+            : `✓ Offset complete: debts on you cleared. You are still owed ${remDisplay} (Click Settle again to collect to wallet)`
+        );
+      } else {
+        const remDisplay = formatRawInCurrency(convertFromBase(finalNet, displayCurr), displayCurr, isArabic);
+        showToast(
+          isArabic
+            ? `✓ تمت المقاصة وسداد المعاملات التي لك بالكامل. يتبقى عليك ${remDisplay} (اضغط تسوية مرة أخرى للسداد من المحفظة)`
+            : `✓ Offset complete: debts owed to you cleared. You still owe ${remDisplay} (Click Settle again to pay from wallet)`
+        );
+      }
+      return;
+    }
+
+    // =========================================================================
+    // STAGE 2: CASH SETTLEMENT / FORMAL ONLINE SETTLEMENT REQUEST
+    // Only one direction remains (all debts on you or all debts owed to you)
+    // =========================================================================
     const absNetUSD = Math.abs(netBalance.netAmount);
     if (absNetUSD <= 0.01) return;
 
-    const displayCurr: CurrencyCode = settings.currency || 'USD';
     const rawMaxInDisplay = convertFromBase(absNetUSD, displayCurr);
     const maxInDisplay = ['LBP', 'IQD'].includes(displayCurr)
       ? Math.round(rawMaxInDisplay)
@@ -2852,7 +3055,6 @@ export default function App() {
       : absNetUSD;
 
     const balancingSignedAmount = netBalance.netAmount > 0 ? -settleAmountUSD : settleAmountUSD;
-    const isOnline = activeAccount.mode === 'ONLINE';
     const isCreditor = netBalance.status === 'OWES_YOU';
     const isDebtor = netBalance.status === 'YOU_OWE';
 
@@ -2865,35 +3067,77 @@ export default function App() {
     const payAmtVal = isCrossCurrency ? paymentMeta!.paidAmount : settleAmountInDisplay;
     const payCurrVal = isCrossCurrency ? paymentMeta!.paymentCurrency : displayCurr;
 
-    const isPeerFriend = isFriendContact(contact) || Boolean(contact.isFriend || contact.isOnlineVerified || (contact.name && contact.name.startsWith('@')));
+    const walletCurr = settings.walletCurrency || 'USD';
+    const deltaInWallet = convertBetweenCurrencies(isDebtor ? -settleAmountUSD : settleAmountUSD, 'USD', walletCurr);
+
+    // =========================================================================
+    // 2.A: Online Friend Settlement Request (Debtor must send request to Creditor)
+    // =========================================================================
     if (isOnline && isDebtor && isPeerFriend) {
-      const hasPendingSettlement = transactions.some(
-        (t) =>
-          isTransactionForContact(t, contact, authUser?.username, authUser?.id) &&
-          (t.pendingSettlement?.status === 'PENDING' || (t.status === 'PENDING_APPROVAL' && (t.debtTransactionId || (t.id && t.id.startsWith('tx-settle-')) || (t.category === 'Loan & Repayment' && t.note && (t.note.includes('سداد') || t.note.includes('settle'))))))
-      );
-      if (hasPendingSettlement) {
+      // Guard: Debtor must have sufficient cash in wallet to request settlement!
+      const requiredCash = Math.abs(deltaInWallet);
+      const currentCash = settings.currentWalletCashUSD ?? 0;
+      if (currentCash - requiredCash < -0.001) {
+        const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+        const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
+        const formattedDeficit = formatRawInCurrency(Math.abs(currentCash - requiredCash), walletCurr, isArabic);
         showToast(
           isArabic
-            ? '⏳ يوجد طلب سداد معلق بالفعل لهذا الحساب وبانتظار موافقة الدائن'
-            : '⏳ A settlement request is already pending creditor approval for this contact'
+            ? `⛔ لا يمكن إرسال طلب السداد بمبلغ (${formattedRequired}) لأن رصيد محفظتك (${formattedCurrent}) غير كافٍ، وسيصبح سالباً بعجز قدره (${formattedDeficit}). يرجى شحن المحفظة أولاً.`
+            : `⛔ Cannot send settlement request of (${formattedRequired}) because your wallet cash (${formattedCurrent}) is insufficient (deficit: ${formattedDeficit}). Please add funds to wallet first.`
+        );
+        return;
+      }
+
+      const pendingSettlementTx = transactions.find(
+        (t) =>
+          (isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
+           isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id)) &&
+          (t.pendingSettlement?.status === 'PENDING' ||
+           (t.status === 'PENDING_APPROVAL' && (
+             t.debtTransactionId ||
+             (t.id && t.id.startsWith('tx-settle-')) ||
+             (t.originalTxId && t.originalTxId.startsWith('tx-settle-')) ||
+             t.subType === 'SETTLEMENT' ||
+             (t.category === 'Loan & Repayment' && t.note && (t.note.includes('سداد') || t.note.includes('settle')))
+           )))
+      );
+      if (pendingSettlementTx) {
+        const myClean = (authUser?.username || activeAccount.name || '').replace(/^@+/, '').toLowerCase();
+        const senderClean = (pendingSettlementTx.senderUsername || '').replace(/^@+/, '').toLowerCase();
+        const isInitiatedByMe = senderClean === myClean;
+
+        showToast(
+          isArabic
+            ? (isInitiatedByMe
+                ? '⏳ يوجد طلب سداد معلق بالفعل أرسلته لهذا الصديق وبانتظار موافقته واعتماده. لا يمكن إرسال طلب سداد آخر حتى يتم البت فيه.'
+                : '⏳ يوجد طلب سداد معلق بالفعل مرسل إليك من هذا الصديق وبانتظار موافقتك. لا يمكن إرسال طلب سداد جديد في نفس الوقت.')
+            : '⏳ A settlement request is already pending between you two. Please resolve it first.'
         );
         return;
       }
 
       const matchingDebts = transactions
-        .filter(
-          (t) =>
-            !t.settled &&
-            !t.isDirectCashflow &&
+        .filter((t) => {
+          if (t.settled) return false;
+          const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+          const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+          const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+          if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return false;
+
+          return (
             (isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
               isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id)) &&
             !t.id.startsWith('tx-settle-') &&
             !(t.originalTxId && t.originalTxId.startsWith('tx-settle-'))
-        )
+          );
+        })
         .sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
 
-      const debtsUserOwes = matchingDebts.filter((t) => getNormalizedSignedAmount(t, authUser?.username) > 0);
+      const debtsUserOwes = matchingDebts.filter((t) => {
+        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+        return isDatedExpense || getNormalizedSignedAmount(t, authUser?.username) > 0;
+      });
       const candidateDebt = debtsUserOwes[0] || matchingDebts[0];
 
       const settlementTx: Transaction = {
@@ -2980,12 +3224,9 @@ export default function App() {
       return;
     }
 
-    const walletCurr = settings.walletCurrency || 'USD';
-    // If debtor settles: physical cash leaves debtor's wallet (-settleAmountUSD)
-    // If creditor receives repayment: physical cash enters creditor's wallet (+settleAmountUSD)
-    const cashDeltaUSD = isDebtor ? -settleAmountUSD : settleAmountUSD;
-    const deltaInWallet = convertBetweenCurrencies(cashDeltaUSD, 'USD', walletCurr);
-
+    // =========================================================================
+    // 2.B: Direct Debts / Local Contacts / Creditor Cash Inflow
+    // =========================================================================
     // Guard: Debtor settling debt requires sufficient cash in wallet!
     if (isDebtor && deltaInWallet < 0) {
       const requiredCash = Math.abs(deltaInWallet);
@@ -3036,15 +3277,17 @@ export default function App() {
     const nowIso = new Date().toISOString();
     let remainingRepayUSD = settleAmountUSD;
     const settledDebtIds: string[] = [];
-
-    // Map to hold updates for transactions affected by this settlement
     const txUpdatesMap = new Map<string, Transaction>();
 
     if (!isPartial) {
-      // Requirement 3: When settling debt from contact card in full (!isPartial):
-      // All debt transactions for this person (whether debts owed by you or owed to you) must be settled in full!
+      // Settle all remaining debt and dated obligations for this contact in full
       transactions.forEach((t) => {
-        if (t.settled || t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') return;
+        if (t.settled) return;
+        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+        const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+        const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+        if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return;
+
         const isMatch =
           isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
           isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id);
@@ -3097,26 +3340,28 @@ export default function App() {
       });
     } else {
       // Partial Settlement:
-      // 1. Filter matching active debts
       const matchingDebts = transactions.filter((t) => {
-        if (t.settled || t.isDirectCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') return false;
+        if (t.settled) return false;
+        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+        const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+        const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+        if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return false;
+
         return (
           isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
           isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id)
         );
       });
 
-      // 2. Strict direction matching:
-      // If debtor is paying: only reduce debts the user owes (normSigned > 0)
-      // If creditor is receiving: only reduce debts the contact owes (normSigned < 0)
       const directionalDebts = matchingDebts.filter((t) => {
-        const norm = getNormalizedSignedAmount(t, authUser?.username);
+        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+        const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+        const norm = isDatedExpense ? 1 : isDatedIncome ? -1 : getNormalizedSignedAmount(t, authUser?.username);
         if (isDebtor) return norm > 0;
         if (isCreditor) return norm < 0;
         return true;
       });
 
-      // 3. FIFO Sort: Oldest debt settled first!
       const candidatesToProcess = (directionalDebts.length > 0 ? directionalDebts : matchingDebts)
         .sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
 
@@ -3228,7 +3473,6 @@ export default function App() {
       }
     }
 
-
     showToast(
       isArabic
         ? (isPartial
@@ -3306,20 +3550,40 @@ export default function App() {
     // The debtor CANNOT settle unilaterally with friend! A formal settlement request MUST be sent to the creditor for confirmation.
     // Direct debts (!tx.isDirectDebt === false) settle immediately.
     if (isOnline && isDebtor && authUser && !tx.isDirectCashflow && !tx.isDirectDebt && tx.targetUsername) {
-      if (tx.pendingSettlement?.status === 'PENDING') {
-        showToast(
-          isArabic
-            ? '⏳ يوجد طلب سداد معلق بالفعل لهذه المعاملة وبانتظار موافقة الدائن'
-            : '⏳ A settlement request is already pending creditor approval for this transaction'
-        );
-        return;
-      }
-
       const targetUserClean = (tx.targetUsername && tx.targetUsername.toLowerCase() !== myUserClean)
         ? tx.targetUsername.replace(/^@+/, '')
         : (tx.senderUsername && tx.senderUsername.toLowerCase() !== myUserClean)
         ? tx.senderUsername.replace(/^@+/, '')
         : tx.contactName.replace(/^@+/, '');
+
+      const pendingSettlementBetweenPeers = transactions.find((t) => {
+        const s = (t.senderUsername || '').replace(/^@+/, '').toLowerCase();
+        const tgt = (t.targetUsername || t.contactName || '').replace(/^@+/, '').toLowerCase();
+        const isPeer =
+          (s === myUserClean && tgt === targetUserClean.toLowerCase()) ||
+          (s === targetUserClean.toLowerCase() && tgt === myUserClean) ||
+          isTransactionForContact(t, targetContact || { id: tx.contactId, name: tx.contactName } as any, myUserClean);
+        if (!isPeer) return false;
+        return (
+          t.pendingSettlement?.status === 'PENDING' ||
+          (t.status === 'PENDING_APPROVAL' && (
+            t.debtTransactionId ||
+            (t.id && t.id.startsWith('tx-settle-')) ||
+            (t.originalTxId && t.originalTxId.startsWith('tx-settle-')) ||
+            t.subType === 'SETTLEMENT' ||
+            (t.category === 'Loan & Repayment' && t.note && (t.note.includes('سداد') || t.note.includes('settle')))
+          ))
+        );
+      });
+
+      if (pendingSettlementBetweenPeers) {
+        showToast(
+          isArabic
+            ? '⏳ يوجد طلب سداد معلق بالفعل بينك وبين هذا الصديق وبانتظار البت فيه (إما القبول أو الرفض). لا يمكن إرسال طلب سداد جديد في نفس الوقت.'
+            : '⏳ A settlement request is already pending between you two. Please resolve it first.'
+        );
+        return;
+      }
 
       const repaymentRecord = {
         repaymentId: `rep_${Date.now()}`,
@@ -5302,7 +5566,10 @@ export default function App() {
           (cleanUsername(tx.contactName) === cleanUsername(targetTx?.targetUsername))
         );
 
-        if (isFullSettlementClaim && isBelongingToFriend && !tx.settled && !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE' && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true)) {
+        const isDatedObligation = (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && Boolean(tx.dueDate);
+        const isEligibleDebt = (!tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE') || isDatedObligation;
+
+        if (isFullSettlementClaim && isBelongingToFriend && !tx.settled && isEligibleDebt && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true)) {
           if (actionType === 'CONFIRM') {
             const origAmt = tx.originalAmount || Math.abs(tx.signedAmount || 0);
             const curRem = typeof tx.remainingAmount === 'number' ? tx.remainingAmount : origAmt;
@@ -5335,7 +5602,7 @@ export default function App() {
 
         const matchesDebt =
           (debtTxId && (tx.id === debtTxId || tx.originalTxId === debtTxId)) ||
-          (!debtTxId && !originalDebtFound && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true) && !tx.settled && !tx.isDirectCashflow && isBelongingToFriend);
+          (!debtTxId && !originalDebtFound && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true) && !tx.settled && isEligibleDebt && isBelongingToFriend);
 
         if (matchesDebt && !originalDebtFound) {
           originalDebtFound = true;
@@ -7445,6 +7712,7 @@ export default function App() {
       <SettleConfirmModal
         isOpen={!!singleTxToSettle}
         transaction={singleTxToSettle}
+        transactions={transactions}
         currencyCode={currencyCode}
         lang={lang}
         activeSyncMode={activeAccount.mode}

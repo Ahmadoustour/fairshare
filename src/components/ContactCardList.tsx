@@ -27,7 +27,7 @@ import { AddContactModal } from './AddContactModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
-import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact } from '../utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, getNormalizedSignedAmount } from '../utils/debtMatching';
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass } from '../utils/avatarColors';
@@ -230,7 +230,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
         // Authoritatively calculate from active confirmed debt transactions
         const metrics = calculateContactDebtMetrics(contact, transactions, currentUsername);
-        if (Math.abs(metrics.netBalanceUSD) > 0.001 || Math.abs(netAmount) < 0.001) {
+        if (contactTxs.length > 0) {
+          netAmount = metrics.netBalanceUSD;
+          totalGiven = metrics.totalGivenUSD;
+          totalPaid = metrics.totalPaidUSD;
+        } else if (Math.abs(metrics.netBalanceUSD) > 0.001 || Math.abs(netAmount) < 0.001) {
           netAmount = metrics.netBalanceUSD;
           totalGiven = metrics.totalGivenUSD;
           totalPaid = metrics.totalPaidUSD;
@@ -737,33 +741,78 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         {!isSettled ? (
                           <div className="flex items-center gap-1.5">
                             {(() => {
-                              const hasPendingSettlement = contactTxs.some(
+                              const activeContactTxs = contactTxs.filter((t) => {
+                                if (!t || t.settled || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+                                const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+                                const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+                                const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+                                return isRegularDebt || isDatedExpense || isDatedIncome;
+                              });
+
+                              let sumOwedToYouBase = 0;
+                              let sumYouOweBase = 0;
+                              activeContactTxs.forEach((t) => {
+                                const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+                                const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+                                const norm = isDatedExpense ? 1 : isDatedIncome ? -1 : getNormalizedSignedAmount(t, currentUsername);
+                                const rem = typeof t.remainingAmount === 'number' ? t.remainingAmount : (t.originalAmount || Math.abs(t.signedAmount || 0));
+                                const base = convertToBase(rem, t.originalCurrency || 'USD');
+                                if (norm < 0 || isDatedIncome) {
+                                  sumOwedToYouBase += base;
+                                } else {
+                                  sumYouOweBase += base;
+                                }
+                              });
+                              const hasOpposingDebts = sumOwedToYouBase > 0.005 && sumYouOweBase > 0.005;
+
+                              const pendingSettlementTx = contactTxs.find(
                                 (t) =>
                                   t.pendingSettlement?.status === 'PENDING' ||
                                   (t.status === 'PENDING_APPROVAL' && (
                                     t.debtTransactionId ||
                                     (t.id && t.id.startsWith('tx-settle-')) ||
+                                    (t.originalTxId && t.originalTxId.startsWith('tx-settle-')) ||
+                                    t.subType === 'SETTLEMENT' ||
                                     (t.category === 'Loan & Repayment' && t.note && (t.note.includes('سداد') || t.note.includes('settle')))
                                   ))
                               );
-                              if (hasPendingSettlement && isYouOwe && activeSyncMode === 'ONLINE') {
+
+                              if (pendingSettlementTx && activeSyncMode === 'ONLINE') {
+                                const myClean = (currentUsername || '').replace(/^@+/, '').toLowerCase();
+                                const senderClean = (pendingSettlementTx.senderUsername || '').replace(/^@+/, '').toLowerCase();
+                                const isInitiatedByMe = senderClean === myClean;
+
                                 return (
                                   <div
                                     className="py-1 px-2.5 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1 select-none"
-                                    title={isArabic ? 'طلب السداد قيد المراجعة وبانتظار موافقة الدائن' : 'Settlement request pending creditor approval'}
+                                    title={isInitiatedByMe
+                                      ? (isArabic ? 'طلب السداد قيد المراجعة وبانتظار موافقة الدائن' : 'Settlement request pending creditor approval')
+                                      : (isArabic ? 'لديك طلب سداد وارد من هذا الصديق وبانتظار موافقتك' : 'Incoming settlement request awaiting your review')}
                                   >
                                     <Clock className="w-3 h-3 text-amber-500 animate-pulse" />
-                                    <span>{isArabic ? 'طلب السداد قيد الانتظار ⏳' : 'Settlement Pending ⏳'}</span>
+                                    <span>
+                                      {isInitiatedByMe
+                                        ? (isArabic ? 'طلب السداد قيد الانتظار ⏳' : 'Settlement Pending ⏳')
+                                        : (isArabic ? 'طلب سداد وارد بانتظارك ⏳' : 'Incoming Settlement ⏳')}
+                                    </span>
                                   </div>
                                 );
                               }
+
+                              const isOnlineFriend = activeSyncMode === 'ONLINE' && isFriendContact(contact);
+                              const buttonLabel = hasOpposingDebts
+                                ? (isArabic ? 'تسوية' : 'Settle')
+                                : (isOnlineFriend && isYouOwe)
+                                ? (isArabic ? 'طلب تسوية' : 'Request Settle')
+                                : t.settleBtn;
+
                               return (
                                 <button
                                   onClick={() => setSettleTarget({ contact, netBalance: net })}
                                   className="py-1 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold border border-emerald-600 text-xs flex items-center gap-1 transition-colors shadow-xs active:scale-95 cursor-pointer"
                                 >
                                   <CheckCircle className="w-3 h-3 stroke-[2.5]" />
-                                  <span>{t.settleBtn}</span>
+                                  <span>{buttonLabel}</span>
                                 </button>
                               );
                             })()}
@@ -943,6 +992,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         activeSyncMode={activeSyncMode}
         walletCash={walletCash}
         walletCurrency={walletCurrency}
+        transactions={transactions}
         onClose={() => setSettleTarget(null)}
         onConfirm={(customAmount, paymentMeta) => {
           if (settleTarget) {

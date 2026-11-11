@@ -1,1 +1,218 @@
-{}
+{
+  "user_col_b_user_col_b_ONLINE": {
+    "contacts": [
+      {
+        "id": "c-online-user_col_a",
+        "name": "User Col A",
+        "username": "user_col_a",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-11-11T21:34:35.177Z",
+        "isOnlineVerified": false
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1794432875177_s0se",
+        "subType": "SETTLEMENT",
+        "signedAmount": 50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "note": "[من @user_col_a] طلب تأكيد سداد وتصفية كامل الحساب",
+        "date": "2026-11-11T21:34:35.156Z",
+        "status": "PENDING_APPROVAL",
+        "utcNormalizedDate": "2026-11-11T21:34:35.156Z",
+        "exchangeRateTimestamp": 1794432875175,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx-settle-test-1794432875156",
+        "contactName": "User Col A",
+        "senderUsername": "user_col_a",
+        "targetUsername": "user_col_b",
+        "flowType": "THEY_GAVE_YOU",
+        "isRequestCashflow": false,
+        "settled": false,
+        "isImmutable": false,
+        "updatedAt": "2026-11-11T21:34:35.177Z"
+      }
+    ],
+    "walletCash": 0,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-11-11T21:34:35.177Z"
+  },
+  "user_col_b_acc_current_ONLINE": {
+    "contacts": [
+      {
+        "id": "c-online-user_col_a",
+        "name": "User Col A",
+        "username": "user_col_a",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-11-11T21:34:35.177Z",
+        "isOnlineVerified": false
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1794432875177_s0se",
+        "subType": "SETTLEMENT",
+        "signedAmount": 50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "note": "[من @user_col_a] طلب تأكيد سداد وتصفية كامل الحساب",
+        "date": "2026-11-11T21:34:35.156Z",
+        "status": "PENDING_APPROVAL",
+        "utcNormalizedDate": "2026-11-11T21:34:35.156Z",
+        "exchangeRateTimestamp": 1794432875175,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx-settle-test-1794432875156",
+        "contactName": "User Col A",
+        "senderUsername": "user_col_a",
+        "targetUsername": "user_col_b",
+        "flowType": "THEY_GAVE_YOU",
+        "isRequestCashflow": false,
+        "settled": false,
+        "isImmutable": false,
+        "updatedAt": "2026-11-11T21:34:35.177Z"
+      }
+    ],
+    "walletCash": 0,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-11-11T21:34:35.177Z"
+  },
+  "user_col_b_acc_main_ONLINE": {
+    "contacts": [
+      {
+        "id": "c-online-user_col_a",
+        "name": "User Col A",
+        "username": "user_col_a",
+        "phone": "",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0,
+        "currency": "USD",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "createdAt": "2026-11-11T21:34:35.177Z",
+        "isOnlineVerified": false
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1794432875177_s0se",
+        "subType": "SETTLEMENT",
+        "signedAmount": 50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "note": "[من @user_col_a] طلب تأكيد سداد وتصفية كامل الحساب",
+        "date": "2026-11-11T21:34:35.156Z",
+        "status": "PENDING_APPROVAL",
+        "utcNormalizedDate": "2026-11-11T21:34:35.156Z",
+        "exchangeRateTimestamp": 1794432875175,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx-settle-test-1794432875156",
+        "contactName": "User Col A",
+        "senderUsername": "user_col_a",
+        "targetUsername": "user_col_b",
+        "flowType": "THEY_GAVE_YOU",
+        "isRequestCashflow": false,
+        "settled": false,
+        "isImmutable": false,
+        "updatedAt": "2026-11-11T21:34:35.177Z"
+      }
+    ],
+    "walletCash": 0,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-11-11T21:34:35.177Z"
+  },
+  "user_col_a_user_col_a_ONLINE": {
+    "contacts": [],
+    "transactions": [
+      {
+        "id": "tx-settle-test-1794432875156",
+        "subType": "SETTLEMENT",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "note": "طلب تأكيد سداد وتصفية كامل الحساب",
+        "date": "2026-11-11T21:34:35.156Z",
+        "status": "PENDING_APPROVAL",
+        "utcNormalizedDate": "2026-11-11T21:34:35.156Z",
+        "exchangeRateTimestamp": 1794432875175,
+        "exchangeRateUsed": 1,
+        "senderUsername": "user_col_a",
+        "targetUsername": "user_col_b",
+        "updatedAt": "2026-11-11T21:34:35.178Z"
+      }
+    ],
+    "walletCash": 0,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-11-11T21:34:35.178Z"
+  },
+  "user_col_a_acc_current_ONLINE": {
+    "contacts": [],
+    "transactions": [
+      {
+        "id": "tx-settle-test-1794432875156",
+        "subType": "SETTLEMENT",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "note": "طلب تأكيد سداد وتصفية كامل الحساب",
+        "date": "2026-11-11T21:34:35.156Z",
+        "status": "PENDING_APPROVAL",
+        "utcNormalizedDate": "2026-11-11T21:34:35.156Z",
+        "exchangeRateTimestamp": 1794432875175,
+        "exchangeRateUsed": 1,
+        "senderUsername": "user_col_a",
+        "targetUsername": "user_col_b",
+        "updatedAt": "2026-11-11T21:34:35.178Z"
+      }
+    ],
+    "walletCash": 0,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-11-11T21:34:35.178Z"
+  },
+  "user_col_a_acc_main_ONLINE": {
+    "contacts": [],
+    "transactions": [
+      {
+        "id": "tx-settle-test-1794432875156",
+        "subType": "SETTLEMENT",
+        "signedAmount": -50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "note": "طلب تأكيد سداد وتصفية كامل الحساب",
+        "date": "2026-11-11T21:34:35.156Z",
+        "status": "PENDING_APPROVAL",
+        "utcNormalizedDate": "2026-11-11T21:34:35.156Z",
+        "exchangeRateTimestamp": 1794432875175,
+        "exchangeRateUsed": 1,
+        "senderUsername": "user_col_a",
+        "targetUsername": "user_col_b",
+        "updatedAt": "2026-11-11T21:34:35.178Z"
+      }
+    ],
+    "walletCash": 0,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-11-11T21:34:35.178Z"
+  }
+}

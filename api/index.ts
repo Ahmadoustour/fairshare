@@ -10597,6 +10597,53 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       });
     }
 
+    // Strict Guard: Mutual Settlement Collision Prevention (منع تعدد أو تعارض طلبات السداد بين الصديقين)
+    // If user A sent a settlement request to user B, neither party can send another settlement request until the pending one is resolved.
+    const isNewSettlementReq = Boolean(
+      transaction.subType === 'SETTLEMENT' ||
+      String(transaction.id || '').startsWith('tx-settle-') ||
+      (transaction.originalTxId && String(transaction.originalTxId).startsWith('tx-settle-')) ||
+      (transaction.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(transaction.note))
+    );
+
+    if (isNewSettlementReq) {
+      const ledgers = getLedgers();
+      let hasActiveSettlementBetweenPeers = false;
+      for (const entry of Object.values(ledgers)) {
+        if (!Array.isArray(entry.transactions)) continue;
+        for (const t of entry.transactions) {
+          if (t.status !== 'PENDING_APPROVAL') continue;
+          const s = sanitizeUsername(t.senderUsername || '');
+          const tgt = sanitizeUsername(t.targetUsername || t.contactName || '');
+          const isBetweenPeers =
+            (s === cleanSenderUser && tgt === cleanTargetUser) ||
+            (s === cleanTargetUser && tgt === cleanSenderUser);
+          if (!isBetweenPeers) continue;
+
+          const isSettlement = Boolean(
+            t.subType === 'SETTLEMENT' ||
+            String(t.id || '').startsWith('tx-settle-') ||
+            (t.originalTxId && String(t.originalTxId).startsWith('tx-settle-')) ||
+            (t.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(t.note)) ||
+            t.pendingSettlement?.status === 'PENDING'
+          );
+          if (isSettlement) {
+            hasActiveSettlementBetweenPeers = true;
+            break;
+          }
+        }
+        if (hasActiveSettlementBetweenPeers) break;
+      }
+
+      if (hasActiveSettlementBetweenPeers) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'يوجد طلب سداد معلق بالفعل بين هذين الحسابين وبانتظار البت فيه (إما القبول أو الرفض). لا يمكن إرسال طلب سداد جديد في نفس الوقت.',
+        });
+      }
+    }
+
     // Validate that transaction amount is a valid numeric value (disallowing <= 0, null or non-finite values)
     const rawOrig = transaction.originalAmount;
     const rawSigned = transaction.signedAmount;
@@ -11415,9 +11462,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   if (debtTx.id === tx.id || debtTx.originalTxId === tx.id || String(debtTx.id || '').startsWith('tx-settle-') || (debtTx.originalTxId && String(debtTx.originalTxId).startsWith('tx-settle-'))) continue;
                   const debtCleanSender = String(debtTx.senderUsername || '').toLowerCase().replace(/^@+/, '');
                   const debtCleanTarget = String(debtTx.targetUsername || debtTx.contactName || '').toLowerCase().replace(/^@+/, '');
-                  const isPeerDebtMatch = !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
-                    (cleanSender && (debtCleanSender === cleanSender || debtCleanTarget === cleanSender)) &&
-                    (cleanResponder && (debtCleanSender === cleanResponder || debtCleanTarget === cleanResponder))
+                  const isEligibleDebt = (!debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE') || Boolean(debtTx.dueDate);
+                  const isPeerDebtMatch = !debtTx.settled && isEligibleDebt && (
+                    (debtCleanSender === cleanSender && debtCleanTarget === cleanResponder) ||
+                    (debtCleanSender === cleanResponder && debtCleanTarget === cleanSender)
                   );
                   if (isPeerDebtMatch) {
                     const origDebtAmt = debtTx.originalAmount || Math.abs(debtTx.signedAmount || 0);
@@ -11444,7 +11492,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       debtCurrency: debtCurrency,
                       exchangeRate: isCross && paidAmt > 0 ? (origDebtAmt / paidAmt) : 1,
                       date: new Date().toISOString(),
-                      note: `تم تأكيد استلام سداد وتصفية كامل الدين${isCross ? ` (${paidAmt} ${payCurrency} = ${origDebtAmt} ${debtCurrency})` : ''} بواسطة @${cleanResponder} ✓`,
+                      note: `تم تأكيد استلام سداد وتصفية كامل الدين بموجب تسوية الحساب المعتمدة (${origDebtAmt} ${debtCurrency}) بواسطة @${cleanResponder} ✓`,
                     });
                     debtTx.updatedAt = new Date().toISOString();
                   }
@@ -11457,9 +11505,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   const isDirectDebtMatch = Boolean(targetDebtId && (debtTx.id === targetDebtId || debtTx.originalTxId === targetDebtId));
                   const debtCleanSender = String(debtTx.senderUsername || '').toLowerCase().replace(/^@+/, '');
                   const debtCleanTarget = String(debtTx.targetUsername || debtTx.contactName || '').toLowerCase().replace(/^@+/, '');
-                  const isPeerDebtMatch = !targetDebtId && !debtTx.settled && !debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE' && (
-                    (cleanSender && (debtCleanSender === cleanSender || debtCleanTarget === cleanSender)) &&
-                    (cleanResponder && (debtCleanSender === cleanResponder || debtCleanTarget === cleanResponder))
+                  const isEligibleDebt = (!debtTx.isDirectCashflow && debtTx.flowType !== 'INCOME' && debtTx.flowType !== 'EXPENSE') || Boolean(debtTx.dueDate);
+                  const isPeerDebtMatch = !targetDebtId && !debtTx.settled && isEligibleDebt && (
+                    (debtCleanSender === cleanSender && debtCleanTarget === cleanResponder) ||
+                    (debtCleanSender === cleanResponder && debtCleanTarget === cleanSender)
                   );
 
                   if (isDirectDebtMatch || (isPeerDebtMatch && !settledDebtFound)) {
@@ -14049,6 +14098,20 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     });
   }
 
+  if (targetTx.status === 'PENDING_APPROVAL') {
+    return res.status(400).json({
+      success: false,
+      error: 'لا يمكن تسوية معاملة ما زالت قيد الانتظار ولم يتم قبولها واعتمادها بعد من الطرف الآخر',
+    });
+  }
+
+  if (targetTx.status === 'REJECTED') {
+    return res.status(400).json({
+      success: false,
+      error: 'لا يمكن تسوية معاملة مرفوضة أو ملغاة',
+    });
+  }
+
   // Acquire atomic lock
   activeResolvingTransactions.add(cleanTxId);
   recentlyResolvedTransactions.set(cleanTxId, Date.now());
@@ -14163,7 +14226,7 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
     for (const entry of Object.values(ledgers)) {
       if (!Array.isArray(entry.transactions)) continue;
       for (const tx of entry.transactions) {
-        if (tx.settled) continue;
+        if (tx.settled || tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED') continue;
         const matchesTarget = Array.isArray(debtTransactionIds) && debtTransactionIds.length > 0
           ? debtTransactionIds.includes(tx.id) || (tx.originalTxId && debtTransactionIds.includes(tx.originalTxId))
           : (cleanPayer && cleanRecipient && (
@@ -14311,7 +14374,7 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
     for (const entry of Object.values(ledgers)) {
       if (!Array.isArray(entry.transactions)) continue;
       for (const tx of entry.transactions) {
-        if (tx.settled === true) continue;
+        if (tx.settled === true || tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED') continue;
         const currentRemaining = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
         if (currentRemaining <= 0) continue;
 
