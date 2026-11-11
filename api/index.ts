@@ -10919,10 +10919,10 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             ? 'EXPENSE'
             : transaction.flowType === 'EXPENSE'
             ? 'INCOME'
-            : transaction.flowType === 'YOU_PAID_THEM'
-            ? 'THEY_GAVE_YOU'
-            : transaction.flowType === 'THEY_GAVE_YOU'
+            : (transaction.flowType === 'THEY_GAVE_YOU' || explicitType === 'TAKE' || explicitType === 'TAKE_ONLINE')
             ? 'YOU_PAID_THEM'
+            : (transaction.flowType === 'YOU_PAID_THEM' || explicitType === 'GIVE' || !transaction.isDirectCashflow)
+            ? 'THEY_GAVE_YOU'
             : transaction.flowType,
         isRequestCashflow: Boolean(transaction.isRequestCashflow),
         settled: Boolean(transaction.settled),
@@ -11275,11 +11275,19 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         }
 
         const isOutflowForResponder = responderCopy
-          ? ((responderCopy.signedAmount || 0) < 0 || responderCopy.flowType === 'YOU_PAID_THEM' || responderCopy.flowType === 'EXPENSE')
+          ? (
+              responderCopy.flowType === 'YOU_PAID_THEM' ||
+              responderCopy.flowType === 'EXPENSE' ||
+              (responderCopy.isDirectCashflow && (responderCopy.signedAmount || 0) < 0)
+            )
           : (
               foundTargetTx.isRequestCashflow
                 ? (foundTargetTx.requestCashflowKind === 'INCOME' || foundTargetTx.flowType === 'INCOME')
-                : (foundTargetTx.flowType === 'THEY_GAVE_YOU' || String(foundTargetTx.type || '').toUpperCase().includes('TAKE'))
+                : (
+                    foundTargetTx.flowType === 'THEY_GAVE_YOU' ||
+                    String(foundTargetTx.type || '').toUpperCase() === 'TAKE' ||
+                    String(foundTargetTx.type || '').toUpperCase() === 'TAKE_ONLINE'
+                  )
             );
 
         if (isOutflowForResponder) {
