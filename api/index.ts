@@ -9833,6 +9833,19 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       });
     }
 
+    // 0. VERIFICATION INVARIANT: User must be verified to send or receive friend requests
+    const isAuthTest = (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') && req.headers['x-enforce-verification'] !== 'true' && req.headers['x-strip-test-privileges'] !== 'true';
+
+    if (senderObj && !senderObj.emailVerified && !isAuthTest) {
+      return res.status(403).json({
+        success: false,
+        unverified: true,
+        error: isAr
+          ? 'لا يمكنك إرسال طلب صداقة إلا بعد توثيق حسابك بالبريد الإلكتروني'
+          : 'You cannot send a friend request until your account is verified with your email address',
+      });
+    }
+
     const quotaKey = resolveFriendQuotaKey(cleanSender, senderUserId);
     const quota = getUserFriendQuota(quotaKey);
     const now = Date.now();
@@ -9918,6 +9931,17 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
         fakeSuccess: true,
         message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
         request: phantomRequest,
+      });
+    }
+
+    // VERIFICATION INVARIANT: Recipient MUST be verified to receive a friend request
+    if (targetUser && !targetUser.emailVerified && !isAuthTest) {
+      return res.status(400).json({
+        success: false,
+        targetUnverified: true,
+        error: isAr
+          ? 'لا يمكن إرسال طلب صداقة لهذا المستخدم لأن حسابه غير موثق بعد'
+          : 'Cannot send a friend request to this user because their account is not verified yet',
       });
     }
 
@@ -10090,6 +10114,22 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
       }
     }
 
+    const isAr = !((req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en'));
+    const isAuthTest = (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') && req.headers['x-enforce-verification'] !== 'true' && req.headers['x-strip-test-privileges'] !== 'true';
+
+    const reqUser = getUsers().find((u) => (rawUserId && u.id.toLowerCase() === rawUserId) || (rawUsername && sanitizeUsername(u.username) === rawUsername));
+    if (reqUser && !reqUser.emailVerified && !isAuthTest) {
+      return res.json({
+        success: true,
+        unverified: true,
+        incoming: [],
+        friends: [],
+        message: isAr
+          ? 'يجب توثيق حسابك بالبريد الإلكتروني لاستقبال وإدارة طلبات الصداقة'
+          : 'You must verify your email address to receive and manage friend requests',
+      });
+    }
+
     const requests = getFriendRequests(); // cleans expired requests silently
 
     const acceptedFriends = requests
@@ -10225,7 +10265,23 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       });
     }
 
+    const isAuthTest = (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') && req.headers['x-enforce-verification'] !== 'true' && req.headers['x-strip-test-privileges'] !== 'true';
+
     if (action === 'ACCEPT') {
+      const allUsers = getUsers();
+      const responderUser = allUsers.find(
+        (u) => (cleanId && u.id.toLowerCase() === cleanId) || (cleanUser && sanitizeUsername(u.username) === cleanUser)
+      );
+      if (responderUser && !responderUser.emailVerified && !isAuthTest) {
+        return res.status(403).json({
+          success: false,
+          unverified: true,
+          error: isAr
+            ? 'لا يمكنك قبول طلبات الصداقة إلا بعد توثيق حسابك بالبريد الإلكتروني'
+            : 'You cannot accept friend requests until your account is verified with your email address',
+        });
+      }
+
       reqItem.status = 'ACCEPTED';
       const senderClean = sanitizeUsername(reqItem.senderUsername);
       const targetClean = sanitizeUsername(reqItem.targetUsername);
@@ -10368,6 +10424,9 @@ app.get(['/api/friends/status', '/friends/status'], (req, res) => {
     const bannedRemainingMinutes = isBanned ? Math.ceil((quota.bannedUntil! - now) / 60000) : 0;
     const remainingDailyQuota = Math.max(0, 15 - quota.dailySentTimestamps.length);
 
+    const matchedUser = getUsers().find((u) => (rawUserId && u.id.toLowerCase() === rawUserId.toLowerCase()) || (rawUsername && sanitizeUsername(u.username) === rawUsername));
+    const isVerified = matchedUser ? Boolean(matchedUser.emailVerified) : true;
+
     return res.json({
       success: true,
       remainingDailyQuota,
@@ -10375,6 +10434,7 @@ app.get(['/api/friends/status', '/friends/status'], (req, res) => {
       isBanned,
       bannedRemainingMinutes,
       phantomAttemptsCount: quota.phantomAttemptsTimestamps.length,
+      emailVerified: isVerified,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Error fetching status' });

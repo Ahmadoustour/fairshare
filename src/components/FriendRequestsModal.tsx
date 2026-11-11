@@ -23,6 +23,8 @@ interface FriendRequestsModalProps {
   currentUsername?: string;
   currentUserId?: string;
   existingFriends?: string[];
+  isVerified?: boolean;
+  onOpenVerification?: () => void;
   onFriendAccepted?: (friendContact: any) => void;
   onShowToast?: (msg: string) => void;
 }
@@ -34,6 +36,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
   currentUsername = '',
   currentUserId = '',
   existingFriends = [],
+  isVerified = true,
+  onOpenVerification,
   onFriendAccepted,
   onShowToast,
 }) => {
@@ -56,11 +60,15 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
     dailyQuotaTotal: number;
     isBanned: boolean;
     bannedRemainingMinutes?: number;
+    emailVerified?: boolean;
   }>({
     remainingDailyQuota: 15,
     dailyQuotaTotal: 15,
     isBanned: false,
+    emailVerified: isVerified,
   });
+
+  const effectiveIsVerified = Boolean(isVerified && quotaStatus.emailVerified !== false);
 
   const isFetchingRef = React.useRef(false);
   const fetchSeqRef = React.useRef(0);
@@ -136,6 +144,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           dailyQuotaTotal: statusData.dailyQuotaTotal ?? 15,
           isBanned: Boolean(statusData.isBanned),
           bannedRemainingMinutes: statusData.bannedRemainingMinutes,
+          emailVerified: statusData.emailVerified !== undefined ? Boolean(statusData.emailVerified) : isVerified,
         });
       }
     } catch {} finally {
@@ -156,7 +165,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
       }, 4000);
       return () => clearInterval(interval);
     }
-  }, [isOpen, currentUsername, currentUserId]);
+  }, [isOpen, currentUsername, currentUserId, isVerified]);
 
   if (!isOpen) return null;
 
@@ -265,6 +274,16 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
         message: isArabic
           ? 'لا يمكنك إرسال طلب صداقة لنفسك'
           : 'You cannot send a friend request to yourself',
+      });
+      return;
+    }
+
+    if (!effectiveIsVerified) {
+      setSendResult({
+        success: false,
+        message: isArabic
+          ? 'لا يمكنك إرسال طلب صداقة إلا بعد توثيق حسابك بالبريد الإلكتروني'
+          : 'You cannot send a friend request until your account is verified with your email address',
       });
       return;
     }
@@ -393,10 +412,55 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          {/* Unverified Account Global Warning */}
+          {!effectiveIsVerified && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-amber-800 dark:text-amber-300 space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <Shield className="w-5 h-5 text-amber-600 dark:text-amber-400 mt-0.5 flex-shrink-0" />
+                <div className="flex-1">
+                  <h4 className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                    {isArabic ? 'الحساب غير موثق' : 'Account Not Verified'}
+                  </h4>
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300/90 mt-0.5 leading-relaxed">
+                    {isArabic
+                      ? 'لا يمكنك إرسال أو استقبال طلبات الصداقة إلا بعد توثيق حسابك بالبريد الإلكتروني لحماية أمان الحسابات المشتركة.'
+                      : 'You cannot send or receive friend requests until your account is verified with your email address.'}
+                  </p>
+                </div>
+              </div>
+              {onOpenVerification && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenVerification();
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs transition-colors shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <span>{isArabic ? 'توثيق الحساب الآن' : 'Verify Account Now'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* TAB 1: INCOMING REQUESTS */}
           {activeTab === 'INCOMING' && (
             <div className="space-y-2.5">
-              {incomingRequests.length === 0 ? (
+              {!effectiveIsVerified ? (
+                <div className="py-10 text-center space-y-2">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center mx-auto text-amber-600 dark:text-amber-400">
+                    <Shield className="w-6 h-6 stroke-[1.8]" />
+                  </div>
+                  <h4 className="text-sm font-bold text-slate-700 dark:text-zinc-300">
+                    {isArabic ? 'استقبال الطلبات مقفل حتى التوثيق' : 'Incoming Requests Locked'}
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-zinc-500 max-w-xs mx-auto leading-relaxed">
+                    {isArabic
+                      ? 'لا يمكنك استقبال طلبات الصداقة من الآخرين حتى تقوم بتوثيق حسابك بالبريد الإلكتروني.'
+                      : 'You cannot receive friend requests from others until your email is verified.'}
+                  </p>
+                </div>
+              ) : incomingRequests.length === 0 ? (
                 <div className="py-12 text-center space-y-2">
                   <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-zinc-800 flex items-center justify-center mx-auto text-slate-400 dark:text-zinc-500">
                     <UserCheck className="w-6 h-6 stroke-[1.8]" />
@@ -496,6 +560,29 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                 </div>
               )}
 
+              {/* Unverified Notice for Send Tab */}
+              {!effectiveIsVerified && (
+                <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-amber-800 dark:text-amber-300 text-xs space-y-2">
+                  <p className="leading-relaxed">
+                    {isArabic
+                      ? '⚠️ لا يمكنك إرسال طلبات صداقة جديدة حتى توثق حسابك بالبريد الإلكتروني.'
+                      : '⚠️ You cannot send friend requests until your account is verified with your email address.'}
+                  </p>
+                  {onOpenVerification && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenVerification();
+                      }}
+                      className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs transition-colors shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <span>{isArabic ? 'توثيق الحساب الآن' : 'Verify Account Now'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               <form onSubmit={handleSendRequest} className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-zinc-400 mb-1">
@@ -508,7 +595,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                       value={targetUsernameInput}
                       onChange={(e) => setTargetUsernameInput(e.target.value)}
                       placeholder="username"
-                      disabled={isSending || quotaStatus.isBanned}
+                      disabled={!effectiveIsVerified || isSending || quotaStatus.isBanned}
                       className="w-full pl-8 pr-3 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs font-mono focus:outline-none focus:border-blue-500 disabled:opacity-50"
                       required
                     />
@@ -538,7 +625,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isSending || quotaStatus.isBanned || !targetUsernameInput.trim()}
+                  disabled={!effectiveIsVerified || isSending || quotaStatus.isBanned || !targetUsernameInput.trim()}
                   className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-98 disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />

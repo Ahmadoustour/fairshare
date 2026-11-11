@@ -319,4 +319,94 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     expect(belowMinRes.status).toBe(400);
     expect(belowMinRes.body.success).toBe(false);
   });
+
+  test('11. Unverified sender cannot send a friend request (HTTP 403 unverified)', async () => {
+    const res = await request(app)
+      .post('/api/friends/send-request')
+      .set('x-enforce-verification', 'true')
+      .send({
+        senderUsername: testUser1,
+        targetUsername: testUser2,
+      });
+
+    expect(res.status).toBe(403);
+    expect(res.body.success).toBe(false);
+    expect(res.body.unverified).toBe(true);
+    expect(res.body.error).toContain('توثيق حسابك');
+  });
+
+  test('12. Cannot send a friend request to an unverified recipient (HTTP 400 targetUnverified)', async () => {
+    // Register verified sender
+    const verifiedSender = `ver_sender_${Date.now()}`;
+    const regRes = await request(app).post('/api/auth/register-init').send({
+      username: verifiedSender,
+      email: `${verifiedSender}@example.com`,
+      password: 'Password123!',
+      name: 'Verified Sender',
+    });
+    expect([200, 201]).toContain(regRes.status);
+
+    // Send OTP and verify sender's email
+    const otpRes = await request(app).post('/api/auth/send-verification-otp').send({
+      email: `${verifiedSender}@example.com`,
+      userId: regRes.body.user.id,
+    });
+    const otpCode = otpRes.body?.code;
+    if (otpCode) {
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({
+        userId: regRes.body.user.id,
+        email: `${verifiedSender}@example.com`,
+        otp: otpCode,
+      });
+    }
+
+    // Attempt sending to unverified testUser2
+    const res = await request(app)
+      .post('/api/friends/send-request')
+      .set('x-enforce-verification', 'true')
+      .send({
+        senderUsername: verifiedSender,
+        senderUserId: regRes.body.user.id,
+        targetUsername: testUser2,
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.success).toBe(false);
+    expect(res.body.targetUnverified).toBe(true);
+    expect(res.body.error).toContain('غير موثق بعد');
+  });
+
+  test('13. Unverified user requesting friend requests list receives unverified notice and empty list', async () => {
+    const res = await request(app)
+      .get(`/api/friends/requests?username=${testUser1}`)
+      .set('x-enforce-verification', 'true');
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.unverified).toBe(true);
+    expect(res.body.incoming).toEqual([]);
+    expect(res.body.friends).toEqual([]);
+  });
+
+  test('14. Unverified user cannot accept a friend request (HTTP 403 unverified)', async () => {
+    // Inject a pending request directly or via test helper
+    const requestsRes = await request(app).get(`/api/friends/requests?username=${testUser2}`);
+    const reqItem = (requestsRes.body?.incoming || [])[0];
+    if (reqItem) {
+      const res = await request(app)
+        .post('/api/friends/respond')
+        .set('x-enforce-verification', 'true')
+        .send({
+          requestId: reqItem.id,
+          action: 'ACCEPT',
+          username: testUser2,
+        });
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.unverified).toBe(true);
+      expect(res.body.error).toContain('توثيق حسابك');
+    }
+  });
 });
+

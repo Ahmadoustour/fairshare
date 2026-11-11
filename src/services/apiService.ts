@@ -2654,6 +2654,7 @@ export const apiService = {
     isBanned: boolean;
     bannedRemainingMinutes?: number;
     phantomAttemptsCount?: number;
+    emailVerified?: boolean;
     error?: string;
   }> {
     try {

@@ -7292,6 +7292,12 @@ export default function App() {
           currentUsername={authUser?.username}
           currentUserId={authUser?.id}
           existingFriends={acceptedFriends}
+          isVerified={Boolean(authUser?.emailVerified && authUser?.email?.trim())}
+          onOpenVerification={() => {
+            setIsFriendRequestsOpen(false);
+            setAutoOpenVerifyEmail(true);
+            setActiveTab('ACCOUNT_SECURITY');
+          }}
           onFriendAccepted={(friendContact) => {
             const cleanFriendUser = String(friendContact.username || friendContact.name || '')
               .toLowerCase()
