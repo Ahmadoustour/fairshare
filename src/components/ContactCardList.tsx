@@ -902,15 +902,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                       </span>
                                     )}
 
-                                    {!tx.settled && tx.remainingAmount !== undefined && tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount)) && (
-                                      <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-amber-500/10 text-amber-700 border-amber-500/30 dark:text-amber-300">
-                                        <span>{isArabic ? 'سداد جزئي' : 'Partially Repaid'}</span>
-                                        <span className="font-normal text-[8px] opacity-80">
-                                          ({isArabic ? 'المتبقي: ' : 'Rem: '}{formatRawInCurrency(tx.remainingAmount, tx.originalCurrency || currencyCode, isArabic)})
-                                        </span>
-                                      </span>
-                                    )}
-
                                     <span className="text-[10px] text-slate-500 dark:text-zinc-500 font-medium">
                                       {formatLocalDate(tx.date, isArabic)}
                                       {tx.settledAt && (
@@ -947,32 +938,52 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                     })()}
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-1.5 flex-shrink-0">
-                                  <a
-                                    href={generateTransactionWhatsAppUrl(tx, contact.name, isArabic)}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    onClick={(e) => e.stopPropagation()}
-                                    title={isArabic ? 'مشاركة المعاملة عبر واتساب' : 'Share via WhatsApp'}
-                                    className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors rounded hover:bg-slate-100 dark:hover:bg-zinc-800"
-                                  >
-                                    <Share2 className="w-3.5 h-3.5" />
-                                  </a>
-                                  <span
-                                    className={`font-mono font-bold text-xs tabular-nums ${
-                                      tx.settled
-                                        ? 'text-slate-400 dark:text-zinc-500 line-through'
-                                        : isGreenItem
-                                        ? 'text-emerald-600 dark:text-emerald-400'
-                                        : 'text-rose-600 dark:text-rose-400'
-                                    }`}
-                                  >
-                                    {isGreenItem ? '+' : '-'}
-                                    {tx.originalAmount && tx.originalCurrency
-                                      ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
-                                      : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}
-                                  </span>
-                                </div>
+                                {(() => {
+                                  const isPartiallyRepaid = !tx.settled && tx.remainingAmount !== undefined && tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount));
+                                  return (
+                                    <div className="flex flex-col items-center flex-shrink-0 text-center">
+                                      <div className="flex items-center gap-1.5">
+                                        <a
+                                          href={generateTransactionWhatsAppUrl(tx, contact.name, isArabic)}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          onClick={(e) => e.stopPropagation()}
+                                          title={isArabic ? 'مشاركة المعاملة عبر واتساب' : 'Share via WhatsApp'}
+                                          className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors rounded hover:bg-slate-100 dark:hover:bg-zinc-800"
+                                        >
+                                          <Share2 className="w-3.5 h-3.5" />
+                                        </a>
+                                        <span
+                                          className={`font-mono font-bold text-xs tabular-nums ${
+                                            tx.settled
+                                              ? 'text-slate-400 dark:text-zinc-500 line-through'
+                                              : isPartiallyRepaid
+                                              ? `line-through opacity-80 ${isGreenItem ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`
+                                              : isGreenItem
+                                              ? 'text-emerald-600 dark:text-emerald-400'
+                                              : 'text-rose-600 dark:text-rose-400'
+                                          }`}
+                                        >
+                                          {isGreenItem ? '+' : '-'}
+                                          {tx.originalAmount && tx.originalCurrency
+                                            ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
+                                            : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}
+                                        </span>
+                                      </div>
+                                      {isPartiallyRepaid && (
+                                        <span
+                                          className={`text-[9px] font-mono font-bold mt-0.5 whitespace-nowrap tabular-nums text-center ${
+                                            isGreenItem
+                                              ? 'text-emerald-600 dark:text-emerald-400'
+                                              : 'text-rose-600 dark:text-rose-400'
+                                          }`}
+                                        >
+                                          {isArabic ? 'المتبقي: ' : 'Rem: '}{formatRawInCurrency(tx.remainingAmount, tx.originalCurrency || currencyCode, isArabic)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             );
                           })}

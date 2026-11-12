@@ -1461,58 +1461,65 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                           {/* Right: Amount Badge & Expand Chevron */}
                           <div className="flex items-center gap-2 flex-shrink-0">
-                            <div className="flex flex-col items-end flex-shrink-0">
-                              <div
-                                className={`px-2.5 py-1 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs tabular-nums ${
-                                  tx.status === 'REJECTED'
-                                    ? 'bg-slate-100 text-slate-400 border-slate-200 line-through dark:bg-slate-800 dark:text-slate-500'
-                                    : tx.settled
-                                    ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:text-emerald-400 dark:border-emerald-500/30'
-                                    : isGreenItem
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
-                                    : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
-                                }`}
-                              >
-                                {tx.settled ? (
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                                ) : isGreenItem ? (
-                                  <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                                ) : (
-                                  <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
-                                )}
-                                <span>
-                                  {hideBalances
-                                    ? '••••'
-                                    : `${isGreenItem ? '+' : '-'}${formatTransactionInCurrency(tx, currencyCode, isArabic)}`}
-                                </span>
-                              </div>
-                              {tx.settled && (
-                                <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-bold mt-0.5 whitespace-nowrap">
-                                  {isArabic ? '✓ مسدد بالكامل' : '✓ Fully Settled'}
-                                </span>
-                              )}
-                              {tx.originalCurrency && tx.originalCurrency !== currencyCode && (
-                                <span className="text-[9px] text-slate-500 dark:text-zinc-400 font-mono mt-0.5 whitespace-nowrap tabular-nums">
-                                  {isArabic ? 'الأصل: ' : 'Orig: '}
-                                  {formatRawInCurrency(tx.originalAmount || Math.abs(tx.signedAmount), tx.originalCurrency, isArabic)}
-                                </span>
-                              )}
-                              {!tx.isDirectCashflow &&
-                                !tx.settled &&
+                            {(() => {
+                              const isPartiallyRepaid = !tx.settled &&
                                 tx.status !== 'REJECTED' &&
                                 tx.remainingAmount !== undefined &&
-                                tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount)) && (
-                                  <span className="text-[9px] text-amber-600 dark:text-amber-400 font-mono font-bold mt-0.5 whitespace-nowrap tabular-nums">
-                                    {hideBalances
-                                      ? '••••'
-                                      : `${isArabic ? 'المتبقي: ' : 'Rem: '}${formatRawInCurrency(
-                                          tx.remainingAmount,
-                                          tx.originalCurrency || currencyCode,
-                                          isArabic
-                                        )}`}
-                                  </span>
-                                )}
-                            </div>
+                                tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount));
+                              const isStruckThrough = tx.settled || isPartiallyRepaid;
+
+                              return (
+                                <div className="flex flex-col items-center flex-shrink-0 text-center">
+                                  <div
+                                    className={`px-2.5 py-1 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs tabular-nums ${
+                                      tx.status === 'REJECTED'
+                                        ? 'bg-slate-100 text-slate-400 border-slate-200 line-through dark:bg-slate-800 dark:text-slate-500'
+                                        : tx.settled
+                                        ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:text-emerald-400 dark:border-emerald-500/30'
+                                        : isGreenItem
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
+                                        : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
+                                    }`}
+                                  >
+                                    {tx.settled ? (
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                                    ) : isGreenItem ? (
+                                      <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                                    ) : (
+                                      <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
+                                    )}
+                                    <span className={isStruckThrough ? 'line-through decoration-2 opacity-80' : ''}>
+                                      {hideBalances
+                                        ? '••••'
+                                        : `${isGreenItem ? '+' : '-'}${formatTransactionInCurrency(tx, currencyCode, isArabic)}`}
+                                    </span>
+                                  </div>
+                                  {tx.originalCurrency && tx.originalCurrency !== currencyCode && (
+                                    <span className="text-[9px] text-slate-500 dark:text-zinc-400 font-mono mt-0.5 whitespace-nowrap tabular-nums text-center">
+                                      {isArabic ? 'الأصل: ' : 'Orig: '}
+                                      {formatRawInCurrency(tx.originalAmount || Math.abs(tx.signedAmount), tx.originalCurrency, isArabic)}
+                                    </span>
+                                  )}
+                                  {isPartiallyRepaid && (
+                                    <span
+                                      className={`text-[9px] font-mono font-bold mt-0.5 whitespace-nowrap tabular-nums text-center ${
+                                        isGreenItem
+                                          ? 'text-emerald-600 dark:text-emerald-400'
+                                          : 'text-rose-600 dark:text-rose-400'
+                                      }`}
+                                    >
+                                      {hideBalances
+                                        ? '••••'
+                                        : `${isArabic ? 'المتبقي: ' : 'Rem: '}${formatRawInCurrency(
+                                            tx.remainingAmount,
+                                            tx.originalCurrency || currencyCode,
+                                            isArabic
+                                          )}`}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
 
                             <div
                               className="p-1 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition-colors flex items-center justify-center"
@@ -1666,14 +1673,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </span>
                           )}
 
-                          {/* Partial Repayment Badge */}
-                          {!tx.settled && tx.remainingAmount !== undefined && tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount)) && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-md">
-                              <Coins className="w-2.5 h-2.5" />
-                              <span>{isArabic ? 'سداد جزئي' : 'Partially Repaid'}</span>
-                            </span>
-                          )}
-
                           {tx.status === 'REJECTED' && (() => {
                             const myClean = (currentUsername || '').replace(/^@+/, '').toLowerCase();
                             const rejectedClean = (tx.rejectedBy || '').replace(/^@+/, '').toLowerCase();
@@ -1706,23 +1705,15 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             );
                           })()}
 
-                          {/* Due Date / Remaining Time Badge (for any transaction with dueDate) */}
+                          {/* Extension Badge if Present */}
                           {tx.dueDate && !tx.settled && tx.status !== 'REJECTED' && (() => {
-                            const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                             const hasExtension = tx.extensionHistory && tx.extensionHistory.some((h) => h.status !== 'REJECTED');
+                            if (!hasExtension) return null;
                             return (
-                              <div className="flex items-center gap-1 flex-wrap">
-                                <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border shadow-xs ${dueInfo.badgeColor}`}>
-                                  <Clock className="w-2.5 h-2.5" />
-                                  <span>{dueInfo.text}</span>
-                                </span>
-                                {hasExtension && (
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
-                                    <Calendar className="w-2.5 h-2.5" />
-                                    <span>{isArabic ? `مُمَدَّد` : `Extended`}</span>
-                                  </span>
-                                )}
-                              </div>
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                <Calendar className="w-2.5 h-2.5" />
+                                <span>{isArabic ? `مُمَدَّد` : `Extended`}</span>
+                              </span>
                             );
                           })()}
                         </div>
@@ -2265,22 +2256,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                                   <span>
                                     {isArabic
-                                      ? `سجل دفعات السداد والأقساط (${tx.repaymentHistory.length})`
-                                      : `Repayment Installments (${tx.repaymentHistory.length})`}
+                                      ? `سجل دفعات السداد (${tx.repaymentHistory.length})`
+                                      : `Repayment History (${tx.repaymentHistory.length})`}
                                   </span>
                                 </div>
-                                {tx.remainingAmount !== undefined && !tx.settled && (
-                                  <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400">
-                                    {isArabic ? 'المتبقي: ' : 'Remaining: '}
-                                    {hideBalances
-                                      ? '••••'
-                                      : formatRawInCurrency(
-                                          tx.remainingAmount,
-                                          tx.originalCurrency || currencyCode,
-                                          isArabic
-                                        )}
-                                  </span>
-                                )}
                               </div>
                               <div className="space-y-1.5">
                                 {tx.repaymentHistory.map((rep, rIdx) => {
@@ -2380,69 +2359,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </div>
                           )}
 
-                          {tx.settled && (
-                            <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/40 space-y-2">
-                              <div className="flex items-center justify-between gap-2 flex-wrap">
-                                <div className="flex items-center gap-1.5 text-xs text-emerald-800 dark:text-emerald-300 font-bold">
-                                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                                  <span>
-                                    {tx.flowType === 'EXPENSE'
-                                      ? (isArabic ? 'تم دفع وتسوية هذا المصروف بالكامل ✓' : 'Expense paid & settled in full ✓')
-                                      : tx.flowType === 'INCOME'
-                                      ? (isArabic ? 'تم قبض واستلام هذا العائد بالكامل ✓' : 'Income received & settled in full ✓')
-                                      : (isArabic ? 'تم سداد وتسوية هذا الدين بالكامل ✓' : 'Settled up in full ✓')}
-                                  </span>
-                                </div>
-                                <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20">
-                                  {isArabic ? 'الرصيد المتبقي: 0.00' : 'Remaining: 0.00'}
-                                </span>
-                              </div>
 
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] pt-1.5 border-t border-emerald-200/60 dark:border-emerald-800/30">
-                                <div className="flex items-center gap-1.5 text-slate-600 dark:text-zinc-400">
-                                  <Clock className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-                                  <div>
-                                    <span className="font-semibold text-slate-700 dark:text-zinc-300">
-                                      {isArabic ? 'تاريخ إنشاء الدين:' : 'Debt Created:'}{' '}
-                                    </span>
-                                    <span className="font-mono text-slate-600 dark:text-zinc-400">
-                                      {new Date(tx.createdAt || tx.date).toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
-                                        year: 'numeric',
-                                        month: 'short',
-                                        day: 'numeric',
-                                        hour: '2-digit',
-                                        minute: '2-digit',
-                                      })}
-                                    </span>
-                                  </div>
-                                </div>
-
-                                {(() => {
-                                  const settleDate = tx.settledAt || (tx.repaymentHistory && tx.repaymentHistory.length > 0 ? tx.repaymentHistory[tx.repaymentHistory.length - 1].date : tx.updatedAt);
-                                  if (!settleDate) return null;
-                                  return (
-                                    <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
-                                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                                      <div>
-                                        <span className="font-semibold">
-                                          {isArabic ? 'تاريخ ووقت السداد:' : 'Settled On:'}{' '}
-                                        </span>
-                                        <span className="font-mono">
-                                          {new Date(settleDate).toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
-                                            year: 'numeric',
-                                            month: 'short',
-                                            day: 'numeric',
-                                            hour: '2-digit',
-                                            minute: '2-digit',
-                                          })}
-                                        </span>
-                                      </div>
-                                    </div>
-                                  );
-                                })()}
-                              </div>
-                            </div>
-                          )}
 
                           {/* Edit Button for Transactions (Hidden permanently after full settlement, or if confirmed undated request) */}
                           {(() => {
