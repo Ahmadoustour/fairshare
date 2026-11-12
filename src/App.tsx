@@ -2929,11 +2929,11 @@ export default function App() {
             date: nowIso,
             note: isArabic
               ? (isDone
-                  ? `مقاصة تبادلية وتسوية كامل المعاملة مقابل معاملات متضادة (${formatRawInCurrency(deductOrig, curr, isArabic)}) ✓`
-                  : `مقاصة تبادلية وخصم جزئي مقابل معاملات متضادة بقيمة ${formatRawInCurrency(deductOrig, curr, isArabic)}`)
+                  ? `مقاصة متضادة (${formatRawInCurrency(deductOrig, curr, isArabic)}) ✓`
+                  : `خصم بمقاصة متضادة (${formatRawInCurrency(deductOrig, curr, isArabic)})`)
               : (isDone
-                  ? `Mutual offset: transaction fully settled against counter-debts (${formatRawInCurrency(deductOrig, curr, false)}) ✓`
-                  : `Mutual offset: partial deduction of ${formatRawInCurrency(deductOrig, curr, false)} against counter-debts`),
+                  ? `Counter offset (${formatRawInCurrency(deductOrig, curr, false)}) ✓`
+                  : `Counter deduction (${formatRawInCurrency(deductOrig, curr, false)})`),
           });
 
           const updatedT: Transaction = {

@@ -24,6 +24,7 @@ import {
   X,
   HeartHandshake,
   Scale,
+  Plus,
 } from 'lucide-react';
 import { Transaction, CurrencyCode, AppSyncMode } from '../types';
 import { getRemainingTimeText } from '../services/notificationService';
@@ -43,6 +44,19 @@ import { formatLocalDate, formatLocalDateTime, toLocalDatetimeInputString } from
 import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername, isTransactionOnline } from '../utils/debtMatching';
 import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
+
+const STANDARD_CATEGORIES: { key: string; nameAr: string; nameEn: string; icon: string }[] = [
+  { key: 'General', nameAr: 'عام', nameEn: 'General', icon: '⚡' },
+  { key: 'Food & Dining', nameAr: 'طعام ومطاعم', nameEn: 'Food & Dining', icon: '🍕' },
+  { key: 'Rent & Utilities', nameAr: 'إيجار وفواتير', nameEn: 'Rent & Utilities', icon: '🏠' },
+  { key: 'Groceries', nameAr: 'بقالة وسوبرماركت', nameEn: 'Groceries', icon: '🛒' },
+  { key: 'Transport & Uber', nameAr: 'مواصلات ونقل', nameEn: 'Transport & Uber', icon: '🚗' },
+  { key: 'Entertainment', nameAr: 'ترفيه', nameEn: 'Entertainment', icon: '🎬' },
+  { key: 'Shopping', nameAr: 'تسوق ومشتريات', nameEn: 'Shopping', icon: '🛍️' },
+  { key: 'Travel', nameAr: 'سفر', nameEn: 'Travel', icon: '✈️' },
+  { key: 'Loan & Repayment', nameAr: 'قرض وسداد', nameEn: 'Loan & Repayment', icon: '🤝' },
+  { key: 'Other', nameAr: 'أخرى', nameEn: 'Other', icon: '🏷️' },
+];
 
 interface UnifiedExpensesAndGroupsProps {
   transactions: Transaction[];
@@ -266,7 +280,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const [editNote, setEditNote] = useState('');
   const [editDueDate, setEditDueDate] = useState('');
   const [editReasons, setEditReasons] = useState<string[]>([]);
-  const [newReasonInput, setNewReasonInput] = useState<string>('');
+  const [isReasonPickerOpen, setIsReasonPickerOpen] = useState(false);
+  const [customReasonText, setCustomReasonText] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
 
   // Deep-linking effect from notification clicks (matches both direct id and originalTxId for mirrored entries)
@@ -764,7 +779,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     setEditNote(tx.note || '');
     setEditDueDate(toLocalDatetimeInputString(tx.dueDate));
     setEditReasons(tx.reasons && tx.reasons.length > 0 ? [...tx.reasons] : [tx.category]);
-    setNewReasonInput('');
+    setIsReasonPickerOpen(false);
+    setCustomReasonText('');
     setEditError(null);
   };
 
@@ -2165,22 +2181,22 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           let tag = '';
                                           if (m.status === 'APPLIED_DIRECTLY') {
                                             if (isDecrease) {
-                                              tag = isArabic ? '(تخفيض فوري من الدائن)' : '(Direct creditor reduction)';
+                                              tag = isArabic ? '(تخفيض مباشر)' : '(Direct reduction)';
                                             } else if (isIncrease) {
-                                              tag = isArabic ? '(زيادة مباشرة في الدين)' : '(Direct debt increase)';
+                                              tag = isArabic ? '(زيادة مباشرة)' : '(Direct increase)';
                                             } else {
-                                              tag = isArabic ? '(تعديل مباشر)' : '(Direct update)';
+                                              tag = isArabic ? '(مباشر)' : '(Direct)';
                                             }
                                           } else if (m.status === 'ACCEPTED') {
                                             if (isDecrease) {
-                                              tag = isArabic ? '(تخفيض بموافقة الطرفين)' : '(Reduction by mutual agreement)';
+                                              tag = isArabic ? '(تخفيض بطلب)' : '(Request reduction)';
                                             } else if (isIncrease) {
-                                              tag = isArabic ? '(زيادة بموافقة الطرفين)' : '(Increase by mutual agreement)';
+                                              tag = isArabic ? '(زيادة بطلب)' : '(Request increase)';
                                             } else {
-                                              tag = isArabic ? '(بموافقة الطرفين)' : '(Mutually approved)';
+                                              tag = isArabic ? '(بطلب)' : '(By request)';
                                             }
                                           } else {
-                                            tag = isArabic ? '(مرفوض/ملغى)' : '(Rejected)';
+                                            tag = isArabic ? '(مرفوض)' : '(Rejected)';
                                           }
 
                                           return (
@@ -2278,7 +2294,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         ? `سداد دفعة جزئية بقيمة ${formatRawInCurrency(displayPaidAmount, displayPaidCurrency, isArabic)} (يعادل ${formatRawInCurrency(rep.amount, debtCurr, isArabic)})`
                                         : `Partial payment of ${formatRawInCurrency(displayPaidAmount, displayPaidCurrency, false)} (equiv. ${formatRawInCurrency(rep.amount, debtCurr, false)})`;
                                     }
-                                    return rep.note;
+                                    return rep.note
+                                      .replace('مقاصة تبادلية وتسوية كامل المعاملة مقابل معاملات متضادة', 'مقاصة متضادة')
+                                      .replace('مقاصة تبادلية وخصم جزئي مقابل معاملات متضادة بقيمة', 'خصم بمقاصة متضادة');
                                   })();
 
                                   return (
@@ -2627,21 +2645,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           (previewDelta > 0.001 || (!isCreditorOnEdit && previewDelta < -0.001));
 
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in-50 duration-150">
+          <>
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in-50 duration-150">
             <div className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-zinc-800">
                 <div className="flex items-center gap-2">
                   <Edit2 className="w-4 h-4 text-blue-500" />
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {isRequestCashflow
-                      ? (isArabic
-                          ? (editingPendingTx.flowType === 'INCOME' ? 'تعديل طلب العائد المعلق' : 'تعديل طلب المصروف المعلق')
-                          : 'Edit Pending Request')
-                      : isEditingDirect
-                      ? (isArabic ? 'تعديل المعاملة في سجلات الأونلاين' : 'Edit Online Record Entry')
-                      : isConfirmedDebtEdit
-                      ? (isArabic ? 'تعديل مبلغ الدين القائم' : 'Modify Active Debt Amount')
-                      : (isArabic ? 'تعديل المعاملة المعلقة' : 'Edit Pending Entry')}
+                    {isArabic ? 'تعديل المعاملة' : 'Edit Transaction'}
                   </h3>
                 </div>
                 <button
@@ -2672,37 +2683,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                   </div>
                 )}
 
-                {isConfirmedDebtEdit && activeSyncMode === 'ONLINE' && !isNaN(parsedPreviewAmt) && parsedPreviewAmt > 0 && Math.abs(previewDelta) > 0.001 && (
-                  <div
-                    className={`p-2.5 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
-                      requiresPeerApprovalPreview
-                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
-                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
-                    }`}
-                  >
-                    {requiresPeerApprovalPreview ? (
-                      <Clock className="w-4 h-4 text-amber-500 flex-shrink-0 mt-0.5" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0 mt-0.5" />
-                    )}
-                    <span>
-                      {requiresPeerApprovalPreview
-                        ? (isArabic
-                            ? previewDelta > 0
-                              ? `زيادة الدين (${baseEffectiveAmt} ← ${parsedPreviewAmt} ${editCurrency}): سيتم إرسال طلب موافقة للطرف الآخر ولن يتغير المبلغ حتى يقبل.`
-                              : `تخفيض من المدين (${baseEffectiveAmt} ← ${parsedPreviewAmt} ${editCurrency}): سيتم إرسال طلب موافقة للدائن أولاً.`
-                            : `Requires counterparty approval before updating (${baseEffectiveAmt} -> ${parsedPreviewAmt} ${editCurrency}).`)
-                        : (isArabic
-                            ? editingPendingTx.isDirectDebt
-                              ? `تعديل مباشر للدين (${baseEffectiveAmt} ← ${parsedPreviewAmt} ${editCurrency}): سيُطبَّق التعديل وتُحدَّث المحفظة فوراً دون طلب موافقة!`
-                              : `تخفيض من الدائن (${baseEffectiveAmt} ← ${parsedPreviewAmt} ${editCurrency}): سيُطبَّق التخفيض فوراً دون الحاجة لطلب موافقة المدين!`
-                            : editingPendingTx.isDirectDebt
-                            ? `Direct debt modification (${baseEffectiveAmt} -> ${parsedPreviewAmt} ${editCurrency}): Applies immediately!`
-                            : `Creditor reduction (${baseEffectiveAmt} -> ${parsedPreviewAmt} ${editCurrency}): Applies immediately without debtor approval!`)}
-                    </span>
-                  </div>
-                )}
-
                 {isRequestCashflow && (
                   <div>
                     <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1">
@@ -2713,8 +2693,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     </div>
                   </div>
                 )}
-
-
 
                 <div>
                   <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1">
@@ -2728,26 +2706,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     onChange={(e) => setEditAmount(e.target.value)}
                     className="w-full px-3 py-2 text-center text-lg font-bold font-mono bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white"
                   />
-                  {(() => {
-                    const actualRepaidOnEdit = !isEditingDirect && Array.isArray(editingPendingTx.repaymentHistory)
-                      ? editingPendingTx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
-                      : 0;
-                    if (actualRepaidOnEdit <= 0) return null;
-                    return (
-                      <div className="mt-1.5 text-[11px] p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200 space-y-0.5">
-                        <span className="font-semibold block">
-                          {isArabic
-                            ? `ℹ️ تم سداد (${actualRepaidOnEdit} ${editCurrency}) من هذا الدين بالفعل.`
-                            : `ℹ️ (${actualRepaidOnEdit} ${editCurrency}) has already been repaid on this debt.`}
-                        </span>
-                        <span className="text-[10px] text-amber-700 dark:text-amber-300 block">
-                          {isArabic
-                            ? `الحد الأدنى لمبلغ الدين الجديد هو (${actualRepaidOnEdit} ${editCurrency}) لمنع السداد الزائد والتناقضات الحسابية.`
-                            : `Minimum new debt amount is (${actualRepaidOnEdit} ${editCurrency}) to prevent overpayment.`}
-                        </span>
-                      </div>
-                    );
-                  })()}
                 </div>
 
                 <div>
@@ -2770,47 +2728,43 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                 {/* Multi-Tags & Reasons Editor */}
                 <div>
-                  <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1">
-                    {isArabic ? 'الأسباب:' : 'Categories:'}
-                  </label>
-                  <div className="flex flex-wrap gap-1 mb-1.5 max-h-24 overflow-y-auto">
-                    {editReasons.map((r, i) => (
-                      <span
-                        key={i}
-                        className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20"
-                      >
-                        <Tag className="w-2.5 h-2.5" />
-                        <span>{translateCategory(r, lang)}</span>
-                        <button
-                          type="button"
-                          onClick={() => setEditReasons(editReasons.filter((_, idx) => idx !== i))}
-                          className="hover:text-rose-500 cursor-pointer ml-1 font-bold text-xs"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={newReasonInput}
-                      onChange={(e) => setNewReasonInput(e.target.value)}
-                      placeholder={isArabic ? 'إضافة وسم أو سبب جديد...' : 'Add new tag or reason...'}
-                      className="flex-1 px-3 py-1.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-900 dark:text-white"
-                    />
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5" />
+                      <span>{isArabic ? 'الأسباب:' : 'Categories:'}</span>
+                    </label>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (newReasonInput.trim()) {
-                          setEditReasons([...editReasons, newReasonInput.trim()]);
-                          setNewReasonInput('');
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-zinc-800 text-white text-xs font-bold cursor-pointer"
+                      onClick={() => setIsReasonPickerOpen(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 text-xs font-bold cursor-pointer transition-colors"
                     >
-                      +
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{isArabic ? 'إضافة سبب' : 'Add Reason'}</span>
                     </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 min-h-[38px] p-2 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl max-h-24 overflow-y-auto">
+                    {editReasons.length === 0 ? (
+                      <span className="text-[11px] text-slate-400 dark:text-zinc-500 italic">
+                        {isArabic ? 'لم يتم اختيار أسباب (انقر فوق إضافة سبب للاختيار)' : 'No categories selected (tap Add Reason to choose)'}
+                      </span>
+                    ) : (
+                      editReasons.map((r, i) => (
+                        <span
+                          key={i}
+                          className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20"
+                        >
+                          <Tag className="w-2.5 h-2.5" />
+                          <span>{translateCategory(r, lang)}</span>
+                          <button
+                            type="button"
+                            onClick={() => setEditReasons(editReasons.filter((_, idx) => idx !== i))}
+                            className="hover:text-rose-500 cursor-pointer ml-1 font-bold text-xs"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))
+                    )}
                   </div>
                 </div>
 
@@ -2858,6 +2812,107 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               </form>
             </div>
           </div>
+
+          {/* Reasons Picker Modal */}
+          {isReasonPickerOpen && (
+            <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in-50 duration-150">
+              <div
+                dir={isArabic ? 'rtl' : 'ltr'}
+                className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-5 space-y-4 max-h-[85vh] overflow-y-auto"
+              >
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-zinc-800">
+                  <div className="flex items-center gap-2">
+                    <Tag className="w-4 h-4 text-blue-500" />
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                      {isArabic ? 'اختر الأسباب' : 'Select Categories'}
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsReasonPickerOpen(false);
+                      setCustomReasonText('');
+                    }}
+                    className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Grid of categories matching new transaction */}
+                <div className="grid grid-cols-2 gap-2">
+                  {STANDARD_CATEGORIES.map((cat) => {
+                    const isSelected = editReasons.includes(cat.key) || editReasons.includes(cat.nameAr);
+                    return (
+                      <button
+                        key={cat.key}
+                        type="button"
+                        onClick={() => {
+                          if (isSelected) {
+                            setEditReasons(editReasons.filter((r) => r !== cat.key && r !== cat.nameAr));
+                          } else {
+                            setEditReasons([...editReasons, cat.key]);
+                          }
+                        }}
+                        className={`py-2 px-2.5 rounded-xl text-xs font-medium flex items-center gap-2 border transition-all text-start cursor-pointer ${
+                          isSelected
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : 'bg-slate-100/70 dark:bg-zinc-900/60 border-slate-200 dark:border-zinc-800/80 text-slate-700 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        <span className="flex-shrink-0 text-sm">{cat.icon}</span>
+                        <span className="leading-snug break-words whitespace-normal font-medium">
+                          {isArabic ? cat.nameAr : cat.nameEn}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Custom category input if Other is selected */}
+                {(editReasons.includes('Other') || editReasons.includes('أخرى')) && (
+                  <div className="mt-2 p-3 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-300">
+                      {isArabic ? 'إضافة سبب مخصص:' : 'Add Custom Reason:'}
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={customReasonText}
+                        onChange={(e) => setCustomReasonText(e.target.value)}
+                        placeholder={isArabic ? 'اكتب السبب المخصص...' : 'Type custom reason...'}
+                        className="flex-1 px-3 py-1.5 bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-lg text-slate-900 dark:text-white text-xs placeholder-slate-400 focus:outline-none focus:border-blue-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (customReasonText.trim()) {
+                            setEditReasons([...editReasons, customReasonText.trim()]);
+                            setCustomReasonText('');
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer hover:bg-blue-500"
+                      >
+                        {isArabic ? 'إضافة' : 'Add'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsReasonPickerOpen(false);
+                    setCustomReasonText('');
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer transition-colors"
+                >
+                  {isArabic ? 'تم' : 'Done'}
+                </button>
+              </div>
+            </div>
+          )}
+          </>
         );
       })()}
     </div>
