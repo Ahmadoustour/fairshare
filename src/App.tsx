@@ -4499,16 +4499,24 @@ export default function App() {
         return;
       }
 
-      // If there are partial repayments on this dated transaction, new amount cannot be less than already repaid!
-      const actualRepaid = Array.isArray(tx.repaymentHistory)
-        ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
-        : 0;
+      let actualRepaid = 0;
+      if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
+        actualRepaid = tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
+      } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
+        actualRepaid = tx.repayments.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
+      }
+      const orig = Number(tx.originalAmount);
+      const rem = Number(tx.remainingAmount);
+      if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
+        actualRepaid = Math.max(actualRepaid, Math.round((orig - rem) * 100) / 100);
+      }
+      actualRepaid = Math.round(actualRepaid * 100) / 100;
 
       if (actualRepaid > 0 && newAmt < actualRepaid - 0.0001) {
         showToast(
           isArabic
-            ? `⛔ لا يمكن تعديل مبلغ المعاملة إلى (${formatRawInCurrency(newAmt, targetCurrency, true)}) لأنه أقل من مجموع المبالغ المسددة جزئياً (${formatRawInCurrency(actualRepaid, targetCurrency, true)}).`
-            : `⛔ Cannot modify transaction amount to (${formatRawInCurrency(newAmt, targetCurrency, false)}) because it is less than already repaid amount (${formatRawInCurrency(actualRepaid, targetCurrency, false)}).`
+            ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${formatRawInCurrency(actualRepaid, targetCurrency, true)})`
+            : `The amount is less than the settled amount (Minimum allowed amount: ${formatRawInCurrency(actualRepaid, targetCurrency, false)})`
         );
         return;
       }
@@ -4684,16 +4692,25 @@ export default function App() {
       const normalizedNew = isZeroDec ? Math.round(rawTargetAmt) : Math.round(rawTargetAmt * 100) / 100;
 
       // Invariant: Zero-Overpayment Debt Modification Invariant
-      const actualRepaid = Array.isArray(tx.repaymentHistory)
-        ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
-        : 0;
+      let actualRepaid = 0;
+      if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
+        actualRepaid = tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
+      } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
+        actualRepaid = tx.repayments.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
+      }
+      const orig = Number(tx.originalAmount);
+      const rem = Number(tx.remainingAmount);
+      if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
+        actualRepaid = Math.max(actualRepaid, Math.round((orig - rem) * 100) / 100);
+      }
+      actualRepaid = Math.round(actualRepaid * 100) / 100;
 
       if (actualRepaid > 0) {
         if (normalizedNew < actualRepaid - 0.0001) {
           showToast(
             isArabic
-              ? `⛔ لا يمكن تعديل مبلغ الدين إلى (${formatRawInCurrency(normalizedNew, txCurr, true)}) لأنه أقل من مجموع المبالغ المسددة بالفعل (${formatRawInCurrency(actualRepaid, txCurr, true)}). الحد الأدنى المسموح به هو (${formatRawInCurrency(actualRepaid, txCurr, true)}).`
-              : `⛔ Cannot modify debt amount to (${formatRawInCurrency(normalizedNew, txCurr, false)}) because it is less than the already repaid amount (${formatRawInCurrency(actualRepaid, txCurr, false)}). Minimum allowed amount is (${formatRawInCurrency(actualRepaid, txCurr, false)}).`
+              ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${formatRawInCurrency(actualRepaid, txCurr, true)})`
+              : `The amount is less than the settled amount (Minimum allowed amount: ${formatRawInCurrency(actualRepaid, txCurr, false)})`
           );
           return;
         }

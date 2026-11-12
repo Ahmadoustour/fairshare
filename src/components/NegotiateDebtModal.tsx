@@ -57,10 +57,18 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
 
   const actualRepaid = useMemo(() => {
     if (!transaction) return 0;
+    let repaid = 0;
     if (Array.isArray(transaction.repaymentHistory) && transaction.repaymentHistory.length > 0) {
-      return transaction.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0);
+      repaid = transaction.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0);
+    } else if (Array.isArray(transaction.repayments) && transaction.repayments.length > 0) {
+      repaid = transaction.repayments.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0);
     }
-    return 0;
+    const orig = Number(transaction.originalAmount);
+    const rem = Number(transaction.remainingAmount);
+    if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
+      repaid = Math.max(repaid, Math.round((orig - rem) * 100) / 100);
+    }
+    return Math.round(repaid * 100) / 100;
   }, [transaction]);
 
   const parsedProposedAmt = useMemo(() => {
@@ -103,15 +111,12 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
       return;
     }
 
-    const actualRepaid = Array.isArray(transaction.repaymentHistory)
-      ? transaction.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
-      : 0;
     if (actualRepaid > 0) {
       if (val < actualRepaid - 0.0001) {
         setErrorMessage(
           isArabic
-            ? `لا يمكن أن يكون المبلغ المقترح أقل من مجموع المبالغ المسددة بالفعل (${actualRepaid} ${selectedCurrency}). الحد الأدنى هو (${actualRepaid} ${selectedCurrency}).`
-            : `Proposed amount cannot be less than already repaid total (${actualRepaid} ${selectedCurrency}). Minimum is (${actualRepaid} ${selectedCurrency}).`
+            ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${selectedCurrency})`
+            : `The amount is less than the settled amount (Minimum allowed amount: ${actualRepaid} ${selectedCurrency})`
         );
         return;
       }
@@ -248,27 +253,15 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
                     {selectedCurrency}
                   </div>
                 </div>
-                {actualRepaid > 0 && (
-                  <>
-                    {isAmountBelowSettled ? (
-                      <div className="mt-1.5 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 animate-in fade-in-50">
-                        <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                        <span>
-                          {isArabic
-                            ? `تسديد جزئي: لا يمكنك تحديد مبلغ أقل من المبلغ المسدد بالفعل (${actualRepaid} ${selectedCurrency}).`
-                            : `Partial settlement: You cannot set an amount lower than already settled (${actualRepaid} ${selectedCurrency}).`}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="mt-1 text-[11px] p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200">
-                        <span>
-                          {isArabic
-                            ? `ℹ️ تم سداد (${actualRepaid} ${selectedCurrency}) من هذا الدين بالفعل. الحد الأدنى للمفاوضة هو (${actualRepaid} ${selectedCurrency}).`
-                            : `ℹ️ (${actualRepaid} ${selectedCurrency}) has already been repaid. Minimum negotiated amount is (${actualRepaid} ${selectedCurrency}).`}
-                        </span>
-                      </div>
-                    )}
-                  </>
+                {isAmountBelowSettled && (
+                  <div className="mt-1.5 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 animate-in fade-in-50">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                    <span>
+                      {isArabic
+                        ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${selectedCurrency})`
+                        : `The amount is less than the settled amount (Minimum allowed amount: ${actualRepaid} ${selectedCurrency})`}
+                    </span>
+                  </div>
                 )}
               </div>
 

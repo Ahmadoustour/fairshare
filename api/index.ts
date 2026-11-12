@@ -13390,7 +13390,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             return res.status(400).json({
               success: false,
               belowRepaidAmount: true,
-              error: `لا يمكن تعديل مبلغ الدين إلى (${parsedNewAmt} ${baseCurr}) لأنه أقل من مجموع المبالغ المسددة بالفعل (${actualRepaid} ${baseCurr}). الحد الأدنى المسموح به هو (${actualRepaid} ${baseCurr}).`,
+              error: `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${baseCurr})`,
             });
           }
           const remainingAfter = Math.round((parsedNewAmt - actualRepaid) * 100) / 100;
@@ -13675,7 +13675,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           return res.status(400).json({
             success: false,
             belowRepaidAmount: true,
-            error: `لا يمكن قبول تعديل الدين إلى (${approvedNewAmt}) لأنه أقل من مجموع المبالغ المسددة بالفعل (${actualRepaid})`,
+            error: `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid})`,
           });
         }
         const prevAmt = Number(pendingMod.previousAmount);

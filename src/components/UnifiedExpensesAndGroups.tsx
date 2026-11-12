@@ -808,36 +808,44 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       return;
     }
 
+    let actualRepaid = 0;
+    if (Array.isArray(editingPendingTx.repaymentHistory) && editingPendingTx.repaymentHistory.length > 0) {
+      actualRepaid = editingPendingTx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
+    } else if (Array.isArray(editingPendingTx.repayments) && editingPendingTx.repayments.length > 0) {
+      actualRepaid = editingPendingTx.repayments.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
+    }
+    const orig = Number(editingPendingTx.originalAmount);
+    const rem = Number(editingPendingTx.remainingAmount);
+    if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
+      actualRepaid = Math.max(actualRepaid, Math.round((orig - rem) * 100) / 100);
+    }
+    actualRepaid = Math.round(actualRepaid * 100) / 100;
+
+    if (actualRepaid > 0) {
+      if (numAmt < actualRepaid - 0.0001) {
+        setEditError(
+          isArabic
+            ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${editCurrency})`
+            : `The amount is less than the settled amount (Minimum allowed amount: ${actualRepaid} ${editCurrency})`
+        );
+        return;
+      }
+      const remAfter = Math.round((numAmt - actualRepaid) * 100) / 100;
+      if (remAfter > 0.0001 && remAfter < 0.0499) {
+        setEditError(
+          isArabic
+            ? `⛔ خطأ: المبلغ الجديد يترك رصيداً متبقياً (${remAfter} ${editCurrency}) وهو أقل من 0.05. يرجى ضبط المبلغ ليساوي المسدد (${actualRepaid} ${editCurrency}) لإغلاق الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
+            : `⛔ Error: Remaining amount after repayments would be less than 0.05 (${remAfter} ${editCurrency}).`
+        );
+        return;
+      }
+    }
+
     const isDirectEdit = Boolean(
       editingPendingTx.isDirectCashflow ||
       editingPendingTx.flowType === 'INCOME' ||
       editingPendingTx.flowType === 'EXPENSE'
     );
-
-    if (!isDirectEdit) {
-      const actualRepaid = Array.isArray(editingPendingTx.repaymentHistory)
-        ? editingPendingTx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
-        : 0;
-      if (actualRepaid > 0) {
-        if (numAmt < actualRepaid - 0.0001) {
-          setEditError(
-            isArabic
-              ? `⛔ خطأ: لا يمكن تعديل مبلغ الدين إلى (${numAmt}) لأنه أقل من مجموع ما تم تسديده بالفعل (${actualRepaid} ${editCurrency}). الحد الأدنى المسموح به هو (${actualRepaid} ${editCurrency}).`
-              : `⛔ Error: Debt amount cannot be less than already repaid total (${actualRepaid} ${editCurrency}). Minimum is (${actualRepaid} ${editCurrency}).`
-          );
-          return;
-        }
-        const remAfter = Math.round((numAmt - actualRepaid) * 100) / 100;
-        if (remAfter > 0.0001 && remAfter < 0.0499) {
-          setEditError(
-            isArabic
-              ? `⛔ خطأ: المبلغ الجديد يترك رصيداً متبقياً (${remAfter} ${editCurrency}) وهو أقل من 0.05. يرجى ضبط المبلغ ليساوي المسدد (${actualRepaid} ${editCurrency}) لإغلاق الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
-              : `⛔ Error: Remaining amount after repayments would be less than 0.05 (${remAfter} ${editCurrency}).`
-          );
-          return;
-        }
-      }
-    }
 
     onEditPendingTransaction?.(editingPendingTx, {
       newAmount: numAmt,
@@ -2646,19 +2654,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           (previewDelta > 0.001 || (!isCreditorOnEdit && previewDelta < -0.001));
 
         let actualRepaid = 0;
-        if (!isEditingDirect && !isRequestCashflow) {
-          if (Array.isArray(editingPendingTx.repaymentHistory) && editingPendingTx.repaymentHistory.length > 0) {
-            actualRepaid = editingPendingTx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
-          } else if (Array.isArray(editingPendingTx.repayments) && editingPendingTx.repayments.length > 0) {
-            actualRepaid = editingPendingTx.repayments.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
-          }
-          const orig = Number(editingPendingTx.originalAmount);
-          const rem = Number(editingPendingTx.remainingAmount);
-          if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
-            actualRepaid = Math.max(actualRepaid, Math.round((orig - rem) * 100) / 100);
-          }
-          actualRepaid = Math.round(actualRepaid * 100) / 100;
+        if (Array.isArray(editingPendingTx.repaymentHistory) && editingPendingTx.repaymentHistory.length > 0) {
+          actualRepaid = editingPendingTx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
+        } else if (Array.isArray(editingPendingTx.repayments) && editingPendingTx.repayments.length > 0) {
+          actualRepaid = editingPendingTx.repayments.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
         }
+        const orig = Number(editingPendingTx.originalAmount);
+        const rem = Number(editingPendingTx.remainingAmount);
+        if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
+          actualRepaid = Math.max(actualRepaid, Math.round((orig - rem) * 100) / 100);
+        }
+        actualRepaid = Math.round(actualRepaid * 100) / 100;
 
         const isAmountBelowSettled = actualRepaid > 0 && !isNaN(parsedPreviewAmt) && parsedPreviewAmt < actualRepaid - 0.0001;
         const isSaveDisabled = isAmountBelowSettled || isNaN(parsedPreviewAmt) || parsedPreviewAmt < 0.05;
@@ -2725,31 +2731,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     onChange={(e) => setEditAmount(e.target.value)}
                     className={`w-full px-3 py-2 text-center text-lg font-bold font-mono bg-slate-50 dark:bg-zinc-950 border rounded-xl text-slate-900 dark:text-white transition-colors ${
                       isAmountBelowSettled
-                        ? 'border-rose-500 focus:border-rose-500 focus:ring-1 focus:ring-rose-500'
+                        ? 'border-rose-500 focus:border-rose-500 focus:ring-1 focus:ring-rose-500 text-rose-600 dark:text-rose-400'
                         : 'border-slate-300 dark:border-zinc-800 focus:border-emerald-500'
                     }`}
                   />
-                  {actualRepaid > 0 && (
-                    <>
-                      {isAmountBelowSettled ? (
-                        <div className="mt-1.5 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 animate-in fade-in-50">
-                          <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                          <span>
-                            {isArabic
-                              ? `تسديد جزئي: لا يمكنك تحديد مبلغ أقل من المبلغ المسدد بالفعل (${actualRepaid} ${editCurrency}).`
-                              : `Partial settlement: You cannot set an amount lower than already settled (${actualRepaid} ${editCurrency}).`}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="mt-1 text-[11px] p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200">
-                          <span>
-                            {isArabic
-                              ? `ℹ️ تم تسديد (${actualRepaid} ${editCurrency}) جزئياً من هذا الدين. الحد الأدنى للتعديل هو (${actualRepaid} ${editCurrency}).`
-                              : `ℹ️ (${actualRepaid} ${editCurrency}) has already been repaid. Minimum amount is (${actualRepaid} ${editCurrency}).`}
-                          </span>
-                        </div>
-                      )}
-                    </>
+                  {isAmountBelowSettled && (
+                    <div className="mt-1.5 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 animate-in fade-in-50">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                      <span>
+                        {isArabic
+                          ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${editCurrency})`
+                          : `The amount is less than the settled amount (Minimum allowed amount: ${actualRepaid} ${editCurrency})`}
+                      </span>
+                    </div>
                   )}
                 </div>
 
