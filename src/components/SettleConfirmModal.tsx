@@ -238,8 +238,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
     : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-600 dark:border-emerald-500 shadow-emerald-500/20';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-in fade-in-50 duration-150">
-      <div className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs md:backdrop-blur-sm">
+      <div className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4 isolate transform-gpu">
         {/* Icon */}
         <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto border ${accentIconBox}`}>
           {isYouOwe ? (
@@ -407,7 +407,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
 
               {/* Prominent Overpayment Alert */}
               {isOver && (
-                <div className="p-3 rounded-xl bg-rose-500/10 border-2 border-rose-500/40 text-rose-800 dark:text-rose-300 text-xs font-semibold space-y-2 text-right animate-in fade-in-50 duration-200">
+                <div className="p-3 rounded-xl bg-rose-500/10 border-2 border-rose-500/40 text-rose-800 dark:text-rose-300 text-xs font-semibold space-y-2 text-right isolate overflow-hidden transform-gpu">
                   <div className="flex items-center gap-2 text-rose-700 dark:text-rose-400 font-bold text-xs">
                     <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
                     <span>{isArabic ? 'تنبيه ورفض: المبلغ المدخل أكبر من قيمة الدين المتبقي!' : 'Warning: Amount exceeds remaining debt!'}</span>
@@ -441,20 +441,22 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               )}
 
               {isPartial && !isRemainingBelowMin && (
-                <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-medium text-center">
+                <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-medium text-center isolate overflow-hidden transform-gpu">
                   <span>⚡ {isArabic ? `سداد جزئي: سيتبقى (${formattedRemaining}) مع بقاء موعد الاستحقاق الأصلي سارياً` : `Partial: (${formattedRemaining}) remains with original due date active`}</span>
                 </div>
               )}
 
               {isRemainingBelowMin && (
-                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-center leading-relaxed">
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-center leading-relaxed isolate overflow-hidden transform-gpu">
                   <span>⛔ {isArabic ? `المبلغ المتبقي بعد السداد الجزئي (${formattedRemaining}) أقل من 0.05، يرجى سداد كامل المبلغ (${formattedRawAmount}) لتصفية الدين بالكامل.` : `Remaining amount after payment (${formattedRemaining}) is less than 0.05. Please pay the full amount (${formattedRawAmount}) to settle completely.`}</span>
                 </div>
               )}
 
               {isExact && (
-                <div className={`p-2 rounded-lg ${accentBg} border ${accentBorder} ${accentBadgeText} text-[11px] font-medium text-center`}>
-                  <span>✓ {isArabic ? 'سداد وتصفية كامل الدين 100%' : 'Full 100% debt clearance'}</span>
+                <div className={`p-2 rounded-lg ${accentBg} border ${accentBorder} ${accentBadgeText} text-[11px] font-medium text-center isolate overflow-hidden transform-gpu flex items-center justify-center gap-1.5`}>
+                  <span>✓</span>
+                  <span>{isArabic ? 'سداد وتصفية كامل الدين' : 'Full debt clearance'}</span>
+                  <bdi className="font-mono font-bold" dir="ltr">100%</bdi>
                 </div>
               )}
 
