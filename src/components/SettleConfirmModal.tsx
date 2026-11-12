@@ -212,26 +212,36 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const formattedExcessInPay = formatRawInCurrency(excessInPay, paymentCurrency, isArabic);
   const formattedExcessInDebt = formatRawInCurrency(excessInDebt, debtCurrency, isArabic);
 
-  const isFriend = isFriendContact(contact) || Boolean(activeSyncMode === 'ONLINE' && transaction?.mode === 'ONLINE');
+  const isRequestTransaction = Boolean(
+    isSingleTx
+      ? (
+          transaction?.isRequestCashflow ||
+          (!transaction?.isDirectDebt &&
+           !transaction?.isDirectCashflow &&
+           transaction?.flowType !== 'INCOME' &&
+           transaction?.flowType !== 'EXPENSE' &&
+           Boolean(transaction?.targetUsername || transaction?.senderUsername))
+        )
+      : (contact && isFriendContact(contact))
+  );
 
-  const accentText = isFriend ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400';
-  const accentBg = isFriend ? 'bg-blue-500/10' : 'bg-emerald-500/10';
-  const accentBorder = isFriend ? 'border-blue-500/20' : 'border-emerald-500/20';
-  const accentBadgeText = isFriend ? 'text-blue-700 dark:text-blue-400' : 'text-emerald-700 dark:text-emerald-400';
-  const accentFocus = isFriend ? 'focus:border-blue-500' : 'focus:border-emerald-500';
-  const accentIconBox = isFriend
+  const accentText = isRequestTransaction ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400';
+  const accentBg = isRequestTransaction ? 'bg-blue-500/10' : 'bg-emerald-500/10';
+  const accentBorder = isRequestTransaction ? 'border-blue-500/20' : 'border-emerald-500/20';
+  const accentBadgeText = isRequestTransaction ? 'text-blue-700 dark:text-blue-400' : 'text-emerald-700 dark:text-emerald-400';
+  const accentFocus = isRequestTransaction ? 'focus:border-blue-500' : 'focus:border-emerald-500';
+  const accentIconBox = isRequestTransaction
     ? 'bg-blue-50 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800/40'
     : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/40';
+  const accentBtn = isRequestTransaction
+    ? 'bg-blue-600 hover:bg-blue-500 text-white border-blue-600 dark:border-blue-500 shadow-blue-500/20'
+    : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-600 dark:border-emerald-500 shadow-emerald-500/20';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-in fade-in-50 duration-150">
       <div className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4">
         {/* Icon */}
-        <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto border ${
-          isYouOwe
-            ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800/40'
-            : accentIconBox
-        }`}>
+        <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto border ${accentIconBox}`}>
           {isYouOwe ? (
             <ArrowRightLeft className="w-6 h-6 stroke-[2.2]" />
           ) : (
@@ -526,7 +536,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 setIsSubmitting(false);
               }
             }}
-            className="py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold text-xs border border-slate-900 dark:border-zinc-200 transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+            className={`py-2.5 px-4 rounded-xl ${accentBtn} font-bold text-xs border transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed`}
           >
             <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
             <span>

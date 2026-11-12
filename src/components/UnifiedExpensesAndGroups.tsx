@@ -1751,37 +1751,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           );
                         })()}
 
-                        {/* Partial Payment Progress Bar & Remainder */}
-                        {(() => {
-                          const orig = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
-                          const rem = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.settled ? 0 : orig);
-                          const paid = Math.max(0, orig - rem);
-                          const hasPartialRepayment = (tx.remainingAmount !== undefined && tx.remainingAmount < orig) || (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0);
-                          if (!hasPartialRepayment || orig <= 0) return null;
-                          const pct = Math.min(100, Math.max(0, Math.round((paid / orig) * 100)));
-                          const isExp = tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && tx.signedAmount < 0);
-                          return (
-                            <div className="mt-2 space-y-1 bg-slate-50 dark:bg-zinc-900/60 p-2 rounded-xl border border-slate-200/80 dark:border-zinc-800">
-                              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
-                                <span>
-                                  {isExp
-                                    ? (isArabic ? `نسبة السداد المكتملة: ${pct}%` : `Paid: ${pct}%`)
-                                    : (isArabic ? `نسبة التحصيل المكتملة: ${pct}%` : `Collected: ${pct}%`)}
-                                </span>
-                                <span className="font-mono text-[10px]">
-                                  {isArabic ? 'المتبقي: ' : 'Remaining: '}
-                                  <strong className="text-amber-600 dark:text-amber-400">{formatRawInCurrency(rem, tx.originalCurrency || currencyCode, isArabic)}</strong>
-                                </span>
-                              </div>
-                              <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full transition-all duration-300 ${isExp ? 'bg-rose-500' : 'bg-emerald-500'}`}
-                                  style={{ width: `${pct}%` }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })()}
                       </div>
 
 
