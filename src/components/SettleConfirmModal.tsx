@@ -4,7 +4,7 @@ import { Contact, NetBalance, CurrencyCode, Transaction } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { formatRawInCurrency, convertFromBase, convertToBase, convertBetweenCurrencies, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning } from '../utils/currencyRates';
 import { parseSignedAmount } from '../utils/smartParser';
-import { getNormalizedSignedAmount, isTransactionForContact, isTransactionAssociatedWithContact } from '../utils/debtMatching';
+import { getNormalizedSignedAmount, isTransactionForContact, isTransactionAssociatedWithContact, isFriendContact } from '../utils/debtMatching';
 
 export interface RepaymentPaymentMeta {
   paidAmount: number;
@@ -212,6 +212,17 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const formattedExcessInPay = formatRawInCurrency(excessInPay, paymentCurrency, isArabic);
   const formattedExcessInDebt = formatRawInCurrency(excessInDebt, debtCurrency, isArabic);
 
+  const isFriend = isFriendContact(contact) || Boolean(activeSyncMode === 'ONLINE' && transaction?.mode === 'ONLINE');
+
+  const accentText = isFriend ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400';
+  const accentBg = isFriend ? 'bg-blue-500/10' : 'bg-emerald-500/10';
+  const accentBorder = isFriend ? 'border-blue-500/20' : 'border-emerald-500/20';
+  const accentBadgeText = isFriend ? 'text-blue-700 dark:text-blue-400' : 'text-emerald-700 dark:text-emerald-400';
+  const accentFocus = isFriend ? 'focus:border-blue-500' : 'focus:border-emerald-500';
+  const accentIconBox = isFriend
+    ? 'bg-blue-50 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800/40'
+    : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/40';
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-in fade-in-50 duration-150">
       <div className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4">
@@ -219,7 +230,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
         <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto border ${
           isYouOwe
             ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800/40'
-            : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/40'
+            : accentIconBox
         }`}>
           {isYouOwe ? (
             <ArrowRightLeft className="w-6 h-6 stroke-[2.2]" />
@@ -251,50 +262,50 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 : `Debt Settlement with ${targetName}`
               : `Account Settlement with ${targetName}`}
           </h3>
-          <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
-            {isArabic ? (
-              hasOpposingDebts ? (
-                <span>
-                  إجمالي المبلغ المستحق لـ <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong> بعد المقاصة هو (<strong className="font-mono text-emerald-600 dark:text-emerald-400">{formattedNetRemaining}</strong>).
-                </span>
-              ) : isExpense ? (
-                <span>
-                  المبلغ المستحق للدفع: (<strong className="font-mono text-rose-600 dark:text-rose-400">{formattedRawAmount}</strong>){targetName ? ` لصالح ${targetName}` : ''}.
-                  <br />
-                  يمكنك دفع المبلغ كاملاً أو إدخال دفعة جزئية بأي عملة أدناه (مع خصمها من المحفظة).
-                </span>
-              ) : isIncome ? (
-                <span>
-                  المبلغ المتوقع استلامه: (<strong className="font-mono text-emerald-600 dark:text-emerald-400">{formattedRawAmount}</strong>){targetName ? ` من ${targetName}` : ''}.
-                  <br />
-                  حدد المبلغ المقبوض لإيداعه في المحفظة وتحديث المعاملة.
-                </span>
-              ) : isYouOwe ? (
-                <span>
-                  إجمالي المبلغ المستحق لـ <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong> هو (<strong className="font-mono text-emerald-600 dark:text-emerald-400">{formattedRawAmount}</strong>).
-                  <br />
-                  يمكنك سداد المبلغ كاملاً أو إدخال دفعة جزئية بأي عملة أدناه.
-                </span>
+
+          {/* Subtitle strictly shown during standard settlement, never during offset */}
+          {!hasOpposingDebts && (
+            <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+              {isArabic ? (
+                isExpense ? (
+                  <span>
+                    المبلغ المستحق للدفع: (<strong className="font-mono text-rose-600 dark:text-rose-400">{formattedRawAmount}</strong>){targetName ? ` لصالح ${targetName}` : ''}.
+                    <br />
+                    يمكنك دفع المبلغ كاملاً أو إدخال دفعة جزئية بأي عملة أدناه (مع خصمها من المحفظة).
+                  </span>
+                ) : isIncome ? (
+                  <span>
+                    المبلغ المتوقع استلامه: (<strong className={`font-mono ${accentText}`}>{formattedRawAmount}</strong>){targetName ? ` من ${targetName}` : ''}.
+                    <br />
+                    حدد المبلغ المقبوض لإيداعه في المحفظة وتحديث المعاملة.
+                  </span>
+                ) : isYouOwe ? (
+                  <span>
+                    إجمالي المبلغ المستحق لـ <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong> هو (<strong className={`font-mono ${accentText}`}>{formattedRawAmount}</strong>).
+                    <br />
+                    يمكنك سداد المبلغ كاملاً أو إدخال دفعة جزئية بأي عملة أدناه.
+                  </span>
+                ) : (
+                  <span>
+                    أنت صاحب الحق (<strong>الدائن</strong>) ولديك (<strong className={`font-mono ${accentText}`}>{formattedRawAmount}</strong>) على <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong>.
+                    <br />
+                    حدد المبلغ المستلم لتسجيله وتحديث الحساب فوراً.
+                  </span>
+                )
               ) : (
                 <span>
-                  أنت صاحب الحق (<strong>الدائن</strong>) ولديك (<strong className="font-mono text-emerald-600 dark:text-emerald-400">{formattedRawAmount}</strong>) على <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong>.
-                  <br />
-                  حدد المبلغ المستلم لتسجيله وتحديث الحساب فوراً.
+                  Total amount: <strong>{formattedRawAmount}</strong> {targetName ? `with ${targetName}` : ''}.
                 </span>
-              )
-            ) : (
-              <span>
-                Total amount: <strong>{formattedRawAmount}</strong> {targetName ? `with ${targetName}` : ''}.
-              </span>
-            )}
-          </p>
+              )}
+            </p>
+          )}
 
           {/* Amount Box: Stage 1 Offset vs Stage 2 Standard Payment */}
           {hasOpposingDebts ? (
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 mt-2 space-y-2.5 text-right" dir={isArabic ? 'rtl' : 'ltr'}>
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
                 <span>{isArabic ? 'مبلغ المقاصة:' : 'Offset Amount:'}</span>
-                <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                <span className={`font-mono text-[10px] ${accentText}`}>
                   {debtCurrency}
                 </span>
               </div>
@@ -312,13 +323,13 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 </div>
               </div>
 
-              <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium text-center">
+              <div className={`p-2 rounded-lg ${accentBg} border ${accentBorder} ${accentBadgeText} text-[11px] font-medium text-center`}>
                 <span>✓ {isArabic ? `سيتم إسقاط ${formattedOffsetAmount} مباشرة من ديون الطرفين` : `${formattedOffsetAmount} will be offset directly between both parties`}</span>
               </div>
 
               <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-200 dark:border-zinc-800 font-semibold">
                 <span className="text-slate-600 dark:text-zinc-400">{isArabic ? 'المتبقي بعد المقاصة:' : 'Remaining after offset:'}</span>
-                <span className="font-mono font-bold text-slate-900 dark:text-white text-sm">
+                <span className={`font-mono font-bold ${accentText} text-sm`}>
                   {formattedNetRemaining}
                 </span>
               </div>
@@ -329,7 +340,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
                 <span>{isArabic ? 'مبلغ وعملة السداد:' : 'Payment Amount & Currency:'}</span>
                 {paymentCurrency !== debtCurrency && (
-                  <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                  <span className={`font-mono text-[10px] ${accentText}`}>
                     {isArabic ? `عملة أصل الدين: ${debtCurrency}` : `Base debt: ${debtCurrency}`}
                   </span>
                 )}
@@ -341,7 +352,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   step="any"
                   value={paymentAmountInput}
                   onChange={(e) => setPaymentAmountInput(e.target.value)}
-                  className="w-full px-3 py-2 text-center text-lg font-bold font-mono bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  className={`w-full px-3 py-2 text-center text-lg font-bold font-mono bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white focus:outline-none ${accentFocus}`}
                 />
                 <select
                   value={paymentCurrency}
@@ -394,7 +405,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   <div className="space-y-1 bg-rose-500/5 dark:bg-rose-950/20 p-2 rounded-lg border border-rose-500/20 text-[11px] leading-relaxed">
                     <div className="flex justify-between items-center">
                       <span className="opacity-80">{isArabic ? 'أصل الدين المتبقي:' : 'Remaining Debt:'}</span>
-                      <strong className="font-mono text-emerald-700 dark:text-emerald-400">{formattedRawAmount}</strong>
+                      <strong className={`font-mono ${accentText}`}>{formattedRawAmount}</strong>
                     </div>
                     <div className="flex justify-between items-center">
                       <span className="opacity-80">{isArabic ? 'المبلغ المراد دفعه:' : 'Entered Payment:'}</span>
@@ -432,7 +443,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               )}
 
               {isExact && (
-                <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium text-center">
+                <div className={`p-2 rounded-lg ${accentBg} border ${accentBorder} ${accentBadgeText} text-[11px] font-medium text-center`}>
                   <span>✓ {isArabic ? 'سداد وتصفية كامل الدين 100%' : 'Full 100% debt clearance'}</span>
                 </div>
               )}
