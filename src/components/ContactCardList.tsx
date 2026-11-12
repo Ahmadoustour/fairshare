@@ -956,9 +956,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                         <span
                                           className={`font-mono font-bold text-xs tabular-nums ${
                                             tx.settled
-                                              ? 'text-slate-400 dark:text-zinc-500 line-through'
+                                              ? 'text-slate-400 dark:text-zinc-500 line-through decoration-[1px] decoration-current/35'
                                               : isPartiallyRepaid
-                                              ? `line-through opacity-80 ${isGreenItem ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`
+                                              ? `line-through decoration-[1px] decoration-current/35 ${isGreenItem ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`
                                               : isGreenItem
                                               ? 'text-emerald-600 dark:text-emerald-400'
                                               : 'text-rose-600 dark:text-rose-400'

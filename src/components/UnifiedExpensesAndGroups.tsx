@@ -1473,7 +1473,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <div
                                     className={`px-2.5 py-1 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs tabular-nums ${
                                       tx.status === 'REJECTED'
-                                        ? 'bg-slate-100 text-slate-400 border-slate-200 line-through dark:bg-slate-800 dark:text-slate-500'
+                                        ? 'bg-slate-100 text-slate-400 border-slate-200 line-through decoration-[1px] decoration-current/35 dark:bg-slate-800 dark:text-slate-500'
                                         : tx.settled
                                         ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:text-emerald-400 dark:border-emerald-500/30'
                                         : isGreenItem
@@ -1488,7 +1488,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     ) : (
                                       <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
                                     )}
-                                    <span className={isStruckThrough ? 'line-through decoration-2 opacity-80' : ''}>
+                                    <span className={isStruckThrough ? 'line-through decoration-[1px] decoration-current/35' : ''}>
                                       {hideBalances
                                         ? '••••'
                                         : `${isGreenItem ? '+' : '-'}${formatTransactionInCurrency(tx, currencyCode, isArabic)}`}
