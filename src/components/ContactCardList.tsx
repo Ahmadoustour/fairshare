@@ -586,7 +586,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                   <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-200/90 dark:border-zinc-800/80 bg-slate-50/70 dark:bg-[#0E1117] space-y-3 animate-in fade-in-50 duration-150">
                     {/* Numbers: 2 for Debt (zeroed upon settlement) and 2 for Expenses & Returns */}
                     {(() => {
-                      const isDebtSettled = Math.abs(net.netAmount) <= 0.001;
+                      const isDebtSettled = Math.abs(net.netAmount) <= 0.001 && (net.totalGivenToYou ?? 0) <= 0.001 && (net.totalPaidByYou ?? 0) <= 0.001;
                       const activeDebtGiven = isDebtSettled ? 0 : net.totalGivenToYou;
                       const activeDebtPaid = isDebtSettled ? 0 : net.totalPaidByYou;
 
@@ -594,44 +594,50 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       let cashflowOut = 0;
                       for (const tx of contactTxs) {
                         if (!tx || tx.status === 'REJECTED') continue;
-                        const isDirect = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
-                        const isSettlement = Boolean(
-                          tx.debtTransactionId ||
-                          tx.id?.startsWith('tx-settle-') ||
-                          (tx.originalTxId && tx.originalTxId.startsWith('tx-settle-')) ||
-                          tx.subType === 'SETTLEMENT' ||
-                          (tx.note && /سداد|تصفية/i.test(tx.note))
-                        );
+
+                        // Strict Invariant: Only genuine expenses and returns belong in "المصاريف والعوائد"!
+                        // Regular debts (قرض / سلفة / دين عادي) strictly belong to the Debts section and NEVER transfer to expenses or returns when settled.
+                        const isIncomeOrExpense = Boolean(tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.isDirectCashflow);
+                        if (!isIncomeOrExpense) {
+                          continue;
+                        }
+
+                        const isDated = Boolean(tx.dueDate && String(tx.dueDate).trim().length > 0);
                         const curr = tx.originalCurrency || 'USD';
                         const rawAmt = Math.abs(tx.originalAmount !== undefined ? tx.originalAmount : (tx.signedAmount || 0));
                         const amtBase = convertToBase(rawAmt, curr);
                         const normSigned = tx.signedAmount || 0;
 
-                        if (isDirect || isSettlement) {
-                          if (normSigned > 0 || tx.flowType === 'INCOME') {
-                            cashflowIn += amtBase;
-                          } else {
-                            cashflowOut += amtBase;
-                          }
-                        } else if (tx.settled) {
+                        // 1. Deferred transactions with due dates (مصاريف أو عوائد بأجل):
+                        // Invariant: Do NOT count in cashflow (Returns / Expenses) before actual collection or payment!
+                        // The expiration of the due date / timer does NOT count as collection or payment.
+                        // While unsettled, they belong strictly in Active Debts (دين لك / دين عليك).
+                        if (isDated) {
                           if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
                             for (const rep of tx.repaymentHistory) {
                               const repBase = convertToBase(rep.amount, curr);
-                              const payerClean = cleanUsername(rep.payerUsername);
-                              const myClean = cleanUsername(currentUsername);
-                              if (payerClean && myClean && payerClean === myClean) {
+                              if (tx.flowType === 'EXPENSE' || normSigned > 0) {
                                 cashflowOut += repBase;
                               } else {
                                 cashflowIn += repBase;
                               }
                             }
-                          } else {
-                            if (normSigned > 0) {
+                          } else if (tx.settled) {
+                            if (tx.flowType === 'EXPENSE' || normSigned < 0) {
                               cashflowOut += amtBase;
                             } else {
                               cashflowIn += amtBase;
                             }
                           }
+                          // If unsettled with no repayments: 0 cashflow impact!
+                          continue;
+                        }
+
+                        // 2. Immediate direct cashflow (مصاريف وعوائد مباشرة بدون أجل):
+                        if (tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && normSigned < 0)) {
+                          cashflowOut += amtBase;
+                        } else if (tx.flowType === 'INCOME' || (tx.isDirectCashflow && normSigned > 0)) {
+                          cashflowIn += amtBase;
                         }
                       }
 

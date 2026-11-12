@@ -322,4 +322,85 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     expect(rejectRes.status).toBe(200);
     expect(rejectRes.body.finalStatus).toBe('REJECTED');
   });
+
+  it('8. Deferred expenses and returns remain in active debts and NEVER enter cashflow until collected or paid', () => {
+    // Contact with deferred expense (-30) and deferred return (+60)
+    const deferredTxs: Transaction[] = [
+      {
+        id: 'tx_def_exp',
+        contactId: 'contact_samir',
+        contactName: 'سمير',
+        signedAmount: -30,
+        originalAmount: 30,
+        originalCurrency: 'USD',
+        remainingAmount: 30,
+        settled: false,
+        category: 'Food',
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+        dueDate: '2026-01-01', // Expired timer in the past!
+        date: new Date().toISOString(),
+      },
+      {
+        id: 'tx_def_inc',
+        contactId: 'contact_samir',
+        contactName: 'سمير',
+        signedAmount: 60,
+        originalAmount: 60,
+        originalCurrency: 'USD',
+        remainingAmount: 60,
+        settled: false,
+        category: 'Consulting',
+        flowType: 'INCOME',
+        isDirectCashflow: true,
+        dueDate: '2026-01-01', // Expired timer in the past!
+        date: new Date().toISOString(),
+      },
+    ];
+
+    // While unsettled, metrics show them in debts:
+    // Deferred expense (30) -> you owe 30 (totalGivenUSD: 30)
+    // Deferred return (60) -> they owe you 60 (totalPaidUSD: 60)
+    // Net: 30 - 60 = -30 (They owe you 30)
+    const metricsBefore = calculateContactDebtMetrics(peerContact, deferredTxs, myUsername);
+    expect(metricsBefore.netBalanceUSD).toBe(-30);
+    expect(metricsBefore.totalGivenUSD).toBe(30);
+    expect(metricsBefore.totalPaidUSD).toBe(60);
+
+    // After settlement (actual collection & payment confirmation):
+    const settledTxs = deferredTxs.map(t => ({ ...t, settled: true, remainingAmount: 0 }));
+    const metricsAfter = calculateContactDebtMetrics(peerContact, settledTxs, myUsername);
+    expect(metricsAfter.netBalanceUSD).toBe(0);
+    expect(metricsAfter.totalGivenUSD).toBe(0);
+    expect(metricsAfter.totalPaidUSD).toBe(0);
+
+    // Scenario: Coexistence with another regular debt (e.g. $50 you owe)
+    // When only the $30 expense is settled, the $50 debt strictly remains!
+    const regularDebt: Transaction = {
+      id: 'tx_other_debt_50',
+      contactId: 'contact_samir',
+      contactName: 'سمير',
+      signedAmount: 50,
+      originalAmount: 50,
+      originalCurrency: 'USD',
+      remainingAmount: 50,
+      settled: false,
+      category: 'General',
+      date: new Date().toISOString(),
+    };
+
+    const mixedTxs = [
+      { ...deferredTxs[0], settled: true, remainingAmount: 0 }, // $30 expense settled
+      deferredTxs[1], // $60 return still unsettled
+      regularDebt, // $50 debt still unsettled
+    ];
+
+    const mixedMetrics = calculateContactDebtMetrics(peerContact, mixedTxs, myUsername);
+    // Debts you owe: regularDebt ($50) -> totalGivenUSD is 50, NOT zero!
+    // Debts owed to you: deferredTxs[1] ($60) -> totalPaidUSD is 60!
+    // Net: 50 - 60 = -10 (They owe you 10)
+    expect(mixedMetrics.totalGivenUSD).toBe(50);
+    expect(mixedMetrics.totalPaidUSD).toBe(60);
+    expect(mixedMetrics.netBalanceUSD).toBe(-10);
+  });
 });
