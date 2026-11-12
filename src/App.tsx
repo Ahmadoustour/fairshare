@@ -2150,8 +2150,8 @@ export default function App() {
       if (!targetUserClean || !isAllowedFriend) {
         showToast(
           isArabic
-            ? '⚠️ في طلب الدين، لا يُسمح بإضافة أسماء أو جهات اتصال جديدة. يمكنك فقط إرسال طلب للأصدقاء المقبولين.'
-            : '⚠️ In debt requests, adding custom contacts is not permitted. You can only send requests to accepted friends.'
+            ? '⚠️ لا يمكن إرسال طلب المعاملة إلا للأصدقاء المقبولين فقط.'
+            : '⚠️ Transaction requests can only be sent to accepted friends.'
         );
         return;
       }

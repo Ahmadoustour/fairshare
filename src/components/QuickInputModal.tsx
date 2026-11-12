@@ -485,8 +485,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     if (isRequestDebt && !isTargetFriend) {
       setDuplicateWarning(
         isArabic
-          ? '⚠️ في طلب الدين (لك أو عليك)، لا يُسمح بإضافة أسماء أو جهات اتصال جديدة. يمكنك فقط إرسال طلب للأصدقاء المقبولين.'
-          : '⚠️ In debt requests (lent or borrowed), adding custom contacts is not permitted. You can only send requests to accepted friends.'
+          ? '⚠️ لا يمكن إرسال طلب المعاملة إلا للأصدقاء المقبولين فقط.'
+          : '⚠️ Transaction requests can only be sent to accepted friends.'
       );
       return;
     }
