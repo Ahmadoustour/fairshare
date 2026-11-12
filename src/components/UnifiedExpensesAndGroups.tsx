@@ -25,6 +25,7 @@ import {
   HeartHandshake,
   Scale,
   Plus,
+  AlertCircle,
 } from 'lucide-react';
 import { Transaction, CurrencyCode, AppSyncMode } from '../types';
 import { getRemainingTimeText } from '../services/notificationService';
@@ -2644,6 +2645,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           Boolean(editingPendingTx.targetUsername) &&
           (previewDelta > 0.001 || (!isCreditorOnEdit && previewDelta < -0.001));
 
+        let actualRepaid = 0;
+        if (!isEditingDirect && !isRequestCashflow) {
+          if (Array.isArray(editingPendingTx.repaymentHistory) && editingPendingTx.repaymentHistory.length > 0) {
+            actualRepaid = editingPendingTx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
+          } else if (Array.isArray(editingPendingTx.repayments) && editingPendingTx.repayments.length > 0) {
+            actualRepaid = editingPendingTx.repayments.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
+          }
+          const orig = Number(editingPendingTx.originalAmount);
+          const rem = Number(editingPendingTx.remainingAmount);
+          if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
+            actualRepaid = Math.max(actualRepaid, Math.round((orig - rem) * 100) / 100);
+          }
+          actualRepaid = Math.round(actualRepaid * 100) / 100;
+        }
+
+        const isAmountBelowSettled = actualRepaid > 0 && !isNaN(parsedPreviewAmt) && parsedPreviewAmt < actualRepaid - 0.0001;
+        const isSaveDisabled = isAmountBelowSettled || isNaN(parsedPreviewAmt) || parsedPreviewAmt < 0.05;
+
         return (
           <>
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in-50 duration-150">
@@ -2704,8 +2723,34 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     required
                     value={editAmount}
                     onChange={(e) => setEditAmount(e.target.value)}
-                    className="w-full px-3 py-2 text-center text-lg font-bold font-mono bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white"
+                    className={`w-full px-3 py-2 text-center text-lg font-bold font-mono bg-slate-50 dark:bg-zinc-950 border rounded-xl text-slate-900 dark:text-white transition-colors ${
+                      isAmountBelowSettled
+                        ? 'border-rose-500 focus:border-rose-500 focus:ring-1 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-zinc-800 focus:border-emerald-500'
+                    }`}
                   />
+                  {actualRepaid > 0 && (
+                    <>
+                      {isAmountBelowSettled ? (
+                        <div className="mt-1.5 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 animate-in fade-in-50">
+                          <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                          <span>
+                            {isArabic
+                              ? `تسديد جزئي: لا يمكنك تحديد مبلغ أقل من المبلغ المسدد بالفعل (${actualRepaid} ${editCurrency}).`
+                              : `Partial settlement: You cannot set an amount lower than already settled (${actualRepaid} ${editCurrency}).`}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="mt-1 text-[11px] p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200">
+                          <span>
+                            {isArabic
+                              ? `ℹ️ تم تسديد (${actualRepaid} ${editCurrency}) جزئياً من هذا الدين. الحد الأدنى للتعديل هو (${actualRepaid} ${editCurrency}).`
+                              : `ℹ️ (${actualRepaid} ${editCurrency}) has already been repaid. Minimum amount is (${actualRepaid} ${editCurrency}).`}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
 
                 <div>
@@ -2798,10 +2843,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                   </button>
                   <button
                     type="submit"
-                    className={`py-2 px-3 rounded-xl text-white text-xs font-bold cursor-pointer ${
-                      requiresPeerApprovalPreview
-                        ? 'bg-amber-600 hover:bg-amber-500'
-                        : 'bg-blue-600 hover:bg-blue-500'
+                    disabled={isSaveDisabled}
+                    className={`py-2 px-3 rounded-xl text-white text-xs font-bold transition-all ${
+                      isSaveDisabled
+                        ? 'bg-slate-400 dark:bg-zinc-700 opacity-50 cursor-not-allowed select-none pointer-events-none'
+                        : requiresPeerApprovalPreview
+                        ? 'bg-amber-600 hover:bg-amber-500 cursor-pointer'
+                        : 'bg-blue-600 hover:bg-blue-500 cursor-pointer'
                     }`}
                   >
                     {requiresPeerApprovalPreview

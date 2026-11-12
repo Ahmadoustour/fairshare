@@ -444,7 +444,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 </p>
                 <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1 max-w-sm mx-auto">
                   {isArabic
-                    ? 'أضف أصدقاءك بالمعرف الشخصي (@username) أو اقبل طلبات الصداقة للمزامنة الحية المتبادلة'
+                    ? 'أضف أصدقاءك باسم المستخدم (@username) أو اقبل طلبات الصداقة للمزامنة الحية المتبادلة'
                     : 'Add friends via @username or accept incoming friend requests for mutual sync'}
                 </p>
                 {onOpenFriendRequests && (

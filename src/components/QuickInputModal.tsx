@@ -636,7 +636,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       if (!isAcceptedFriend && !isTestRuntime) {
         setDuplicateWarning(
           isArabic
-            ? `المعرف @${finalCleanTarget} ليس ضمن قائمة أصدقائك المقبولين. لا يمكن إرسال الطلبات إلا مع الأشخاص الذين وافقوا على طلب الصداقة.`
+            ? `اسم المستخدم @${finalCleanTarget} ليس ضمن قائمة أصدقائك المقبولين. لا يمكن إرسال الطلبات إلا مع الأشخاص الذين وافقوا على طلب الصداقة.`
             : `@${finalCleanTarget} is not an accepted friend. Requests can only be sent to accepted friends.`
         );
         setIsSubmitting(false);
@@ -1049,8 +1049,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
                     {isFriendTargetRequired
-                      ? (isArabic ? 'اسم المعرف (@username)' : 'Username (@username)')
-                      : (isArabic ? 'اسم جهة الاتصال' : 'Contact Name')}
+                      ? (isArabic ? 'اسم المستخدم' : 'Username')
+                      : (isArabic ? 'جهة الاتصال' : 'Contact')}
                   </label>
                   {isFriendTargetRequired && onOpenFriendRequests ? (
                     <button
@@ -1146,7 +1146,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                           ) : (
                             <div>
                               <p className="text-amber-600 dark:text-amber-400 font-semibold mb-1">
-                                {isArabic ? '⚠️ لا يوجد صديق مقبول بهذا المعرف' : '⚠️ No accepted friend matches this username'}
+                                {isArabic ? '⚠️ لا يوجد صديق مقبول باسم المستخدم هذا' : '⚠️ No accepted friend matches this username'}
                               </p>
                               <p className="text-[11px] text-slate-500 dark:text-zinc-400">
                                 {isArabic

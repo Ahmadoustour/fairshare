@@ -518,7 +518,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
               <form onSubmit={handleSendRequest} className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-zinc-400 mb-1">
-                    {isArabic ? 'اسم المعرف (@username)' : 'Username (@username)'}
+                    {isArabic ? 'اسم المستخدم' : 'Username'}
                   </label>
                   <div className="relative flex items-center">
                     <span className="absolute left-3 text-slate-400 font-mono text-sm font-bold">@</span>

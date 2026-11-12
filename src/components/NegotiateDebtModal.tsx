@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { X, Scale, ArrowRightLeft, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatRawInCurrency } from '../utils/currencyRates';
@@ -54,6 +54,24 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
   const isLimitReached = existingRounds >= MAX_ROUNDS_24H;
   const currentRound = Math.min(existingRounds + 1, MAX_ROUNDS_24H);
   const nextSlotTime = isLimitReached ? getTimeUntilNextNegotiationSlot(transaction, isArabic) : null;
+
+  const actualRepaid = useMemo(() => {
+    if (!transaction) return 0;
+    if (Array.isArray(transaction.repaymentHistory) && transaction.repaymentHistory.length > 0) {
+      return transaction.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0);
+    }
+    return 0;
+  }, [transaction]);
+
+  const parsedProposedAmt = useMemo(() => {
+    const cleanAmt = proposedAmount
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[،,]/g, '.');
+    return Number(cleanAmt);
+  }, [proposedAmount]);
+
+  const isAmountBelowSettled = actualRepaid > 0 && !isNaN(parsedProposedAmt) && parsedProposedAmt < actualRepaid - 0.0001;
+  const isSubmitDisabled = isLimitReached || isAmountBelowSettled || isNaN(parsedProposedAmt) || parsedProposedAmt < 0.05;
 
   const cleanMyUser = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
   const otherParty = (
@@ -220,27 +238,38 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
                     onChange={(e) => setProposedAmount(e.target.value)}
                     placeholder="0.00"
                     autoFocus
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#121721] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-mono text-base font-bold focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                    className={`w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#121721] border font-mono text-base font-bold text-slate-900 dark:text-white transition-colors ${
+                      isAmountBelowSettled
+                        ? 'border-rose-500 focus:border-rose-500 focus:ring-1 focus:ring-rose-500'
+                        : 'border-slate-200 dark:border-slate-800 focus:border-blue-500 focus:ring-1 focus:ring-blue-500'
+                    }`}
                   />
                   <div className="absolute top-1/2 -translate-y-1/2 end-3 text-xs font-mono font-bold text-slate-500 dark:text-slate-400">
                     {selectedCurrency}
                   </div>
                 </div>
-                {(() => {
-                  const actualRepaid = Array.isArray(transaction.repaymentHistory)
-                    ? transaction.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
-                    : 0;
-                  if (actualRepaid <= 0) return null;
-                  return (
-                    <div className="mt-1 text-[11px] p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200">
-                      <span>
-                        {isArabic
-                          ? `ℹ️ تم سداد (${actualRepaid} ${selectedCurrency}) من هذا الدين بالفعل. الحد الأدنى للمفاوضة هو (${actualRepaid} ${selectedCurrency}).`
-                          : `ℹ️ (${actualRepaid} ${selectedCurrency}) has already been repaid. Minimum negotiated amount is (${actualRepaid} ${selectedCurrency}).`}
-                      </span>
-                    </div>
-                  );
-                })()}
+                {actualRepaid > 0 && (
+                  <>
+                    {isAmountBelowSettled ? (
+                      <div className="mt-1.5 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 animate-in fade-in-50">
+                        <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                        <span>
+                          {isArabic
+                            ? `تسديد جزئي: لا يمكنك تحديد مبلغ أقل من المبلغ المسدد بالفعل (${actualRepaid} ${selectedCurrency}).`
+                            : `Partial settlement: You cannot set an amount lower than already settled (${actualRepaid} ${selectedCurrency}).`}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="mt-1 text-[11px] p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200">
+                        <span>
+                          {isArabic
+                            ? `ℹ️ تم سداد (${actualRepaid} ${selectedCurrency}) من هذا الدين بالفعل. الحد الأدنى للمفاوضة هو (${actualRepaid} ${selectedCurrency}).`
+                            : `ℹ️ (${actualRepaid} ${selectedCurrency}) has already been repaid. Minimum negotiated amount is (${actualRepaid} ${selectedCurrency}).`}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
 
               {/* Reason / Note Input */}
@@ -275,7 +304,12 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
             {!isLimitReached && (
               <button
                 type="submit"
-                className="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-blue-600/20 transition-all cursor-pointer"
+                disabled={isSubmitDisabled}
+                className={`flex-1 py-2.5 px-4 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all ${
+                  isSubmitDisabled
+                    ? 'bg-slate-400 dark:bg-zinc-700 opacity-50 cursor-not-allowed select-none pointer-events-none'
+                    : 'bg-blue-600 hover:bg-blue-500 active:scale-[0.98] shadow-blue-600/20 cursor-pointer'
+                }`}
               >
                 <ArrowRightLeft className="w-4 h-4" />
                 <span>
