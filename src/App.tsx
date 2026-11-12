@@ -2558,8 +2558,8 @@ export default function App() {
 
     const isDirectDebtOnly = Boolean(tx.isDirectDebt);
 
-    // Guard 1: Bilateral online debts cannot be deleted unilaterally when unsettled
-    if (!isDirect && !isDirectDebtOnly && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy) {
+    // Guard 1: Bilateral online debts cannot be deleted unilaterally when unsettled (confirmed)
+    if (!isDirect && !isDirectDebtOnly && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الأصدقاء المتبادلة في الأونلاين قبل تصفيتها وتسويتها أو إلغاء الطلب.'
@@ -2568,9 +2568,9 @@ export default function App() {
       return;
     }
 
-    // Guard 2: Online bilateral debts cannot be deleted unilaterally (direct debts can be deleted once settled)
+    // Guard 2: Online bilateral debts cannot be deleted unilaterally once confirmed
     const isBilateralDebt = !isDirect && !tx.isDirectDebt && Boolean(tx.targetUsername);
-    if (isBilateralDebt) {
+    if (isBilateralDebt && tx.status === 'CONFIRMED') {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق.'
@@ -2658,13 +2658,13 @@ export default function App() {
       storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id);
     }
 
-    // Direct Debt Deletion (Settled or Unsettled): Immediately remove and recalculate contact balances
-    if (!isDirect && tx.isDirectDebt) {
+    // Direct Debt Deletion OR Pending/Rejected Bilateral Transaction Deletion
+    if (!isDirect && (tx.isDirectDebt || tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL')) {
       let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
       let updatedSettings = settings;
-      // Settled debts: The borrowing and repayment already balanced out to 0 net wallet effect upon settlement.
-      // Unsettled debts: Reverses the un-repaid principal cash into or out of the wallet!
-      if (!tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy) {
+      // Settled debts or Pending/Rejected: No active un-repaid cash in wallet to reverse.
+      // Unsettled confirmed direct debts: Reverses the un-repaid principal cash into or out of the wallet!
+      if (tx.isDirectDebt && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
         const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
         const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
           ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
@@ -2694,7 +2694,7 @@ export default function App() {
       storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
       if (authUser) {
-        if (activeAccount.mode === 'ONLINE') {
+        if (activeAccount.mode === 'ONLINE' && nextCash !== currentCash) {
           apiService.updateSessionUser({ walletCash: nextCash });
           saveRegisteredUser({ ...authUser, walletCash: nextCash });
           runTrackedMutation(async () => {
@@ -2722,10 +2722,14 @@ export default function App() {
       syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, [id]);
       showToast(
         isArabic
-          ? (!tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
-              ? '✓ تم إلغاء وحذف الدين، واسترداد المبلغ لكاش المحفظة وتحديث رصيد جهة الاتصال'
+          ? (tx.status === 'REJECTED'
+              ? '✓ تم حذف المعاملة المرفوضة من السجل بنجاح'
+              : tx.status === 'PENDING_APPROVAL'
+              ? '✓ تم إلغاء وسحب طلب المعاملة المعلق بنجاح'
+              : !tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
+              ? '✓ تم حذف معاملة الدين، واسترداد المبلغ لكاش المحفظة وتحديث رصيد جهة الاتصال'
               : !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')
-              ? '✓ تم إلغاء وحذف الدين، وخصم المبلغ من كاش المحفظة وتحديث رصيد جهة الاتصال'
+              ? '✓ تم حذف معاملة الدين، وخصم المبلغ من كاش المحفظة وتحديث رصيد جهة الاتصال'
               : '✓ تم حذف المعاملة وتحديث السجل بنجاح')
           : '✓ Transaction deleted and balances updated'
       );
@@ -2805,7 +2809,9 @@ export default function App() {
 
     showToast(
       isArabic
-        ? '✓ تم حذف معاملة العوائد/المصاريف وتعديل رصيد الكاش بنجاح'
+        ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.isDirectCashflow && ((tx.signedAmount || 0) > 0 || tx.type === 'INCOME'))
+            ? '✓ تم حذف معاملة العوائد وتعديل رصيد الكاش بنجاح'
+            : '✓ تم حذف معاملة المصاريف وتعديل رصيد الكاش بنجاح')
         : t.txDeletedSuccess
     );
   };

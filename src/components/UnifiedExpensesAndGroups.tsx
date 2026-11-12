@@ -2532,16 +2532,27 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const isDirectCashflow = Boolean(
                               (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow
                             );
-                            const isBilateralOnlineDebt = !isDirectCashflow && !tx.isRequestCashflow && !tx.isDirectDebt && Boolean(tx.targetUsername);
                             const isDirectDebtOnly = Boolean(tx.isDirectDebt);
-                            const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
-                            const isDeleteDisabled = isDebtUnsettled || isBilateralOnlineDebt || isConfirmedRequest;
+                            const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
+                            const isPending = tx.status === 'PENDING_APPROVAL';
+                            const isSenderOfPending = isPending && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean);
+                            const isIncomingPending = isPending && !isSenderOfPending;
+                            const isConfirmedBilateralOnlineDebt = !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && Boolean(tx.targetUsername) && tx.status === 'CONFIRMED';
+                            const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && !tx.settled && tx.status === 'CONFIRMED' && !tx.canceledBy;
+                            const isDeleteDisabled = isDebtUnsettled || isConfirmedBilateralOnlineDebt || isConfirmedRequest || isIncomingPending;
+
                             const deleteTooltip = isConfirmedRequest
                               ? (isArabic ? 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر' : 'Confirmed request transactions cannot be deleted')
-                              : isBilateralOnlineDebt
+                              : isConfirmedBilateralOnlineDebt
                               ? (isArabic ? 'لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق' : 'Bilateral online debts cannot be deleted')
                               : isDebtUnsettled
                               ? (isArabic ? 'لا يمكن حذف المعاملة لأنها لم تسدد بعد' : 'Cannot delete transaction because it is not settled yet')
+                              : isIncomingPending
+                              ? (isArabic ? 'يرجى البت في الطلب المعلق بالقبول أو الرفض' : 'Please accept or reject the pending request')
+                              : tx.status === 'REJECTED'
+                              ? (isArabic ? 'حذف المعاملة المرفوضة نهائياً' : 'Permanently delete rejected transaction')
+                              : isPending
+                              ? (isArabic ? 'إلغاء وسحب طلب المعاملة المعلق' : 'Cancel and withdraw pending request')
                               : (!tx.settled && isDirectDebtOnly)
                               ? (isArabic ? 'إلغاء وحذف الدين وتعديل الكاش والرصيد' : 'Cancel & Delete Debt (Adjusts wallet & balance)')
                               : (isArabic ? 'حذف المعاملة' : 'Delete Entry');
@@ -2603,7 +2614,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   title={deleteTooltip}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? (!tx.settled && isDirectDebtOnly ? 'إلغاء وحذف' : 'حذف المعاملة') : (!tx.settled && isDirectDebtOnly ? 'Cancel & Delete' : 'Delete')}</span>
+                                  <span>{isArabic ? (isPending || (!tx.settled && isDirectDebtOnly) ? 'إلغاء وحذف' : 'حذف المعاملة') : (isPending || (!tx.settled && isDirectDebtOnly) ? 'Cancel & Delete' : 'Delete')}</span>
                                 </button>
                               </div>
                             );
@@ -2644,39 +2655,58 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           }
         }}
         lang={lang}
-        itemTitle={txToDelete ? `${txToDelete.contactName} (${formatCurrencyValue(Math.abs(txToDelete.signedAmount), currencyCode, isArabic)})` : undefined}
+        itemTitle={txToDelete ? `${txToDelete.contactName} (${formatTransactionInCurrency(txToDelete, currencyCode, isArabic)})` : undefined}
         customTitle={
-          txToDelete?.status === 'PENDING_APPROVAL'
-            ? (isArabic ? 'تأكيد إلغاء وسحب الطلب' : 'Confirm Cancel Pending Request')
-            : (txToDelete?.isDirectCashflow || txToDelete?.flowType === 'INCOME' || txToDelete?.flowType === 'EXPENSE')
-            ? (isArabic ? 'تأكيد حذف معاملة العوائد / المصاريف' : 'Confirm Delete Income / Expense')
-            : !txToDelete?.settled
+          // 1. REJECTED TRANSACTIONS
+          txToDelete?.status === 'REJECTED'
+            ? (txToDelete?.flowType === 'INCOME' || txToDelete?.requestCashflowKind === 'INCOME' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) > 0 || txToDelete?.type === 'INCOME')))
+              ? (isArabic ? 'تأكيد حذف معاملة العوائد المرفوضة' : 'Confirm Delete Rejected Income Transaction')
+              : (txToDelete?.flowType === 'EXPENSE' || txToDelete?.requestCashflowKind === 'EXPENSE' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.type === 'EXPENSE')))
+              ? (isArabic ? 'تأكيد حذف معاملة المصاريف المرفوضة' : 'Confirm Delete Rejected Expense Transaction')
+              : txToDelete?.subType === 'SETTLEMENT'
+              ? (isArabic ? 'تأكيد حذف معاملة التسوية المرفوضة' : 'Confirm Delete Rejected Settlement Transaction')
+              : ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.flowType === 'YOU_PAID_THEM')
+              ? (isArabic ? 'تأكيد حذف معاملة الدين لك المرفوضة' : 'Confirm Delete Rejected Debt Transaction')
+              : (isArabic ? 'تأكيد حذف معاملة الدين عليك المرفوضة' : 'Confirm Delete Rejected Debt Transaction')
+
+          // 2. PENDING REQUEST TRANSACTIONS
+          : txToDelete?.status === 'PENDING_APPROVAL'
+            ? (txToDelete?.flowType === 'INCOME' || txToDelete?.requestCashflowKind === 'INCOME' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) > 0 || txToDelete?.type === 'INCOME')))
+              ? (isArabic ? 'تأكيد إلغاء وسحب طلب العوائد' : 'Confirm Cancel Income Request')
+              : (txToDelete?.flowType === 'EXPENSE' || txToDelete?.requestCashflowKind === 'EXPENSE' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.type === 'EXPENSE')))
+              ? (isArabic ? 'تأكيد إلغاء وسحب طلب المصاريف' : 'Confirm Cancel Expense Request')
+              : txToDelete?.subType === 'SETTLEMENT'
+              ? (isArabic ? 'تأكيد إلغاء وسحب طلب السداد' : 'Confirm Cancel Settlement Request')
+              : ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.flowType === 'YOU_PAID_THEM')
+              ? (isArabic ? 'تأكيد إلغاء وسحب طلب الدين لك' : 'Confirm Cancel Debt Request (Owed to you)')
+              : (isArabic ? 'تأكيد إلغاء وسحب طلب الدين عليك' : 'Confirm Cancel Debt Request (Owed by you)')
+
+          // 3. DIRECT / CONFIRMED TRANSACTIONS
+          : (txToDelete?.flowType === 'INCOME' || txToDelete?.requestCashflowKind === 'INCOME' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) > 0 || txToDelete?.type === 'INCOME')))
+            ? (isArabic ? 'تأكيد حذف معاملة العوائد' : 'Confirm Delete Income Transaction')
+            : (txToDelete?.flowType === 'EXPENSE' || txToDelete?.requestCashflowKind === 'EXPENSE' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.type === 'EXPENSE')))
+            ? (isArabic ? 'تأكيد حذف معاملة المصاريف' : 'Confirm Delete Expense Transaction')
+            : txToDelete?.subType === 'SETTLEMENT'
+            ? (isArabic ? 'تأكيد حذف معاملة التسوية' : 'Confirm Delete Settlement Transaction')
+            : (!txToDelete?.settled || txToDelete?.isDirectDebt)
             ? (isArabic
-                ? (txToDelete?.signedAmount && txToDelete.signedAmount < 0 ? 'تأكيد إلغاء وحذف دين لك' : 'تأكيد إلغاء وحذف دين عليك')
-                : 'Confirm Cancel & Delete Debt')
+                ? ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.flowType === 'YOU_PAID_THEM'
+                    ? 'تأكيد حذف معاملة الدين لك'
+                    : 'تأكيد حذف معاملة الدين عليك')
+                : 'Confirm Delete Debt')
             : (isArabic ? 'تأكيد حذف المعاملة' : 'Confirm Delete Transaction')
         }
         customMessage={
           txToDelete?.status === 'PENDING_APPROVAL'
-            ? (isArabic ? 'هل أنت متأكد من رغبتك في إلغاء وسحب طلب المعاملة المعلق هذا؟' : 'Are you sure you want to cancel this pending request?')
-            : (txToDelete?.isDirectCashflow || txToDelete?.flowType === 'INCOME' || txToDelete?.flowType === 'EXPENSE')
-            ? (isArabic
-                ? 'هل أنت متأكد من حذف هذه المعاملة نهائياً؟ سيتم عكس أثرها تلقائياً على رصيد كاش المحفظة.'
-                : 'Are you sure you want to delete this entry? Its impact on your Wallet Cash will be reversed automatically.')
-            : !txToDelete?.settled
-            ? (isArabic
-                ? (txToDelete?.signedAmount && txToDelete.signedAmount < 0
-                    ? 'هل أنت متأكد من إلغاء وحذف هذا الدين لك؟ سيتم استرداد المبلغ غير المسدد وإضافته إلى كاش محفظتك، وتنقيص ديونك عند جهة الاتصال.'
-                    : 'هل أنت متأكد من إلغاء وحذف هذا الدين عليك؟ سيتم خصم المبلغ غير المسدد من كاش محفظتك، وتنقيص التزاماتك لجهة الاتصال.')
-                : 'Are you sure you want to cancel and delete this unsettled debt? The un-repaid amount will adjust your wallet cash and contact balance automatically.')
-            : undefined
+            ? (isArabic ? 'هل انت متأكد من إلغاء وسحب هذا الطلب نهائيا ؟' : 'Are you sure you want to cancel and withdraw this request permanently?')
+            : (isArabic
+                ? 'هل انت متأكد من حذف هذه المعاملة نهائيا ؟'
+                : 'Are you sure you want to permanently delete this transaction?')
         }
         confirmBtnText={
           txToDelete?.status === 'PENDING_APPROVAL'
             ? (isArabic ? 'نعم، إلغاء وسحب الطلب' : 'Yes, Cancel Request')
-            : !txToDelete?.settled
-            ? (isArabic ? 'نعم، إلغاء وحذف الدين' : 'Yes, Cancel & Delete Debt')
-            : undefined
+            : (isArabic ? 'نعم، احذفها نهائيا' : 'Yes, delete permanently')
         }
         isBlocked={isDeleteBlocked}
         blockedReason={deleteBlockedReason}
