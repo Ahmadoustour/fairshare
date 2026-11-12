@@ -217,15 +217,11 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
       <div className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4">
         {/* Icon */}
         <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto border ${
-          hasOpposingDebts
-            ? 'bg-blue-50 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800/40'
-            : isYouOwe
+          isYouOwe
             ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800/40'
             : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/40'
         }`}>
-          {hasOpposingDebts ? (
-            <ArrowRightLeft className="w-6 h-6 stroke-[2.2]" />
-          ) : isYouOwe ? (
+          {isYouOwe ? (
             <ArrowRightLeft className="w-6 h-6 stroke-[2.2]" />
           ) : (
             <ShieldCheck className="w-6 h-6 stroke-[2.2]" />
@@ -237,7 +233,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
             {isArabic
               ? hasOpposingDebts
-                ? `المرحلة الأولى: مقاصة الحساب مع ${targetName}`
+                ? (targetName ? `مقاصة الحساب مع ${targetName}` : 'مقاصة الحساب')
                 : isSingleTx
                 ? isExpense
                   ? (targetName ? `تأكيد دفع المصروف لـ ${targetName}` : 'تأكيد دفع المصروف')
@@ -246,7 +242,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   : `تسوية المعاملة مع ${targetName}`
                 : `تصفية الحساب مع ${targetName}`
               : hasOpposingDebts
-              ? `Stage 1: Mutual Debt Offset with ${targetName}`
+              ? (targetName ? `Account Offset with ${targetName}` : 'Account Offset')
               : isSingleTx
               ? isExpense
                 ? (targetName ? `Confirm Expense Payment to ${targetName}` : 'Confirm Expense Payment')
@@ -259,9 +255,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
             {isArabic ? (
               hasOpposingDebts ? (
                 <span>
-                  يوجد معاملات متعارضة (لك وعليك) مع <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong>.
-                  <br />
-                  سيتم أولاً إجراء مقاصة تبادلية لإسقاط المعاملات المتقابلة دون أي خصم من محفظتك.
+                  إجمالي المبلغ المستحق لـ <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong> بعد المقاصة هو (<strong className="font-mono text-emerald-600 dark:text-emerald-400">{formattedNetRemaining}</strong>).
                 </span>
               ) : isExpense ? (
                 <span>
@@ -288,10 +282,6 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   حدد المبلغ المستلم لتسجيله وتحديث الحساب فوراً.
                 </span>
               )
-            ) : hasOpposingDebts ? (
-              <span>
-                Opposing debts exist with <strong>{targetName}</strong>. Settle will first perform internal mutual offset without wallet impact.
-              </span>
             ) : (
               <span>
                 Total amount: <strong>{formattedRawAmount}</strong> {targetName ? `with ${targetName}` : ''}.
@@ -299,49 +289,13 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
             )}
           </p>
 
-          {/* Stage 1 Mutual Offset Breakdown Banner */}
-          {hasOpposingDebts && (
-            <div className="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/25 text-blue-900 dark:text-blue-300 text-xs space-y-2 text-right" dir={isArabic ? 'rtl' : 'ltr'}>
-              <div className="font-bold flex items-center justify-between">
-                <div className="flex items-center gap-1.5 justify-start">
-                  <ArrowRightLeft className="w-4 h-4 text-blue-600 dark:text-blue-400 flex-shrink-0" />
-                  <span>{isArabic ? 'المرحلة الأولى: مقاصة وتنقيص المعاملات' : 'Stage 1: Internal Mutual Offset'}</span>
-                </div>
-                <span className="text-[10px] px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold">
-                  {isArabic ? 'المرحلة 1 من 2' : 'Stage 1 of 2'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-blue-500/20">
-                <div className="bg-white/70 dark:bg-zinc-900/70 p-2 rounded-lg border border-blue-500/20">
-                  <span className="text-slate-500 dark:text-zinc-400 block text-[10px]">{isArabic ? 'ديون لك (أعطيتهم):' : 'Owed to you:'}</span>
-                  <strong className="text-emerald-600 dark:text-emerald-400 font-mono text-xs">{formattedTotalOwedToYou}</strong>
-                </div>
-                <div className="bg-white/70 dark:bg-zinc-900/70 p-2 rounded-lg border border-blue-500/20">
-                  <span className="text-slate-500 dark:text-zinc-400 block text-[10px]">{isArabic ? 'ديون عليك (أخذت منهم):' : 'You owe:'}</span>
-                  <strong className="text-rose-600 dark:text-rose-400 font-mono text-xs">{formattedTotalYouOwe}</strong>
-                </div>
-              </div>
-
-              <div className="p-2 rounded-lg bg-blue-500/15 border border-blue-500/30 text-[11px] leading-relaxed flex items-center justify-between">
-                <span className="font-semibold text-blue-950 dark:text-blue-200">{isArabic ? 'المتبقي بعد المقاصة:' : 'Net after offset:'}</span>
-                <span className="font-mono font-bold text-slate-900 dark:text-white">
-                  {formattedNetRemaining} {remainingIsYouOwe ? (isArabic ? '(دين عليك)' : '(you owe)') : (isArabic ? '(دين لك)' : '(owed to you)')}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* Amount Box: Stage 1 Locked Offset vs Stage 2 Standard Payment */}
+          {/* Amount Box: Stage 1 Offset vs Stage 2 Standard Payment */}
           {hasOpposingDebts ? (
-            <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-[#0f1422] border-2 border-blue-500/40 space-y-2 text-right" dir={isArabic ? 'rtl' : 'ltr'}>
-              <div className="flex items-center justify-between text-[11px] font-bold text-blue-900 dark:text-blue-300">
-                <div className="flex items-center gap-1.5">
-                  <ArrowRightLeft className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                  <span>{isArabic ? 'مبلغ المقاصة التبادلية المسقط:' : 'Amount to be offset:'}</span>
-                </div>
-                <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-md border border-blue-500/20">
-                  {isArabic ? '🔒 رقم مقفل للمقاصة' : '🔒 Locked for offset'}
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#13161F] border border-slate-200 dark:border-zinc-800 mt-2 space-y-2.5 text-right" dir={isArabic ? 'rtl' : 'ltr'}>
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+                <span>{isArabic ? 'مبلغ المقاصة:' : 'Offset Amount:'}</span>
+                <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                  {debtCurrency}
                 </span>
               </div>
 
@@ -350,18 +304,23 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   type="text"
                   readOnly
                   disabled
-                  value={formattedOffsetAmount}
-                  className="w-full px-3 py-2.5 text-center text-xl font-black font-mono bg-white dark:bg-zinc-900 border-2 border-blue-400 dark:border-blue-700 rounded-xl text-blue-600 dark:text-blue-400 cursor-not-allowed select-none shadow-xs"
+                  value={offsetAmount}
+                  className="w-full px-3 py-2 text-center text-lg font-bold font-mono bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white cursor-default select-none focus:outline-none"
                 />
-                <div className="font-mono font-bold text-xs text-blue-700 dark:text-blue-300 px-3.5 py-3 bg-blue-100 dark:bg-blue-950/60 border-2 border-blue-400 dark:border-blue-700 rounded-xl select-none">
+                <div className="font-mono font-bold text-xs text-slate-800 dark:text-zinc-200 px-3 py-2.5 bg-slate-200 dark:bg-zinc-800 border border-slate-300 dark:border-zinc-700 rounded-xl select-none">
                   {debtCurrency}
                 </div>
               </div>
 
-              <div className="text-[10px] text-blue-800 dark:text-blue-300/90 leading-relaxed font-medium bg-blue-500/10 p-2 rounded-lg border border-blue-500/20">
-                {isArabic
-                  ? `💡 سيتم إسقاط هذا المبلغ (${formattedOffsetAmount}) مباشرة من ديون الطرفين دون سحب فلس واحد من محفظتك. بعد المقاصة ستتمكن من سداد الباقي (${formattedNetRemaining}) بالواجهة العادية.`
-                  : `💡 This amount (${formattedOffsetAmount}) will be cancelled equally from both parties without deducting from your wallet. Settle remaining (${formattedNetRemaining}) afterwards.`}
+              <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium text-center">
+                <span>✓ {isArabic ? `سيتم إسقاط ${formattedOffsetAmount} مباشرة من ديون الطرفين` : `${formattedOffsetAmount} will be offset directly between both parties`}</span>
+              </div>
+
+              <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-200 dark:border-zinc-800 font-semibold">
+                <span className="text-slate-600 dark:text-zinc-400">{isArabic ? 'المتبقي بعد المقاصة:' : 'Remaining after offset:'}</span>
+                <span className="font-mono font-bold text-slate-900 dark:text-white text-sm">
+                  {formattedNetRemaining}
+                </span>
               </div>
             </div>
           ) : (
@@ -556,11 +515,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 setIsSubmitting(false);
               }
             }}
-            className={`py-2.5 px-4 rounded-xl font-bold text-xs border transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed ${
-              hasOpposingDebts
-                ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600 dark:bg-blue-500 dark:hover:bg-blue-600 dark:border-blue-500'
-                : 'bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 border-slate-900 dark:border-zinc-200'
-            }`}
+            className="py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold text-xs border border-slate-900 dark:border-zinc-200 transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
             <span>
