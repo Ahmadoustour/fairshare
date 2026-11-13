@@ -63,11 +63,13 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
     transaction.contactId?.startsWith('c-local-') ||
     transaction.contactId?.startsWith('c-online-local-')
   );
-  const isCreditor = transaction.signedAmount < 0; // they owe you -> YOU are the creditor
-  const isDebtor = transaction.signedAmount > 0; // you owe them -> YOU are the debtor
+  const isCreditor = transaction.isRequestCashflow
+    ? (transaction.flowType === 'INCOME' || transaction.requestCashflowKind === 'INCOME' || transaction.signedAmount > 0)
+    : transaction.signedAmount < 0; // creditor / receiver of deferred income extends directly
+  const isDebtor = !isCreditor; // debtor / payer of deferred expense must request extension
 
   // User rule:
-  // "الذي له الدين لا يطلب موافقة الاخر اما الذي الدين عليه يجب ان يقبل موافقة الاخر"
+  // "الذي له الدين او العائد المؤجل لا يطلب موافقة الاخر اما الذي عليه الدين او المصروف المؤجل يجب ان يطلب موافقة الاخر"
   // If creditor or direct transaction: direct extension without approval.
   // If debtor in online mode with peer counterparty: request extension requiring creditor approval.
   const requiresApproval = !isDirect && isDebtor && isOnlineMode;

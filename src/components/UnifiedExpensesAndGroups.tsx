@@ -2229,184 +2229,314 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 );
                               })()}
 
-                              {/* Amount Modification History if any */}
-                              {tx.amountModificationHistory && tx.amountModificationHistory.length > 0 && (
-                                <div className="text-[10px] text-slate-500 dark:text-zinc-400 p-2 rounded-lg bg-slate-100/70 dark:bg-zinc-900/60 border border-slate-200/60 dark:border-zinc-800/60 space-y-1">
-                                  <span className="font-bold text-slate-700 dark:text-zinc-300 block">
-                                    {isArabic ? 'سجل تعديلات مبلغ الدين:' : 'Debt Amount Modification History:'}
-                                  </span>
-                                  {tx.amountModificationHistory.map((m, mIdx) => {
-                                    const isRej = m.status === 'REJECTED';
-                                    return (
-                                      <div
-                                        key={mIdx}
-                                        className={`flex items-center justify-between p-1.5 rounded-md ${
-                                          isRej
-                                            ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20'
-                                            : 'bg-white/60 dark:bg-zinc-800/60'
-                                        }`}
-                                      >
-                                        {(() => {
-                                          const prevNum = Number(m.previousAmount);
-                                          const newNum = Number(m.newAmount);
-                                          const isDecrease = newNum < prevNum;
-                                          const isIncrease = newNum > prevNum;
-                                          const transitionText = isArabic
-                                            ? `من ${m.previousAmount} إلى ${m.newAmount} ${m.currency}`
-                                            : `from ${m.previousAmount} to ${m.newAmount} ${m.currency}`;
+                            </div>
+                          )}
 
-                                          let tag = '';
-                                          if (m.status === 'APPLIED_DIRECTLY') {
-                                            if (isDecrease) {
-                                              tag = isArabic ? '(تخفيض مباشر)' : '(Direct reduction)';
-                                            } else if (isIncrease) {
-                                              tag = isArabic ? '(زيادة مباشرة)' : '(Direct increase)';
-                                            } else {
-                                              tag = isArabic ? '(مباشر)' : '(Direct)';
-                                            }
-                                          } else if (m.status === 'ACCEPTED') {
-                                            if (isDecrease) {
-                                              tag = isArabic ? '(تخفيض بطلب)' : '(Request reduction)';
-                                            } else if (isIncrease) {
-                                              tag = isArabic ? '(زيادة بطلب)' : '(Request increase)';
-                                            } else {
-                                              tag = isArabic ? '(بطلب)' : '(By request)';
-                                            }
-                                          } else {
-                                            tag = isArabic ? '(مرفوض)' : '(Rejected)';
-                                          }
+                          {/* Unified Modifications, Extensions & Payments Log ("سجل التعديلات وتمديد المهلة والدفع") - visible before & after full settlement across Direct & Requests */}
+                          {(() => {
+                            const repItems = Array.isArray(tx.repaymentHistory)
+                              ? tx.repaymentHistory.map((rep, rIdx) => ({
+                                  kind: 'REPAYMENT' as const,
+                                  ts: new Date(rep.date || 0).getTime() || 0,
+                                  order: rIdx,
+                                  rep,
+                                }))
+                              : [];
+                            const modItems = Array.isArray(tx.amountModificationHistory)
+                              ? tx.amountModificationHistory.map((mod, mIdx) => ({
+                                  kind: 'MODIFICATION' as const,
+                                  ts: new Date(mod.modifiedAt || mod.requestedAt || 0).getTime() || 0,
+                                  order: mIdx,
+                                  mod,
+                                }))
+                              : [];
+                            const extItems = Array.isArray(tx.extensionHistory)
+                              ? tx.extensionHistory.map((ext, eIdx) => ({
+                                  kind: 'EXTENSION' as const,
+                                  ts: new Date(ext.extendedAt || 0).getTime() || 0,
+                                  order: eIdx,
+                                  ext,
+                                }))
+                              : [];
 
-                                          return (
-                                            <span className="font-medium">
-                                              {isRej ? '✕ ' : '✓ '}
-                                              @{String(m.modifiedBy || '').replace(/^@/, '')}: {transitionText}{' '}
-                                              <span className="opacity-90">{tag}</span>
-                                            </span>
-                                          );
-                                        })()}
-                                        <span className="opacity-70 font-mono text-[9px] flex-shrink-0">
-                                          {m.modifiedAt ? new Date(m.modifiedAt).toLocaleDateString(isArabic ? 'ar-SA' : 'en-US') : ''}
-                                        </span>
-                                      </div>
-                                    );
-                                  })}
+                            const unifiedLogItems = [...repItems, ...modItems, ...extItems].sort((a, b) => {
+                              if (a.ts !== b.ts) return a.ts - b.ts;
+                              return a.order - b.order;
+                            });
+
+                            if (unifiedLogItems.length === 0) return null;
+
+                            const isBilateralDatedCashflow = Boolean(
+                              tx.isRequestCashflow &&
+                              tx.dueDate &&
+                              !tx.isDirectCashflow &&
+                              (Boolean(tx.targetUsername) || Boolean(tx.senderUsername))
+                            );
+                            const isDirectTxForLog = Boolean(
+                              tx.isDirectDebt ||
+                              (tx.isDirectCashflow && !tx.isRequestCashflow) ||
+                              ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow && !isBilateralDatedCashflow) ||
+                              (!tx.targetUsername && !tx.senderUsername) ||
+                              tx.contactId?.startsWith('c-local-') ||
+                              tx.contactId?.startsWith('c-online-local-')
+                            );
+
+                            return (
+                              <div className="p-3 rounded-xl bg-emerald-50/40 dark:bg-emerald-950/15 border border-emerald-200/70 dark:border-emerald-800/30 space-y-2">
+                                <div className="flex items-center justify-between text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                                  <div className="flex items-center gap-1.5">
+                                    <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                    <span>
+                                      {isArabic
+                                        ? `سجل التعديلات وتمديد المهلة والدفع (${unifiedLogItems.length})`
+                                        : `Modifications, Extensions & Payments Log (${unifiedLogItems.length})`}
+                                    </span>
+                                  </div>
                                 </div>
-                              )}
+                                <div className="space-y-1.5">
+                                  {unifiedLogItems.map((item, uIdx) => {
+                                    if (item.kind === 'REPAYMENT') {
+                                      const rep = item.rep;
+                                      const debtCurr = (rep.debtCurrency || tx.originalCurrency || currencyCode) as CurrencyCode;
+                                      const displayPaidAmount = (rep.paidAmount !== undefined && rep.paidAmount > 0)
+                                        ? rep.paidAmount
+                                        : rep.amount;
+                                      const displayPaidCurrency = (rep.paymentCurrency as CurrencyCode) || debtCurr;
+                                      const hasCrossCurr = displayPaidCurrency !== debtCurr && rep.amount > 0;
 
-                              {/* Extension History if any */}
-                              {tx.extensionHistory && tx.extensionHistory.length > 0 && (
-                                <div className="text-[10px] text-slate-500 dark:text-zinc-400 p-2 rounded-lg bg-slate-100/70 dark:bg-zinc-900/60 border border-slate-200/60 dark:border-zinc-800/60 space-y-1">
-                                  <span className="font-bold text-slate-700 dark:text-zinc-300 block">
-                                    {isArabic ? 'سجل تمديد المهلة والطلبات:' : 'Extension & Requests History:'}
-                                  </span>
-                                  {tx.extensionHistory.map((h, i) => {
-                                    const isRej = h.status === 'REJECTED' || h.reason?.includes('مرفوض');
-                                    return (
-                                      <div
-                                        key={i}
-                                        className={`flex items-center justify-between p-1.5 rounded-md ${
-                                          isRej
-                                            ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20'
-                                            : 'bg-white/60 dark:bg-zinc-800/60'
-                                        }`}
-                                      >
-                                        <div className="flex flex-col min-w-0 pr-1">
-                                          <span className="font-medium">
-                                            {isRej ? '✕ ' : '📅 '}
-                                            {h.extendedBy}:{' '}
-                                            {isRej
-                                              ? (isArabic ? 'تم رفض طلب التمديد' : 'Extension rejected')
-                                              : `${isArabic ? 'تم التمديد إلى' : 'Extended to'} ${new Date(h.newDueDate).toLocaleDateString(isArabic ? 'ar-SA' : 'en-US')}`}
-                                            {h.reason && !h.reason.includes('مرفوض') ? ` ("${h.reason}")` : ''}
-                                          </span>
-                                          <span className="opacity-70 text-[9px] font-mono">
-                                            {isArabic ? 'وقت التمديد المسجل:' : 'Recorded Time:'}{' '}
-                                            {new Date(h.extendedAt).toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
-                                              month: 'short',
-                                              day: 'numeric',
-                                              hour: '2-digit',
-                                              minute: '2-digit',
-                                              second: '2-digit',
-                                            })}
+                                      const cleanNote = (() => {
+                                        if (!rep.note) return '';
+                                        if (hasCrossCurr && /سداد دفعة جزئية|Partial payment/i.test(rep.note) && !rep.note.includes(displayPaidCurrency)) {
+                                          return isArabic
+                                            ? `سداد دفعة جزئية بقيمة ${formatRawInCurrency(displayPaidAmount, displayPaidCurrency, isArabic)} (يعادل ${formatRawInCurrency(rep.amount, debtCurr, isArabic)})`
+                                            : `Partial payment of ${formatRawInCurrency(displayPaidAmount, displayPaidCurrency, false)} (equiv. ${formatRawInCurrency(rep.amount, debtCurr, false)})`;
+                                        }
+                                        return rep.note
+                                          .replace('مقاصة تبادلية وتسوية كامل المعاملة مقابل معاملات متضادة', 'مقاصة متضادة')
+                                          .replace('مقاصة تبادلية وخصم جزئي مقابل معاملات متضادة بقيمة', 'خصم بمقاصة متضادة');
+                                      })();
+
+                                      return (
+                                        <div
+                                          key={`rep-${rep.repaymentId || uIdx}`}
+                                          className="p-2 rounded-lg bg-white/80 dark:bg-zinc-900/70 border border-emerald-200/50 dark:border-zinc-800 text-[10px] flex items-center justify-between gap-2"
+                                        >
+                                          <div className="flex flex-col gap-0.5 min-w-0">
+                                            <span className="font-bold font-mono text-emerald-700 dark:text-emerald-400">
+                                              {hideBalances
+                                                ? '••••'
+                                                : formatRawInCurrency(displayPaidAmount, displayPaidCurrency, isArabic)}
+                                              {hasCrossCurr && !hideBalances && (
+                                                <span className="text-slate-500 dark:text-zinc-400 font-normal mx-1">
+                                                  ({isArabic ? 'يعادل ' : 'equiv. '}
+                                                  {formatRawInCurrency(rep.amount, debtCurr, isArabic)})
+                                                </span>
+                                              )}
+                                            </span>
+                                            {cleanNote && (
+                                              <span className="text-slate-600 dark:text-zinc-400 break-words">{cleanNote}</span>
+                                            )}
+                                          </div>
+                                          <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 flex-shrink-0" title={isArabic ? 'تاريخ ووقت هذه الدفعة بالتحديد' : 'Exact repayment date & time'}>
+                                            <Clock className="w-3 h-3 text-slate-400" />
+                                            <span>{rep.date ? formatLocalDateTime(rep.date, isArabic) : ''}</span>
                                           </span>
                                         </div>
-                                        <span className="opacity-70 font-mono text-[9px] flex-shrink-0 self-start">
-                                          {new Date(h.extendedAt).toLocaleDateString(isArabic ? 'ar-SA' : 'en-US')}
+                                      );
+                                    }
+
+                                    if (item.kind === 'EXTENSION') {
+                                      const h = item.ext;
+                                      const isRej = h.status === 'REJECTED' || Boolean(h.reason?.includes('مرفوض'));
+                                      const isDirectExt = h.status === 'DIRECT';
+                                      const showExtStatus = !isDirectTxForLog && !isDirectExt;
+                                      const cleanExtActor = String(h.extendedBy || '').replace(/^@+/, '');
+                                      const statusWord = isRej
+                                        ? (isArabic ? 'مرفوضة' : 'Rejected')
+                                        : (isArabic ? 'مقبولة' : 'Accepted');
+                                      const extRowClasses = isRej
+                                        ? 'p-2 rounded-lg bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800/40 text-[10px] flex items-start justify-between gap-2'
+                                        : 'p-2 rounded-lg bg-blue-50/80 dark:bg-blue-950/20 border border-blue-200/70 dark:border-blue-800/40 text-[10px] flex items-start justify-between gap-2';
+                                      const extBadgeClasses = isRej
+                                        ? 'px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold'
+                                        : 'px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold';
+
+                                      const newDueFormatted = h.newDueDate
+                                        ? formatLocalDateTime(h.newDueDate, isArabic)
+                                        : '';
+
+                                      return (
+                                        <div key={`ext-${h.extendedAt || uIdx}`} className={extRowClasses}>
+                                          <div className="flex flex-col gap-0.5 min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <span className="font-bold text-slate-800 dark:text-zinc-200">
+                                                {isArabic
+                                                  ? `📅 ${isRej ? 'طلب تمديد المهلة' : 'تم تمديد المهلة'}${newDueFormatted ? ` إلى ${newDueFormatted}` : ''}`
+                                                  : `📅 ${isRej ? 'Extension request' : 'Deadline extended'}${newDueFormatted ? ` to ${newDueFormatted}` : ''}`}
+                                              </span>
+                                              {showExtStatus && (
+                                                <span className={extBadgeClasses}>
+                                                  {isRej ? '✕ ' : '✓ '}
+                                                  {statusWord}
+                                                </span>
+                                              )}
+                                            </div>
+                                            {cleanExtActor && !isDirectTxForLog && (
+                                              <span className="font-semibold text-slate-600 dark:text-zinc-400">
+                                                @{cleanExtActor}
+                                              </span>
+                                            )}
+                                            {h.reason && !h.reason.includes('مرفوض') && (
+                                              <span className="text-slate-600 dark:text-zinc-400 break-words">
+                                                {isArabic ? `السبب: "${h.reason}"` : `Reason: "${h.reason}"`}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 flex-shrink-0" title={isArabic ? 'تاريخ ووقت تمديد المهلة بالتحديد' : 'Exact extension date & time'}>
+                                            <Clock className="w-3 h-3 text-slate-400" />
+                                            <span>{h.extendedAt ? formatLocalDateTime(h.extendedAt, isArabic) : ''}</span>
+                                          </span>
+                                        </div>
+                                      );
+                                    }
+
+                                    const m = item.mod;
+                                    const isPendingEditForTx = m.editKind === 'PENDING_REQUEST_EDIT';
+                                    const isUnresolvedPendingEdit =
+                                      isPendingEditForTx && tx.status === 'PENDING_APPROVAL';
+                                    const isRej =
+                                      m.status === 'REJECTED' ||
+                                      (isPendingEditForTx && tx.status === 'REJECTED');
+                                    const isDirectEditItem = isDirectTxForLog || m.editKind === 'DIRECT_EDIT';
+                                    const showModStatus = !isDirectEditItem && !isUnresolvedPendingEdit;
+                                    const prevNum = Number(m.previousAmount ?? 0);
+                                    const newNum = Number(m.newAmount ?? 0);
+                                    const curr = (m.currency || tx.originalCurrency || currencyCode) as CurrencyCode;
+                                    const prevCurr = (m.previousCurrency || curr) as CurrencyCode;
+                                    const amountOrCurrChanged = prevNum !== newNum || prevCurr !== curr;
+                                    const isDecrease = amountOrCurrChanged && (
+                                      prevCurr === curr
+                                        ? newNum < prevNum
+                                        : convertToBase(newNum, curr) < convertToBase(prevNum, prevCurr)
+                                    );
+                                    const isIncrease = amountOrCurrChanged && (
+                                      prevCurr === curr
+                                        ? newNum > prevNum
+                                        : convertToBase(newNum, curr) > convertToBase(prevNum, prevCurr)
+                                    );
+
+                                    const noteChanged =
+                                      m.previousNote !== undefined &&
+                                      m.newNote !== undefined &&
+                                      m.previousNote !== m.newNote;
+                                    const dueDateChanged =
+                                      m.previousDueDate !== undefined &&
+                                      m.newDueDate !== undefined &&
+                                      m.previousDueDate !== m.newDueDate;
+                                    const reasonsChanged =
+                                      Array.isArray(m.previousReasons) &&
+                                      Array.isArray(m.newReasons) &&
+                                      JSON.stringify(m.previousReasons) !== JSON.stringify(m.newReasons);
+
+                                    const statusWord = isRej
+                                      ? (isArabic ? 'مرفوضة' : 'Rejected')
+                                      : (isArabic ? 'مقبولة' : 'Accepted');
+
+                                    const prevFormatted = hideBalances
+                                      ? '••••'
+                                      : formatRawInCurrency(prevNum, prevCurr, isArabic);
+                                    const newFormatted = hideBalances
+                                      ? '••••'
+                                      : formatRawInCurrency(newNum, curr, isArabic);
+
+                                    let mainSummaryText = '';
+                                    if (amountOrCurrChanged) {
+                                      if (isIncrease) {
+                                        mainSummaryText = isArabic
+                                          ? `تم زيادة المبلغ من ${prevFormatted} إلى ${newFormatted}`
+                                          : `Amount increased from ${prevFormatted} to ${newFormatted}`;
+                                      } else if (isDecrease) {
+                                        mainSummaryText = isArabic
+                                          ? `تم تخفيض المبلغ من ${prevFormatted} إلى ${newFormatted}`
+                                          : `Amount decreased from ${prevFormatted} to ${newFormatted}`;
+                                      } else {
+                                        mainSummaryText = isArabic
+                                          ? `تم تعديل المبلغ من ${prevFormatted} إلى ${newFormatted}`
+                                          : `Amount updated from ${prevFormatted} to ${newFormatted}`;
+                                      }
+                                    } else {
+                                      mainSummaryText = isArabic ? 'تم تعديل البيانات' : 'Details updated';
+                                    }
+
+                                    const cleanActor = String(m.modifiedBy || '').replace(/^@+/, '');
+                                    const rowClasses = isRej
+                                      ? 'p-2 rounded-lg bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800/40 text-[10px] flex items-start justify-between gap-2'
+                                      : 'p-2 rounded-lg bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/40 text-[10px] flex items-start justify-between gap-2';
+
+                                    const badgeClasses = isRej
+                                      ? 'px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold'
+                                      : 'px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold';
+
+                                    const modTimestamp = m.modifiedAt || m.requestedAt || '';
+
+                                    return (
+                                      <div key={`mod-${m.modId || uIdx}`} className={rowClasses}>
+                                        <div className="flex flex-col gap-0.5 min-w-0">
+                                          <div className="flex items-center gap-1.5 flex-wrap">
+                                            <span className="font-bold font-mono text-slate-800 dark:text-zinc-200">
+                                              {mainSummaryText}
+                                            </span>
+                                            {showModStatus && (
+                                              <span className={badgeClasses}>
+                                                {isRej ? '✕ ' : '✓ '}
+                                                {statusWord}
+                                              </span>
+                                            )}
+                                          </div>
+                                          {cleanActor && !isDirectEditItem && (
+                                            <span className="font-semibold text-slate-600 dark:text-zinc-400">
+                                              @{cleanActor}
+                                            </span>
+                                          )}
+                                          {noteChanged && (
+                                            <span className="text-slate-600 dark:text-zinc-400 break-words">
+                                              {isArabic
+                                                ? `الملاحظة: "${m.previousNote || 'بدون'}" ← "${m.newNote || 'بدون'}"`
+                                                : `Note: "${m.previousNote || 'None'}" -> "${m.newNote || 'None'}"`}
+                                            </span>
+                                          )}
+                                          {dueDateChanged && (
+                                            <span className="text-slate-600 dark:text-zinc-400">
+                                              {isArabic
+                                                ? `الأجل: ${m.previousDueDate ? formatLocalDateTime(m.previousDueDate, true) : 'بدون'} ← ${m.newDueDate ? formatLocalDateTime(m.newDueDate, true) : 'بدون'}`
+                                                : `Due date: ${m.previousDueDate ? formatLocalDateTime(m.previousDueDate, false) : 'None'} -> ${m.newDueDate ? formatLocalDateTime(m.newDueDate, false) : 'None'}`}
+                                            </span>
+                                          )}
+                                          {reasonsChanged && (
+                                            <span className="text-slate-600 dark:text-zinc-400 break-words">
+                                              {isArabic
+                                                ? `التصنيفات: ${(m.newReasons || []).map((r) => translateCategory(r, 'ar')).join('، ') || 'بدون'}`
+                                                : `Categories: ${(m.newReasons || []).map((r) => translateCategory(r, 'en')).join(', ') || 'None'}`}
+                                            </span>
+                                          )}
+                                          {m.reason && (
+                                            <span className="text-slate-600 dark:text-zinc-400 break-words">
+                                              {isArabic ? `السبب: "${m.reason}"` : `Reason: "${m.reason}"`}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 flex-shrink-0" title={isArabic ? 'تاريخ ووقت هذا التعديل بالتحديد' : 'Exact modification date & time'}>
+                                          <Clock className="w-3 h-3 text-slate-400" />
+                                          <span>{modTimestamp ? formatLocalDateTime(modTimestamp, isArabic) : ''}</span>
                                         </span>
                                       </div>
                                     );
                                   })}
                                 </div>
-                              )}
-                            </div>
-                          )}
-
-                          {/* Partial & Multi-Installment Repayment History */}
-                          {tx.repaymentHistory && tx.repaymentHistory.length > 0 && (
-                            <div className="p-3 rounded-xl bg-emerald-50/40 dark:bg-emerald-950/15 border border-emerald-200/70 dark:border-emerald-800/30 space-y-2">
-                              <div className="flex items-center justify-between text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
-                                <div className="flex items-center gap-1.5">
-                                  <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                  <span>
-                                    {isArabic
-                                      ? `سجل دفعات السداد (${tx.repaymentHistory.length})`
-                                      : `Repayment History (${tx.repaymentHistory.length})`}
-                                  </span>
-                                </div>
                               </div>
-                              <div className="space-y-1.5">
-                                {tx.repaymentHistory.map((rep, rIdx) => {
-                                  const debtCurr = (rep.debtCurrency || tx.originalCurrency || currencyCode) as CurrencyCode;
-                                  const payCurr = (rep.paymentCurrency || debtCurr) as CurrencyCode;
-                                  const displayPaidAmount = (rep.paidAmount !== undefined && rep.paidAmount > 0)
-                                    ? rep.paidAmount
-                                    : rep.amount;
-                                  const displayPaidCurrency = (rep.paymentCurrency as CurrencyCode) || debtCurr;
-                                  const hasCrossCurr = displayPaidCurrency !== debtCurr && rep.amount > 0;
+                            );
+                          })()}
 
-                                  const cleanNote = (() => {
-                                    if (!rep.note) return '';
-                                    if (hasCrossCurr && /سداد دفعة جزئية|Partial payment/i.test(rep.note) && !rep.note.includes(displayPaidCurrency)) {
-                                      return isArabic
-                                        ? `سداد دفعة جزئية بقيمة ${formatRawInCurrency(displayPaidAmount, displayPaidCurrency, isArabic)} (يعادل ${formatRawInCurrency(rep.amount, debtCurr, isArabic)})`
-                                        : `Partial payment of ${formatRawInCurrency(displayPaidAmount, displayPaidCurrency, false)} (equiv. ${formatRawInCurrency(rep.amount, debtCurr, false)})`;
-                                    }
-                                    return rep.note
-                                      .replace('مقاصة تبادلية وتسوية كامل المعاملة مقابل معاملات متضادة', 'مقاصة متضادة')
-                                      .replace('مقاصة تبادلية وخصم جزئي مقابل معاملات متضادة بقيمة', 'خصم بمقاصة متضادة');
-                                  })();
-
-                                  return (
-                                    <div
-                                      key={rep.repaymentId || rIdx}
-                                      className="p-2 rounded-lg bg-white/80 dark:bg-zinc-900/70 border border-emerald-200/50 dark:border-zinc-800 text-[10px] flex items-center justify-between gap-2"
-                                    >
-                                      <div className="flex flex-col gap-0.5">
-                                        <span className="font-bold font-mono text-emerald-700 dark:text-emerald-400">
-                                          {hideBalances
-                                            ? '••••'
-                                            : formatRawInCurrency(displayPaidAmount, displayPaidCurrency, isArabic)}
-                                          {hasCrossCurr && !hideBalances && (
-                                            <span className="text-slate-500 dark:text-zinc-400 font-normal mx-1">
-                                              ({isArabic ? 'يعادل ' : 'equiv. '}
-                                              {formatRawInCurrency(rep.amount, debtCurr, isArabic)})
-                                            </span>
-                                          )}
-                                        </span>
-                                        {cleanNote && (
-                                          <span className="text-slate-600 dark:text-zinc-400">{cleanNote}</span>
-                                        )}
-                                      </div>
-                                      <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 flex-shrink-0" title={isArabic ? 'تاريخ ووقت هذه الدفعة بالتحديد' : 'Exact repayment date & time'}>
-                                        <Clock className="w-3 h-3 text-slate-400" />
-                                        <span>{rep.date ? formatLocalDateTime(rep.date, isArabic) : ''}</span>
-                                      </span>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
 
                           {/* Settle Debt Button or Pending Settlement Status for this transaction */}
                           {(!tx.isDirectCashflow || hasDueDate(tx)) && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (

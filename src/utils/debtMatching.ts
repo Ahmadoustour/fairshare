@@ -414,7 +414,7 @@ export function isSameDebt(a: any, b: any): boolean {
  */
 export function getNegotiationCountInLast24Hours(tx?: {
   negotiationTimestamps?: string[];
-  amountModificationHistory?: Array<{ modifiedAt?: string; status?: string }>;
+  amountModificationHistory?: Array<{ modifiedAt?: string; status?: string; editKind?: string }>;
   pendingAmountModification?: { requestedAt?: string; status?: string };
   negotiationCount?: number;
 } | null): number {
@@ -436,7 +436,14 @@ export function getNegotiationCountInLast24Hours(tx?: {
   let histCount = 0;
   if (Array.isArray(tx.amountModificationHistory)) {
     for (const h of tx.amountModificationHistory) {
-      if (h && h.modifiedAt) {
+      if (!h) continue;
+      const isNonNegotiationEdit =
+        h.editKind === 'PENDING_REQUEST_EDIT' ||
+        h.editKind === 'DIRECT_EDIT' ||
+        h.editKind === 'EXTENSION' ||
+        (h.editKind === 'METADATA' && h.status === 'APPLIED_DIRECTLY');
+      if (isNonNegotiationEdit) continue;
+      if (h.modifiedAt) {
         const t = new Date(h.modifiedAt).getTime();
         if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
           histCount++;
@@ -461,7 +468,7 @@ export function getNegotiationCountInLast24Hours(tx?: {
  */
 export function getTimeUntilNextNegotiationSlot(tx?: {
   negotiationTimestamps?: string[];
-  amountModificationHistory?: Array<{ modifiedAt?: string }>;
+  amountModificationHistory?: Array<{ modifiedAt?: string; status?: string; editKind?: string }>;
   pendingAmountModification?: { requestedAt?: string; status?: string };
 } | null, isArabic: boolean = true): string | null {
   if (!tx) return null;
@@ -477,6 +484,13 @@ export function getTimeUntilNextNegotiationSlot(tx?: {
   }
   if (times.length === 0 && Array.isArray(tx.amountModificationHistory)) {
     for (const h of tx.amountModificationHistory) {
+      if (!h) continue;
+      const isNonNegotiationEdit =
+        h.editKind === 'PENDING_REQUEST_EDIT' ||
+        h.editKind === 'DIRECT_EDIT' ||
+        h.editKind === 'EXTENSION' ||
+        (h.editKind === 'METADATA' && h.status === 'APPLIED_DIRECTLY');
+      if (isNonNegotiationEdit) continue;
       if (h?.modifiedAt) {
         const t = new Date(h.modifiedAt).getTime();
         if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) times.push(t);
@@ -519,13 +533,54 @@ export function reconcilePendingAmountModification(
 
   const dedupedHistory: any[] = [];
   const seenHistKeys = new Set<string>();
+  const seenModIds = new Set<string>();
   for (const h of allHist) {
     if (!h) continue;
-    const hKey = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${h.modifiedBy || ''}_${h.newAmount || ''}_${h.status || ''}`;
-    if (!seenHistKeys.has(hKey)) {
-      seenHistKeys.add(hKey);
-      dedupedHistory.push(h);
+    if (h.modId && seenModIds.has(h.modId)) {
+      const existingIdx = dedupedHistory.findIndex((x) => x.modId === h.modId);
+      if (
+        existingIdx !== -1 &&
+        dedupedHistory[existingIdx].status === 'APPLIED_DIRECTLY' &&
+        (h.status === 'ACCEPTED' || h.status === 'REJECTED')
+      ) {
+        dedupedHistory[existingIdx] = { ...dedupedHistory[existingIdx], ...h };
+      }
+      continue;
     }
+    const normActor = String(h.modifiedBy || '').replace(/^@+/, '').toLowerCase();
+    const hKey = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${normActor}_${h.newAmount ?? ''}_${h.status || ''}_${h.editKind || ''}`;
+    if (seenHistKeys.has(hKey)) continue;
+
+    // Fuzzy dedup if one copy lacks modId or timestamps differ by <=15s for the exact same edit event
+    const hTime = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
+    const fuzzyIdx = dedupedHistory.findIndex((existing) => {
+      if (h.modId && existing.modId && h.modId !== existing.modId) return false;
+      const exActor = String(existing.modifiedBy || '').replace(/^@+/, '').toLowerCase();
+      const exTime = new Date(existing.modifiedAt || existing.requestedAt || 0).getTime();
+      return (
+        existing.status === h.status &&
+        exActor === normActor &&
+        Number(existing.previousAmount) === Number(h.previousAmount) &&
+        Number(existing.newAmount) === Number(h.newAmount) &&
+        String(existing.currency || '') === String(h.currency || '') &&
+        (existing.editKind || 'AMOUNT') === (h.editKind || 'AMOUNT') &&
+        String(existing.newNote || '') === String(h.newNote || '') &&
+        !isNaN(hTime) &&
+        !isNaN(exTime) &&
+        Math.abs(hTime - exTime) <= 15000
+      );
+    });
+    if (fuzzyIdx !== -1) {
+      if (!dedupedHistory[fuzzyIdx].modId && h.modId) {
+        dedupedHistory[fuzzyIdx] = { ...h, ...dedupedHistory[fuzzyIdx], modId: h.modId };
+        seenModIds.add(h.modId);
+      }
+      continue;
+    }
+
+    if (h.modId) seenModIds.add(h.modId);
+    seenHistKeys.add(hKey);
+    dedupedHistory.push(h);
   }
 
   dedupedHistory.sort((a, b) => {

@@ -1986,6 +1986,8 @@ export const apiService = {
     newNote?: string;
     newDueDate?: string;
     newReasons?: string[];
+    modId?: string;
+    modifiedAt?: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
     try {
       const res = await fetch('/api/transactions/edit-pending', {
@@ -2039,11 +2041,14 @@ export const apiService = {
       signedAmount?: number;
       originalCurrency?: string;
       note?: string;
+      dueDate?: string;
       reasons?: string[];
       category?: string;
     };
     walletCash?: number;
     mode?: AppSyncMode;
+    modId?: string;
+    modifiedAt?: string;
   }): Promise<{ success: boolean; updatedCount?: number; message?: string; error?: string }> {
     try {
       const res = await fetch('/api/transactions/edit-direct', {
@@ -2073,6 +2078,9 @@ export const apiService = {
     newReasons?: string[];
     newDueDate?: string;
     reason?: string;
+    modId?: string;
+    modifiedAt?: string;
+    requestedAt?: string;
   }): Promise<{
     success: boolean;
     appliedImmediately?: boolean;

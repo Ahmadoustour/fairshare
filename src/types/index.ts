@@ -86,7 +86,7 @@ export interface Transaction {
     newDueDate: string;
     extendedAt: string;
     reason?: string;
-    status?: 'ACCEPTED' | 'REJECTED';
+    status?: 'ACCEPTED' | 'REJECTED' | 'DIRECT';
   }>;
   lastExtensionStatus?: 'ACCEPTED' | 'REJECTED';
   lastExtensionRejectedBy?: string;
@@ -100,14 +100,19 @@ export interface Transaction {
     requestedAt: string;
   };
   pendingAmountModification?: {
+    modId?: string;
     requestedBy: string;
     requestedByRole: 'DEBTOR' | 'CREDITOR';
     previousAmount: number;
     newAmount: number;
     deltaAmount: number; // positive = debt increase, negative = debt decrease
     currency: CurrencyCode;
+    previousCurrency?: CurrencyCode;
+    previousNote?: string;
     newNote?: string;
+    previousReasons?: string[];
     newReasons?: string[];
+    previousDueDate?: string;
     newDueDate?: string;
     reason?: string;
     status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
@@ -127,12 +132,21 @@ export interface Transaction {
     isPartial?: boolean;
   };
   amountModificationHistory?: Array<{
+    modId?: string;
     modifiedBy: string;
-    modifiedByRole?: 'DEBTOR' | 'CREDITOR';
+    modifiedByRole?: 'DEBTOR' | 'CREDITOR' | 'OWNER';
     previousAmount: number;
     newAmount: number;
     deltaAmount: number;
     currency: CurrencyCode;
+    previousCurrency?: CurrencyCode;
+    previousNote?: string;
+    newNote?: string;
+    previousDueDate?: string;
+    newDueDate?: string;
+    previousReasons?: string[];
+    newReasons?: string[];
+    editKind?: 'AMOUNT' | 'DIRECT_EDIT' | 'PENDING_REQUEST_EDIT' | 'EXTENSION' | 'METADATA';
     requestedAt?: string;
     modifiedAt: string;
     reason?: string;

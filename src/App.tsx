@@ -1299,6 +1299,31 @@ export default function App() {
                   if (local) {
                     const isLocalSettled = local.settled === true;
                     const isServerSettled = st.settled === true;
+                    const modRec = reconcilePendingAmountModification(local, st);
+                    const extA = Array.isArray(local.extensionHistory) ? local.extensionHistory : [];
+                    const extB = Array.isArray(st.extensionHistory) ? st.extensionHistory : [];
+                    const extMap = new Map<string, any>();
+                    for (const item of [...extA, ...extB]) {
+                      if (!item) continue;
+                      const normActor = String(item.extendedBy || '').replace(/^@+/, '').toLowerCase();
+                      const normStatus = String(item.status || (item.reason?.includes('مرفوض') ? 'REJECTED' : 'ACCEPTED'));
+                      const k = `${item.extendedAt || ''}_${normActor}_${normStatus}`;
+                      const existing = extMap.get(k);
+                      if (!existing) {
+                        extMap.set(k, item);
+                      } else {
+                        extMap.set(k, {
+                          ...existing,
+                          ...item,
+                          newDueDate: item.newDueDate || existing.newDueDate || '',
+                          previousDueDate: item.previousDueDate || existing.previousDueDate,
+                          reason: (item.reason && item.reason.length >= (existing.reason || '').length) ? item.reason : existing.reason,
+                        });
+                      }
+                    }
+                    const mergedExt = Array.from(extMap.values()).sort(
+                      (a, b) => new Date(a.extendedAt || 0).getTime() - new Date(b.extendedAt || 0).getTime()
+                    );
                     return {
                       ...st,
                       ...local,
@@ -1311,6 +1336,11 @@ export default function App() {
                       repaymentHistory: (local.repaymentHistory?.length || 0) >= (st.repaymentHistory?.length || 0)
                         ? local.repaymentHistory
                         : st.repaymentHistory,
+                      amountModificationHistory: modRec.amountModificationHistory,
+                      pendingAmountModification: modRec.pendingAmountModification,
+                      negotiationTimestamps: modRec.negotiationTimestamps,
+                      negotiationCount: modRec.negotiationCount,
+                      ...(mergedExt.length > 0 ? { extensionHistory: mergedExt } : {}),
                     };
                   }
                   return st;
@@ -4614,14 +4644,52 @@ export default function App() {
       lastLocalWalletCashMutationRef.current = Date.now();
       mutationCooldownUntilRef.current = Date.now() + 4000;
 
+      const directNowIso = new Date().toISOString();
+      const directModId = `mod_dir_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const updatedTxs = transactions.map((t) => {
         if (t.id === tx.id) {
+          const prevAmt = t.originalAmount !== undefined ? Number(t.originalAmount) : Math.abs(Number(t.signedAmount || 0));
+          const prevCurr = (t.originalCurrency || settings.currency || 'USD') as CurrencyCode;
+          const prevNote = t.note;
+          const prevDueDate = t.dueDate;
+          const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
           const nextRemaining = tx.dueDate
             ? Math.max(0, Math.round((newAmt - actualRepaid) * 100) / 100)
             : t.remainingAmount;
           const nextSettled = tx.dueDate
             ? (nextRemaining !== undefined && nextRemaining <= 0)
             : Boolean(t.settled);
+
+          const hasAnyChange =
+            Math.abs(newAmt - prevAmt) > 0.0001 ||
+            targetCurrency !== prevCurr ||
+            (nextNote || '') !== (prevNote || '') ||
+            (nextDueDate || '') !== (prevDueDate || '') ||
+            JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []) ||
+            nextFlowType !== t.flowType;
+
+          const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+          if (hasAnyChange) {
+            modHist.push({
+              modId: directModId,
+              modifiedBy: authUser?.username || activeAccount.name,
+              modifiedByRole: 'OWNER',
+              previousAmount: prevAmt,
+              newAmount: newAmt,
+              deltaAmount: Math.round((newAmt - prevAmt) * 100) / 100,
+              currency: targetCurrency,
+              previousCurrency: prevCurr,
+              previousNote: prevNote,
+              newNote: nextNote,
+              previousDueDate: prevDueDate,
+              newDueDate: nextDueDate,
+              previousReasons: prevReasons,
+              newReasons: updatedReasons,
+              editKind: isRequestCashflow ? 'PENDING_REQUEST_EDIT' : 'DIRECT_EDIT',
+              modifiedAt: directNowIso,
+              status: 'APPLIED_DIRECTLY',
+            });
+          }
 
           return {
             ...t,
@@ -4641,6 +4709,8 @@ export default function App() {
             dueDate: nextDueDate,
             reasons: updatedReasons,
             category: nextCategory,
+            amountModificationHistory: modHist.length > 0 ? modHist : t.amountModificationHistory,
+            updatedAt: directNowIso,
           };
         }
         return t;
@@ -4677,6 +4747,8 @@ export default function App() {
             username: authUser.username,
             transactionId: tx.id,
             mode: activeAccount.mode,
+            modId: directModId,
+            modifiedAt: directNowIso,
             updates: {
               contactName: isRequestCashflow ? tx.contactName : nextContactName,
               flowType: nextFlowType,
@@ -4684,6 +4756,7 @@ export default function App() {
               signedAmount: nextSignedAmount,
               originalCurrency: targetCurrency,
               note: nextNote || '',
+              dueDate: nextDueDate,
               reasons: updatedReasons,
               category: nextCategory,
             },
@@ -4866,17 +4939,37 @@ export default function App() {
             ? updates.newReasons
             : tx.reasons;
 
+        const case2ModId = `mod_debt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const updatedTxs = transactions.map((t) => {
           if (t.id !== tx.id) return t;
+          const prevNote = t.note;
+          const prevDueDate = t.dueDate;
+          const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
+          const nextNoteVal = updates.newNote !== undefined ? (updates.newNote.trim() || undefined) : t.note;
+          const nextDueVal = updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate;
+          const metaChanged =
+            (nextNoteVal || '') !== (prevNote || '') ||
+            (nextDueVal || '') !== (prevDueDate || '') ||
+            JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []);
+
           const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
-          if (!metadataOnly) {
+          if (!metadataOnly || metaChanged) {
             modHist.push({
+              modId: case2ModId,
               modifiedBy: authUser?.username || activeAccount.name,
-              modifiedByRole: isCreditor ? 'CREDITOR' : 'DEBTOR',
+              modifiedByRole: isSinglePartyDirect ? 'OWNER' : (isCreditor ? 'CREDITOR' : 'DEBTOR'),
               previousAmount: currentEffective,
               newAmount: normalizedNew,
               deltaAmount: deltaAmt,
               currency: txCurr,
+              previousCurrency: (t.originalCurrency || txCurr) as CurrencyCode,
+              previousNote: prevNote,
+              newNote: nextNoteVal,
+              previousDueDate: prevDueDate,
+              newDueDate: nextDueVal,
+              previousReasons: prevReasons,
+              newReasons: updatedReasons,
+              editKind: isSinglePartyDirect ? 'DIRECT_EDIT' : (metadataOnly ? 'METADATA' : 'AMOUNT'),
               modifiedAt: nowIso,
               reason: updates.newNote,
               status: 'APPLIED_DIRECTLY',
@@ -4887,9 +4980,10 @@ export default function App() {
             originalAmount: nextTotalOrig,
             remainingAmount: nextRemaining,
             settled: nextRemaining <= 0,
+            settledAt: nextRemaining <= 0 ? (t.settledAt || nowIso) : t.settledAt,
             signedAmount: isCreditor ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
-            note: updates.newNote !== undefined ? updates.newNote : t.note,
-            dueDate: updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate,
+            note: nextNoteVal,
+            dueDate: nextDueVal,
             reasons: updatedReasons,
             category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
             amountModificationHistory: modHist,
@@ -4939,6 +5033,8 @@ export default function App() {
                 newReasons: updates.newReasons,
                 newDueDate: updates.newDueDate,
                 reason: updates.newNote,
+                modId: case2ModId,
+                modifiedAt: nowIso,
               })
             ).catch(() => {});
           }
@@ -4999,15 +5095,21 @@ export default function App() {
       }
 
       const actorHandle = authUser?.username || activeAccount.name;
+      const case2PendingModId = `mod_debt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const pendingModObj: NonNullable<Transaction['pendingAmountModification']> = {
+        modId: case2PendingModId,
         requestedBy: actorHandle,
         requestedByRole: isCreditor ? 'CREDITOR' : 'DEBTOR',
         previousAmount: currentEffective,
         newAmount: normalizedNew,
         deltaAmount: deltaAmt,
         currency: txCurr,
+        previousCurrency: (tx.originalCurrency || txCurr) as CurrencyCode,
+        previousNote: tx.note,
         newNote: updates.newNote,
+        previousReasons: Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined),
         newReasons: updates.newReasons,
+        previousDueDate: tx.dueDate,
         newDueDate: updates.newDueDate,
         reason: updates.newNote,
         status: 'PENDING',
@@ -5040,6 +5142,9 @@ export default function App() {
               newReasons: updates.newReasons,
               newDueDate: updates.newDueDate,
               reason: updates.newNote,
+              modId: case2PendingModId,
+              requestedAt: nowIso,
+              modifiedAt: nowIso,
             })
           );
           if (res.success && res.message) {
@@ -5104,6 +5209,7 @@ export default function App() {
     }
 
     let replacedOne = false;
+    const pendingModId = `mod_pend_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const updatedTxs: Transaction[] = [];
 
     for (const t of transactions) {
@@ -5115,6 +5221,11 @@ export default function App() {
       if (isTarget) {
         if (!replacedOne) {
           const isNegative = (t.signedAmount || 0) < 0;
+          const prevAmt = t.originalAmount !== undefined ? Number(t.originalAmount) : Math.abs(t.signedAmount || 0);
+          const prevCurr = (t.originalCurrency || settings.currency || 'USD') as CurrencyCode;
+          const prevNote = t.note;
+          const prevDueDate = t.dueDate;
+          const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
           const targetCurrency = (updates.newCurrency || t.originalCurrency || settings.currency || 'USD') as CurrencyCode;
           const newAmt = updates.newAmount !== undefined ? updates.newAmount : (t.originalAmount || Math.abs(t.signedAmount));
           const baseUsd = convertToBase(newAmt, targetCurrency);
@@ -5122,16 +5233,50 @@ export default function App() {
             Array.isArray(updates.newReasons) && updates.newReasons.length > 0
               ? updates.newReasons
               : t.reasons;
+          const nextNoteVal = updates.newNote !== undefined ? (updates.newNote.trim() || undefined) : t.note;
+          const nextDueVal = updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate;
+
+          const hasAnyChange =
+            Math.abs(newAmt - prevAmt) > 0.0001 ||
+            targetCurrency !== prevCurr ||
+            (nextNoteVal || '') !== (prevNote || '') ||
+            (nextDueVal || '') !== (prevDueDate || '') ||
+            JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []);
+
+          const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+          if (hasAnyChange) {
+            modHist.push({
+              modId: pendingModId,
+              modifiedBy: authUser?.username || activeAccount.name,
+              modifiedByRole: isNegative ? 'CREDITOR' : 'DEBTOR',
+              previousAmount: prevAmt,
+              newAmount: newAmt,
+              deltaAmount: Math.round((newAmt - prevAmt) * 100) / 100,
+              currency: targetCurrency,
+              previousCurrency: prevCurr,
+              previousNote: prevNote,
+              newNote: nextNoteVal,
+              previousDueDate: prevDueDate,
+              newDueDate: nextDueVal,
+              previousReasons: prevReasons,
+              newReasons: updatedReasons,
+              editKind: 'PENDING_REQUEST_EDIT',
+              modifiedAt: editPendingIso,
+              status: 'APPLIED_DIRECTLY',
+            });
+          }
+
           updatedTxs.push({
             ...t,
             originalAmount: newAmt,
             signedAmount: isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd),
             originalCurrency: targetCurrency,
-            note: updates.newNote !== undefined ? updates.newNote : t.note,
-            dueDate: updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate,
+            note: nextNoteVal,
+            dueDate: nextDueVal,
             reasons: updatedReasons,
             category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
             remainingAmount: t.remainingAmount !== undefined ? newAmt : undefined,
+            amountModificationHistory: modHist.length > 0 ? modHist : t.amountModificationHistory,
             updatedAt: editPendingIso,
           });
           replacedOne = true;
@@ -5186,6 +5331,8 @@ export default function App() {
             newNote: updates.newNote,
             newDueDate: updates.newDueDate,
             newReasons: updates.newReasons,
+            modId: pendingModId,
+            modifiedAt: editPendingIso,
           })
         );
         if (res.success && res.message) {
@@ -5317,18 +5464,30 @@ export default function App() {
           (t.originalTxId && t.originalTxId === tx.id);
         if (!isMatch) return t;
         const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
-        modHist.push({
-          modifiedBy: pendingMod.requestedBy,
-          modifiedByRole: pendingMod.requestedByRole,
-          previousAmount: prevAmt,
-          newAmount: approvedNewAmt,
-          deltaAmount: modDelta,
-          currency: txCurr,
-          requestedAt: pendingMod.requestedAt,
-          modifiedAt: nowIso,
-          reason: pendingMod.reason,
-          status: 'ACCEPTED',
-        });
+        const acceptModId = pendingMod.modId || `mod_acc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        if (!modHist.some((h) => h.modId && h.modId === acceptModId)) {
+          modHist.push({
+            modId: acceptModId,
+            modifiedBy: pendingMod.requestedBy,
+            modifiedByRole: pendingMod.requestedByRole,
+            previousAmount: prevAmt,
+            newAmount: approvedNewAmt,
+            deltaAmount: modDelta,
+            currency: txCurr,
+            previousCurrency: pendingMod.previousCurrency,
+            previousNote: pendingMod.previousNote ?? t.note,
+            newNote: pendingMod.newNote,
+            previousDueDate: pendingMod.previousDueDate ?? t.dueDate,
+            newDueDate: pendingMod.newDueDate,
+            previousReasons: pendingMod.previousReasons ?? t.reasons,
+            newReasons: pendingMod.newReasons,
+            editKind: Math.abs(modDelta) < 0.001 ? 'METADATA' : 'AMOUNT',
+            requestedAt: pendingMod.requestedAt,
+            modifiedAt: nowIso,
+            reason: pendingMod.reason,
+            status: 'ACCEPTED',
+          });
+        }
         const isNegativeSigned = isDatedRequestCashflow
           ? (t.flowType === 'EXPENSE' || t.requestCashflowKind === 'EXPENSE' || (t.signedAmount || 0) < 0)
           : isCreditor;
@@ -5342,6 +5501,7 @@ export default function App() {
           originalAmount: nextTotalOrig,
           remainingAmount: nextRemaining,
           settled: nextRemaining <= 0,
+          settledAt: nextRemaining <= 0 ? (t.settledAt || nowIso) : t.settledAt,
           signedAmount: isNegativeSigned ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
           note: pendingMod.newNote !== undefined ? pendingMod.newNote : t.note,
           reasons:
@@ -5380,6 +5540,8 @@ export default function App() {
             actorUsername: authUser.username,
             counterpartyUsername: pendingMod.requestedBy,
             actionType: 'ACCEPT',
+            modId: pendingMod.modId,
+            modifiedAt: nowIso,
           })
         ).catch(() => {});
       }
@@ -5420,21 +5582,33 @@ export default function App() {
         (t.originalTxId && t.originalTxId === tx.id);
       if (!isMatch) return t;
       const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
-      modHist.push({
-        modifiedBy: pendingMod.requestedBy,
-        modifiedByRole: pendingMod.requestedByRole,
-        previousAmount: pendingMod.previousAmount,
-        newAmount: pendingMod.newAmount,
-        deltaAmount: pendingMod.deltaAmount,
-        currency: txCurr,
-        requestedAt: pendingMod.requestedAt,
-        modifiedAt: nowIso,
-        reason:
-          action === 'CANCEL'
-            ? (isArabic ? 'تم إلغاء الطلب من المرسل' : 'Cancelled by requester')
-            : (isArabic ? 'تم رفض التعديل وبقي المبلغ الأصلي دون تغيير' : 'Modification rejected'),
-        status: 'REJECTED',
-      });
+      const rejModId = pendingMod.modId || `mod_rej_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      if (!modHist.some((h) => h.modId && h.modId === rejModId)) {
+        modHist.push({
+          modId: rejModId,
+          modifiedBy: pendingMod.requestedBy,
+          modifiedByRole: pendingMod.requestedByRole,
+          previousAmount: pendingMod.previousAmount,
+          newAmount: pendingMod.newAmount,
+          deltaAmount: pendingMod.deltaAmount,
+          currency: txCurr,
+          previousCurrency: pendingMod.previousCurrency,
+          previousNote: pendingMod.previousNote ?? t.note,
+          newNote: pendingMod.newNote,
+          previousDueDate: pendingMod.previousDueDate ?? t.dueDate,
+          newDueDate: pendingMod.newDueDate,
+          previousReasons: pendingMod.previousReasons ?? t.reasons,
+          newReasons: pendingMod.newReasons,
+          editKind: Math.abs(Number(pendingMod.deltaAmount || 0)) < 0.001 ? 'METADATA' : 'AMOUNT',
+          requestedAt: pendingMod.requestedAt,
+          modifiedAt: nowIso,
+          reason:
+            action === 'CANCEL'
+              ? (isArabic ? 'تم إلغاء الطلب من المرسل' : 'Cancelled by requester')
+              : (isArabic ? 'تم رفض التعديل وبقي المبلغ الأصلي دون تغيير' : 'Modification rejected'),
+          status: 'REJECTED',
+        });
+      }
       const nextT: Transaction = {
         ...t,
         amountModificationHistory: modHist,
@@ -5464,6 +5638,8 @@ export default function App() {
           actorUsername: authUser.username,
           counterpartyUsername: counterparty,
           actionType: action,
+          modId: pendingMod.modId,
+          modifiedAt: nowIso,
         })
       ).catch(() => {});
     }
@@ -5631,16 +5807,58 @@ export default function App() {
       ? tx.originalAmount
       : (tx.remainingAmount !== undefined ? tx.remainingAmount : Math.abs(tx.signedAmount));
 
+    const negModId = `mod_neg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const pendingMod = {
+      modId: negModId,
       requestedBy: authUser?.username || activeAccount.name,
       requestedByRole: (isCreditor ? 'CREDITOR' : 'DEBTOR') as 'CREDITOR' | 'DEBTOR',
       previousAmount: currentBaseAmt,
       newAmount: proposedAmount,
       deltaAmount: proposedAmount - currentBaseAmt,
       currency,
+      previousCurrency: (tx.originalCurrency || currency) as CurrencyCode,
+      previousNote: tx.note,
+      previousDueDate: tx.dueDate,
+      previousReasons: Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined),
       reason: reason || (isArabic ? `اقتراح مفاوضة (الجولة ${newRounds} من 3 خلال 24 ساعة)` : `Negotiation proposal (Round ${newRounds} of 3 in 24h)`),
       status: 'PENDING' as const,
       requestedAt: nowIso,
+    };
+
+    const applyLocalCounterSuperseded = (t: Transaction) => {
+      const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+      const prevMod = t.pendingAmountModification;
+      if (
+        prevMod?.status === 'PENDING' &&
+        String(prevMod.requestedBy || '').toLowerCase().replace(/^@+/, '') !==
+          String(authUser?.username || activeAccount.name || '').toLowerCase().replace(/^@+/, '')
+      ) {
+        const supId = prevMod.modId || `mod_sup_${Date.now()}`;
+        if (!modHist.some((h) => h.modId && h.modId === supId)) {
+          modHist.push({
+            modId: supId,
+            modifiedBy: prevMod.requestedBy,
+            modifiedByRole: prevMod.requestedByRole,
+            previousAmount: prevMod.previousAmount,
+            newAmount: prevMod.newAmount,
+            deltaAmount: prevMod.deltaAmount,
+            currency: prevMod.currency,
+            previousCurrency: prevMod.previousCurrency,
+            previousNote: prevMod.previousNote,
+            newNote: prevMod.newNote,
+            previousDueDate: prevMod.previousDueDate,
+            newDueDate: prevMod.newDueDate,
+            previousReasons: prevMod.previousReasons,
+            newReasons: prevMod.newReasons,
+            editKind: Math.abs(Number(prevMod.deltaAmount || 0)) < 0.001 ? 'METADATA' : 'AMOUNT',
+            requestedAt: prevMod.requestedAt,
+            modifiedAt: nowIso,
+            reason: prevMod.reason || (isArabic ? 'تم تقديم اقتراح مفاوضة مضاد' : 'Superseded by counter-proposal'),
+            status: 'REJECTED',
+          });
+        }
+      }
+      return modHist;
     };
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
@@ -5661,9 +5879,69 @@ export default function App() {
             actionType: 'PROPOSE_OR_APPLY',
             newAmount: proposedAmount,
             currency,
-            reason: reason || (isArabic ? `اقتراح مفاوضة (الجولة ${newRounds} من 3 خلال 24 ساعة)` : `Negotiation proposal (Round ${newRounds} of 3 in 24h)`),
+            reason: pendingMod.reason,
+            modId: negModId,
+            requestedAt: nowIso,
+            modifiedAt: nowIso,
           })
         );
+        if (res && res.appliedImmediately) {
+          const nextRemaining = Math.max(0, Math.round((proposedAmount - actualRepaid) * 100) / 100);
+          const nextSettled = nextRemaining <= 0;
+          const updatedTxs = transactions.map((t) => {
+            const isTarget =
+              t.id === tx.id ||
+              (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
+              (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId));
+            if (!isTarget) return t;
+            const modHist = applyLocalCounterSuperseded(t);
+            if (!modHist.some((h) => h.modId === negModId)) {
+              modHist.push({
+                modId: negModId,
+                modifiedBy: authUser.username,
+                modifiedByRole: isCreditor ? 'CREDITOR' : 'DEBTOR',
+                previousAmount: currentBaseAmt,
+                newAmount: proposedAmount,
+                deltaAmount: proposedAmount - currentBaseAmt,
+                currency,
+                previousCurrency: (t.originalCurrency || currency) as CurrencyCode,
+                editKind: 'AMOUNT',
+                modifiedAt: nowIso,
+                reason: pendingMod.reason,
+                status: 'APPLIED_DIRECTLY',
+              });
+            }
+            const nextSigned = (t.signedAmount || 0) < 0 ? -Math.abs(baseUsd) : Math.abs(baseUsd);
+            const updated: Transaction = {
+              ...t,
+              originalAmount: proposedAmount,
+              remainingAmount: nextRemaining,
+              settled: nextSettled,
+              settledAt: nextSettled ? (t.settledAt || nowIso) : t.settledAt,
+              signedAmount: nextSigned,
+              originalCurrency: currency,
+              negotiationCount: newRounds,
+              amountModificationHistory: modHist,
+              updatedAt: nowIso,
+            };
+            delete updated.pendingAmountModification;
+            return updated;
+          });
+          const deduped = deduplicateLedgerTransactions(updatedTxs);
+          const updatedContacts = recalculateContactBalances(contacts, deduped);
+          setContacts(updatedContacts);
+          storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+          setTransactions(deduped);
+          storageService.saveTransactions(deduped, activeAccount.id, activeAccount.mode);
+          syncCurrentLedger(updatedContacts, deduped);
+          showToast(
+            res.message ||
+              (isArabic
+                ? `✓ تم تخفيض الدين فوراً إلى (${proposedAmount} ${currency}) بنجاح`
+                : `✓ Debt immediately reduced to (${proposedAmount} ${currency})`)
+          );
+          return;
+        }
         if (res && (res as any).transaction) {
           const authTx = (res as any).transaction;
           const mergedTxs = transactions.map((t) => {
@@ -5694,11 +5972,13 @@ export default function App() {
         (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
         (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId));
       if (isTarget) {
+        const modHist = applyLocalCounterSuperseded(t);
         return {
           ...t,
           negotiationCount: newRounds,
           negotiationTimestamps: updatedTimestamps,
           pendingAmountModification: pendingMod,
+          amountModificationHistory: modHist.length > 0 ? modHist : t.amountModificationHistory,
           updatedAt: nowIso,
         };
       }
@@ -6160,6 +6440,7 @@ export default function App() {
           newDueDate,
           extendedAt: new Date().toISOString(),
           reason,
+          status: 'DIRECT',
         });
         const updated: Transaction = {
           ...t,
@@ -6178,7 +6459,10 @@ export default function App() {
     syncCurrentLedger(contacts, updatedTxs);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
-      const counterparty = targetTx?.targetUsername || targetTx?.contactName?.replace(/^@/, '');
+      const myU = authUser.username.toLowerCase().replace(/^@+/, '');
+      const sU = (targetTx?.senderUsername || '').toLowerCase().replace(/^@+/, '');
+      const tU = (targetTx?.targetUsername || '').toLowerCase().replace(/^@+/, '');
+      const counterparty = (sU && sU !== myU ? targetTx?.senderUsername : tU && tU !== myU ? targetTx?.targetUsername : targetTx?.contactName)?.replace(/^@+/, '');
       runTrackedMutation(
         apiService.extendDebtOnline({
           transactionId: txId,
@@ -6251,7 +6535,10 @@ export default function App() {
     syncCurrentLedger(contacts, updatedTxs);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
-      const counterparty = targetTx?.senderUsername || targetTx?.contactName?.replace(/^@/, '');
+      const myU = authUser.username.toLowerCase().replace(/^@+/, '');
+      const sU = (targetTx?.senderUsername || '').toLowerCase().replace(/^@+/, '');
+      const tU = (targetTx?.targetUsername || '').toLowerCase().replace(/^@+/, '');
+      const counterparty = (sU && sU !== myU ? targetTx?.senderUsername : tU && tU !== myU ? targetTx?.targetUsername : targetTx?.contactName)?.replace(/^@+/, '');
       runTrackedMutation(
         apiService.extendDebtOnline({
           transactionId: txId,
@@ -6315,6 +6602,7 @@ export default function App() {
           newDueDate: newDue,
           extendedAt: new Date().toISOString(),
           reason: t.pendingExtension?.reason,
+          status: 'ACCEPTED',
         });
         const updated: Transaction = {
           ...t,
