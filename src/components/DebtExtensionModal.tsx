@@ -100,7 +100,7 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (transaction.settled) {
-      setError(isArabic ? 'لا يمكن تمديد أجل دين تم سداده وتسويته بالفعل' : 'Cannot extend a debt that is already settled');
+      setError(isArabic ? 'لا يمكن تمديد أجل دين تم سداده وتصفيته بالفعل' : 'Cannot extend a debt that is already settled');
       return;
     }
     if (transaction.status === 'REJECTED') {

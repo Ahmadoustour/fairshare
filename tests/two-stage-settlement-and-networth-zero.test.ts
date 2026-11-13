@@ -238,7 +238,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     expect(resNewDebt.status).toBe(409);
     expect(resNewDebt.body.conflict).toBe(true);
-    expect(resNewDebt.body.error).toContain('يوجد طلب تسوية وسداد معلق حالياً');
+    expect(resNewDebt.body.error).toContain('يوجد طلب تصفية وسداد معلق حالياً');
 
     // 3. Third-party friend C can still send a transaction to Friend A without any block (Strict Peer Isolation)
     const thirdPartyTx = {

@@ -10766,7 +10766,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         return res.status(409).json({
           success: false,
           conflict: true,
-          error: 'يوجد طلب تسوية وسداد معلق حالياً بين هذين الحسابين وبانتظار اعتماده. لا يمكن إرسال معاملات أو ديون جديدة حتى يتم البت في طلب التسوية أولاً لمنع تضارب الحسابات.',
+          error: 'يوجد طلب تصفية وسداد معلق حالياً بين هذين الحسابين وبانتظار اعتماده. لا يمكن إرسال معاملات أو ديون جديدة حتى يتم البت في طلب التصفية أولاً لمنع تضارب الحسابات.',
         });
       }
     }
@@ -11229,8 +11229,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       let notifTitle = '📩 معاملة جديدة بانتظار موافقتك!';
       let notifMsg = `أرسل لك @${cleanSenderUser} معاملة جديدة بمبلغ (${txAmt} ${txCurr}). يرجى المراجعة والقبول أو الرفض.`;
       if (isNewSettlementReq) {
-        notifTitle = '🤝 طلب تسوية وتصفية حساب بانتظار موافقتك!';
-        notifMsg = `أرسل لك @${cleanSenderUser} طلب تسوية وتصفية ديون بمبلغ (${txAmt} ${txCurr})${transaction.note ? ` [${transaction.note}]` : ''}. يرجى المراجعة والاعتماد أو الرفض.`;
+        notifTitle = '🤝 طلب تصفية حساب بانتظار موافقتك!';
+        notifMsg = `أرسل لك @${cleanSenderUser} طلب تصفية ديون بمبلغ (${txAmt} ${txCurr})${transaction.note ? ` [${transaction.note}]` : ''}. يرجى المراجعة والاعتماد أو الرفض.`;
       } else if (transaction.isRequestCashflow || transaction.flowType === 'EXPENSE' || transaction.flowType === 'INCOME') {
         if (transaction.flowType === 'EXPENSE') {
           notifTitle = '🧾 طلب تسجيل مصروف بانتظار موافقتك!';
@@ -11636,7 +11636,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       debtCurrency: debtCurrency,
                       exchangeRate: isCross && paidAmt > 0 ? (origDebtAmt / paidAmt) : 1,
                       date: new Date().toISOString(),
-                      note: `تم تأكيد استلام سداد وتصفية كامل الدين بموجب تسوية الحساب المعتمدة (${origDebtAmt} ${debtCurrency}) بواسطة @${cleanResponder} ✓`,
+                      note: `تم تأكيد استلام سداد وتصفية كامل الدين بموجب تصفية الحساب المعتمدة (${origDebtAmt} ${debtCurrency}) بواسطة @${cleanResponder} ✓`,
                     });
                     debtTx.updatedAt = new Date().toISOString();
                   }
@@ -12375,8 +12375,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             finalNotifTitle = '🤝 ✓ تم اعتماد سداد وتصفية الحساب!';
             finalNotifMsg = `قام @${cleanResponder} بالموافقة على طلب السداد (${respAmt} ${respCurr}) وتمت تصفية المعاملات بنجاح ✓`;
           } else if (!isCancelledBySender) {
-            finalNotifTitle = '✕ تم رفض طلب تسوية الحساب';
-            finalNotifMsg = `قام @${cleanResponder} برفض طلب تسوية الحساب (${respAmt} ${respCurr}). ستبقى المعاملة مسجلة كـ مرفوضة.`;
+            finalNotifTitle = '✕ تم رفض طلب تصفية الحساب';
+            finalNotifMsg = `قام @${cleanResponder} برفض طلب تصفية الحساب (${respAmt} ${respCurr}). ستبقى المعاملة مسجلة كـ مرفوضة.`;
           }
         }
 
@@ -12466,7 +12466,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     if (matchedTargetTx.settled || anySettled) {
       return res.status(400).json({
         success: false,
-        error: 'لا يمكن تمديد مهلة معاملة دين تمت تسويتها وسدادها بالفعل',
+        error: 'لا يمكن تمديد مهلة معاملة دين تمت تصفيتها وسدادها بالفعل',
       });
     }
 
@@ -12769,7 +12769,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
         if (matchedTargetTx.settled) {
           return res.status(400).json({
             success: false,
-            error: 'لا يمكن إرسال تذكير سداد لمعاملة دين تمت تسويتها وسدادها بالفعل',
+            error: 'لا يمكن إرسال تذكير سداد لمعاملة دين تمت تصفيتها وسدادها بالفعل',
           });
         }
         if (matchedTargetTx.status === 'REJECTED') {
@@ -12893,7 +12893,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       return res.status(409).json({
         success: false,
         conflict: true,
-        error: 'تعارض لحظي: المعاملة قيد البت أو التسوية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
+        error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
       });
     }
 
@@ -12914,7 +12914,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
           return res.status(409).json({
             success: false,
             conflict: true,
-            error: 'تعارض لحظي: المعاملة قيد البت أو التسوية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
+            error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
           });
         }
         await putCloudflareKV(lockKey, { lockedAt: Date.now(), editor: cleanSender, action: 'EDIT' });
@@ -12933,7 +12933,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         return res.status(409).json({
           success: false,
           conflict: true,
-          error: 'تعارض لحظي: المعاملة قيد البت أو التسوية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
+          error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
         });
       }
 
@@ -13703,7 +13703,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       return res.status(409).json({
         success: false,
         conflict: true,
-        error: 'تعارض لحظي: المعاملة قيد المعالجة أو التسوية في هذه اللحظة (409 Conflict)',
+        error: 'تعارض لحظي: المعاملة قيد المعالجة أو التصفية في هذه اللحظة (409 Conflict)',
       });
     }
 
@@ -13764,7 +13764,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     if (refTx.settled) {
       return res.status(400).json({
         success: false,
-        error: 'لا يمكن تعديل مبلغ دين تمت تسويته وسداده بالكامل',
+        error: 'لا يمكن تعديل مبلغ دين تمت تصفيته وسداده بالكامل',
       });
     }
 
@@ -14785,7 +14785,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
   const cleanTxId = String(transactionId || debtTransactionId || id || '').trim();
 
   if (!cleanTxId) {
-    return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للتسوية' });
+    return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للتصفية' });
   }
 
   if (amount !== undefined && (typeof amount !== 'number' || isNaN(amount) || amount < 0.05)) {
@@ -14797,7 +14797,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     return res.status(409).json({
       success: false,
       conflict: true,
-      error: 'طلب تسوية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
+      error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
     });
   }
 
@@ -14825,21 +14825,21 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     return res.status(409).json({
       success: false,
       conflict: true,
-      error: 'تمت تسوية هذه المعاملة مسبقاً ولا يمكن تسويتها مرة أخرى (409 Conflict: Already Settled)',
+      error: 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)',
     });
   }
 
   if (targetTx.status === 'PENDING_APPROVAL') {
     return res.status(400).json({
       success: false,
-      error: 'لا يمكن تسوية معاملة ما زالت قيد الانتظار ولم يتم قبولها واعتمادها بعد من الطرف الآخر',
+      error: 'لا يمكن تصفية معاملة ما زالت قيد الانتظار ولم يتم قبولها واعتمادها بعد من الطرف الآخر',
     });
   }
 
   if (targetTx.status === 'REJECTED') {
     return res.status(400).json({
       success: false,
-      error: 'لا يمكن تسوية معاملة مرفوضة أو ملغاة',
+      error: 'لا يمكن تصفية معاملة مرفوضة أو ملغاة',
     });
   }
 
@@ -14859,7 +14859,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
       payerUsername: payerUsername || targetTx.targetUsername || 'payer',
       amount: settleAmt,
       date: new Date().toISOString(),
-      note: 'تسوية ذرية نهائية مكتملة',
+      note: 'تصفية ذرية نهائية مكتملة',
     };
     const creditedEntries = new Set<any>();
 
@@ -14903,10 +14903,10 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
       settled: true,
       transactionId: cleanTxId,
       amountSettled: settleAmt,
-      message: 'تمت تسوية الدين وتحديث كاش المحفظة لمرة واحدة فقط بنجاح وتأمين القفل الذري ✓',
+      message: 'تمت تصفية الدين وتحديث كاش المحفظة لمرة واحدة فقط بنجاح وتأمين القفل الذري ✓',
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة التسوية' });
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة التصفية' });
   } finally {
     activeResolvingTransactions.delete(cleanTxId);
     recentlyResolvedTransactions.set(cleanTxId, Date.now());
@@ -15028,7 +15028,7 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
         payerUsername: cleanPayer,
         amount: appliedAmt,
         date: new Date().toISOString(),
-        note: isFullSettlement ? `سداد متعدد (FIFO): تسوية كاملة` : `سداد متعدد (FIFO): دفعة جزئية بقيمة ${appliedAmt}`,
+        note: isFullSettlement ? `سداد متعدد (FIFO): تصفية كاملة` : `سداد متعدد (FIFO): دفعة جزئية بقيمة ${appliedAmt}`,
       };
 
       // Synchronize across ALL ledgers containing this debt
@@ -15391,7 +15391,7 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       return res.status(400).json({
         success: false,
         alreadySettled: true,
-        error: 'معاملة الدين هذه مسواة ومغلقة بالكامل مسبقاً ولا يمكن إجراء سداد إضافي عليها',
+        error: 'معاملة الدين هذه مصفّاة ومغلقة بالكامل مسبقاً ولا يمكن إجراء سداد إضافي عليها',
       });
     }
 
@@ -15422,7 +15422,7 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       creditedAmountInC,
       rates: { rateAtoB, rateBtoC, rateAtoC },
       date: new Date().toISOString(),
-      note: note || `تسوية ثلاثية العملات: سُدد ${payAmtB} ${currB} وأسقط ${settledAmountInA} ${currA} وقُيد ${creditedAmountInC} ${currC}`,
+      note: note || `تصفية ثلاثية العملات: سُدد ${payAmtB} ${currB} وأسقط ${settledAmountInA} ${currA} وقُيد ${creditedAmountInC} ${currC}`,
     };
 
     let latestTriHistory: any[] = [];
@@ -15462,10 +15462,10 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       remainingAmount: newRemaining,
       isSettled,
       repaymentHistory: latestTriHistory,
-      message: `تمت التسوية ثلاثية العملات بنجاح دون أي انحراف في أسعار الصرف ✓`,
+      message: `تمت التصفية ثلاثية العملات بنجاح دون أي انحراف في أسعار الصرف ✓`,
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة التسوية الثلاثية' });
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة التصفية الثلاثية' });
   }
 });
 
@@ -15625,7 +15625,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
         transactionsAdded,
         conflictsResolved,
       },
-      message: `تم دمج النسخ الاحتياطية بذكاء: إضافة ${transactionsAdded} معاملة جديدة وتسوية ${conflictsResolved} تعارض بنجاح دون أي مسح للبيانات ✓`,
+      message: `تم دمج النسخ الاحتياطية بذكاء: إضافة ${transactionsAdded} معاملة جديدة وتصفية ${conflictsResolved} تعارض بنجاح دون أي مسح للبيانات ✓`,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في دمج النسخة الاحتياطية' });

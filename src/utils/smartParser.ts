@@ -7,7 +7,7 @@
  * - Net Balance:
  *     Sum > 0  => "You owe [Contact] $X" (أنت مدين لـ [فلان] بـ)
  *     Sum < 0  => "[Contact] owes you $X" ([فلان] مدين لك بـ)
- *     Sum == 0 => "All settled up" (الحساب متسوي بالكامل)
+ *     Sum == 0 => "All settled up" (الحساب مصفّى بالكامل)
  */
 
 import { NetBalance, SmartInterpretation, Transaction, SimplifiedDebt, Contact, CurrencyCode, FlowType } from '../types';
@@ -449,7 +449,7 @@ export function generateWhatsAppSummary(
   );
 
   let statusEmoji = '🤝';
-  let statusStatement = isArabic ? 'الحساب متسوي بالكامل!' : 'All settled up!';
+  let statusStatement = isArabic ? 'الحساب مصفّى بالكامل!' : 'All settled up!';
 
   if (netBalance.status === 'YOU_OWE') {
     statusEmoji = '🔴';
@@ -604,7 +604,7 @@ export function generateTransactionWhatsAppMessage(
   }
 
   if (tx.settled) {
-    msg += `✅ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'متسوية بالكامل' : 'Settled'}\n`;
+    msg += `✅ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'مصفّاة بالكامل' : 'Settled'}\n`;
   } else if (tx.status === 'PENDING_APPROVAL') {
     msg += `⏳ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'قيد الموافقة' : 'Pending Approval'}\n`;
   }

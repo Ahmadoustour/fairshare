@@ -2018,7 +2018,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <div className="flex items-center justify-between text-xs py-2 px-3 rounded-xl bg-white dark:bg-[#13161F]/70 border border-slate-200 dark:border-zinc-800/70 shadow-xs">
                               <span className="text-slate-500 dark:text-zinc-400 font-medium flex items-center gap-1.5">
                                 <span>⚖️</span>
-                                <span>{isArabic ? 'اتفاقية تسوية العملة عند السداد:' : 'Settlement Agreement:'}</span>
+                                <span>{isArabic ? 'اتفاقية تصفية العملة عند السداد:' : 'Settlement Agreement:'}</span>
                               </span>
                               <span className="font-bold text-slate-800 dark:text-zinc-200">
                                 {tx.settlementRateType === 'FIXED_AT_CREATION'
@@ -2544,7 +2544,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               {tx.pendingSettlement?.status === 'PENDING' ? (
                                 <div className="w-full py-2.5 px-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs">
                                   <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                                  <span>{isArabic ? '⏳ طلب السداد قيد المراجعة وبانتظار موافقة الدائن' : '⏳ Settlement request awaiting creditor approval'}</span>
+                                  <span>{isArabic ? '⏳ طلب السداد قيد الانتظار' : '⏳ Settlement request pending'}</span>
                                 </div>
                               ) : (
                                 <button
@@ -2788,7 +2788,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               : (txToDelete?.flowType === 'EXPENSE' || txToDelete?.requestCashflowKind === 'EXPENSE' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.type === 'EXPENSE')))
               ? (isArabic ? 'تأكيد حذف معاملة المصاريف المرفوضة' : 'Confirm Delete Rejected Expense Transaction')
               : txToDelete?.subType === 'SETTLEMENT'
-              ? (isArabic ? 'تأكيد حذف معاملة التسوية المرفوضة' : 'Confirm Delete Rejected Settlement Transaction')
+              ? (isArabic ? 'تأكيد حذف معاملة التصفية المرفوضة' : 'Confirm Delete Rejected Settlement Transaction')
               : ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.flowType === 'YOU_PAID_THEM')
               ? (isArabic ? 'تأكيد حذف معاملة الدين لك المرفوضة' : 'Confirm Delete Rejected Debt Transaction')
               : (isArabic ? 'تأكيد حذف معاملة الدين عليك المرفوضة' : 'Confirm Delete Rejected Debt Transaction')
@@ -2811,7 +2811,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
             : (txToDelete?.flowType === 'EXPENSE' || txToDelete?.requestCashflowKind === 'EXPENSE' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.type === 'EXPENSE')))
             ? (isArabic ? 'تأكيد حذف معاملة المصاريف' : 'Confirm Delete Expense Transaction')
             : txToDelete?.subType === 'SETTLEMENT'
-            ? (isArabic ? 'تأكيد حذف معاملة التسوية' : 'Confirm Delete Settlement Transaction')
+            ? (isArabic ? 'تأكيد حذف معاملة التصفية' : 'Confirm Delete Settlement Transaction')
             : (!txToDelete?.settled || txToDelete?.isDirectDebt)
             ? (isArabic
                 ? ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.flowType === 'YOU_PAID_THEM'

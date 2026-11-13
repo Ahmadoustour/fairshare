@@ -792,7 +792,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                   <div
                                     className="py-1 px-2.5 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1 select-none"
                                     title={isInitiatedByMe
-                                      ? (isArabic ? 'طلب السداد قيد المراجعة وبانتظار موافقة الدائن' : 'Settlement request pending creditor approval')
+                                      ? (isArabic ? 'طلب السداد قيد الانتظار' : 'Settlement request pending creditor approval')
                                       : (isArabic ? 'لديك طلب سداد وارد من هذا الصديق وبانتظار موافقتك' : 'Incoming settlement request awaiting your review')}
                                   >
                                     <Clock className="w-3 h-3 text-amber-500 animate-pulse" />
@@ -807,10 +807,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
                               const isOnlineFriend = activeSyncMode === 'ONLINE' && isFriendContact(contact);
                               const buttonLabel = hasOpposingDebts
-                                ? (isArabic ? 'تسوية المقاصة' : 'Offset Settle')
-                                : isOnlineFriend
-                                ? (isArabic ? 'طلب تسوية' : 'Request Settle')
-                                : t.settleBtn;
+                                ? (isArabic ? 'تصفية المقاصة' : 'Offset Settle')
+                                : isOnlineFriend && isYouOwe
+                                ? (isArabic ? 'طلب تصفية الحساب' : 'Request Account Settlement')
+                                : (isArabic ? 'تصفية الحساب' : 'Settle Account');
 
                               return (
                                 <button

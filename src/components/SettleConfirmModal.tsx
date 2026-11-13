@@ -265,7 +265,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               ? hasOpposingDebts
                 ? (targetName ? `مقاصة الحساب مع ${targetName}` : 'مقاصة الحساب')
                 : isSingleTx
-                ? (targetName ? `تسوية المعاملة مع ${targetName}` : 'تسوية المعاملة')
+                ? (targetName ? `تصفية المعاملة مع ${targetName}` : 'تصفية المعاملة')
                 : (targetName ? `تصفية الحساب مع ${targetName}` : 'تصفية الحساب')
               : hasOpposingDebts
               ? (targetName ? `Account Offset with ${targetName}` : 'Account Offset')

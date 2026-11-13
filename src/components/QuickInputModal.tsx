@@ -1524,7 +1524,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           {(entryMode === 'DEBT' || Boolean(debtDueDate)) && (
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-2 animate-in fade-in-50 duration-150">
               <label className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
-                <span>⚖️ {isArabic ? 'اتفاقية تسوية العملة عند السداد' : 'Currency Settlement Agreement'}</span>
+                <span>⚖️ {isArabic ? 'اتفاقية تصفية العملة عند السداد' : 'Currency Settlement Agreement'}</span>
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <button

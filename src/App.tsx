@@ -2592,7 +2592,7 @@ export default function App() {
     if (!isDirect && !isDirectDebtOnly && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
       showToast(
         isArabic
-          ? '⛔ لا يمكن حذف ديون الأصدقاء المتبادلة في الأونلاين قبل تصفيتها وتسويتها أو إلغاء الطلب.'
+          ? '⛔ لا يمكن حذف ديون الأصدقاء المتبادلة في الأونلاين قبل تصفيتها أو إلغاء الطلب.'
           : '⛔ Cannot delete unsettled bilateral online debts. Settle them first or cancel pending request.'
       );
       return;
@@ -3060,21 +3060,21 @@ export default function App() {
       if (finalNet === 0) {
         showToast(
           isArabic
-            ? '✓ تمت المقاصة التبادلية بنجاح وتسوية جميع المعاملات بالكامل (الرصيد 0.00)'
+            ? '✓ تمت المقاصة التبادلية بنجاح وتصفية جميع المعاملات بالكامل (الرصيد 0.00)'
             : '✓ Mutual offset complete: all opposing transactions fully settled (Balance 0.00)'
         );
       } else if (finalNet < 0) {
         const remDisplay = formatRawInCurrency(convertFromBase(Math.abs(finalNet), displayCurr), displayCurr, isArabic);
         showToast(
           isArabic
-            ? `✓ تمت المقاصة وسداد المعاملات التي عليك بالكامل. يتبقى لك ${remDisplay} (اضغط تسوية مرة أخرى للتحصيل إلى المحفظة)`
+            ? `✓ تمت المقاصة وسداد المعاملات التي عليك بالكامل. يتبقى لك ${remDisplay} (اضغط تصفية مرة أخرى للتحصيل إلى المحفظة)`
             : `✓ Offset complete: debts on you cleared. You are still owed ${remDisplay} (Click Settle again to collect to wallet)`
         );
       } else {
         const remDisplay = formatRawInCurrency(convertFromBase(finalNet, displayCurr), displayCurr, isArabic);
         showToast(
           isArabic
-            ? `✓ تمت المقاصة وسداد المعاملات التي لك بالكامل. يتبقى عليك ${remDisplay} (اضغط تسوية مرة أخرى للسداد من المحفظة)`
+            ? `✓ تمت المقاصة وسداد المعاملات التي لك بالكامل. يتبقى عليك ${remDisplay} (اضغط تصفية مرة أخرى للسداد من المحفظة)`
             : `✓ Offset complete: debts owed to you cleared. You still owe ${remDisplay} (Click Settle again to pay from wallet)`
         );
       }
@@ -3899,7 +3899,7 @@ export default function App() {
     } else {
       showToast(
         isArabic
-          ? `✓ تم تأكيد استلام المبلغ وتسوية المعاملة #${tx.id.slice(-6)} بنجاح!`
+          ? `✓ تم تأكيد استلام المبلغ وتصفية المعاملة #${tx.id.slice(-6)} بنجاح!`
           : `✓ Payment received and transaction settled successfully!`
       );
     }
@@ -4838,7 +4838,7 @@ export default function App() {
         if (remAfter > 0.0001 && remAfter < 0.0499) {
           showToast(
             isArabic
-              ? `⛔ لا يمكن تعديل مبلغ الدين لأن الرصيد المتبقي بعد احتساب الدفعات السابقة سيكون (${remAfter} ${txCurr}) وهو أقل من الحد الأدنى 0.05. يرجى ضبط المبلغ ليكون مساوياً للمسدد (${formatRawInCurrency(actualRepaid, txCurr, true)}) لتسوية الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
+              ? `⛔ لا يمكن تعديل مبلغ الدين لأن الرصيد المتبقي بعد احتساب الدفعات السابقة سيكون (${remAfter} ${txCurr}) وهو أقل من الحد الأدنى 0.05. يرجى ضبط المبلغ ليكون مساوياً للمسدد (${formatRawInCurrency(actualRepaid, txCurr, true)}) لتصفية الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
               : `⛔ Cannot modify debt: remaining amount after previous repayments would be (${remAfter} ${txCurr}), which is below 0.05. Either set it to (${formatRawInCurrency(actualRepaid, txCurr, false)}) to settle or increase so remaining is at least 0.05.`
           );
           return;
@@ -5762,7 +5762,7 @@ export default function App() {
       if (remAfter > 0.0001 && remAfter < 0.0499) {
         showToast(
           isArabic
-            ? `⛔ لا يمكن اقتراح هذا المبلغ لأن الرصيد المتبقي بعد احتساب الدفعات السابقة سيكون أقل من 0.05. يرجى ضبط المبلغ ليكون مساوياً للمسدد (${formatRawInCurrency(actualRepaid, currency, true)}) لتسوية الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
+            ? `⛔ لا يمكن اقتراح هذا المبلغ لأن الرصيد المتبقي بعد احتساب الدفعات السابقة سيكون أقل من 0.05. يرجى ضبط المبلغ ليكون مساوياً للمسدد (${formatRawInCurrency(actualRepaid, currency, true)}) لتصفية الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
             : `⛔ Proposed amount leaves remaining debt below 0.05.`
         );
         return;

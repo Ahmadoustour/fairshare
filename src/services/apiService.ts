@@ -2419,7 +2419,7 @@ export const apiService = {
       });
       return await res.json();
     } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر معالجة التسوية الثلاثية' };
+      return { success: false, error: err?.message || 'تعذر معالجة التصفية الثلاثية' };
     }
   },
 

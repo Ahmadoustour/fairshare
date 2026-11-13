@@ -1345,7 +1345,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           reason: 'محاولة تمديد دين مسدد',
         });
         expect(settleExtRes.status).toBe(400);
-        expect(settleExtRes.body.error).toContain('تمت تسويتها وسدادها بالفعل');
+        expect(settleExtRes.body.error).toContain('تمت تصفيتها وسدادها بالفعل');
 
         // Attempting to send reminder for settled debt -> 400
         const remSettled = await request(app).post('/api/transactions/send-debt-reminder').send({
@@ -1356,7 +1356,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           currency: 'USD',
         });
         expect(remSettled.status).toBe(400);
-        expect(remSettled.body.error).toContain('تمت تسويتها وسدادها بالفعل');
+        expect(remSettled.body.error).toContain('تمت تصفيتها وسدادها بالفعل');
       });
 
       // WAY 2: Sub-Account <-> Sub-Account Edge Cases

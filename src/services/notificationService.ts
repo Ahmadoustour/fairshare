@@ -90,11 +90,12 @@ export function isSettlementNotification(n?: { type?: string; title?: string; me
   const t = (n.title || '').toLowerCase();
   const m = (n.message || '').toLowerCase();
   const settlementKeywords = [
-    'تم تسوية',
+    'تم تصفية',
     'تصفير الرصيد',
-    'تسوية وتصفير',
+    'تصفية وتصفير',
     'سداد وتصفية',
-    'تسوية الدين',
+    'تصفية الدين',
+    'تصفية الحساب',
     'تم سداد وتصفية',
     'إبراء ذمة',
     'تخفيض جزء من الدين',

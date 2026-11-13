@@ -9,7 +9,7 @@ export type Language = 'ar' | 'en';
 export const TRANSLATIONS = {
   ar: {
     appName: 'FairShare',
-    tagline: 'المتتبع الذكي للمصاريف والديون والتسويات',
+    tagline: 'المتتبع الذكي للمصاريف والديون والتصفيات',
     activityLog: 'سجل المعاملات',
     contactsAndNet: 'الأشخاص والأرصدة',
     quickInput: 'إضافة معاملة',
@@ -50,7 +50,7 @@ export const TRANSLATIONS = {
     overallNetTitle: 'صافي الديون المعلقة مع الناس',
     youOweInTotal: 'إجمالي ديون عليك مطلوب سدادها',
     youAreOwedInTotal: 'إجمالي أموال لك عند الناس',
-    allSettled: 'ذمتك المالية متسوية بالكامل (0.00)',
+    allSettled: 'ذمتك المالية مصفّاة بالكامل (0.00)',
     totalReceived: 'إجمالي ما استلمته (+ كاش دخل جيبك)',
     totalPaid: 'إجمالي ما دفعته (- كاش خرج من جيبك)',
     
@@ -137,13 +137,13 @@ export const TRANSLATIONS = {
     // Contacts & Inline Details
     contactsTitle: 'الأشخاص والأرصدة الصافية',
     contactsSubtitle: 'اضغط على أي شخص لرؤية تفاصيل ما أخذه ودفعه بالأسفل',
-    settleBtn: 'تسوية الحساب',
+    settleBtn: 'تصفية الحساب',
     whatsappShare: 'تصدير لواتساب',
     editPersonBtn: 'تعديل',
     transactionsCount: 'معاملات',
     youOwe: 'عليك',
     owesYou: 'لك',
-    settledBadge: 'الحساب متسوي',
+    settledBadge: 'الحساب مصفّى',
     inlineWhatHeGave: 'دين عليك',
     inlineWhatYouPaid: 'دين لك',
     inlineNetStatus: 'صافي الحساب معه:',
@@ -153,8 +153,8 @@ export const TRANSLATIONS = {
     noContactsFound: 'لا توجد نتائج مطابقة لبحثك',
 
     // Settle Modal
-    settleConfirmTitle: 'تأكيد تسوية الحساب',
-    confirmSettleBtn: 'تأكيد التسوية',
+    settleConfirmTitle: 'تأكيد تصفية الحساب',
+    confirmSettleBtn: 'تأكيد التصفية',
 
     // Logout Modal
     logoutConfirmTitle: 'تأكيد تسجيل الخروج',
@@ -164,7 +164,7 @@ export const TRANSLATIONS = {
     // Actions & Feedback
     resetDataConfirm: 'هل تريد مسح وتصفير كافة البيانات والمعاملات ورصيد الكاش؟',
     resetSuccess: 'تم مسح وتصفير كافة البيانات بنجاح (0.00).',
-    settleSuccess: 'تمت تسوية الحساب بالكامل! الرصيد أصبح 0.00',
+    settleSuccess: 'تمت تصفية الحساب بالكامل! الرصيد أصبح 0.00',
     txDeletedSuccess: 'تم حذف المعاملة من السجل.',
     walletUpdated: 'تم تحديث رصيد الكاش بنجاح.',
     contactUpdated: 'تم تعديل بيانات الشخص بنجاح.',
