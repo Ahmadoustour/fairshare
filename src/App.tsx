@@ -1663,7 +1663,8 @@ export default function App() {
 
                 // 1. Transaction Confirmed
                 if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'CONFIRMED') {
-                  if (ntx.signedAmount > 0 || ntx.flowType === 'THEY_GAVE_YOU') {
+                  const isDatedRequest = Boolean(ntx.isRequestCashflow && ntx.dueDate);
+                  if (!isDatedRequest && (ntx.signedAmount > 0 || ntx.flowType === 'THEY_GAVE_YOU')) {
                     // Borrower's loan confirmed by lender -> credit wallet cash!
                     const walletCurr = settings.walletCurrency || 'USD';
                     const borrowedAmt = convertBetweenCurrencies(
@@ -2108,7 +2109,7 @@ export default function App() {
   ) => {
     const isOnline = activeAccount.mode === 'ONLINE';
     const isRequestCashflow = Boolean(txData.isRequestCashflow);
-    const isDirectCashflow = Boolean(txData.isDirectCashflow || txData.flowType === 'INCOME' || txData.flowType === 'EXPENSE');
+    const isDirectCashflow = Boolean(!isRequestCashflow && (txData.isDirectCashflow || txData.flowType === 'INCOME' || txData.flowType === 'EXPENSE'));
     const isDirectDebt = Boolean(txData.isDirectDebt || (!isRequestCashflow && !isDirectCashflow && (txData.status === 'CONFIRMED' || !isOnline || !txData.targetUsername)));
     const isDirect = isDirectCashflow || isDirectDebt;
 
@@ -2663,8 +2664,37 @@ export default function App() {
       let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
       let updatedSettings = settings;
       // Settled debts or Pending/Rejected: No active un-repaid cash in wallet to reverse.
-      // Unsettled confirmed direct debts: Reverses the un-repaid principal cash into or out of the wallet!
-      if (tx.isDirectDebt && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
+      const isPendingSenderOutflow = Boolean(
+        tx.status === 'PENDING_APPROVAL' &&
+        !tx.canceledBy &&
+        !(tx.isDirectCashflow && !tx.isRequestCashflow) &&
+        !tx.isDirectDebt &&
+        !(tx.isRequestCashflow && Boolean(tx.dueDate)) &&
+        !tx.debtTransactionId &&
+        !tx.id?.startsWith('tx-settle-') &&
+        tx.subType !== 'SETTLEMENT' &&
+        !tx.id?.startsWith('tx_mirror_') &&
+        (
+          tx.flowType === 'YOU_PAID_THEM' ||
+          tx.flowType === 'EXPENSE' ||
+          tx.requestCashflowKind === 'EXPENSE' ||
+          (tx.signedAmount || 0) < 0
+        )
+      );
+      if (isPendingSenderOutflow) {
+        const pendingAmt = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
+        const refundAmt = tx.originalCurrency && pendingAmt !== undefined
+          ? convertBetweenCurrencies(pendingAmt, tx.originalCurrency, walletCurr)
+          : convertFromBase(pendingAmt, walletCurr);
+        nextCash = Math.round((nextCash + refundAmt) * 100) / 100;
+        currentWalletCashRef.current = nextCash;
+        lastLocalWalletCashMutationRef.current = Date.now();
+        mutationCooldownUntilRef.current = Date.now() + 4000;
+        storageService.saveWalletCash(nextCash, activeAccount.id, activeAccount.mode);
+        updatedSettings = { ...settings, currentWalletCashUSD: nextCash };
+        storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+        setSettings(updatedSettings);
+      } else if (tx.isDirectDebt && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
         const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
         const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
           ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
@@ -4747,7 +4777,7 @@ export default function App() {
         ? Math.round(normalizedNew - currentOrig)
         : Math.round((normalizedNew - currentOrig) * 100) / 100;
 
-      const isDatedRequestCashflow = Boolean(tx.isRequestCashflow && tx.dueDate && !tx.isDirectCashflow);
+      const isDatedRequestCashflow = Boolean(tx.isRequestCashflow && tx.dueDate);
       // Role check:
       // - Regular debts: signedAmount < 0 => CREDITOR; signedAmount > 0 => DEBTOR
       // - Dated request cashflows: INCOME ("عائد بأجل لك", signedAmount > 0) => CREDITOR (receiver); EXPENSE ("مصروف بأجل عليك", signedAmount < 0) => DEBTOR (payer)
@@ -5189,7 +5219,7 @@ export default function App() {
     }
 
     const nowIso = new Date().toISOString();
-    const isDatedRequestCashflow = Boolean(tx.isRequestCashflow && tx.dueDate && !tx.isDirectCashflow);
+    const isDatedRequestCashflow = Boolean(tx.isRequestCashflow && tx.dueDate);
     const isCreditor = isDatedRequestCashflow
       ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.signedAmount || 0) > 0)
       : (tx.signedAmount || 0) < 0;
@@ -5250,6 +5280,8 @@ export default function App() {
         if (isCreditor) {
           if (modDelta > 0.001) {
             rawNextCash = currentCash - deltaCashInWallet;
+          } else if (modDelta < -0.001) {
+            rawNextCash = currentCash + deltaCashInWallet;
           }
         } else {
           if (modDelta > 0.001) {
@@ -5587,7 +5619,7 @@ export default function App() {
     }
 
     const newRounds = currentRounds24h + 1;
-    const isDatedRequestCashflow = Boolean(tx.isRequestCashflow && tx.dueDate && !tx.isDirectCashflow);
+    const isDatedRequestCashflow = Boolean(tx.isRequestCashflow && tx.dueDate);
     const isCreditor = isDatedRequestCashflow
       ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.signedAmount || 0) > 0)
       : (tx.signedAmount || 0) < 0;
@@ -5838,33 +5870,39 @@ export default function App() {
     });
 
     // Credit cash to creditor upon confirming receipt of payment, OR to borrower upon confirming received loan/debt
-    let nextWalletCash = settings.currentWalletCashUSD ?? 0;
+    let nextWalletCash = typeof currentWalletCashRef.current === 'number'
+      ? currentWalletCashRef.current
+      : (settings.currentWalletCashUSD ?? 0);
+    let nextSettingsForSync = settings;
+    const isDatedRequestCashflow = Boolean(targetTx?.isRequestCashflow && targetTx?.dueDate);
     if (actionType === 'CONFIRM') {
       const walletCurr = settings.walletCurrency || 'USD';
       if (isSettlementTx) {
         const cashReceived = convertBetweenCurrencies(settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
         nextWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + cashReceived) * 100) / 100;
         const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+        nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
         setSettings(updatedSettings);
         storageService.saveSettings(updatedSettings);
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
-      } else if (targetTx && targetTx.signedAmount > 0) {
+      } else if (!isDatedRequestCashflow && targetTx && targetTx.signedAmount > 0) {
         // User confirmed receiving borrowed funds (استدانة من شخص)!
         const borrowedAmt = targetTx.originalCurrency && targetTx.originalAmount
           ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
           : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
         nextWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + borrowedAmt) * 100) / 100;
         const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+        nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
         setSettings(updatedSettings);
         storageService.saveSettings(updatedSettings);
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
-      } else if (targetTx && targetTx.signedAmount < 0) {
+      } else if (!isDatedRequestCashflow && targetTx && targetTx.signedAmount < 0) {
         // User confirmed an outflow request (paying revenue to someone, or lending to someone who requested a loan)!
         const outflowAmt = targetTx.originalCurrency && targetTx.originalAmount
           ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
@@ -5880,12 +5918,47 @@ export default function App() {
         }
         nextWalletCash = Math.max(0, Math.round((currentCash - outflowAmt) * 100) / 100);
         const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+        nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
         setSettings(updatedSettings);
         storageService.saveSettings(updatedSettings);
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+      }
+    } else if (
+      actionType === 'REJECT' &&
+      isSenderCancelling &&
+      targetTx &&
+      targetTx.status === 'PENDING_APPROVAL' &&
+      !isSettlementTx &&
+      !isDatedRequestCashflow &&
+      !(targetTx.isDirectCashflow && !targetTx.isRequestCashflow) &&
+      !targetTx.isDirectDebt &&
+      !targetTx.id?.startsWith('tx_mirror_') &&
+      (
+        targetTx.flowType === 'YOU_PAID_THEM' ||
+        targetTx.flowType === 'EXPENSE' ||
+        targetTx.requestCashflowKind === 'EXPENSE' ||
+        (targetTx.signedAmount || 0) < 0
+      )
+    ) {
+      const walletCurr = settings.walletCurrency || 'USD';
+      const refundAmt = targetTx.originalCurrency && targetTx.originalAmount
+        ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
+        : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
+      nextWalletCash = Math.round((nextWalletCash + refundAmt) * 100) / 100;
+      const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+      nextSettingsForSync = updatedSettings;
+      currentWalletCashRef.current = nextWalletCash;
+      lastLocalWalletCashMutationRef.current = Date.now();
+      mutationCooldownUntilRef.current = Date.now() + 4000;
+      setSettings(updatedSettings);
+      storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+      storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+      if (activeAccount.mode === 'ONLINE' && authUser) {
+        apiService.updateSessionUser({ walletCash: nextWalletCash });
+        saveRegisteredUser({ ...authUser, walletCash: nextWalletCash });
       }
     }
 
@@ -5896,7 +5969,7 @@ export default function App() {
 
     setTransactions(dedupedUpdated);
     storageService.saveTransactions(dedupedUpdated, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContacts, dedupedUpdated, nextWalletCash);
+    syncCurrentLedger(updatedContacts, dedupedUpdated, nextWalletCash, nextSettingsForSync);
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
       const counterTarget = isSenderCancelling

@@ -1142,6 +1142,378 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       expect(savedTx.settled).toBe(true);
     });
   });
+
+  describe('Issue 8: Pending Outflow Refund, Dated Request Confirmation & Symmetric Reduction Wallet Logic', () => {
+    const setupFriends = async (userA: string, userB: string, initialCashA: number, initialCashB: number) => {
+      await request(app).post('/api/auth/register-dev').send({
+        id: userA,
+        username: userA,
+        email: `${userA}@example.com`,
+      });
+      await request(app).post('/api/auth/register-dev').send({
+        id: userB,
+        username: userB,
+        email: `${userB}@example.com`,
+      });
+      await request(app).post('/api/friends/send').send({
+        senderUsername: userA,
+        targetUsername: userB,
+      });
+      const reqs = await request(app).get(`/api/friends/requests?username=${userB}`);
+      const rId = reqs.body?.incoming?.[0]?.id;
+      if (rId) {
+        await request(app).post('/api/friends/respond').send({
+          requestId: rId,
+          username: userB,
+          action: 'ACCEPT',
+        });
+      }
+      await request(app).post('/api/sync/backup').send({
+        userId: userA,
+        accountId: userA,
+        mode: 'ONLINE',
+        walletCash: initialCashA,
+        currency: 'USD',
+        walletCurrency: 'USD',
+      });
+      await request(app).post('/api/sync/backup').send({
+        userId: userB,
+        accountId: userB,
+        mode: 'ONLINE',
+        walletCash: initialCashB,
+        currency: 'USD',
+        walletCurrency: 'USD',
+      });
+    };
+
+    test('8.1 Refunds prepaid sender walletCash when pending outflow (debt or undated expense request) is rejected or cancelled without double-refund', async () => {
+      const ts = Date.now();
+      const sender = `w_ref_s_${ts}`;
+      const receiver = `w_ref_r_${ts}`;
+
+      // Sender started with $500, created a pending $120 loan (wallet becomes $380 locally & synced)
+      await setupFriends(sender, receiver, 380, 100);
+
+      const txLoanId = `tx_ref_loan_${ts}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: sender,
+        senderUsername: sender,
+        senderName: sender,
+        targetUsername: receiver,
+        transaction: {
+          id: txLoanId,
+          contactName: receiver,
+          targetUsername: receiver,
+          senderUsername: sender,
+          signedAmount: -120,
+          flowType: 'YOU_PAID_THEM',
+          originalAmount: 120,
+          originalCurrency: 'USD',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+      // Receiver rejects the pending loan -> sender walletCash must be refunded back to $500
+      const rejRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: receiver,
+        senderUsername: sender,
+        actionType: 'REJECT',
+        transactionId: txLoanId,
+        reason: 'غير موافق',
+      });
+      expect(rejRes.status).toBe(200);
+
+      const senderAfterRej = await request(app).post('/api/sync/restore').send({
+        userId: sender,
+        accountId: sender,
+        mode: 'ONLINE',
+      });
+      expect(senderAfterRej.body.walletCash).toBe(500);
+
+      // Second rejection / duplicate cleanup must NOT double-refund
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: receiver,
+        senderUsername: sender,
+        actionType: 'REJECT',
+        transactionId: txLoanId,
+      });
+      const senderAfterSecondRej = await request(app).post('/api/sync/restore').send({
+        userId: sender,
+        accountId: sender,
+        mode: 'ONLINE',
+      });
+      expect(senderAfterSecondRej.body.walletCash).toBe(500);
+
+      // Undated EXPENSE request cancelled by sender: wallet drops $500 -> $420, then CANCEL refunds to $500
+      await request(app).post('/api/sync/backup').send({
+        userId: sender,
+        accountId: sender,
+        mode: 'ONLINE',
+        walletCash: 420,
+        currency: 'USD',
+        walletCurrency: 'USD',
+      });
+      const txExpId = `tx_ref_exp_${ts}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: sender,
+        senderUsername: sender,
+        senderName: sender,
+        targetUsername: receiver,
+        transaction: {
+          id: txExpId,
+          contactName: receiver,
+          targetUsername: receiver,
+          senderUsername: sender,
+          signedAmount: -80,
+          flowType: 'EXPENSE',
+          isRequestCashflow: true,
+          requestCashflowKind: 'EXPENSE',
+          originalAmount: 80,
+          originalCurrency: 'USD',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      const cancelRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: sender,
+        senderUsername: sender,
+        actionType: 'CANCEL',
+        transactionId: txExpId,
+      });
+      expect(cancelRes.status).toBe(200);
+
+      const senderAfterCancel = await request(app).post('/api/sync/restore').send({
+        userId: sender,
+        accountId: sender,
+        mode: 'ONLINE',
+      });
+      expect(senderAfterCancel.body.walletCash).toBe(500);
+    });
+
+    test('8.2 Dated request cashflow confirmation preserves both wallets (does not move cash until settlement)', async () => {
+      const ts = Date.now();
+      const sender = `w_dated_s_${ts}`;
+      const receiver = `w_dated_r_${ts}`;
+
+      // Even with $0 wallet cash for receiver (who would pay later on dueDate), initial confirmation must succeed and leave both wallets untouched
+      await setupFriends(sender, receiver, 250, 0);
+
+      const txDatedId = `tx_dated_req_${ts}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: sender,
+        senderUsername: sender,
+        senderName: sender,
+        targetUsername: receiver,
+        transaction: {
+          id: txDatedId,
+          contactName: receiver,
+          targetUsername: receiver,
+          senderUsername: sender,
+          signedAmount: 140,
+          flowType: 'INCOME',
+          isRequestCashflow: true,
+          requestCashflowKind: 'INCOME',
+          dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+          originalAmount: 140,
+          originalCurrency: 'USD',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+      const confirmRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: receiver,
+        senderUsername: sender,
+        actionType: 'CONFIRM',
+        transactionId: txDatedId,
+      });
+      expect(confirmRes.status).toBe(200);
+
+      const senderAfter = await request(app).post('/api/sync/restore').send({
+        userId: sender,
+        accountId: sender,
+        mode: 'ONLINE',
+      });
+      const receiverAfter = await request(app).post('/api/sync/restore').send({
+        userId: receiver,
+        accountId: receiver,
+        mode: 'ONLINE',
+      });
+      expect(senderAfter.body.walletCash).toBe(250);
+      expect(receiverAfter.body.walletCash).toBe(0);
+    });
+
+    test('8.3 Accepting a debt reduction symmetrically deducts debtor wallet and refunds creditor wallet', async () => {
+      const ts = Date.now();
+      const creditor = `w_mod_c_${ts}`;
+      const debtor = `w_mod_d_${ts}`;
+
+      // Creditor starts at $300 (after lending $200 from $500); Debtor starts at $400 (after receiving $200 loan onto $200)
+      await setupFriends(creditor, debtor, 300, 400);
+
+      const txModId = `tx_mod_sym_${ts}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: creditor,
+        senderUsername: creditor,
+        senderName: creditor,
+        targetUsername: debtor,
+        transaction: {
+          id: txModId,
+          contactName: debtor,
+          targetUsername: debtor,
+          senderUsername: creditor,
+          signedAmount: -200,
+          flowType: 'YOU_PAID_THEM',
+          originalAmount: 200,
+          originalCurrency: 'USD',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      // Confirm initial debt -> creditor wallet stays $300, debtor wallet becomes $400 + $200 = $600
+      const confRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: debtor,
+        senderUsername: creditor,
+        actionType: 'CONFIRM',
+        transactionId: txModId,
+      });
+      expect(confRes.status).toBe(200);
+
+      // Debtor proposes reducing debt from $200 down to $150 (-$50)
+      const propRes = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txModId,
+        actorUsername: debtor,
+        counterpartyUsername: creditor,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 150,
+        currency: 'USD',
+      });
+      expect(propRes.status).toBe(200);
+      expect(propRes.body.requiresApproval).toBe(true);
+
+      // Creditor accepts the -$50 reduction -> creditor wallet +$50 ($350), debtor wallet -$50 ($550)
+      const accRes = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txModId,
+        actorUsername: creditor,
+        counterpartyUsername: debtor,
+        actionType: 'ACCEPT',
+      });
+      expect(accRes.status).toBe(200);
+      expect(accRes.body.newAmount).toBe(150);
+
+      const creditorAfter = await request(app).post('/api/sync/restore').send({
+        userId: creditor,
+        accountId: creditor,
+        mode: 'ONLINE',
+      });
+      const debtorAfter = await request(app).post('/api/sync/restore').send({
+        userId: debtor,
+        accountId: debtor,
+        mode: 'ONLINE',
+      });
+      expect(creditorAfter.body.walletCash).toBe(350);
+      expect(debtorAfter.body.walletCash).toBe(550);
+    });
+
+    test('8.4 Dated regular debt (with dueDate, non-request) still credits borrower wallet on confirmation and refunds lender on rejection', async () => {
+      const ts = Date.now();
+      const lender = `w_ddebt_l_${ts}`;
+      const borrower = `w_ddebt_b_${ts}`;
+
+      // Lender starts at $400 after sending $100 dated loan (was $500); Borrower starts at $50
+      await setupFriends(lender, borrower, 400, 50);
+
+      const txDatedDebtId = `tx_dated_debt_${ts}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: lender,
+        senderUsername: lender,
+        senderName: lender,
+        targetUsername: borrower,
+        transaction: {
+          id: txDatedDebtId,
+          contactName: borrower,
+          targetUsername: borrower,
+          senderUsername: lender,
+          signedAmount: -100,
+          flowType: 'YOU_PAID_THEM',
+          isRequestCashflow: false,
+          dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+      const confirmRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: borrower,
+        senderUsername: lender,
+        actionType: 'CONFIRM',
+        transactionId: txDatedDebtId,
+      });
+      expect(confirmRes.status).toBe(200);
+
+      // Regular debt with dueDate MUST credit borrower wallet ($50 + $100 = $150) upon confirmation
+      const borrowerAfter = await request(app).post('/api/sync/restore').send({
+        userId: borrower,
+        accountId: borrower,
+        mode: 'ONLINE',
+      });
+      expect(borrowerAfter.body.walletCash).toBe(150);
+
+      // And if a dated regular lending debt is rejected instead of confirmed, lender wallet is refunded ($300 -> $400)
+      const txDatedDebtRejId = `tx_dated_debt_rej_${ts}`;
+      await request(app).post('/api/sync/backup').send({
+        userId: lender,
+        accountId: lender,
+        mode: 'ONLINE',
+        walletCash: 300,
+        currency: 'USD',
+        walletCurrency: 'USD',
+      });
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: lender,
+        senderUsername: lender,
+        senderName: lender,
+        targetUsername: borrower,
+        transaction: {
+          id: txDatedDebtRejId,
+          contactName: borrower,
+          targetUsername: borrower,
+          senderUsername: lender,
+          signedAmount: -100,
+          flowType: 'YOU_PAID_THEM',
+          isRequestCashflow: false,
+          dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      const rejRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: borrower,
+        senderUsername: lender,
+        actionType: 'REJECT',
+        transactionId: txDatedDebtRejId,
+      });
+      expect(rejRes.status).toBe(200);
+
+      const lenderAfterRej = await request(app).post('/api/sync/restore').send({
+        userId: lender,
+        accountId: lender,
+        mode: 'ONLINE',
+      });
+      expect(lenderAfterRej.body.walletCash).toBe(400);
+    });
+  });
 });
 
 

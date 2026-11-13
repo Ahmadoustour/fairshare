@@ -11314,7 +11314,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         foundTargetTx.subType === 'SETTLEMENT' ||
         (foundTargetTx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل/i.test(foundTargetTx.note))
       );
-      if (!isSettlement) {
+      const isDatedRequestCashflow = Boolean(
+        foundTargetTx.isRequestCashflow &&
+        foundTargetTx.dueDate
+      );
+      if (!isSettlement && !isDatedRequestCashflow) {
         // Check responder's copy in responder's ledger to determine outflow perspective accurately
         let responderCopy: any = null;
         for (const [key, entry] of Object.entries(ledgers)) {
@@ -11567,7 +11571,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             // Symmetrically update both parties' wallet cash:
             // Receiver (signedAmount > 0) gets cash added to their wallet.
             // Responder payer/lender (signedAmount < 0) gets cash deducted from their wallet upon confirmation.
-            if (isConfirmed && !isSettlement && (originalTargetStatus === 'PENDING_APPROVAL' || foundTargetTx?.status === 'PENDING_APPROVAL')) {
+            const isTxDatedRequest = Boolean(
+              (tx.isRequestCashflow || foundTargetTx?.isRequestCashflow) &&
+              (tx.dueDate || foundTargetTx?.dueDate)
+            );
+            if (isConfirmed && !isSettlement && !isTxDatedRequest && (originalTargetStatus === 'PENDING_APPROVAL' || foundTargetTx?.status === 'PENDING_APPROVAL')) {
               const deltaAmt = serverConvertBetweenCurrencies(
                 tx.originalAmount || Math.abs(tx.signedAmount || 0),
                 tx.originalCurrency || 'USD',
@@ -11722,6 +11730,46 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         }
       }
     };
+
+    // Capture sender's pre-mutation copy before updateLedgerTransaction/universal sweep marks all copies REJECTED
+    let senderCopyBeforeMutation: any = null;
+    let nonMirrorCopyBeforeMutation: any = null;
+    {
+      const senderPrefixes = new Set<string>();
+      if (cleanSender) senderPrefixes.add(cleanSender);
+      if (senderUser?.id) senderPrefixes.add(senderUser.id.toLowerCase());
+      if (senderUser?.username) senderPrefixes.add(senderUser.username.toLowerCase());
+      if (foundTargetTx?.senderUserId) senderPrefixes.add(String(foundTargetTx.senderUserId).toLowerCase());
+      const canonTargetKey = foundTargetTx ? (foundTargetTx.originalTxId || foundTargetTx.id) : cleanTxId;
+      for (const [lKey, lEntry] of Object.entries(ledgers)) {
+        if (!Array.isArray(lEntry?.transactions)) continue;
+        const lKeyLow = lKey.toLowerCase();
+        const isSenderEntry = Array.from(senderPrefixes).some(
+          (p) => lKeyLow.startsWith(`${p}_`) || (lEntry.userId && String(lEntry.userId).toLowerCase() === p)
+        );
+        for (const t of lEntry.transactions) {
+          if (!t) continue;
+          const tCanon = t.originalTxId || t.id;
+          const isMatch =
+            t.id === cleanTxId ||
+            t.originalTxId === cleanTxId ||
+            (canonTargetKey && tCanon === canonTargetKey) ||
+            (foundTargetTx?.originalTxId && (t.id === foundTargetTx.originalTxId || t.originalTxId === foundTargetTx.originalTxId)) ||
+            (foundTargetTx?.id && (t.id === foundTargetTx.id || t.originalTxId === foundTargetTx.id));
+          if (!isMatch) continue;
+          if (!String(t.id || '').startsWith('tx_mirror_')) {
+            if (!nonMirrorCopyBeforeMutation) nonMirrorCopyBeforeMutation = { ...t };
+            if (isSenderEntry) {
+              senderCopyBeforeMutation = { ...t };
+              break;
+            }
+          } else if (isSenderEntry && !senderCopyBeforeMutation) {
+            senderCopyBeforeMutation = { ...t };
+          }
+        }
+        if (senderCopyBeforeMutation && !String(senderCopyBeforeMutation.id || '').startsWith('tx_mirror_')) break;
+      }
+    }
 
     try {
       updateLedgerTransaction(responderUser, false, cleanResponder);
@@ -12039,6 +12087,100 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
           if (entryModified) {
             entry.updatedAt = new Date().toISOString();
+          }
+        }
+      }
+
+      // Refund prepaid wallet cash to sender when a pending outflow request (undated expense request or lending debt)
+      // is rejected or cancelled before confirmation (strictly once, skipping if sender copy was already finalized by sync/backup).
+      if (!isConfirmed && !isSettlementConfirmation) {
+        const senderAlreadyFinalized = Boolean(
+          senderCopyBeforeMutation &&
+          (
+            senderCopyBeforeMutation.status === 'REJECTED' ||
+            senderCopyBeforeMutation.status === 'CANCELLED' ||
+            senderCopyBeforeMutation.canceledBy ||
+            senderCopyBeforeMutation.rejectedBy
+          )
+        );
+        const refSenderTx =
+          (senderCopyBeforeMutation && !String(senderCopyBeforeMutation.id || '').startsWith('tx_mirror_'))
+            ? senderCopyBeforeMutation
+            : (nonMirrorCopyBeforeMutation || foundTargetTx);
+
+        if (!senderAlreadyFinalized && originalTargetStatus === 'PENDING_APPROVAL' && refSenderTx) {
+          const isRefMirror = String(refSenderTx.id || '').startsWith('tx_mirror_');
+          const isDatedReq = Boolean(refSenderTx.isRequestCashflow && refSenderTx.dueDate);
+          const isSenderOutflowAtCreation = isRefMirror
+            ? (
+                refSenderTx.flowType === 'THEY_GAVE_YOU' ||
+                refSenderTx.flowType === 'INCOME' ||
+                refSenderTx.requestCashflowKind === 'INCOME' ||
+                Number(refSenderTx.signedAmount || 0) > 0
+              )
+            : (
+                refSenderTx.flowType === 'YOU_PAID_THEM' ||
+                refSenderTx.flowType === 'EXPENSE' ||
+                refSenderTx.requestCashflowKind === 'EXPENSE' ||
+                Number(refSenderTx.signedAmount || 0) < 0
+              );
+
+          if (!(refSenderTx.isDirectCashflow && !refSenderTx.isRequestCashflow) && !refSenderTx.isDirectDebt && !isDatedReq && isSenderOutflowAtCreation) {
+            const effectiveSenderUser =
+              senderUser ||
+              (refSenderTx.senderUserId ? users.find((u) => u.id === refSenderTx.senderUserId) : undefined);
+            const senderPrefixes = Array.from(new Set([
+              cleanSender,
+              effectiveSenderUser?.id?.toLowerCase(),
+              effectiveSenderUser?.username?.toLowerCase(),
+              refSenderTx.senderUserId ? String(refSenderTx.senderUserId).toLowerCase() : '',
+            ].filter(Boolean)));
+
+            let curSenderCash = typeof effectiveSenderUser?.walletCash === 'number' ? effectiveSenderUser.walletCash : undefined;
+            let senderWalletCurr = String(
+              effectiveSenderUser?.walletCurrency || effectiveSenderUser?.preferredCurrency || ''
+            ).toUpperCase();
+
+            for (const [lKey, lEntry] of Object.entries(ledgers)) {
+              if (!lEntry || lKey.endsWith('_accounts_list')) continue;
+              const lKeyLow = lKey.toLowerCase();
+              const isSenderEntry = senderPrefixes.some(
+                (p) => lKeyLow.startsWith(`${p}_`) || (lEntry.userId && String(lEntry.userId).toLowerCase() === p)
+              );
+              if (!isSenderEntry) continue;
+              if (curSenderCash === undefined && typeof lEntry.walletCash === 'number') {
+                curSenderCash = lEntry.walletCash;
+              }
+              if (!senderWalletCurr && (lEntry.walletCurrency || lEntry.currency)) {
+                senderWalletCurr = String(lEntry.walletCurrency || lEntry.currency).toUpperCase();
+              }
+              if (curSenderCash !== undefined && senderWalletCurr) break;
+            }
+            if (!senderWalletCurr) senderWalletCurr = 'USD';
+
+            const origAmt = Math.abs(Number(refSenderTx.originalAmount || refSenderTx.signedAmount || amount || 0));
+            const origCurr = String(refSenderTx.originalCurrency || currency || 'USD').toUpperCase();
+            const refundAmt = serverConvertBetweenCurrencies(origAmt, origCurr, senderWalletCurr);
+            const rawNextSenderCash = (curSenderCash || 0) + refundAmt;
+            const nextSenderCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(senderWalletCurr)
+              ? Math.round(rawNextSenderCash)
+              : Math.round(rawNextSenderCash * 100) / 100;
+
+            if (effectiveSenderUser) {
+              effectiveSenderUser.walletCash = nextSenderCash;
+            }
+            const nowRefundIso = new Date().toISOString();
+            for (const [lKey, lEntry] of Object.entries(ledgers)) {
+              if (!lEntry || lKey.endsWith('_accounts_list')) continue;
+              const lKeyLow = lKey.toLowerCase();
+              const isSenderEntry = senderPrefixes.some(
+                (p) => lKeyLow.startsWith(`${p}_`) || (lEntry.userId && String(lEntry.userId).toLowerCase() === p)
+              );
+              if (isSenderEntry) {
+                lEntry.walletCash = nextSenderCash;
+                lEntry.updatedAt = nowRefundIso;
+              }
+            }
           }
         }
       }
@@ -13312,10 +13454,10 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     }
 
     const isDatedRequestCashflow = Boolean(
-      refTx.isRequestCashflow && refTx.dueDate && !refTx.isDirectCashflow
+      refTx.isRequestCashflow && refTx.dueDate
     );
 
-    if (refTx.isDirectCashflow || ((refTx.flowType === 'INCOME' || refTx.flowType === 'EXPENSE') && !isDatedRequestCashflow)) {
+    if ((refTx.isDirectCashflow && !refTx.isRequestCashflow) || ((refTx.flowType === 'INCOME' || refTx.flowType === 'EXPENSE') && !isDatedRequestCashflow)) {
       return res.status(400).json({
         success: false,
         error: 'هذا المسار مخصص لتعديل معاملات الديون والطلبات بأجل فقط وليس للعوائد/المصاريف المباشرة',
@@ -13751,8 +13893,12 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           }
         }
 
+        const requesterUser = requesterClean
+          ? users.find((u) => u.username?.toLowerCase() === requesterClean)
+          : undefined;
         let updatedCount = 0;
-        for (const [, entry] of Object.entries(ledgers)) {
+        let usersWalletSynced = false;
+        for (const [lKey, entry] of Object.entries(ledgers)) {
           if (!Array.isArray(entry?.transactions)) continue;
           let modified = false;
 
@@ -13765,7 +13911,19 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             if (!isMatch) continue;
 
             const wasPendingApproval = tx.status === 'PENDING_APPROVAL';
-            const isTxDatedRequest = Boolean(tx.isRequestCashflow && tx.dueDate && !tx.isDirectCashflow);
+            const alreadyAppliedAcceptedByClientSync = Boolean(
+              tx.pendingAmountModification?.status !== 'PENDING' &&
+              Array.isArray(tx.amountModificationHistory) &&
+              tx.amountModificationHistory.some(
+                (m: any) =>
+                  m &&
+                  m.status === 'ACCEPTED' &&
+                  String(m.modifiedBy || '').trim().toLowerCase().replace(/^@+/, '') === requesterClean &&
+                  Math.abs(Number(m.newAmount) - approvedNewAmt) < 0.001 &&
+                  Math.abs(Number(m.previousAmount) - prevAmt) < 0.001
+              )
+            );
+            const isTxDatedRequest = Boolean(tx.isRequestCashflow && tx.dueDate);
             const isEntryCreditor = (tx.signedAmount || 0) < 0;
             const isNegativeSigned = isTxDatedRequest
               ? (tx.flowType === 'EXPENSE' || tx.requestCashflowKind === 'EXPENSE' || (tx.signedAmount || 0) < 0)
@@ -13780,11 +13938,13 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             const totalBaseUsd = Math.round((approvedNewAmt / modRate) * 100) / 100;
             tx.signedAmount = isNegativeSigned ? -Math.abs(totalBaseUsd) : Math.abs(totalBaseUsd);
 
-            // Reconcile wallet cash on entry for creditor and debtor (skip for unsettled dated request cashflows)
-            if (!isTxDatedRequest) {
-              const entryWalletCurr = String(entry.currency || 'USD').toUpperCase();
+            // Reconcile wallet cash on entry for creditor and debtor (skip for unsettled dated request cashflows or already client-synced entry)
+            if (!isTxDatedRequest && !alreadyAppliedAcceptedByClientSync) {
+              const entryWalletCurr = String(entry.walletCurrency || entry.currency || 'USD').toUpperCase();
               const entryRate = SERVER_CURRENCY_RATES_FROM_USD[entryWalletCurr] || 1.0;
-              const deltaInEntryCash = Math.round(((Math.abs(modDelta) / modRate) * entryRate) * 100) / 100;
+              const deltaInEntryCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(entryWalletCurr)
+                ? Math.round((Math.abs(modDelta) / modRate) * entryRate)
+                : Math.round(((Math.abs(modDelta) / modRate) * entryRate) * 100) / 100;
 
               if (modDelta > 0.001) {
                 if (isEntryCreditor) {
@@ -13795,7 +13955,28 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               } else if (modDelta < -0.001) {
                 if (!isEntryCreditor) {
                   entry.walletCash = Math.max(0, Math.round(((entry.walletCash || 0) - deltaInEntryCash) * 100) / 100);
+                } else {
+                  entry.walletCash = Math.round(((entry.walletCash || 0) + deltaInEntryCash) * 100) / 100;
                 }
+              }
+
+              const lKeyLow = lKey.toLowerCase();
+              const isActorEntry = Boolean(
+                (actorUser && lKeyLow.startsWith(`${actorUser.id.toLowerCase()}_`)) ||
+                lKeyLow.startsWith(`${cleanActor}_`) ||
+                (entry.userId && (String(entry.userId).toLowerCase() === cleanActor || (actorUser && String(entry.userId).toLowerCase() === actorUser.id.toLowerCase())))
+              );
+              const isRequesterEntry = Boolean(
+                (requesterUser && lKeyLow.startsWith(`${requesterUser.id.toLowerCase()}_`)) ||
+                (requesterClean && lKeyLow.startsWith(`${requesterClean}_`)) ||
+                (entry.userId && requesterClean && (String(entry.userId).toLowerCase() === requesterClean || (requesterUser && String(entry.userId).toLowerCase() === requesterUser.id.toLowerCase())))
+              );
+              if (isActorEntry && actorUser && typeof entry.walletCash === 'number') {
+                actorUser.walletCash = entry.walletCash;
+                usersWalletSynced = true;
+              } else if (isRequesterEntry && requesterUser && typeof entry.walletCash === 'number') {
+                requesterUser.walletCash = entry.walletCash;
+                usersWalletSynced = true;
               }
             }
 
@@ -13894,6 +14075,9 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         }
 
         saveLedgers(ledgers);
+        if (usersWalletSynced) {
+          saveUsers(users);
+        }
         if (requesterClean && requesterClean !== cleanActor) {
           pushServerNotification(requesterClean, {
             id: `mod_acc_${cleanTxId}_${Date.now()}`,

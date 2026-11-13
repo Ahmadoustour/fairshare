@@ -18,8 +18,14 @@ const __dirname: string = getDirname();
 
 const isDev = process.env.NODE_ENV !== 'production';
 const portArgIdx = process.argv.indexOf('--port');
-const portFromArgs = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? Number(process.argv[portArgIdx + 1]) : null;
-const PORT = portFromArgs || Number(process.env.PORT) || 3000;
+const portEqArg = process.argv.find((a) => a.startsWith('--port='));
+const portFromArgs = portArgIdx !== -1 && process.argv[portArgIdx + 1]
+  ? Number(process.argv[portArgIdx + 1])
+  : portEqArg
+    ? Number(portEqArg.split('=')[1])
+    : null;
+const envPort = process.env.PORT && process.env.PORT !== '8080' ? Number(process.env.PORT) : null;
+const PORT = (portFromArgs && !Number.isNaN(portFromArgs) ? portFromArgs : null) || (envPort && !Number.isNaN(envPort) ? envPort : null) || 3000;
 const server = http.createServer(app);
 
 server.on('error', (err: any) => {
