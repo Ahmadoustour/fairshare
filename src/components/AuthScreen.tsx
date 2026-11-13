@@ -1352,7 +1352,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {/* Full Name */}
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                  <span>{isArabic ? 'الاسم المعروض' : 'Display Name'}</span>
+                  <span>{isArabic ? 'الاسم' : 'Name'}</span>
                   <span className="text-[10px] text-rose-500">*</span>
                 </label>
                 <input
@@ -1369,7 +1369,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {/* Username (Unique) */}
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                  <span>{isArabic ? 'اسم المستخدم (فريد بالسيرفر)' : 'Username (Unique)'}</span>
+                  <span>{isArabic ? 'اسم المستخدم' : 'Username'}</span>
                   <span className="text-[10px] text-rose-500">*</span>
                 </label>
                 <div className="relative">
@@ -1445,7 +1445,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {/* Email (Unique) */}
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                  <span>{isArabic ? 'البريد الإلكتروني للتحقق' : 'Email (For Verification)'}</span>
+                  <span>{isArabic ? 'البريد الإلكتروني' : 'Email'}</span>
                   <span className="text-[10px] text-rose-500">*</span>
                 </label>
                 <div className="relative">

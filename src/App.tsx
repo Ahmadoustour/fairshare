@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Contact, Transaction, Group, CurrencyCode, NetBalance, Language, UserAccount, AppSyncMode } from './types';
+import { Contact, Transaction, Group, CurrencyCode, NetBalance, Language, UserAccount, AppSyncMode, AppNotification } from './types';
 import { storageService, AppSettings, SecurityConfig } from './services/storageService';
 import { generateWhatsAppSummary } from './utils/smartParser';
 import {
@@ -42,7 +42,6 @@ import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
 import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, isSelfAccountName, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
-import { AppNotification } from './types';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
 import { areEmailsEqual } from './utils/canonicalEmail';
 
