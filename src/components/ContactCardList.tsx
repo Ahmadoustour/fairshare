@@ -616,7 +616,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
                             for (const rep of tx.repaymentHistory) {
                               const repBase = convertToBase(rep.amount, curr);
-                              if (tx.flowType === 'EXPENSE' || normSigned > 0) {
+                              if (tx.flowType === 'EXPENSE' || normSigned < 0) {
                                 cashflowOut += repBase;
                               } else {
                                 cashflowIn += repBase;
@@ -807,7 +807,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
                               const isOnlineFriend = activeSyncMode === 'ONLINE' && isFriendContact(contact);
                               const buttonLabel = hasOpposingDebts
-                                ? (isArabic ? 'تسوية' : 'Settle')
+                                ? (isArabic ? 'تسوية المقاصة' : 'Offset Settle')
                                 : isOnlineFriend
                                 ? (isArabic ? 'طلب تسوية' : 'Request Settle')
                                 : t.settleBtn;
