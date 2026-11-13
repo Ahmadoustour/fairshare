@@ -265,59 +265,14 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               ? hasOpposingDebts
                 ? (targetName ? `مقاصة الحساب مع ${targetName}` : 'مقاصة الحساب')
                 : isSingleTx
-                ? isExpense
-                  ? (targetName ? `تأكيد دفع المصروف لـ ${targetName}` : 'تأكيد دفع المصروف')
-                  : isIncome
-                  ? (targetName ? `تأكيد قبض واستلام العائد من ${targetName}` : 'تأكيد قبض واستلام العائد')
-                  : `تسوية المعاملة مع ${targetName}`
-                : `تصفية الحساب مع ${targetName}`
+                ? (targetName ? `تسوية المعاملة مع ${targetName}` : 'تسوية المعاملة')
+                : (targetName ? `تصفية الحساب مع ${targetName}` : 'تصفية الحساب')
               : hasOpposingDebts
               ? (targetName ? `Account Offset with ${targetName}` : 'Account Offset')
               : isSingleTx
-              ? isExpense
-                ? (targetName ? `Confirm Expense Payment to ${targetName}` : 'Confirm Expense Payment')
-                : isIncome
-                ? (targetName ? `Confirm Collection from ${targetName}` : 'Confirm Collection')
-                : `Debt Settlement with ${targetName}`
-              : `Account Settlement with ${targetName}`}
+              ? (targetName ? `Debt Settlement with ${targetName}` : 'Debt Settlement')
+              : (targetName ? `Account Settlement with ${targetName}` : 'Account Settlement')}
           </h3>
-
-          {/* Subtitle strictly shown during standard settlement, never during offset */}
-          {!hasOpposingDebts && (
-            <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
-              {isArabic ? (
-                isExpense ? (
-                  <span>
-                    المبلغ المستحق للدفع: (<strong className="font-mono text-rose-600 dark:text-rose-400">{formattedRawAmount}</strong>){targetName ? ` لصالح ${targetName}` : ''}.
-                    <br />
-                    يمكنك دفع المبلغ كاملاً أو إدخال دفعة جزئية بأي عملة أدناه (مع خصمها من المحفظة).
-                  </span>
-                ) : isIncome ? (
-                  <span>
-                    المبلغ المتوقع استلامه: (<strong className={`font-mono ${accentText}`}>{formattedRawAmount}</strong>){targetName ? ` من ${targetName}` : ''}.
-                    <br />
-                    حدد المبلغ المقبوض لإيداعه في المحفظة وتحديث المعاملة.
-                  </span>
-                ) : isYouOwe ? (
-                  <span>
-                    إجمالي المبلغ المستحق لـ <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong> هو (<strong className={`font-mono ${accentText}`}>{formattedRawAmount}</strong>).
-                    <br />
-                    يمكنك سداد المبلغ كاملاً أو إدخال دفعة جزئية بأي عملة أدناه.
-                  </span>
-                ) : (
-                  <span>
-                    أنت صاحب الحق (<strong>الدائن</strong>) ولديك (<strong className={`font-mono ${accentText}`}>{formattedRawAmount}</strong>) على <strong className="text-slate-900 dark:text-zinc-200">{targetName}</strong>.
-                    <br />
-                    حدد المبلغ المستلم لتسجيله وتحديث الحساب فوراً.
-                  </span>
-                )
-              ) : (
-                <span>
-                  Total amount: <strong>{formattedRawAmount}</strong> {targetName ? `with ${targetName}` : ''}.
-                </span>
-              )}
-            </p>
-          )}
 
           {/* Amount Box: Stage 1 Offset vs Stage 2 Standard Payment */}
           {hasOpposingDebts ? (
@@ -403,16 +358,6 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 </div>
               )}
 
-              {/* Status Feedback / Warnings */}
-              {transaction?.settlementRateType && (
-                <div className="p-2 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 border border-slate-200 dark:border-zinc-700">
-                  {transaction.settlementRateType === 'FIXED_AT_CREATION' ? (
-                    <span>🔒 {isArabic ? 'اتفاق السداد: مثبت بسعر تاريخ الإنشاء' : 'Settlement: Fixed at creation date rate'}</span>
-                  ) : (
-                    <span>📈 {isArabic ? 'اتفاق السداد: سعر الصرف الحي وقت السداد الفعلي' : 'Settlement: Floating market rate upon payment'}</span>
-                  )}
-                </div>
-              )}
 
               {/* Prominent Overpayment Alert */}
               {isOver && (
@@ -451,7 +396,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
 
               {isPartial && !isRemainingBelowMin && (
                 <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-medium text-center isolate overflow-hidden transform-gpu">
-                  <span>⚡ {isArabic ? `سداد جزئي: سيتبقى (${formattedRemaining}) مع بقاء موعد الاستحقاق الأصلي سارياً` : `Partial: (${formattedRemaining}) remains with original due date active`}</span>
+                  <span>{isArabic ? `⚡سيتبقى ${formattedRemaining}` : `⚡Remaining ${formattedRemaining}`}</span>
                 </div>
               )}
 
