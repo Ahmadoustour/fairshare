@@ -40,7 +40,7 @@ import { AddContactModal } from './components/AddContactModal';
 
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
-import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, isSelfAccountName, evaluateEditAmountWalletSufficiency } from './utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, isSelfAccountName, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -3556,6 +3556,23 @@ export default function App() {
     // The debtor CANNOT settle unilaterally with friend! A formal settlement request MUST be sent to the creditor for confirmation.
     // Direct debts (!tx.isDirectDebt === false) settle immediately.
     if (isOnline && isDebtor && authUser && !tx.isDirectCashflow && !tx.isDirectDebt && tx.targetUsername) {
+      const claimWalletCurr = settings.walletCurrency || 'USD';
+      const requiredCashForClaim = Math.abs(convertBetweenCurrencies(payAmt, txCurr, claimWalletCurr));
+      const currentCashForClaim = typeof currentWalletCashRef.current === 'number'
+        ? currentWalletCashRef.current
+        : (settings.currentWalletCashUSD ?? 0);
+      if (currentCashForClaim - requiredCashForClaim < -0.001) {
+        const formattedCurrent = formatRawInCurrency(currentCashForClaim, claimWalletCurr, isArabic);
+        const formattedRequired = formatRawInCurrency(requiredCashForClaim, claimWalletCurr, isArabic);
+        const formattedDeficit = formatRawInCurrency(Math.abs(currentCashForClaim - requiredCashForClaim), claimWalletCurr, isArabic);
+        showToast(
+          isArabic
+            ? `⛔ لا يمكن إرسال طلب السداد بمبلغ (${formattedRequired}) لأن رصيد محفظتك (${formattedCurrent}) غير كافٍ، وسيصبح سالباً بعجز قدره (${formattedDeficit}). يرجى شحن المحفظة أولاً.`
+            : `⛔ Cannot send settlement request of (${formattedRequired}) because your wallet cash (${formattedCurrent}) is insufficient (deficit: ${formattedDeficit}). Please add funds to wallet first.`
+        );
+        return;
+      }
+
       const targetUserClean = (tx.targetUsername && tx.targetUsername.toLowerCase() !== myUserClean)
         ? tx.targetUsername.replace(/^@+/, '')
         : (tx.senderUsername && tx.senderUsername.toLowerCase() !== myUserClean)
@@ -4458,18 +4475,19 @@ export default function App() {
     );
     const isDatedRequest = Boolean(isRequestCashflow && tx.dueDate);
 
-    // Rule: Impossible to modify after full settlement (سداد كامل). Before settlement or partial settlement is allowed for dated requests!
-    if (isRequestCashflow && (isFullySettled || !isDatedRequest)) {
+    // Rule: Impossible to modify after full settlement (سداد كامل), or confirmed undated requests.
+    // Pending requests (PENDING_APPROVAL) are editable via edit-pending; confirmed dated requests go through bilateral negotiation!
+    if (isRequestCashflow && (isFullySettled || (!isDatedRequest && tx.status !== 'PENDING_APPROVAL'))) {
       showToast(
         isArabic
-          ? '⛔ لا يمكن تعديل معاملات الطلب بعد سدادها بالكامل لحماية النزاهة المالية والحقوق.'
-          : '⛔ Fully settled request transactions cannot be modified.'
+          ? '⛔ لا يمكن تعديل معاملات الطلب بعد سدادها بالكامل أو اعتمادها بدون أجل لحماية النزاهة المالية والحقوق.'
+          : '⛔ Fully settled or confirmed undated request transactions cannot be modified.'
       );
       return;
     }
 
     const isDirect = Boolean(
-      tx.isDirectCashflow || isRequestCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
+      !isRequestCashflow && (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')
     );
 
     if (isDirect) {
@@ -4729,17 +4747,23 @@ export default function App() {
         ? Math.round(normalizedNew - currentOrig)
         : Math.round((normalizedNew - currentOrig) * 100) / 100;
 
-      // Role check: signedAmount < 0 means user paid/lent => CREDITOR; signedAmount > 0 => DEBTOR
-      const isCreditor = (tx.signedAmount || 0) < 0;
+      const isDatedRequestCashflow = Boolean(tx.isRequestCashflow && tx.dueDate && !tx.isDirectCashflow);
+      // Role check:
+      // - Regular debts: signedAmount < 0 => CREDITOR; signedAmount > 0 => DEBTOR
+      // - Dated request cashflows: INCOME ("عائد بأجل لك", signedAmount > 0) => CREDITOR (receiver); EXPENSE ("مصروف بأجل عليك", signedAmount < 0) => DEBTOR (payer)
+      const isCreditor = isDatedRequestCashflow
+        ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.signedAmount || 0) > 0)
+        : (tx.signedAmount || 0) < 0;
       const metadataOnly = Math.abs(deltaAmt) < 0.001;
       const isDecrease = deltaAmt < -0.001;
-      const isSinglePartyDirect = Boolean(tx.isDirectDebt) || !tx.targetUsername;
+      const isSinglePartyDirect = !isDatedRequestCashflow && (Boolean(tx.isDirectDebt) || !tx.targetUsername);
       const nowIso = new Date().toISOString();
 
       // Immediate Application when:
       // 1. Single-party direct debt, OR
-      // 2. Online mode AND Creditor is DECREASING the debt (or updating note/tags on same amount) -> No debtor approval needed!
-      if (isSinglePartyDirect || (isCreditor && (isDecrease || metadataOnly))) {
+      // 2. Online mode AND Regular debt Creditor is DECREASING the debt (or updating note/tags on same amount) -> No debtor approval needed!
+      // Confirmed dated request cashflows ALWAYS require bilateral negotiation!
+      if (!isDatedRequestCashflow && (isSinglePartyDirect || (isCreditor && (isDecrease || metadataOnly)))) {
         const walletCurr = settings.walletCurrency || 'USD';
         const currentCash = typeof currentWalletCashRef.current === 'number'
           ? currentWalletCashRef.current
@@ -4910,7 +4934,7 @@ export default function App() {
         : (settings.currentWalletCashUSD ?? 0);
       const onlineDeltaCash = convertBetweenCurrencies(Math.abs(deltaAmt), txCurr, onlineWalletCurr);
 
-      if (isCreditor && deltaAmt > 0.001) {
+      if (!isDatedRequestCashflow && isCreditor && deltaAmt > 0.001) {
         if (onlineCash < onlineDeltaCash - 0.001) {
           const formattedCurrent = formatRawInCurrency(onlineCash, onlineWalletCurr, isArabic);
           const formattedRequired = formatRawInCurrency(onlineDeltaCash, onlineWalletCurr, isArabic);
@@ -4923,7 +4947,7 @@ export default function App() {
         }
       }
 
-      if (!isCreditor && deltaAmt < -0.001) {
+      if (!isDatedRequestCashflow && !isCreditor && deltaAmt < -0.001) {
         if (onlineCash < onlineDeltaCash - 0.001) {
           const formattedCurrent = formatRawInCurrency(onlineCash, onlineWalletCurr, isArabic);
           const formattedDiff = formatRawInCurrency(onlineDeltaCash, onlineWalletCurr, isArabic);
@@ -4935,7 +4959,7 @@ export default function App() {
           return;
         }
       }
-      if (metadataOnly && !isCreditor) {
+      if (!isDatedRequestCashflow && metadataOnly && !isCreditor) {
         showToast(
           isArabic
             ? '⚠️ لا يمكن للمدين تعديل ملاحظات المعاملة الموثقة دون تغيير المبلغ وطلب موافقة الدائن'
@@ -4996,9 +5020,13 @@ export default function App() {
       }
 
       showToast(
-        isArabic
-          ? `⏳ تم إرسال طلب تعديل مبلغ الدين (${currentEffective} ← ${normalizedNew} ${txCurr}) للطرف الآخر وبانتظار موافقته`
-          : `⏳ Modification request (${currentEffective} -> ${normalizedNew} ${txCurr}) sent to counterparty for approval`
+        isDatedRequestCashflow
+          ? (isArabic
+              ? `⏳ تم إرسال طلب تعديل المعاملة بأجل (${currentEffective} ← ${normalizedNew} ${txCurr}) للطرف الآخر وبانتظار موافقته`
+              : `⏳ Dated transaction modification (${currentEffective} -> ${normalizedNew} ${txCurr}) sent to counterparty for approval`)
+          : (isArabic
+              ? `⏳ تم إرسال طلب تعديل مبلغ الدين (${currentEffective} ← ${normalizedNew} ${txCurr}) للطرف الآخر وبانتظار موافقته`
+              : `⏳ Modification request (${currentEffective} -> ${normalizedNew} ${txCurr}) sent to counterparty for approval`)
       );
       return;
     }
@@ -5161,7 +5189,10 @@ export default function App() {
     }
 
     const nowIso = new Date().toISOString();
-    const isCreditor = (tx.signedAmount || 0) < 0;
+    const isDatedRequestCashflow = Boolean(tx.isRequestCashflow && tx.dueDate && !tx.isDirectCashflow);
+    const isCreditor = isDatedRequestCashflow
+      ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.signedAmount || 0) > 0)
+      : (tx.signedAmount || 0) < 0;
     const txCurr = (pendingMod.currency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
 
     if (action === 'ACCEPT') {
@@ -5180,33 +5211,68 @@ export default function App() {
       const prevAmt = Number(pendingMod.previousAmount);
       const modDelta = Number(pendingMod.deltaAmount);
 
-      // Reconcile wallet cash for creditor and debtor when debt modification is accepted:
+      // Reconcile wallet cash for creditor and debtor when regular debt modification is accepted
+      // (Skipped for unsettled dated request cashflows since wallet cash does not move until settlement):
       const walletCurr = settings.walletCurrency || 'USD';
       const currentCash = typeof currentWalletCashRef.current === 'number'
         ? currentWalletCashRef.current
         : (settings.currentWalletCashUSD ?? 0);
+
+      const acceptWalletCheck = evaluateIncomingDebtModificationWalletSufficiency(
+        tx,
+        pendingMod,
+        currentCash,
+        walletCurr
+      );
+      if (acceptWalletCheck.isInsufficient) {
+        const maxFormatted =
+          acceptWalletCheck.maxAllowedTotalAmount !== null
+            ? formatRawInCurrency(acceptWalletCheck.maxAllowedTotalAmount, acceptWalletCheck.modCurrency, isArabic)
+            : formatRawInCurrency(0, acceptWalletCheck.modCurrency, isArabic);
+        const reqFormatted = formatRawInCurrency(acceptWalletCheck.requiredCashInWallet, walletCurr, isArabic);
+        const availFormatted = formatRawInCurrency(Math.max(0, currentCash), walletCurr, isArabic);
+        showToast(
+          acceptWalletCheck.isCreditorIncrease
+            ? isArabic
+              ? `⛔ لا يوجد رصيد كافي في المحفظة لقبول هذه الزيادة أكبر مبلغ مسموح به: ${maxFormatted}`
+              : `⛔ Insufficient wallet balance to accept this increase. Maximum allowed amount: ${maxFormatted}`
+            : isArabic
+            ? `⛔ لا يوجد رصيد كافي في المحفظة لقبول هذا التخفيض (المطلوب: ${reqFormatted} | المتاح: ${availFormatted})`
+            : `⛔ Insufficient wallet balance to accept this reduction (Required: ${reqFormatted} | Available: ${availFormatted})`
+        );
+        return;
+      }
+
       const deltaCashInWallet = convertBetweenCurrencies(Math.abs(modDelta), txCurr, walletCurr);
 
       let rawNextCash = currentCash;
-      if (isCreditor) {
-        if (modDelta > 0.001) {
-          rawNextCash = currentCash - deltaCashInWallet;
-        }
-      } else {
-        if (modDelta > 0.001) {
-          rawNextCash = currentCash + deltaCashInWallet;
-        } else if (modDelta < -0.001) {
-          rawNextCash = currentCash - deltaCashInWallet;
+      if (!isDatedRequestCashflow) {
+        if (isCreditor) {
+          if (modDelta > 0.001) {
+            rawNextCash = currentCash - deltaCashInWallet;
+          }
+        } else {
+          if (modDelta > 0.001) {
+            rawNextCash = currentCash + deltaCashInWallet;
+          } else if (modDelta < -0.001) {
+            rawNextCash = currentCash - deltaCashInWallet;
+          }
         }
       }
 
-      const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
-        ? Math.round(rawNextCash)
-        : Math.round(rawNextCash * 100) / 100;
-      const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
-      currentWalletCashRef.current = updatedWalletCash;
-      lastLocalWalletCashMutationRef.current = Date.now();
-      mutationCooldownUntilRef.current = Date.now() + 4000;
+      const updatedWalletCash = isDatedRequestCashflow
+        ? currentCash
+        : (['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
+            ? Math.round(rawNextCash)
+            : Math.round(rawNextCash * 100) / 100);
+      const updatedSettings = isDatedRequestCashflow
+        ? settings
+        : { ...settings, currentWalletCashUSD: updatedWalletCash };
+      if (!isDatedRequestCashflow) {
+        currentWalletCashRef.current = updatedWalletCash;
+        lastLocalWalletCashMutationRef.current = Date.now();
+        mutationCooldownUntilRef.current = Date.now() + 4000;
+      }
 
       const nextTotalOrig = approvedNewAmt;
       const nextRemaining = Math.max(0, Math.round((approvedNewAmt - actualRepaid) * 100) / 100);
@@ -5231,15 +5297,20 @@ export default function App() {
           reason: pendingMod.reason,
           status: 'ACCEPTED',
         });
+        const isNegativeSigned = isDatedRequestCashflow
+          ? (t.flowType === 'EXPENSE' || t.requestCashflowKind === 'EXPENSE' || (t.signedAmount || 0) < 0)
+          : isCreditor;
         const nextT: Transaction = {
           ...t,
           status: t.status === 'PENDING_APPROVAL' ? 'CONFIRMED' : t.status,
-          isImmutable: t.status === 'PENDING_APPROVAL' ? true : t.isImmutable,
+          isImmutable: isDatedRequestCashflow
+            ? (nextRemaining <= 0)
+            : (t.status === 'PENDING_APPROVAL' ? true : t.isImmutable),
           confirmedBy: t.status === 'PENDING_APPROVAL' ? (authUser?.username || activeAccount.name) : t.confirmedBy,
           originalAmount: nextTotalOrig,
           remainingAmount: nextRemaining,
           settled: nextRemaining <= 0,
-          signedAmount: isCreditor ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
+          signedAmount: isNegativeSigned ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
           note: pendingMod.newNote !== undefined ? pendingMod.newNote : t.note,
           reasons:
             Array.isArray(pendingMod.newReasons) && pendingMod.newReasons.length > 0
@@ -5262,10 +5333,12 @@ export default function App() {
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
       setTransactions(updatedTxs);
-      setSettings(updatedSettings);
       storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-      storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
-      storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+      if (!isDatedRequestCashflow) {
+        setSettings(updatedSettings);
+        storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+        storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+      }
       syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
 
       if (activeAccount.mode === 'ONLINE' && authUser) {
@@ -5281,18 +5354,28 @@ export default function App() {
 
       notificationService.addNotification({
         type: 'DEBT_MODIFICATION_ACCEPTED',
-        title: isArabic ? '✓ تمت الموافقة على تعديل مبلغ الدين' : '✓ Debt Modification Approved',
-        message: isArabic
-          ? `وافقت على تعديل مبلغ الدين مع ${tx.contactName} من (${prevAmt} ${txCurr}) إلى (${approvedNewAmt} ${txCurr}).`
-          : `Approved modifying debt with ${tx.contactName} from (${prevAmt} ${txCurr}) to (${approvedNewAmt} ${txCurr}).`,
+        title: isDatedRequestCashflow
+          ? (isArabic ? '✓ تمت الموافقة على تعديل المعاملة بأجل' : '✓ Dated Transaction Modification Approved')
+          : (isArabic ? '✓ تمت الموافقة على تعديل مبلغ الدين' : '✓ Debt Modification Approved'),
+        message: isDatedRequestCashflow
+          ? (isArabic
+              ? `وافقت على تعديل المعاملة بأجل مع ${tx.contactName} من (${prevAmt} ${txCurr}) إلى (${approvedNewAmt} ${txCurr}).`
+              : `Approved modifying dated transaction with ${tx.contactName} from (${prevAmt} ${txCurr}) to (${approvedNewAmt} ${txCurr}).`)
+          : (isArabic
+              ? `وافقت على تعديل مبلغ الدين مع ${tx.contactName} من (${prevAmt} ${txCurr}) إلى (${approvedNewAmt} ${txCurr}).`
+              : `Approved modifying debt with ${tx.contactName} from (${prevAmt} ${txCurr}) to (${approvedNewAmt} ${txCurr}).`),
         transactionId: tx.id,
         meta: { amount: approvedNewAmt, currency: txCurr, contactName: tx.contactName },
       }, activeAccount.id);
 
       showToast(
-        isArabic
-          ? `✓ تم قبول واعتماد المبلغ الجديد للدين (${approvedNewAmt} ${txCurr})`
-          : `✓ Debt modification approved (${approvedNewAmt} ${txCurr})`
+        isDatedRequestCashflow
+          ? (isArabic
+              ? `✓ تم قبول واعتماد المبلغ الجديد للمعاملة بأجل (${approvedNewAmt} ${txCurr})`
+              : `✓ Dated transaction modification approved (${approvedNewAmt} ${txCurr})`)
+          : (isArabic
+              ? `✓ تم قبول واعتماد المبلغ الجديد للدين (${approvedNewAmt} ${txCurr})`
+              : `✓ Debt modification approved (${approvedNewAmt} ${txCurr})`)
       );
       return;
     }
@@ -5504,18 +5587,24 @@ export default function App() {
     }
 
     const newRounds = currentRounds24h + 1;
-    const isCreditor = (tx.signedAmount || 0) < 0;
+    const isDatedRequestCashflow = Boolean(tx.isRequestCashflow && tx.dueDate && !tx.isDirectCashflow);
+    const isCreditor = isDatedRequestCashflow
+      ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.signedAmount || 0) > 0)
+      : (tx.signedAmount || 0) < 0;
     const baseUsd = convertToBase(proposedAmount, currency);
     const nowIso = new Date().toISOString();
     const prevTimestamps = Array.isArray(tx.negotiationTimestamps) ? tx.negotiationTimestamps : [];
     const updatedTimestamps = [...prevTimestamps, nowIso];
+    const currentBaseAmt = tx.originalAmount !== undefined
+      ? tx.originalAmount
+      : (tx.remainingAmount !== undefined ? tx.remainingAmount : Math.abs(tx.signedAmount));
 
     const pendingMod = {
       requestedBy: authUser?.username || activeAccount.name,
       requestedByRole: (isCreditor ? 'CREDITOR' : 'DEBTOR') as 'CREDITOR' | 'DEBTOR',
-      previousAmount: tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount)),
+      previousAmount: currentBaseAmt,
       newAmount: proposedAmount,
-      deltaAmount: proposedAmount - (tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount))),
+      deltaAmount: proposedAmount - currentBaseAmt,
       currency,
       reason: reason || (isArabic ? `اقتراح مفاوضة (الجولة ${newRounds} من 3 خلال 24 ساعة)` : `Negotiation proposal (Round ${newRounds} of 3 in 24h)`),
       status: 'PENDING' as const,
@@ -7466,6 +7555,8 @@ export default function App() {
             authUser={authUser}
             activeAccount={activeAccount}
             currencyCode={currencyCode}
+            walletCash={settings.currentWalletCashUSD ?? 0}
+            walletCurrency={settings.walletCurrency || 'USD'}
             lang={lang}
             highlightedTxId={deepLinkedTxId}
             onVerifyTransaction={handleOpenVerifyModal}

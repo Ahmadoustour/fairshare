@@ -1,7 +1,7 @@
 import { FlowType, UserAccount } from '../src/types';
 import { storageService } from '../src/services/storageService';
 import { formatRawInCurrency, formatCurrencyValue, convertBetweenCurrencies } from '../src/utils/currencyRates';
-import { evaluateEditAmountWalletSufficiency } from '../src/utils/debtMatching';
+import { evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency } from '../src/utils/debtMatching';
 import { TRANSLATIONS } from '../src/utils/translations';
 
 if (typeof (global as any).localStorage === 'undefined') {
@@ -616,5 +616,135 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(increasedBorrow.maxAllowedAmount).toBeNull();
     });
   });
+
+  describe('13. Incoming Debt Modification / Negotiation Acceptance Wallet Guard', () => {
+    it('blocks creditor ("دين لك") from accepting a debt increase if wallet cash cannot cover deltaAmount, and allows when sufficient', () => {
+      const creditorTx: any = {
+        id: 'tx_mod_cred_1',
+        contactId: 'c_1',
+        contactName: '@debtor',
+        date: '2026-11-12T10:00:00.000Z',
+        category: 'General',
+        settled: false,
+        originalAmount: 100,
+        remainingAmount: 100,
+        originalCurrency: 'USD',
+        signedAmount: -100, // Creditor ("دين لك")
+        status: 'CONFIRMED',
+      };
+      const pendingIncrease: any = {
+        requestedBy: 'debtor',
+        requestedByRole: 'DEBTOR',
+        previousAmount: 100,
+        newAmount: 250,
+        deltaAmount: 150, // Needs +$150 from creditor wallet
+        currency: 'USD',
+        status: 'PENDING',
+        requestedAt: '2026-11-12T11:00:00.000Z',
+      };
+
+      // Creditor only has $80 -> cannot lend +$150; max total debt allowed = 100 + 80 = 180
+      const blockedCheck = evaluateIncomingDebtModificationWalletSufficiency(
+        creditorTx,
+        pendingIncrease,
+        80,
+        'USD'
+      );
+      expect(blockedCheck.isInsufficient).toBe(true);
+      expect(blockedCheck.isCreditorIncrease).toBe(true);
+      expect(blockedCheck.requiredCashInWallet).toBe(150);
+      expect(blockedCheck.maxAllowedTotalAmount).toBe(180);
+
+      // Creditor has $200 -> sufficient to lend +$150
+      const okCheck = evaluateIncomingDebtModificationWalletSufficiency(
+        creditorTx,
+        pendingIncrease,
+        200,
+        'USD'
+      );
+      expect(okCheck.isInsufficient).toBe(false);
+      expect(okCheck.projectedWalletCash).toBe(50);
+    });
+
+    it('allows debtor ("دين عليك") to accept a debt increase regardless of wallet balance, while guarding debtor decreases', () => {
+      const debtorTx: any = {
+        id: 'tx_mod_deb_1',
+        contactId: 'c_1',
+        contactName: '@creditor',
+        date: '2026-11-12T10:00:00.000Z',
+        category: 'General',
+        settled: false,
+        originalAmount: 100,
+        remainingAmount: 100,
+        originalCurrency: 'USD',
+        signedAmount: 100, // Debtor ("دين عليك")
+        status: 'CONFIRMED',
+      };
+      const pendingIncrease: any = {
+        requestedBy: 'creditor',
+        requestedByRole: 'CREDITOR',
+        previousAmount: 100,
+        newAmount: 300,
+        deltaAmount: 200,
+        currency: 'USD',
+        status: 'PENDING',
+        requestedAt: '2026-11-12T11:00:00.000Z',
+      };
+      // Debtor with $0 wallet can accept an increase (money enters wallet)
+      const debInc = evaluateIncomingDebtModificationWalletSufficiency(debtorTx, pendingIncrease, 0, 'USD');
+      expect(debInc.isInsufficient).toBe(false);
+
+      // Debtor with $20 cannot accept a -$50 reduction (requires -$50 wallet deduction)
+      const pendingDecrease: any = {
+        requestedBy: 'creditor',
+        requestedByRole: 'CREDITOR',
+        previousAmount: 100,
+        newAmount: 50,
+        deltaAmount: -50,
+        currency: 'USD',
+        status: 'PENDING',
+        requestedAt: '2026-11-12T11:00:00.000Z',
+      };
+      const debDec = evaluateIncomingDebtModificationWalletSufficiency(debtorTx, pendingDecrease, 20, 'USD');
+      expect(debDec.isInsufficient).toBe(true);
+      expect(debDec.isDebtorDecrease).toBe(true);
+      expect(debDec.requiredCashInWallet).toBe(50);
+    });
+
+    it('skips wallet sufficiency guard when accepting modifications on unsettled dated request cashflows', () => {
+      const datedReqExpense: any = {
+        id: 'tx_req_dated_1',
+        contactId: 'c_1',
+        contactName: '@receiver',
+        date: '2026-11-12T10:00:00.000Z',
+        dueDate: '2026-12-01T10:00:00.000Z',
+        category: 'General',
+        flowType: 'EXPENSE',
+        requestCashflowKind: 'EXPENSE',
+        isRequestCashflow: true,
+        isDirectCashflow: false,
+        settled: false,
+        originalAmount: 100,
+        remainingAmount: 100,
+        originalCurrency: 'USD',
+        signedAmount: -100,
+        status: 'CONFIRMED',
+      };
+      const pendingMod: any = {
+        requestedBy: 'receiver',
+        requestedByRole: 'CREDITOR',
+        previousAmount: 100,
+        newAmount: 250,
+        deltaAmount: 150,
+        currency: 'USD',
+        status: 'PENDING',
+        requestedAt: '2026-11-12T11:00:00.000Z',
+      };
+      // Zero wallet cash is allowed on modification acceptance because cash only moves on settlement
+      const checkZero = evaluateIncomingDebtModificationWalletSufficiency(datedReqExpense, pendingMod, 0, 'USD');
+      expect(checkZero.isInsufficient).toBe(false);
+    });
+  });
 });
+
 

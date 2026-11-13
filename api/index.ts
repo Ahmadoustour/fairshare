@@ -10978,6 +10978,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             ? 'THEY_GAVE_YOU'
             : transaction.flowType,
         isRequestCashflow: Boolean(transaction.isRequestCashflow),
+        requestCashflowKind: transaction.isRequestCashflow
+          ? (transaction.flowType === 'INCOME' || transaction.requestCashflowKind === 'INCOME' ? 'EXPENSE' : 'INCOME')
+          : undefined,
         settled: Boolean(transaction.settled),
         status: transaction.status || 'PENDING_APPROVAL',
         isImmutable: transaction.isImmutable !== undefined ? Boolean(transaction.isImmutable) : false,
@@ -13034,6 +13037,18 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
           error: 'لا يمكن تعديل معاملات الطلب بعد سدادها بالكامل لحماية الحقوق والنزاهة المالية',
         });
       }
+      const isConfirmedDatedRequest = Boolean(
+        locatedTx.isRequestCashflow &&
+        locatedTx.dueDate &&
+        (locatedTx.status === 'CONFIRMED' || locatedTx.isImmutable)
+      );
+      if (isConfirmedDatedRequest) {
+        return res.status(403).json({
+          success: false,
+          datedRequestDirectEditForbidden: true,
+          error: 'لا يُسمح بالتعديل المباشر على المصاريف أو العوائد بأجل بعد قبولها؛ يجب إرسال طلب مفاوضة وموافقة الطرف الآخر',
+        });
+      }
 
       const isDirectCashflow = Boolean(
         locatedTx.isDirectCashflow ||
@@ -13086,7 +13101,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
         const isCashflow = Boolean(
           tx.isDirectCashflow || tx.isRequestCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
         );
-        if (!isCashflow) continue;
+        if (!isCashflow || (tx.isRequestCashflow && tx.dueDate && (tx.status === 'CONFIRMED' || tx.isImmutable))) continue;
 
         if (updates.contactName !== undefined && !tx.isRequestCashflow) tx.contactName = String(updates.contactName).trim();
         if (updates.flowType === 'INCOME' || updates.flowType === 'EXPENSE') {
@@ -13259,6 +13274,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
     // Find actor's perspective copy of this debt transaction first (to accurately determine actor's role: CREDITOR vs DEBTOR)
     let actorTx: any = null;
+    let actorLedgerEntry: any = null;
     let fallbackTx: any = null;
 
     for (const [key, entry] of Object.entries(ledgers)) {
@@ -13282,6 +13298,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           if (!fallbackTx) fallbackTx = tx;
           if (isActorLedger) {
             actorTx = tx;
+            actorLedgerEntry = entry;
             break;
           }
         }
@@ -13294,10 +13311,14 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل المالي' });
     }
 
-    if (refTx.isDirectCashflow || refTx.flowType === 'INCOME' || refTx.flowType === 'EXPENSE') {
+    const isDatedRequestCashflow = Boolean(
+      refTx.isRequestCashflow && refTx.dueDate && !refTx.isDirectCashflow
+    );
+
+    if (refTx.isDirectCashflow || ((refTx.flowType === 'INCOME' || refTx.flowType === 'EXPENSE') && !isDatedRequestCashflow)) {
       return res.status(400).json({
         success: false,
-        error: 'هذا المسار مخصص لتعديل معاملات الديون فقط وليس للعوائد/المصاريف المباشرة',
+        error: 'هذا المسار مخصص لتعديل معاملات الديون والطلبات بأجل فقط وليس للعوائد/المصاريف المباشرة',
       });
     }
 
@@ -13315,15 +13336,27 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       });
     }
 
-    // Determine actor's role (in FairShare: signedAmount < 0 on actor's ledger => actor paid / lent => actor is CREDITOR; signedAmount > 0 => actor owes => DEBTOR)
+    // Determine actor's role:
+    // - Regular debts: signedAmount < 0 on actor's ledger => CREDITOR; signedAmount > 0 => DEBTOR
+    // - Dated request cashflows: INCOME ("عائد بأجل لك", signedAmount > 0) => CREDITOR (receiver); EXPENSE ("مصروف بأجل عليك", signedAmount < 0) => DEBTOR (payer)
     let actorRole: 'CREDITOR' | 'DEBTOR' = 'CREDITOR';
     if (actorTx) {
-      actorRole = (actorTx.signedAmount || 0) < 0 ? 'CREDITOR' : 'DEBTOR';
+      if (isDatedRequestCashflow) {
+        actorRole = (actorTx.flowType === 'INCOME' || actorTx.requestCashflowKind === 'INCOME' || (actorTx.signedAmount || 0) > 0)
+          ? 'CREDITOR'
+          : 'DEBTOR';
+      } else {
+        actorRole = (actorTx.signedAmount || 0) < 0 ? 'CREDITOR' : 'DEBTOR';
+      }
     } else {
       const txSender = String(refTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
-      const txTarget = String(refTx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
       const flow = String(refTx.flowType || '').toUpperCase();
-      if (flow === 'YOU_GAVE_THEM' || flow === 'YOU_PAID_THEM' || flow.includes('GAVE_THEM') || flow.includes('LENT')) {
+      if (isDatedRequestCashflow) {
+        const senderIsIncome = flow === 'INCOME' || (!flow && (refTx.signedAmount || 0) > 0);
+        actorRole = cleanActor === txSender
+          ? (senderIsIncome ? 'CREDITOR' : 'DEBTOR')
+          : (senderIsIncome ? 'DEBTOR' : 'CREDITOR');
+      } else if (flow === 'YOU_GAVE_THEM' || flow === 'YOU_PAID_THEM' || flow.includes('GAVE_THEM') || flow.includes('LENT')) {
         actorRole = cleanActor === txSender ? 'CREDITOR' : 'DEBTOR';
       } else if (flow === 'THEY_GAVE_YOU' || flow.includes('THEY_GAVE')) {
         actorRole = cleanActor === txSender ? 'DEBTOR' : 'CREDITOR';
@@ -13428,7 +13461,8 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         const isDecrease = deltaAmt < -0.001;
 
         // CASE A: CREDITOR DECREASES DEBT (or updates note/tags with same amount as creditor) -> IMMEDIATE UNILATERAL APPLICATION!
-        if ((isDecrease && actorRole === 'CREDITOR') || (metadataOnly && actorRole === 'CREDITOR')) {
+        // Confirmed dated request cashflows ("مصاريف/عوائد بأجل") ALWAYS require counterparty negotiation/approval!
+        if (!isDatedRequestCashflow && ((isDecrease && actorRole === 'CREDITOR') || (metadataOnly && actorRole === 'CREDITOR'))) {
           const absReduction = Math.abs(deltaAmt);
           const deltaBaseUsd = Math.round((absReduction / rateFromUsd) * 100) / 100;
           let updatedCount = 0;
@@ -13546,8 +13580,8 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               : '✓ تم تحديث تفاصيل المعاملة بنجاح',
           });
         }
-        // CASE B: DEBT INCREASE (by Creditor OR Debtor) OR DEBTOR DECREASE -> REQUIRES COUNTERPARTY APPROVAL!
-        if (metadataOnly && actorRole === 'DEBTOR') {
+        // CASE B: DEBT INCREASE (by Creditor OR Debtor) OR DEBTOR DECREASE OR ANY DATED REQUEST CASHFLOW MODIFICATION -> REQUIRES COUNTERPARTY APPROVAL!
+        if (!isDatedRequestCashflow && metadataOnly && actorRole === 'DEBTOR') {
           return res.status(403).json({
             success: false,
             error: 'لا يمكن للمدين تعديل ملاحظات المعاملة الموثقة منفرداً دون تعديل مبلغ يخضع لموافقة الدائن',
@@ -13602,11 +13636,17 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         saveLedgers(ledgers);
 
         if (cleanCounter && cleanCounter !== cleanActor) {
+          const notifTitle = isDatedRequestCashflow
+            ? (deltaAmt > 0 ? '📈 طلب زيادة مبلغ المعاملة بأجل' : deltaAmt < 0 ? '📉 طلب تخفيض مبلغ المعاملة بأجل' : '📝 طلب تعديل تفاصيل المعاملة بأجل')
+            : (deltaAmt > 0 ? '📈 طلب زيادة مبلغ الدين' : '📉 طلب تخفيض مبلغ الدين');
+          const notifMsg = isDatedRequestCashflow
+            ? `طلب @${cleanActor} تعديل مبلغ المعاملة بأجل من ${currentEffective} إلى ${normalizedNew} ${baseCurr}.`
+            : `طلب @${cleanActor} تعديل مبلغ الدين من ${currentEffective} إلى ${normalizedNew} ${baseCurr}.`;
           pushServerNotification(cleanCounter, {
             id: `mod_req_${cleanTxId}`,
             type: 'DEBT_MODIFICATION_REQUESTED',
-            title: deltaAmt > 0 ? '📈 طلب زيادة مبلغ الدين' : '📉 طلب تخفيض مبلغ الدين',
-            message: `طلب @${cleanActor} تعديل مبلغ الدين من ${currentEffective} إلى ${normalizedNew} ${baseCurr}.`,
+            title: notifTitle,
+            message: notifMsg,
             transactionId: cleanTxId,
             meta: {
               amount: normalizedNew,
@@ -13624,7 +13664,9 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           requiresApproval: true,
           pendingAmountModification: pendingModPayload,
           updatedCount,
-          message: `⏳ تم إرسال طلب تعديل مبلغ الدين (${currentEffective} ← ${normalizedNew} ${baseCurr}) إلى الطرف الآخر وبانتظار موافقته`,
+          message: isDatedRequestCashflow
+            ? `⏳ تم إرسال طلب تعديل المعاملة بأجل (${currentEffective} ← ${normalizedNew} ${baseCurr}) إلى الطرف الآخر وبانتظار موافقته`
+            : `⏳ تم إرسال طلب تعديل مبلغ الدين (${currentEffective} ← ${normalizedNew} ${baseCurr}) إلى الطرف الآخر وبانتظار موافقته`,
         });
       }
 
@@ -13684,6 +13726,31 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         const modRate = SERVER_CURRENCY_RATES_FROM_USD[modCurr] || 1.0;
         const deltaBaseUsdSigned = Math.round((modDelta / modRate) * 100) / 100; // >0 if debt grew, <0 if debt shrank
 
+        const isAuthTestAccept = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+        const shouldEnforceAcceptWallet = !isDatedRequestCashflow && (!isAuthTestAccept || req.body?.enforceWalletSufficiency === true);
+        const acceptorOutflowNeeded =
+          (actorRole === 'CREDITOR' && modDelta > 0.001) ||
+          (actorRole === 'DEBTOR' && modDelta < -0.001);
+        if (shouldEnforceAcceptWallet && acceptorOutflowNeeded) {
+          const actorWalletCurr = String(
+            actorLedgerEntry?.walletCurrency || actorLedgerEntry?.currency || actorUser?.walletCurrency || actorUser?.preferredCurrency || 'USD'
+          ).toUpperCase();
+          const actorCash =
+            typeof actorLedgerEntry?.walletCash === 'number'
+              ? actorLedgerEntry.walletCash
+              : (typeof actorUser?.walletCash === 'number' ? actorUser.walletCash : null);
+          if (actorCash !== null) {
+            const reqInActorCurr = serverConvertBetweenCurrencies(Math.abs(modDelta), modCurr, actorWalletCurr);
+            if (actorCash < reqInActorCurr - 0.001) {
+              return res.status(400).json({
+                success: false,
+                insufficientWalletCash: true,
+                error: `⛔ لا يوجد رصيد كافي في المحفظة لقبول هذا التعديل (${actorCash} ${actorWalletCurr}). المطلوب: ${reqInActorCurr} ${actorWalletCurr}`,
+              });
+            }
+          }
+        }
+
         let updatedCount = 0;
         for (const [, entry] of Object.entries(ledgers)) {
           if (!Array.isArray(entry?.transactions)) continue;
@@ -13698,7 +13765,11 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             if (!isMatch) continue;
 
             const wasPendingApproval = tx.status === 'PENDING_APPROVAL';
+            const isTxDatedRequest = Boolean(tx.isRequestCashflow && tx.dueDate && !tx.isDirectCashflow);
             const isEntryCreditor = (tx.signedAmount || 0) < 0;
+            const isNegativeSigned = isTxDatedRequest
+              ? (tx.flowType === 'EXPENSE' || tx.requestCashflowKind === 'EXPENSE' || (tx.signedAmount || 0) < 0)
+              : isEntryCreditor;
             const actualRepaid = Array.isArray(tx.repaymentHistory)
               ? tx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
               : 0;
@@ -13707,28 +13778,30 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             tx.settled = tx.remainingAmount <= 0;
             tx.originalCurrency = modCurr;
             const totalBaseUsd = Math.round((approvedNewAmt / modRate) * 100) / 100;
-            tx.signedAmount = isEntryCreditor ? -Math.abs(totalBaseUsd) : Math.abs(totalBaseUsd);
+            tx.signedAmount = isNegativeSigned ? -Math.abs(totalBaseUsd) : Math.abs(totalBaseUsd);
 
-            // Reconcile wallet cash on entry for creditor and debtor
-            const entryWalletCurr = String(entry.currency || 'USD').toUpperCase();
-            const entryRate = SERVER_CURRENCY_RATES_FROM_USD[entryWalletCurr] || 1.0;
-            const deltaInEntryCash = Math.round(((Math.abs(modDelta) / modRate) * entryRate) * 100) / 100;
+            // Reconcile wallet cash on entry for creditor and debtor (skip for unsettled dated request cashflows)
+            if (!isTxDatedRequest) {
+              const entryWalletCurr = String(entry.currency || 'USD').toUpperCase();
+              const entryRate = SERVER_CURRENCY_RATES_FROM_USD[entryWalletCurr] || 1.0;
+              const deltaInEntryCash = Math.round(((Math.abs(modDelta) / modRate) * entryRate) * 100) / 100;
 
-            if (modDelta > 0.001) {
-              if (isEntryCreditor) {
-                entry.walletCash = Math.max(0, Math.round(((entry.walletCash || 0) - deltaInEntryCash) * 100) / 100);
-              } else {
-                entry.walletCash = Math.round(((entry.walletCash || 0) + deltaInEntryCash) * 100) / 100;
-              }
-            } else if (modDelta < -0.001) {
-              if (!isEntryCreditor) {
-                entry.walletCash = Math.max(0, Math.round(((entry.walletCash || 0) - deltaInEntryCash) * 100) / 100);
+              if (modDelta > 0.001) {
+                if (isEntryCreditor) {
+                  entry.walletCash = Math.max(0, Math.round(((entry.walletCash || 0) - deltaInEntryCash) * 100) / 100);
+                } else {
+                  entry.walletCash = Math.round(((entry.walletCash || 0) + deltaInEntryCash) * 100) / 100;
+                }
+              } else if (modDelta < -0.001) {
+                if (!isEntryCreditor) {
+                  entry.walletCash = Math.max(0, Math.round(((entry.walletCash || 0) - deltaInEntryCash) * 100) / 100);
+                }
               }
             }
 
             if (wasPendingApproval) {
               tx.status = 'CONFIRMED';
-              tx.isImmutable = true;
+              tx.isImmutable = isTxDatedRequest ? (tx.settled === true) : true;
               tx.confirmedBy = cleanActor;
             }
 
@@ -13775,7 +13848,12 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
                 const contactClean = String(targetContact.name || '').toLowerCase().replace(/^@+/, '');
 
                 for (const t of entry.transactions) {
-                  if (t.status !== 'CONFIRMED' || t.settled || t.isDirectCashflow || t.isRequestCashflow || t.flowType === 'INCOME' || t.flowType === 'EXPENSE') continue;
+                  if (t.status !== 'CONFIRMED' || t.settled) continue;
+                  const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && Number(t.signedAmount || 0) < 0)) && Boolean(t.dueDate);
+                  const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && Number(t.signedAmount || 0) > 0)) && Boolean(t.dueDate);
+                  const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+                  if (!isRegularDebt && !isDatedExpense && !isDatedIncome) continue;
+
                   const cKey = t.originalTxId || t.id;
                   if (!cKey || seenKeys.has(cKey)) continue;
 
@@ -13789,10 +13867,20 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
                   if (!tMatch) continue;
                   seenKeys.add(cKey);
 
-                  const sAmt = Number(t.signedAmount || 0);
-                  recalculatedNet += sAmt;
-                  if (sAmt > 0) recalculatedGiven += sAmt;
-                  else if (sAmt < 0) recalculatedPaid += Math.abs(sAmt);
+                  const remAmt = t.remainingAmount !== undefined
+                    ? Number(t.remainingAmount)
+                    : Number(t.originalAmount ?? Math.abs(t.signedAmount || 0));
+                  const remRate = SERVER_CURRENCY_RATES_FROM_USD[String(t.originalCurrency || 'USD').toUpperCase()] || 1.0;
+                  const remUsd = Math.round((remAmt / remRate) * 100) / 100;
+                  const effectiveSigned = isDatedExpense
+                    ? remUsd
+                    : isDatedIncome
+                    ? -remUsd
+                    : (Number(t.signedAmount || 0) >= 0 ? remUsd : -remUsd);
+
+                  recalculatedNet += effectiveSigned;
+                  if (effectiveSigned > 0) recalculatedGiven += effectiveSigned;
+                  else if (effectiveSigned < 0) recalculatedPaid += Math.abs(effectiveSigned);
                 }
 
                 targetContact.netBalanceUSD = Math.round(recalculatedNet * 100) / 100;

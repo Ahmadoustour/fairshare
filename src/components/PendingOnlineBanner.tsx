@@ -11,18 +11,21 @@ import {
   Undo2,
   Calendar,
   Layers,
+  AlertCircle,
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatTransactionInCurrency } from '../utils/currencyRates';
+import { formatTransactionInCurrency, formatRawInCurrency } from '../utils/currencyRates';
 import { Language, translateCategory } from '../utils/translations';
 import { AuthUser } from '../services/apiService';
-import { getNegotiationCountInLast24Hours } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, evaluateIncomingDebtModificationWalletSufficiency } from '../utils/debtMatching';
 
 interface PendingOnlineBannerProps {
   transactions: Transaction[];
   authUser: AuthUser | null;
   activeAccount?: any;
   currencyCode: CurrencyCode;
+  walletCash?: number;
+  walletCurrency?: CurrencyCode;
   lang: Language;
   highlightedTxId?: string | null;
   onVerifyTransaction: (tx: Transaction, action: 'CONFIRM' | 'REJECT') => void;
@@ -62,6 +65,8 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
   authUser,
   activeAccount,
   currencyCode,
+  walletCash = 0,
+  walletCurrency,
   lang,
   highlightedTxId,
   onVerifyTransaction,
@@ -254,6 +259,20 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
             const rounds = getNegotiationCountInLast24Hours(tx);
             const maxRounds = 3;
             const canNegotiate = rounds < maxRounds;
+            const effectiveWalletCurr = walletCurrency || currencyCode;
+            const acceptWalletCheck = evaluateIncomingDebtModificationWalletSufficiency(
+              tx,
+              pm,
+              walletCash,
+              effectiveWalletCurr
+            );
+            const isInsufficientWalletForAccept = acceptWalletCheck.isInsufficient;
+            const maxAllowedFormatted =
+              acceptWalletCheck.maxAllowedTotalAmount !== null
+                ? formatRawInCurrency(acceptWalletCheck.maxAllowedTotalAmount, acceptWalletCheck.modCurrency, isArabic)
+                : formatRawInCurrency(0, acceptWalletCheck.modCurrency, isArabic);
+            const requiredFormatted = formatRawInCurrency(acceptWalletCheck.requiredCashInWallet, effectiveWalletCurr, isArabic);
+            const availableFormatted = formatRawInCurrency(Math.max(0, walletCash), effectiveWalletCurr, isArabic);
 
             return (
               <div
@@ -275,7 +294,11 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     <span className="text-xs font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
                       <BellRing className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                       {isArabic
-                        ? (isIncrease ? '📈 طلب زيادة مبلغ الدين' : '📉 طلب تخفيض مبلغ الدين')
+                        ? tx.isRequestCashflow
+                          ? (isIncrease ? '📈 طلب زيادة مبلغ المعاملة بأجل' : '📉 طلب تخفيض مبلغ المعاملة بأجل')
+                          : (isIncrease ? '📈 طلب زيادة مبلغ الدين' : '📉 طلب تخفيض مبلغ الدين')
+                        : tx.isRequestCashflow
+                        ? (isIncrease ? '📈 Dated Transaction Increase Request' : '📉 Dated Transaction Reduction Request')
                         : (isIncrease ? '📈 Debt Increase Request' : '📉 Debt Reduction Request')}
                     </span>
                   </div>
@@ -309,12 +332,32 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   )}
                 </div>
 
+                {isInsufficientWalletForAccept && (
+                  <div className="mb-3 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 animate-in fade-in-50">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                    <span>
+                      {acceptWalletCheck.isCreditorIncrease
+                        ? isArabic
+                          ? `لا يوجد رصيد كافي في المحفظة لقبول هذه الزيادة أكبر مبلغ مسموح به: ${maxAllowedFormatted}`
+                          : `Insufficient wallet balance to approve this increase. Maximum allowed amount: ${maxAllowedFormatted}`
+                        : isArabic
+                        ? `لا يوجد رصيد كافي في المحفظة لقبول هذا التخفيض (المطلوب: ${requiredFormatted} | المتاح: ${availableFormatted})`
+                        : `Insufficient wallet balance to approve this reduction (Required: ${requiredFormatted} | Available: ${availableFormatted})`}
+                    </span>
+                  </div>
+                )}
+
                 {/* 3 Action Buttons: Approve on Right, Negotiate in Middle, Reject on Left */}
                 <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
                   <button
                     type="button"
+                    disabled={isInsufficientWalletForAccept}
                     onClick={() => onRespondDebtModification?.(tx, 'ACCEPT')}
-                    className="py-2 px-1.5 sm:px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer whitespace-nowrap"
+                    className={`py-2 px-1.5 sm:px-3 rounded-xl text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 shadow-sm transition-all whitespace-nowrap ${
+                      isInsufficientWalletForAccept
+                        ? 'bg-slate-400 dark:bg-zinc-700 opacity-50 cursor-not-allowed select-none pointer-events-none'
+                        : 'bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] cursor-pointer'
+                    }`}
                   >
                     <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
                     <span>{isArabic ? 'موافقة واعتماد' : 'Approve'}</span>

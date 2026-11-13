@@ -185,7 +185,9 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {isArabic ? 'مفاوضة على مبلغ الدين' : 'Negotiate Debt Amount'}
+                {isArabic
+                  ? (transaction.isRequestCashflow ? 'مفاوضة على مبلغ المعاملة بأجل' : 'مفاوضة على مبلغ الدين')
+                  : (transaction.isRequestCashflow ? 'Negotiate Dated Transaction Amount' : 'Negotiate Debt Amount')}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isArabic ? `اقتراح تعديل المبلغ مع @${otherParty}` : `Propose amount change with @${otherParty}`}

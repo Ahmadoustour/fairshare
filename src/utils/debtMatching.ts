@@ -804,5 +804,88 @@ export function evaluateEditAmountWalletSufficiency(
   };
 }
 
+export interface IncomingDebtModificationWalletResult {
+  isInsufficient: boolean;
+  isCreditorIncrease: boolean;
+  isDebtorDecrease: boolean;
+  requiredCashInWallet: number;
+  maxAllowedTotalAmount: number | null;
+  projectedWalletCash: number;
+  modCurrency: CurrencyCode;
+}
+
+/**
+ * Evaluates whether the acceptor (creditor accepting a debt increase, or debtor accepting a debt decrease)
+ * has enough wallet cash to approve an incoming `pendingAmountModification`.
+ */
+export function evaluateIncomingDebtModificationWalletSufficiency(
+  tx: Transaction,
+  pendingMod: NonNullable<Transaction['pendingAmountModification']> | undefined | null,
+  walletCash: number,
+  walletCurrency: CurrencyCode
+): IncomingDebtModificationWalletResult {
+  const safeWalletCash = Number.isFinite(walletCash) ? walletCash : 0;
+  const modCurr = ((pendingMod?.currency || tx.originalCurrency || 'USD') as CurrencyCode);
+
+  if (!pendingMod || (tx.isRequestCashflow && Boolean(tx.dueDate) && !tx.settled)) {
+    return {
+      isInsufficient: false,
+      isCreditorIncrease: false,
+      isDebtorDecrease: false,
+      requiredCashInWallet: 0,
+      maxAllowedTotalAmount: null,
+      projectedWalletCash: safeWalletCash,
+      modCurrency: modCurr,
+    };
+  }
+
+  const isCreditor = (tx.signedAmount || 0) < 0;
+  const modDelta = Number(pendingMod.deltaAmount || 0);
+  const isCreditorIncrease = isCreditor && modDelta > 0.001;
+  const isDebtorDecrease = !isCreditor && modDelta < -0.001;
+
+  if (!isCreditorIncrease && !isDebtorDecrease) {
+    return {
+      isInsufficient: false,
+      isCreditorIncrease: false,
+      isDebtorDecrease: false,
+      requiredCashInWallet: 0,
+      maxAllowedTotalAmount: null,
+      projectedWalletCash: safeWalletCash,
+      modCurrency: modCurr,
+    };
+  }
+
+  const absDelta = Math.abs(modDelta);
+  const requiredCashInWallet =
+    modCurr === walletCurrency
+      ? absDelta
+      : convertBetweenCurrencies(absDelta, modCurr, walletCurrency);
+  const projectedWalletCash = safeWalletCash - requiredCashInWallet;
+  const isInsufficient = projectedWalletCash < -0.001;
+
+  const prevAmt = Number(
+    pendingMod.previousAmount ?? tx.remainingAmount ?? tx.originalAmount ?? Math.abs(tx.signedAmount || 0)
+  );
+  const availInModCurr =
+    walletCurrency === modCurr
+      ? Math.max(0, safeWalletCash)
+      : convertBetweenCurrencies(Math.max(0, safeWalletCash), walletCurrency, modCurr);
+  const maxAllowedTotalAmount = isCreditorIncrease
+    ? floorCurrencyPrecision(prevAmt + availInModCurr, modCurr)
+    : null;
+
+  return {
+    isInsufficient,
+    isCreditorIncrease,
+    isDebtorDecrease,
+    requiredCashInWallet,
+    maxAllowedTotalAmount,
+    projectedWalletCash,
+    modCurrency: modCurr,
+  };
+}
+
+
 
 

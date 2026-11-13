@@ -202,7 +202,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
 
   const effWalletCurr = walletCurrency || 'USD';
   const requiredCashInWallet = convertBetweenCurrencies(validPayAmt, paymentCurrency, effWalletCurr);
-  const isDirectOutflow = isExpense || (!isSingleTx && isYouOwe && !hasOpposingDebts);
+  const isDirectOutflow = isExpense || (isYouOwe && !hasOpposingDebts);
   const isInsufficientWallet = !hasOpposingDebts && isDirectOutflow && typeof walletCash === 'number' && validPayAmt > 0 && (walletCash - requiredCashInWallet < -0.001);
 
   const formattedRawAmount = formatRawInCurrency(rawAmount, debtCurrency, isArabic);

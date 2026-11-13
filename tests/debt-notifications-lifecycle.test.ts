@@ -6106,6 +6106,141 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(credAcceptInc.body.newAmount).toBe(260);
         }
       });
+
+      test('19.10: Confirmed Dated Request Cashflow enforces mirrored requestCashflowKind inversion, blocks edit-direct (403), and requires strict bilateral negotiation on any modification', async () => {
+        const datedReqId = `tx_dated_req_neg_${s19Ts}`;
+        const futureDue = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+
+        // Seed both ledgers cleanly with walletCash = 500
+        await request(app).post('/api/sync/backup').send({
+          userId: reg1A.id,
+          accountId: reg1A.id,
+          mode: 'ONLINE',
+          contacts: [{ id: `c_reg1b_req_${s19Ts}`, name: `@${reg1B.username}`, netBalanceUSD: 0, createdAt: new Date().toISOString() }],
+          transactions: [],
+          walletCash: 500,
+          currency: 'USD',
+          walletCurrency: 'USD',
+        });
+        await request(app).post('/api/sync/backup').send({
+          userId: reg1B.id,
+          accountId: reg1B.id,
+          mode: 'ONLINE',
+          contacts: [{ id: `c_reg1a_req_${s19Ts}`, name: `@${reg1A.username}`, netBalanceUSD: 0, createdAt: new Date().toISOString() }],
+          transactions: [],
+          walletCash: 500,
+          currency: 'USD',
+          walletCurrency: 'USD',
+        });
+
+        // 1. Payer (reg1A) creates dated EXPENSE request ($100) to reg1B via create-online
+        const reqTxPayload = {
+          id: datedReqId,
+          contactId: `c_reg1b_req_${s19Ts}`,
+          contactName: `@${reg1B.username}`,
+          signedAmount: -100,
+          originalAmount: 100,
+          remainingAmount: 100,
+          originalCurrency: 'USD',
+          category: 'Rent',
+          reasons: ['Rent'],
+          date: new Date().toISOString(),
+          dueDate: futureDue,
+          flowType: 'EXPENSE',
+          isRequestCashflow: true,
+          requestCashflowKind: 'EXPENSE',
+          isDirectCashflow: false,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          settled: false,
+          senderUsername: reg1A.username,
+          targetUsername: reg1B.username,
+        };
+
+        await request(app).post('/api/sync/backup').send({
+          userId: reg1A.id,
+          accountId: reg1A.id,
+          mode: 'ONLINE',
+          contacts: [{ id: `c_reg1b_req_${s19Ts}`, name: `@${reg1B.username}`, netBalanceUSD: 100, createdAt: new Date().toISOString() }],
+          transactions: [reqTxPayload],
+          walletCash: 500,
+          currency: 'USD',
+          walletCurrency: 'USD',
+        });
+
+        const createRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: reg1A.id,
+          senderUsername: reg1A.username,
+          senderName: reg1A.name,
+          targetUsername: reg1B.username,
+          transaction: reqTxPayload,
+        });
+        expect(createRes.status).toBe(200);
+
+        // Verify reg1B received inverted flowType ('INCOME'), inverted requestCashflowKind ('INCOME'), and positive signedAmount (+100)
+        const pullB = await request(app).get(`/api/sync/pull?userId=${reg1B.id}&mode=ONLINE`);
+        expect(pullB.status).toBe(200);
+        const mirroredOnB = (pullB.body.transactions || []).find(
+          (t: any) => t.id === datedReqId || t.originalTxId === datedReqId
+        );
+        expect(mirroredOnB).toBeDefined();
+        expect(mirroredOnB.flowType).toBe('INCOME');
+        expect(mirroredOnB.requestCashflowKind).toBe('INCOME');
+        expect(mirroredOnB.signedAmount).toBe(100);
+
+        // 2. Direct edit attempt on confirmed dated request must be rejected with 403
+        const directEditRes = await request(app).post('/api/transactions/edit-direct').send({
+          userId: reg1A.id,
+          accountId: reg1A.id,
+          username: reg1A.username,
+          transactionId: datedReqId,
+          updates: { originalAmount: 75, signedAmount: -75 },
+        });
+        expect(directEditRes.status).toBe(403);
+        expect(directEditRes.body.datedRequestDirectEditForbidden).toBe(true);
+
+        // 3. Even when Receiver (reg1B, INCOME) proposes a DECREASE (100 -> 70), it MUST require negotiation/approval (never unilateral)
+        const receiverDecRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: datedReqId,
+          actorUsername: reg1B.username,
+          counterpartyUsername: reg1A.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 70,
+          currency: 'USD',
+          reason: 'تخفيض المبلغ المتفق عليه',
+        });
+        expect(receiverDecRes.status).toBe(200);
+        expect(receiverDecRes.body.appliedImmediately).toBe(false);
+        expect(receiverDecRes.body.requiresApproval).toBe(true);
+
+        // 4. Payer (reg1A) approves -> both ledgers update to 70, signs stay (-70 for EXPENSE, +70 for INCOME), walletCash stays 500
+        const acceptDecRes = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: datedReqId,
+          actorUsername: reg1A.username,
+          counterpartyUsername: reg1B.username,
+          actionType: 'ACCEPT',
+        });
+        expect(acceptDecRes.status).toBe(200);
+        expect(acceptDecRes.body.status).toBe('ACCEPTED');
+        expect(acceptDecRes.body.newAmount).toBe(70);
+
+        const postPullA = await request(app).get(`/api/sync/pull?userId=${reg1A.id}&mode=ONLINE`);
+        const postPullB = await request(app).get(`/api/sync/pull?userId=${reg1B.id}&mode=ONLINE`);
+        const txOnA = (postPullA.body.transactions || []).find((t: any) => t.id === datedReqId || t.originalTxId === datedReqId);
+        const txOnB = (postPullB.body.transactions || []).find((t: any) => t.id === datedReqId || t.originalTxId === datedReqId);
+
+        expect(txOnA.originalAmount).toBe(70);
+        expect(txOnA.remainingAmount).toBe(70);
+        expect(txOnA.signedAmount).toBe(-70); // EXPENSE stays negative
+        expect(txOnA.flowType).toBe('EXPENSE');
+        expect(postPullA.body.walletCash).toBe(500); // Unsettled dated request does NOT touch walletCash
+
+        expect(txOnB.originalAmount).toBe(70);
+        expect(txOnB.remainingAmount).toBe(70);
+        expect(txOnB.signedAmount).toBe(70); // INCOME stays positive
+        expect(txOnB.flowType).toBe('INCOME');
+        expect(postPullB.body.walletCash).toBe(500);
+      });
     });
   });
 
