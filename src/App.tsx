@@ -40,7 +40,7 @@ import { AddContactModal } from './components/AddContactModal';
 
 import { notificationService } from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
-import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, isSelfAccountName } from './utils/debtMatching';
+import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, isSelfAccountName, evaluateEditAmountWalletSufficiency } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { AppNotification } from './types';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -5005,6 +5005,46 @@ export default function App() {
 
     const editPendingIso = new Date().toISOString();
     const targetPeerClean = String(tx.targetUsername || tx.contactName || '').toLowerCase().replace(/^@+/, '').trim();
+    const pendingTargetCurr = (updates.newCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
+    const pendingNewAmt = updates.newAmount !== undefined ? updates.newAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
+    if (isNaN(pendingNewAmt) || pendingNewAmt < 0.05) {
+      showToast(isArabic ? '⛔ خطأ: لا يمكن أن يكون المبلغ أقل من 0.05 بأي عملة!' : '⛔ Error: Amount cannot be less than 0.05 in any currency!');
+      return;
+    }
+
+    const walletCurrPending = settings.walletCurrency || 'USD';
+    const currentCashPending = typeof currentWalletCashRef.current === 'number'
+      ? currentWalletCashRef.current
+      : (settings.currentWalletCashUSD ?? 0);
+    let nextWalletCashPending = currentCashPending;
+    let walletCashChangedPending = false;
+
+    if ((tx.signedAmount || 0) < 0) {
+      const pendingWalletCheck = evaluateEditAmountWalletSufficiency(
+        tx,
+        pendingNewAmt,
+        pendingTargetCurr,
+        currentCashPending,
+        walletCurrPending
+      );
+      if (pendingWalletCheck.isExceedingWallet) {
+        const maxFormatted =
+          pendingWalletCheck.maxAllowedAmount !== null
+            ? formatRawInCurrency(pendingWalletCheck.maxAllowedAmount, pendingTargetCurr, isArabic)
+            : formatRawInCurrency(0, pendingTargetCurr, isArabic);
+        showToast(
+          isArabic
+            ? `لا يوجد رصيد كافي في المحفظة أكبر مبلغ مسموح به: ${maxFormatted}`
+            : `Insufficient wallet balance. Maximum allowed amount: ${maxFormatted}`
+        );
+        return;
+      }
+      nextWalletCashPending = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurrPending)
+        ? Math.round(pendingWalletCheck.projectedWalletCash)
+        : Math.round(pendingWalletCheck.projectedWalletCash * 100) / 100;
+      walletCashChangedPending = Math.abs(nextWalletCashPending - currentCashPending) > 0.0001;
+    }
+
     let replacedOne = false;
     const updatedTxs: Transaction[] = [];
 
@@ -5019,10 +5059,6 @@ export default function App() {
           const isNegative = (t.signedAmount || 0) < 0;
           const targetCurrency = (updates.newCurrency || t.originalCurrency || settings.currency || 'USD') as CurrencyCode;
           const newAmt = updates.newAmount !== undefined ? updates.newAmount : (t.originalAmount || Math.abs(t.signedAmount));
-          if (isNaN(newAmt) || newAmt < 0.05) {
-            showToast(isArabic ? '⛔ خطأ: لا يمكن أن يكون المبلغ أقل من 0.05 بأي عملة!' : '⛔ Error: Amount cannot be less than 0.05 in any currency!');
-            return;
-          }
           const baseUsd = convertToBase(newAmt, targetCurrency);
           const updatedReasons =
             Array.isArray(updates.newReasons) && updates.newReasons.length > 0
@@ -5055,6 +5091,30 @@ export default function App() {
     setTransactions(dedupedUpdatedTxs);
     storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
 
+    let effectiveSettingsForSync = settings;
+    if (walletCashChangedPending) {
+      effectiveSettingsForSync = { ...settings, currentWalletCashUSD: nextWalletCashPending };
+      currentWalletCashRef.current = nextWalletCashPending;
+      lastLocalWalletCashMutationRef.current = Date.now();
+      setSettings(effectiveSettingsForSync);
+      storageService.saveSettings(effectiveSettingsForSync, activeAccount.id, activeAccount.mode);
+      storageService.saveWalletCash(nextWalletCashPending, activeAccount.id, activeAccount.mode);
+      if (activeAccount.mode === 'ONLINE' && authUser) {
+        apiService.updateSessionUser({ walletCash: nextWalletCashPending });
+        saveRegisteredUser({ ...authUser, walletCash: nextWalletCashPending });
+        runTrackedMutation(async () => {
+          await apiService.syncWalletCash({
+            userId: authUser.id,
+            walletCash: nextWalletCashPending,
+            currency: effectiveSettingsForSync.currency,
+            walletCurrency: effectiveSettingsForSync.walletCurrency,
+            secondaryCurrency: effectiveSettingsForSync.secondaryCurrency,
+            mode: activeAccount.mode,
+          });
+        }).catch(() => {});
+      }
+    }
+
     if (activeAccount.mode === 'ONLINE' && authUser) {
       // Set extended mutation cooldown so background polling doesn't overwrite the edit with stale server data
       mutationCooldownUntilRef.current = Date.now() + 6000;
@@ -5073,13 +5133,13 @@ export default function App() {
         if (res.success && res.message) {
           showToast(res.message);
           // Sync backup only after server successfully applies edit-pending
-          syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, settings.currentWalletCashUSD);
+          syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, nextWalletCashPending, effectiveSettingsForSync);
         } else if (res.error) {
           showToast(res.error);
         }
       } catch {}
     } else {
-      syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, settings.currentWalletCashUSD);
+      syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, nextWalletCashPending, effectiveSettingsForSync);
       showToast(settings.language === 'ar' ? 'تم تعديل المعاملة المعلقة بنجاح ✓' : 'Pending transaction updated successfully');
     }
   };
@@ -5417,6 +5477,30 @@ export default function App() {
         );
         return;
       }
+    }
+
+    const negWalletCurr = settings.walletCurrency || 'USD';
+    const negCash = typeof currentWalletCashRef.current === 'number'
+      ? currentWalletCashRef.current
+      : (settings.currentWalletCashUSD ?? 0);
+    const negWalletCheck = evaluateEditAmountWalletSufficiency(
+      tx,
+      proposedAmount,
+      currency,
+      negCash,
+      negWalletCurr
+    );
+    if (negWalletCheck.isExceedingWallet) {
+      const maxFormatted =
+        negWalletCheck.maxAllowedAmount !== null
+          ? formatRawInCurrency(negWalletCheck.maxAllowedAmount, currency, isArabic)
+          : formatRawInCurrency(0, currency, isArabic);
+      showToast(
+        isArabic
+          ? `لا يوجد رصيد كافي في المحفظة أكبر مبلغ مسموح به: ${maxFormatted}`
+          : `Insufficient wallet balance. Maximum allowed amount: ${maxFormatted}`
+      );
+      return;
     }
 
     const newRounds = currentRounds24h + 1;
@@ -7816,6 +7900,8 @@ export default function App() {
           lang={lang}
           currencyCode={currencyCode}
           onProposeNegotiation={handleProposeNegotiation}
+          walletCash={settings.currentWalletCashUSD ?? 0}
+          walletCurrency={settings.walletCurrency || 'USD'}
         />
       )}
 

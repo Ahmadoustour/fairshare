@@ -3,7 +3,7 @@ import { X, Scale, ArrowRightLeft, AlertCircle, CheckCircle2 } from 'lucide-reac
 import { Transaction, CurrencyCode } from '../types';
 import { formatRawInCurrency } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
-import { getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, evaluateEditAmountWalletSufficiency } from '../utils/debtMatching';
 
 interface NegotiateDebtModalProps {
   isOpen: boolean;
@@ -18,6 +18,8 @@ interface NegotiateDebtModalProps {
     reason?: string
   ) => void;
   currentUsername?: string;
+  walletCash?: number;
+  walletCurrency?: CurrencyCode;
 }
 
 export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
@@ -28,6 +30,8 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
   lang,
   onProposeNegotiation,
   currentUsername,
+  walletCash = 0,
+  walletCurrency,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -78,8 +82,22 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
     return Number(cleanAmt);
   }, [proposedAmount]);
 
+  const effectiveWalletCurr = walletCurrency || currencyCode;
+  const walletCheck = evaluateEditAmountWalletSufficiency(
+    transaction,
+    parsedProposedAmt,
+    selectedCurrency,
+    walletCash,
+    effectiveWalletCurr
+  );
+  const isInsufficientWallet = walletCheck.isExceedingWallet;
+  const maxAllowedFormatted =
+    walletCheck.maxAllowedAmount !== null
+      ? formatRawInCurrency(walletCheck.maxAllowedAmount, selectedCurrency, isArabic)
+      : formatRawInCurrency(0, selectedCurrency, isArabic);
+
   const isAmountBelowSettled = actualRepaid > 0 && !isNaN(parsedProposedAmt) && parsedProposedAmt < actualRepaid - 0.0001;
-  const isSubmitDisabled = isLimitReached || isAmountBelowSettled || isNaN(parsedProposedAmt) || parsedProposedAmt < 0.05;
+  const isSubmitDisabled = isLimitReached || isAmountBelowSettled || isInsufficientWallet || isNaN(parsedProposedAmt) || parsedProposedAmt < 0.05;
 
   const cleanMyUser = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
   const otherParty = (
@@ -129,6 +147,15 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
         );
         return;
       }
+    }
+
+    if (walletCheck.isExceedingWallet) {
+      setErrorMessage(
+        isArabic
+          ? `لا يوجد رصيد كافي في المحفظة أكبر مبلغ مسموح به: ${maxAllowedFormatted}`
+          : `Insufficient wallet balance. Maximum allowed amount: ${maxAllowedFormatted}`
+      );
+      return;
     }
 
     if (Math.abs(val - currentAmt) < 0.0001 && selectedCurrency === currentCurr) {
@@ -244,8 +271,8 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
                     placeholder="0.00"
                     autoFocus
                     className={`w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#121721] border font-mono text-base font-bold text-slate-900 dark:text-white transition-colors ${
-                      isAmountBelowSettled
-                        ? 'border-rose-500 focus:border-rose-500 focus:ring-1 focus:ring-rose-500'
+                      isAmountBelowSettled || isInsufficientWallet
+                        ? 'border-rose-500 focus:border-rose-500 focus:ring-1 focus:ring-rose-500 text-rose-600 dark:text-rose-400'
                         : 'border-slate-200 dark:border-slate-800 focus:border-blue-500 focus:ring-1 focus:ring-blue-500'
                     }`}
                   />
@@ -260,6 +287,16 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
                       {isArabic
                         ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${selectedCurrency})`
                         : `The amount is less than the settled amount (Minimum allowed amount: ${actualRepaid} ${selectedCurrency})`}
+                    </span>
+                  </div>
+                )}
+                {isInsufficientWallet && (
+                  <div className="mt-1.5 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 animate-in fade-in-50">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                    <span>
+                      {isArabic
+                        ? `لا يوجد رصيد كافي في المحفظة أكبر مبلغ مسموح به: ${maxAllowedFormatted}`
+                        : `Insufficient wallet balance. Maximum allowed amount: ${maxAllowedFormatted}`}
                     </span>
                   </div>
                 )}

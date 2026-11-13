@@ -1,6 +1,7 @@
 import { FlowType, UserAccount } from '../src/types';
 import { storageService } from '../src/services/storageService';
 import { formatRawInCurrency, formatCurrencyValue, convertBetweenCurrencies } from '../src/utils/currencyRates';
+import { evaluateEditAmountWalletSufficiency } from '../src/utils/debtMatching';
 import { TRANSLATIONS } from '../src/utils/translations';
 
 if (typeof (global as any).localStorage === 'undefined') {
@@ -533,4 +534,87 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(resolvedExpenseType).toBe('EXPENSE'); // Blocked reversing to INCOME!
     });
   });
+
+  describe('12. Live Edit Amount Wallet Sufficiency Evaluator (Direct, Request & Debt)', () => {
+    const baseTx = {
+      id: 'tx_eval_1',
+      contactId: 'c_1',
+      contactName: 'Ali',
+      date: '2026-11-12T10:00:00.000Z',
+      category: 'General',
+      settled: false,
+      originalCurrency: 'USD' as const,
+      status: 'CONFIRMED' as const,
+    };
+
+    it('enforces max allowed amount on direct EXPENSE edits and allows up to wallet + old expense', () => {
+      const expenseTx: any = {
+        ...baseTx,
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+        originalAmount: 40,
+        signedAmount: -40,
+      };
+      // Wallet currently has $60 (since $40 was already spent from $100) -> max allowed = $100
+      const withinLimit = evaluateEditAmountWalletSufficiency(expenseTx, 100, 'USD', 60, 'USD');
+      expect(withinLimit.isExceedingWallet).toBe(false);
+      expect(withinLimit.maxAllowedAmount).toBe(100);
+
+      const exceeding = evaluateEditAmountWalletSufficiency(expenseTx, 101, 'USD', 60, 'USD');
+      expect(exceeding.isExceedingWallet).toBe(true);
+      expect(exceeding.maxAllowedAmount).toBe(100);
+    });
+
+    it('enforces max allowed amount on undated request EXPENSE edits and skips dated unsettled cashflows', () => {
+      const undatedReqExpense: any = {
+        ...baseTx,
+        flowType: 'EXPENSE',
+        isRequestCashflow: true,
+        originalAmount: 30,
+        signedAmount: -30,
+      };
+      const exceedingReq = evaluateEditAmountWalletSufficiency(undatedReqExpense, 85, 'USD', 50, 'USD');
+      expect(exceedingReq.isExceedingWallet).toBe(true);
+      expect(exceedingReq.maxAllowedAmount).toBe(80);
+
+      const datedUnsettledReqExpense: any = {
+        ...undatedReqExpense,
+        dueDate: '2026-11-20T10:00:00.000Z',
+        settled: false,
+      };
+      const datedCheck = evaluateEditAmountWalletSufficiency(datedUnsettledReqExpense, 500, 'USD', 50, 'USD');
+      expect(datedCheck.isExceedingWallet).toBe(false);
+      expect(datedCheck.maxAllowedAmount).toBeNull();
+    });
+
+    it('enforces max allowed amount on creditor ("دين لك") pending & confirmed debts, without capping debtor ("دين عليك") increases', () => {
+      const pendingLentDebt: any = {
+        ...baseTx,
+        flowType: 'YOU_PAID_THEM',
+        status: 'PENDING_APPROVAL',
+        originalAmount: 25,
+        signedAmount: -25,
+      };
+      // Wallet = 75, old lent = 25 -> max = 100
+      const okLent = evaluateEditAmountWalletSufficiency(pendingLentDebt, 100, 'USD', 75, 'USD');
+      expect(okLent.isExceedingWallet).toBe(false);
+      expect(okLent.maxAllowedAmount).toBe(100);
+
+      const overLent = evaluateEditAmountWalletSufficiency(pendingLentDebt, 100.01, 'USD', 75, 'USD');
+      expect(overLent.isExceedingWallet).toBe(true);
+      expect(overLent.maxAllowedAmount).toBe(100);
+
+      const borrowedDebt: any = {
+        ...baseTx,
+        flowType: 'THEY_GAVE_YOU',
+        status: 'CONFIRMED',
+        originalAmount: 25,
+        signedAmount: 25,
+      };
+      const increasedBorrow = evaluateEditAmountWalletSufficiency(borrowedDebt, 500, 'USD', 10, 'USD');
+      expect(increasedBorrow.isExceedingWallet).toBe(false);
+      expect(increasedBorrow.maxAllowedAmount).toBeNull();
+    });
+  });
 });
+

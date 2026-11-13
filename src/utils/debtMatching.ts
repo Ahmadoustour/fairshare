@@ -1,5 +1,5 @@
-import { Contact, Transaction } from '../types';
-import { convertToBase } from './currencyRates';
+import { Contact, Transaction, CurrencyCode } from '../types';
+import { convertToBase, convertFromBase, convertBetweenCurrencies } from './currencyRates';
 
 export function cleanUsername(val?: string | null): string {
   return String(val || '')
@@ -618,5 +618,191 @@ export function reconcilePendingAmountModification(
     negotiationCount: count,
   };
 }
+
+export interface EditWalletSufficiencyResult {
+  isExceedingWallet: boolean;
+  isBelowWalletMinimum: boolean;
+  maxAllowedAmount: number | null;
+  projectedWalletCash: number;
+}
+
+function floorCurrencyPrecision(val: number, curr: CurrencyCode): number {
+  const isZeroDec = ['LBP', 'JPY', 'IRR', 'IQD'].includes(curr);
+  if (isZeroDec) {
+    return Math.max(0, Math.floor(val + 1e-9));
+  }
+  return Math.max(0, Math.floor((val + 1e-9) * 100) / 100);
+}
+
+/**
+ * Evaluates whether editing a transaction's amount (direct cashflow, request cashflow,
+ * direct debt, pending bilateral debt, or confirmed bilateral debt) exceeds available wallet cash.
+ */
+export function evaluateEditAmountWalletSufficiency(
+  tx: Transaction,
+  newAmount: number,
+  targetCurrency: CurrencyCode,
+  walletCash: number,
+  walletCurrency: CurrencyCode
+): EditWalletSufficiencyResult {
+  const safeWalletCash = Number.isFinite(walletCash) ? walletCash : 0;
+  const isRequestCashflow = Boolean(tx.isRequestCashflow);
+  const isCashflow = Boolean(
+    tx.isDirectCashflow || isRequestCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
+  );
+
+  if (isCashflow) {
+    const flowType: 'INCOME' | 'EXPENSE' =
+      tx.flowType === 'INCOME'
+        ? 'INCOME'
+        : tx.flowType === 'EXPENSE'
+        ? 'EXPENSE'
+        : (tx.signedAmount || 0) >= 0
+        ? 'INCOME'
+        : 'EXPENSE';
+
+    const isCashMoved = !tx.dueDate || Boolean(tx.settled);
+    if (!isCashMoved) {
+      return {
+        isExceedingWallet: false,
+        isBelowWalletMinimum: false,
+        maxAllowedAmount: null,
+        projectedWalletCash: safeWalletCash,
+      };
+    }
+
+    const oldCashDelta =
+      tx.originalCurrency === walletCurrency && tx.originalAmount !== undefined
+        ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
+        : convertFromBase(tx.signedAmount || 0, walletCurrency);
+
+    if (flowType === 'EXPENSE') {
+      const maxBudgetInWallet = Math.max(0, safeWalletCash - oldCashDelta);
+      const maxAllowedRaw =
+        targetCurrency === walletCurrency
+          ? maxBudgetInWallet
+          : convertBetweenCurrencies(maxBudgetInWallet, walletCurrency, targetCurrency);
+      const maxAllowedAmount = floorCurrencyPrecision(maxAllowedRaw, targetCurrency);
+
+      if (isNaN(newAmount) || newAmount < 0.05) {
+        return {
+          isExceedingWallet: false,
+          isBelowWalletMinimum: false,
+          maxAllowedAmount,
+          projectedWalletCash: safeWalletCash,
+        };
+      }
+
+      const newSignedUSD = -Math.abs(convertToBase(newAmount, targetCurrency));
+      const newCashDelta =
+        targetCurrency === walletCurrency
+          ? -Math.abs(newAmount)
+          : convertFromBase(newSignedUSD, walletCurrency);
+      const projectedWalletCash = safeWalletCash - oldCashDelta + newCashDelta;
+
+      return {
+        isExceedingWallet: projectedWalletCash < -0.001,
+        isBelowWalletMinimum: false,
+        maxAllowedAmount,
+        projectedWalletCash,
+      };
+    }
+
+    // INCOME: reducing below already-spent funds causes deficit (minimum floor, not upper cap)
+    if (isNaN(newAmount) || newAmount < 0.05) {
+      return {
+        isExceedingWallet: false,
+        isBelowWalletMinimum: false,
+        maxAllowedAmount: null,
+        projectedWalletCash: safeWalletCash,
+      };
+    }
+
+    const newSignedUSD = Math.abs(convertToBase(newAmount, targetCurrency));
+    const newCashDelta =
+      targetCurrency === walletCurrency
+        ? Math.abs(newAmount)
+        : convertFromBase(newSignedUSD, walletCurrency);
+    const projectedWalletCash = safeWalletCash - oldCashDelta + newCashDelta;
+
+    return {
+      isExceedingWallet: false,
+      isBelowWalletMinimum: projectedWalletCash < -0.001,
+      maxAllowedAmount: null,
+      projectedWalletCash,
+    };
+  }
+
+  // DEBT TRANSACTIONS (Direct Debt, Pending Friend Debt, Confirmed Bilateral Friend Debt)
+  const txOrigCurr = (tx.originalCurrency || 'USD') as CurrencyCode;
+  const txOrigAmt = Number(tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
+  const isCreditor = (tx.signedAmount || 0) < 0; // "دين لك" -> cash left wallet at creation
+
+  if (isCreditor) {
+    const oldReservedInWallet =
+      txOrigCurr === walletCurrency
+        ? Math.abs(txOrigAmt)
+        : convertBetweenCurrencies(Math.abs(txOrigAmt), txOrigCurr, walletCurrency);
+    const maxBudgetInWallet = Math.max(0, safeWalletCash + oldReservedInWallet);
+    const maxAllowedRaw =
+      targetCurrency === walletCurrency
+        ? maxBudgetInWallet
+        : convertBetweenCurrencies(maxBudgetInWallet, walletCurrency, targetCurrency);
+    const maxAllowedAmount = floorCurrencyPrecision(maxAllowedRaw, targetCurrency);
+
+    if (isNaN(newAmount) || newAmount < 0.05) {
+      return {
+        isExceedingWallet: false,
+        isBelowWalletMinimum: false,
+        maxAllowedAmount,
+        projectedWalletCash: safeWalletCash,
+      };
+    }
+
+    const newReservedInWallet =
+      targetCurrency === walletCurrency
+        ? Math.abs(newAmount)
+        : convertBetweenCurrencies(Math.abs(newAmount), targetCurrency, walletCurrency);
+    const projectedWalletCash = safeWalletCash + oldReservedInWallet - newReservedInWallet;
+
+    return {
+      isExceedingWallet: projectedWalletCash < -0.001,
+      isBelowWalletMinimum: false,
+      maxAllowedAmount,
+      projectedWalletCash,
+    };
+  }
+
+  // Debtor ("دين عليك"): increasing adds to wallet (or 0 if pending); decreasing may check minimum floor on confirmed/direct
+  const isPending = tx.status === 'PENDING_APPROVAL';
+  if (isPending || isNaN(newAmount) || newAmount < 0.05) {
+    return {
+      isExceedingWallet: false,
+      isBelowWalletMinimum: false,
+      maxAllowedAmount: null,
+      projectedWalletCash: safeWalletCash,
+    };
+  }
+
+  const deltaAmt = newAmount - txOrigAmt;
+  if (deltaAmt < -0.001) {
+    const deltaCashInWallet = convertBetweenCurrencies(Math.abs(deltaAmt), txOrigCurr, walletCurrency);
+    const projectedWalletCash = safeWalletCash - deltaCashInWallet;
+    return {
+      isExceedingWallet: false,
+      isBelowWalletMinimum: projectedWalletCash < -0.001,
+      maxAllowedAmount: null,
+      projectedWalletCash,
+    };
+  }
+
+  return {
+    isExceedingWallet: false,
+    isBelowWalletMinimum: false,
+    maxAllowedAmount: null,
+    projectedWalletCash: safeWalletCash,
+  };
+}
+
 
 

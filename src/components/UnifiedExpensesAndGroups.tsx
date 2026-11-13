@@ -42,7 +42,7 @@ import {
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime, toLocalDatetimeInputString } from '../utils/dateUtils';
-import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername, isTransactionOnline } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency } from '../utils/debtMatching';
 import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 
@@ -839,6 +839,26 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         );
         return;
       }
+    }
+
+    const walletCheck = evaluateEditAmountWalletSufficiency(
+      editingPendingTx,
+      numAmt,
+      editCurrency,
+      walletCash,
+      effectiveWalletCurr
+    );
+    if (walletCheck.isExceedingWallet) {
+      const maxFormatted =
+        walletCheck.maxAllowedAmount !== null
+          ? formatRawInCurrency(walletCheck.maxAllowedAmount, editCurrency, isArabic)
+          : formatRawInCurrency(0, editCurrency, isArabic);
+      setEditError(
+        isArabic
+          ? `لا يوجد رصيد كافي في المحفظة أكبر مبلغ مسموح به: ${maxFormatted}`
+          : `Insufficient wallet balance. Maximum allowed amount: ${maxFormatted}`
+      );
+      return;
     }
 
     const isDirectEdit = Boolean(
@@ -2667,7 +2687,23 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         actualRepaid = Math.round(actualRepaid * 100) / 100;
 
         const isAmountBelowSettled = actualRepaid > 0 && !isNaN(parsedPreviewAmt) && parsedPreviewAmt < actualRepaid - 0.0001;
-        const isSaveDisabled = isAmountBelowSettled || isNaN(parsedPreviewAmt) || parsedPreviewAmt < 0.05;
+        const walletCheck = evaluateEditAmountWalletSufficiency(
+          editingPendingTx,
+          parsedPreviewAmt,
+          editCurrency,
+          walletCash,
+          effectiveWalletCurr
+        );
+        const isInsufficientWallet = walletCheck.isExceedingWallet;
+        const maxAllowedFormatted =
+          walletCheck.maxAllowedAmount !== null
+            ? formatRawInCurrency(walletCheck.maxAllowedAmount, editCurrency, isArabic)
+            : formatRawInCurrency(0, editCurrency, isArabic);
+        const isSaveDisabled =
+          isAmountBelowSettled ||
+          isInsufficientWallet ||
+          isNaN(parsedPreviewAmt) ||
+          parsedPreviewAmt < 0.05;
 
         return (
           <>
@@ -2730,7 +2766,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     value={editAmount}
                     onChange={(e) => setEditAmount(e.target.value)}
                     className={`w-full px-3 py-2 text-center text-lg font-bold font-mono bg-slate-50 dark:bg-zinc-950 border rounded-xl text-slate-900 dark:text-white transition-colors ${
-                      isAmountBelowSettled
+                      isAmountBelowSettled || isInsufficientWallet
                         ? 'border-rose-500 focus:border-rose-500 focus:ring-1 focus:ring-rose-500 text-rose-600 dark:text-rose-400'
                         : 'border-slate-300 dark:border-zinc-800 focus:border-emerald-500'
                     }`}
@@ -2742,6 +2778,16 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         {isArabic
                           ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${editCurrency})`
                           : `The amount is less than the settled amount (Minimum allowed amount: ${actualRepaid} ${editCurrency})`}
+                      </span>
+                    </div>
+                  )}
+                  {isInsufficientWallet && (
+                    <div className="mt-1.5 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 animate-in fade-in-50">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                      <span>
+                        {isArabic
+                          ? `لا يوجد رصيد كافي في المحفظة أكبر مبلغ مسموح به: ${maxAllowedFormatted}`
+                          : `Insufficient wallet balance. Maximum allowed amount: ${maxAllowedFormatted}`}
                       </span>
                     </div>
                   )}
