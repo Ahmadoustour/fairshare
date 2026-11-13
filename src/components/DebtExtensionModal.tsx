@@ -1,8 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { X, Calendar, Clock, AlertCircle, CheckCircle2, Send, ShieldCheck, ChevronRight } from 'lucide-react';
+import { X, Calendar, AlertCircle, CheckCircle2, Send } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates';
-import { getRemainingTimeText } from '../services/notificationService';
 import { Language } from '../utils/translations';
 import { addMonthsSmart } from '../utils/dateUtils';
 
@@ -34,7 +32,6 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
   const [newDueDate, setNewDueDate] = useState<string>('');
   const [reason, setReason] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (isOpen && transaction) {
@@ -48,17 +45,21 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
       setNewDueDate(isoLocal);
       setReason('');
       setError(null);
-      setIsSubmitting(false);
     }
   }, [isOpen, transaction]);
 
   if (!isOpen || !transaction) return null;
 
+  const isBilateralDatedRequest = Boolean(
+    transaction.isRequestCashflow &&
+    transaction.dueDate &&
+    !transaction.isDirectCashflow &&
+    (Boolean(transaction.targetUsername) || Boolean(transaction.senderUsername))
+  );
   const isDirect = Boolean(
     transaction.isDirectDebt ||
     transaction.isDirectCashflow ||
-    transaction.flowType === 'EXPENSE' ||
-    transaction.flowType === 'INCOME' ||
+    ((transaction.flowType === 'INCOME' || transaction.flowType === 'EXPENSE') && !isBilateralDatedRequest) ||
     (!transaction.targetUsername && !transaction.senderUsername) ||
     transaction.contactId?.startsWith('c-local-') ||
     transaction.contactId?.startsWith('c-online-local-')
@@ -149,21 +150,6 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
     onClose();
   };
 
-  const currentDueInfo = transaction.dueDate
-    ? getRemainingTimeText(transaction.dueDate, isArabic)
-    : null;
-
-  const effectiveDebtAmount =
-    transaction.remainingAmount !== undefined
-      ? transaction.remainingAmount
-      : Math.abs(transaction.originalAmount || transaction.signedAmount);
-
-  const formattedAmount = formatRawInCurrency(
-    effectiveDebtAmount,
-    transaction.originalCurrency || currencyCode,
-    isArabic
-  );
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
       <div
@@ -176,22 +162,9 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
             <div className="w-10 h-10 rounded-2xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/20 flex items-center justify-center text-amber-600 dark:text-amber-400">
               <Calendar className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {isDirect
-                  ? (isArabic ? 'تمديد المهلة' : 'Extend Deadline')
-                  : isCreditor
-                  ? (isArabic ? 'تمديد المهلة' : 'Extend Deadline')
-                  : (isArabic ? 'طلب تمديد مهلة الدين' : 'Request Debt Extension')}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isDirect
-                  ? (isArabic ? 'تحديد موعد استحقاق جديد للمعاملة المباشرة' : 'Set a new due date')
-                  : isCreditor
-                  ? (isArabic ? 'بصفتك الدائن: يمكنك تمديد الأجل مباشرة دون الحاجة لموافقة' : 'As creditor: you can extend directly')
-                  : (isArabic ? 'بصفتك المدين: سيتم إرسال الطلب للدائن للموافقة عليه' : 'As debtor: request will be sent to creditor for approval')}
-              </p>
-            </div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {isArabic ? 'تمديد المهلة' : 'Extend Deadline'}
+            </h3>
           </div>
           <button
             type="button"
@@ -204,47 +177,26 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
 
         {/* Content */}
         <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
-          {/* Transaction Summary Card */}
-          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0D1118] border border-slate-200/80 dark:border-slate-800 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-500 dark:text-slate-400 font-medium">
-                {isArabic ? 'المعاملة والطرف الآخر:' : 'Transaction & Party:'}
-              </span>
-              <span className="font-bold text-slate-900 dark:text-white">
-                {transaction.contactName}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-500 dark:text-slate-400 font-medium">
-                {isArabic
-                  ? (transaction.flowType === 'EXPENSE' || (transaction.isDirectCashflow && transaction.signedAmount < 0)
-                      ? 'مبلغ المصروف:'
-                      : transaction.flowType === 'INCOME' || (transaction.isDirectCashflow && transaction.signedAmount > 0)
-                      ? 'مبلغ العائد:'
-                      : 'مبلغ الدين:')
-                  : (transaction.flowType === 'EXPENSE' || transaction.flowType === 'INCOME' ? 'Amount:' : 'Debt Amount:')}
-              </span>
-              <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm">
-                {formattedAmount}
-              </span>
-            </div>
-            {currentDueInfo && (
-              <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
-                <span className="text-slate-500 dark:text-slate-400 font-medium">
-                  {isArabic ? 'المهلة الحالية:' : 'Current Due Date:'}
-                </span>
-                <span className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border ${currentDueInfo.badgeColor}`}>
-                  {currentDueInfo.text}
-                </span>
-              </div>
-            )}
-          </div>
-
-          {/* Quick Presets */}
-          <div className="space-y-1.5">
+          {/* Date Picker Input */}
+          <div className="space-y-2.5">
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-              {isArabic ? 'اختصارات التمديد السريع:' : 'Quick Presets:'}
+              {isArabic ? 'الموعد والوقت الجديد للاستحقاق:' : 'New Due Date & Time:'}
             </label>
+            <div className="relative">
+              <input
+                type="datetime-local"
+                value={newDueDate}
+                min={new Date(Date.now() + 3 * 3600 * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}
+                onChange={(e) => {
+                  setNewDueDate(e.target.value);
+                  setError(null);
+                }}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#121721] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:border-amber-500 dark:focus:border-amber-500 transition-colors"
+                required
+              />
+            </div>
+
+            {/* Quick Presets (no title, directly under due date & time) */}
             <div className="grid grid-cols-4 gap-2">
               <button
                 type="button"
@@ -277,26 +229,6 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
             </div>
           </div>
 
-          {/* Date Picker Input */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-              {isArabic ? 'الموعد والوقت الجديد للاستحقاق:' : 'New Due Date & Time:'}
-            </label>
-            <div className="relative">
-              <input
-                type="datetime-local"
-                value={newDueDate}
-                min={new Date(Date.now() + 3 * 3600 * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}
-                onChange={(e) => {
-                  setNewDueDate(e.target.value);
-                  setError(null);
-                }}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#121721] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:border-amber-500 dark:focus:border-amber-500 transition-colors"
-                required
-              />
-            </div>
-          </div>
-
           {/* Optional Reason / Message */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
@@ -313,20 +245,6 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
               rows={2}
               className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#121721] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-amber-500 transition-colors resize-none"
             />
-          </div>
-
-          {/* Policy Info Note */}
-          <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-800 dark:text-blue-200 text-xs flex items-start gap-2">
-            <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
-            <p className="text-[11px] leading-relaxed">
-              {requiresApproval
-                ? (isArabic
-                    ? 'سيتم إشعار الدائن بطلب التمديد. لن يتم تعديل موعد الاستحقاق رسمياً إلا بعد موافقة وقبول الدائن للطلب.'
-                    : 'The creditor will be notified of the extension request. It will only take effect once accepted.')
-                : (isArabic
-                    ? 'بما أنك الدائن صاحب الحق، يتم تمديد المهلة فوراً في السجل المالي دون الحاجة لطلب موافقة الطرف الآخر.'
-                    : 'As creditor, the extension takes effect immediately in your ledger.')}
-            </p>
           </div>
 
           {error && (
@@ -352,12 +270,12 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
               {requiresApproval ? (
                 <>
                   <Send className="w-3.5 h-3.5" />
-                  <span>{isArabic ? 'إرسال طلب التمديد للدائن' : 'Send Extension Request'}</span>
+                  <span>{isArabic ? 'طلب تمديد المهلة' : 'Request Extension'}</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{isArabic ? 'تأكيد تمديد المهلة الآن' : 'Confirm Extension Now'}</span>
+                  <span>{isArabic ? 'تمديد المهلة' : 'Extend Deadline'}</span>
                 </>
               )}
             </button>
