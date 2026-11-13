@@ -2558,25 +2558,38 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
                                   <span>
                                     {(() => {
-                                      if (tx.flowType === 'EXPENSE' || (isDirect && tx.signedAmount < 0)) {
-                                        return isArabic ? '💳 تأكيد الدفع' : '💳 Confirm Payment';
+                                      const isBilateralDatedRequest = Boolean(
+                                        tx.isRequestCashflow &&
+                                        tx.dueDate &&
+                                        !tx.isDirectCashflow &&
+                                        (Boolean(tx.targetUsername) || Boolean(tx.senderUsername))
+                                      );
+                                      const isDirectTx = Boolean(
+                                        tx.isDirectDebt ||
+                                        tx.isDirectCashflow ||
+                                        ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isBilateralDatedRequest) ||
+                                        (!tx.targetUsername && !tx.senderUsername) ||
+                                        tx.contactId?.startsWith('c-local-') ||
+                                        tx.contactId?.startsWith('c-online-local-')
+                                      );
+
+                                      if (isDirectTx) {
+                                        return isArabic ? 'تأكيد السداد' : 'Confirm Settlement';
                                       }
-                                      if (tx.flowType === 'INCOME' || (isDirect && tx.signedAmount > 0)) {
-                                        return isArabic ? '💰 تأكيد القبض' : '💰 Confirm Collection';
-                                      }
-                                      if (tx.isDirectDebt) {
-                                        return isArabic ? 'تسديد وتصفية هذه المعاملة' : 'Settle & Clear Transaction';
-                                      }
+
                                       const myUserClean = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
                                       const normVal = getNormalizedSignedAmount(tx, myUserClean);
-                                      const isCreditorRole = normVal < 0 || (normVal === 0 && tx.flowType === 'YOU_PAID_THEM');
+                                      const isMoneyForMe = tx.isRequestCashflow
+                                        ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
+                                        : (normVal < 0 || (normVal === 0 && tx.flowType === 'YOU_PAID_THEM'));
+
                                       return isArabic
-                                        ? isCreditorRole
-                                          ? 'تأكيد استلام وتسوية هذا الدين'
-                                          : 'تسديد هذه المعاملة (إرسال طلب)'
-                                        : isCreditorRole
-                                        ? 'Confirm Receipt & Settle Debt'
-                                        : 'Settle Debt (Send Request)';
+                                        ? isMoneyForMe
+                                          ? 'تأكيد السداد'
+                                          : 'طلب تأكيد السداد'
+                                        : isMoneyForMe
+                                        ? 'Confirm Settlement'
+                                        : 'Request Settlement Confirmation';
                                     })()}
                                   </span>
                                 </button>

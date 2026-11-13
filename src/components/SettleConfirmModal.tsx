@@ -212,18 +212,27 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const formattedExcessInPay = formatRawInCurrency(excessInPay, paymentCurrency, isArabic);
   const formattedExcessInDebt = formatRawInCurrency(excessInDebt, debtCurrency, isArabic);
 
-  const isRequestTransaction = Boolean(
+  const isBilateralDatedRequest = Boolean(
+    isSingleTx &&
+    transaction?.isRequestCashflow &&
+    transaction?.dueDate &&
+    !transaction?.isDirectCashflow &&
+    (Boolean(transaction?.targetUsername) || Boolean(transaction?.senderUsername))
+  );
+  const isDirectTx = Boolean(
     isSingleTx
       ? (
-          transaction?.isRequestCashflow ||
-          (!transaction?.isDirectDebt &&
-           !transaction?.isDirectCashflow &&
-           transaction?.flowType !== 'INCOME' &&
-           transaction?.flowType !== 'EXPENSE' &&
-           Boolean(transaction?.targetUsername || transaction?.senderUsername))
+          transaction?.isDirectDebt ||
+          transaction?.isDirectCashflow ||
+          ((transaction?.flowType === 'INCOME' || transaction?.flowType === 'EXPENSE') && !isBilateralDatedRequest) ||
+          (!transaction?.targetUsername && !transaction?.senderUsername) ||
+          transaction?.contactId?.startsWith('c-local-') ||
+          transaction?.contactId?.startsWith('c-online-local-')
         )
-      : (contact && isFriendContact(contact))
+      : !(contact && isFriendContact(contact) && (activeSyncMode ?? 'ONLINE') === 'ONLINE')
   );
+  const isRequestTransaction = !isDirectTx;
+  const requiresPeerApproval = isRequestTransaction && isYouOwe && (activeSyncMode ?? 'ONLINE') === 'ONLINE';
 
   const accentText = isRequestTransaction ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400';
   const accentBg = isRequestTransaction ? 'bg-blue-500/10' : 'bg-emerald-500/10';
@@ -385,11 +394,11 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                     ⛔{' '}
                     {isArabic
                       ? (rawConvertedInDebt < 0.05 && validPayAmt >= 0.05
-                          ? `قيمة الدفعة (${formattedEnteredPay}) تعادل أقل من 0.05 ${debtCurrency}، الحد الأدنى للسداد هو 0.05`
-                          : 'الحد الأدنى للسداد هو 0.05 بأي عملة')
+                          ? `قيمة الدفعة (${formattedEnteredPay}) تعادل أقل من 0.05 ${debtCurrency}، الحد الأدنى للسداد هو 0.05 $`
+                          : 'الحد الأدنى للسداد هو 0.05 $')
                       : (rawConvertedInDebt < 0.05 && validPayAmt >= 0.05
-                          ? `Payment amount (${formattedEnteredPay}) is less than 0.05 ${debtCurrency}. Min payment is 0.05.`
-                          : 'Minimum settlement amount is 0.05 in any currency')}
+                          ? `Payment amount (${formattedEnteredPay}) is less than 0.05 ${debtCurrency}. Min payment is 0.05 $.`
+                          : 'Minimum settlement amount is 0.05 $')}
                   </span>
                 </div>
               )}
@@ -552,35 +561,23 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   : isOver
                   ? 'المبلغ يتجاوز المبلغ المتبقي (مرفوض)'
                   : isBelowMin
-                  ? 'الحد الأدنى للسداد 0.05'
+                  ? 'الحد الأدنى للسداد 0.05 $'
                   : isRemainingBelowMin
                   ? 'المتبقي أقل من 0.05 (سدد كاملاً)'
-                  : isPartial
-                  ? 'تسجيل الدفعة الجزئية'
-                  : isExpense
-                  ? 'تأكيد الدفع والصرف الآن 💳'
-                  : isIncome
-                  ? 'تأكيد الاستلام والقبض 💰'
-                  : isYouOwe
-                  ? 'إرسال طلب السداد للدائن'
-                  : 'تأكيد الاستلام وإغلاق الدين'
+                  : requiresPeerApproval
+                  ? 'طلب تأكيد السداد'
+                  : 'تأكيد السداد'
                 : isInsufficientWallet
                 ? 'Insufficient Wallet Funds'
                 : isOver
                 ? 'Exceeds Debt (Blocked)'
-                : validPayAmt < 0.05
-                ? 'Min amount is 0.05'
+                : isBelowMin
+                ? 'Min amount is 0.05 $'
                 : isRemainingBelowMin
                 ? 'Remainder < 0.05 (Pay in full)'
-                : isPartial
-                ? 'Save Partial Payment'
-                : isExpense
-                ? 'Confirm Expense Payment 💳'
-                : isIncome
-                ? 'Confirm Collection 💰'
-                : isYouOwe
-                ? 'Send Settle Request'
-                : 'Confirm & Settle'}
+                : requiresPeerApproval
+                ? 'Request Settlement Confirmation'
+                : 'Confirm Settlement'}
             </span>
           </button>
         </div>
