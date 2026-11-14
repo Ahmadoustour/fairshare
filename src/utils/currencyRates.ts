@@ -193,13 +193,6 @@ let dynamicRates: Record<string, number> = (() => {
 })();
 
 /**
- * Returns the timestamp when exchange rates were last updated, or null if never updated.
- */
-export function getLastRatesUpdatedTimestamp(): number | null {
-  return lastRatesUpdatedTimestamp;
-}
-
-/**
  * Sets or mocks the rates updated timestamp (useful for testing and manual sync).
  */
 export function setRatesUpdatedTimestamp(ts: number | null): void {
@@ -229,23 +222,6 @@ export function isRateStale(maxAgeHours: number = 24): boolean {
  */
 export function getStaleRatesWarning(isArabic: boolean = false): string {
   return isArabic ? STALE_RATES_WARNING_AR : STALE_RATES_WARNING_EN;
-}
-
-/**
- * Safely resets any custom manual rates to ensure standard real rates are always used.
- */
-export function setCustomManualRate(_currency: CurrencyCode, _rateFromUSD: number): void {
-  // Manual rate customization is deprecated and disabled in favor of real market rates
-}
-
-export function getCustomManualRates(): Record<string, number> {
-  return {};
-}
-
-export function resetCustomManualRates(): void {
-  try {
-    localStorage.removeItem(MANUAL_RATES_KEY);
-  } catch {}
 }
 
 /**
@@ -320,6 +296,9 @@ export function convertBetweenCurrencies(
   const rateTo = getExchangeRateFromUSD(toCurrency);
   if (rateFrom <= 0 || rateTo <= 0) return amount;
   const inTarget = (amount / rateFrom) * rateTo;
+  if (toCurrency === 'LBP' || toCurrency === 'IQD') {
+    return Math.round(inTarget);
+  }
   return Math.round(inTarget * 100) / 100;
 }
 

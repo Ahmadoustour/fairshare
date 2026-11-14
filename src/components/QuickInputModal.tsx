@@ -10,25 +10,18 @@ import {
   AlertCircle,
   PenTool,
   Coins,
-  Receipt,
   ArrowDownLeft,
   ArrowUpRight,
   Calendar,
-  Clock,
   AlertTriangle,
   Plus,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode, FlowType, AppSyncMode } from '../types';
 import {
-  parseSignedAmount,
-  calculateNetBalance,
-} from '../utils/smartParser';
-import {
   CURRENCY_CONFIG,
   convertToBase,
   convertBetweenCurrencies,
   formatRawInCurrency,
-  formatCurrencyValue,
   getExchangeRateFromUSD,
   isRateStale,
   getStaleRatesWarning,
@@ -384,7 +377,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   // Point 8: Strict Numeric Parsing helper supporting comma and decimal accurately
   const parseAmountInput = (val: string): number => {
     if (!val) return 0;
-    let clean = val.replace(/[،,]/g, '.').replace(/[^0-9.-]/g, '');
+    let clean = val
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/[،,]/g, '.')
+      .replace(/[^0-9.-]/g, '');
     const dotParts = clean.split('.');
     if (dotParts.length > 2) {
       clean = dotParts[0] + '.' + dotParts.slice(1).join('');
@@ -400,46 +397,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const signedTargetVal = amountSign === '-' ? -Math.abs(num) : num;
     return convertToBase(signedTargetVal, txCurrency);
   }, [rawAmountValue, amountSign, txCurrency]);
-
-
-
-  // Projected Net Balance for Debt mode
-  const projectedNet = useMemo(() => {
-    if (entryMode !== 'DEBT') return null;
-    const name = contactInput.trim();
-    if (!name || rawAmountValue.trim() === '') return null;
-
-    const contactId = selectedContact?.id || name.toLowerCase().replace(/\s+/g, '-');
-    const existingForContact = transactions.filter(
-      (t) => t.contactId === contactId || t.contactName.toLowerCase() === name.toLowerCase()
-    );
-
-    const currentNet = calculateNetBalance(contactId, name, existingForContact, currencyCode, isArabic);
-
-    const tempTx: Transaction = {
-      id: 'preview',
-      contactId,
-      contactName: name,
-      signedAmount: signedAmountUSD,
-      category: finalCategory,
-      reasons: computedReasons,
-      date: new Date().toISOString(),
-      flowType: currentFlowType,
-    };
-
-    const newNet = calculateNetBalance(
-      contactId,
-      name,
-      [...existingForContact, tempTx],
-      currencyCode,
-      isArabic
-    );
-
-    return {
-      current: currentNet,
-      updated: newNet,
-    };
-  }, [entryMode, contactInput, signedAmountUSD, selectedContact, transactions, finalCategory, computedReasons, currencyCode, isArabic, currentFlowType, rawAmountValue]);
 
   const isNewRequestLimitReached = useMemo(() => {
     const isPeerRequest =
@@ -650,7 +607,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const curSessionEmail = (curSession?.user?.email || '').toLowerCase().trim();
     const curSessionUsername = (curSession?.user?.username || '').replace(/^@+/, '').toLowerCase().trim();
     const curPropUsername = (currentUsername || '').replace(/^@+/, '').toLowerCase().trim();
-    const curAccName = (currentAccountName || '').replace(/^@+/, '').toLowerCase().trim();
     const finalCleanTarget = (finalTargetUser || name).replace(/^@+/, '').toLowerCase().trim();
     if (
       (!isDirect || isRequestCashflow) &&
@@ -1078,7 +1034,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           {/* Contact or Source / Place Input */}
           {(() => {
             const isFriendTargetRequired = activeSyncMode === 'ONLINE' && ((entryMode === 'DEBT' && onlineDebtType === 'REQUEST') || (entryMode === 'DIRECT' && onlineCashflowType === 'REQUEST'));
-            const isLocalOnline = activeSyncMode === 'ONLINE' && ((entryMode === 'DIRECT' && onlineCashflowType === 'LOCAL') || (entryMode === 'DEBT' && onlineDebtType === 'DIRECT'));
 
             return (
               <div className="relative">

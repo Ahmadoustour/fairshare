@@ -7,7 +7,6 @@ import {
   Send,
   Check,
   AlertCircle,
-  Shield,
   RotateCcw,
   Users,
 } from 'lucide-react';

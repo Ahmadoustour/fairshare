@@ -10,8 +10,8 @@
  *     Sum == 0 => "All settled up" (الحساب مصفّى بالكامل)
  */
 
-import { NetBalance, SmartInterpretation, Transaction, SimplifiedDebt, Contact, CurrencyCode, FlowType } from '../types';
-import { CURRENCY_CONFIG, convertFromBase, formatCurrencyValue, formatRawInCurrency } from './currencyRates';
+import { NetBalance, SmartInterpretation, Transaction, Contact, CurrencyCode, FlowType } from '../types';
+import { CURRENCY_CONFIG, formatCurrencyValue, formatRawInCurrency } from './currencyRates';
 
 export { CURRENCY_CONFIG, formatCurrencyValue, formatRawInCurrency };
 
@@ -292,138 +292,6 @@ export function calculateNetBalance(
 }
 
 /**
- * Helper function for Quick Input processing
- */
-export function processQuickInput(
-  contactName: string,
-  rawAmount: string | number,
-  existingTransactions: Transaction[] = [],
-  currencyCode: CurrencyCode = 'USD',
-  isArabic: boolean = false
-): {
-  success: boolean;
-  errorMessage?: string;
-  interpretation?: SmartInterpretation;
-  updatedNetBalance?: NetBalance;
-  projectedNetStatusText?: string;
-} {
-  const parsed = parseSignedAmount(rawAmount);
-  if (!parsed.isValid) {
-    return {
-      success: false,
-      errorMessage: parsed.errorMessage || 'Invalid amount input',
-    };
-  }
-
-  const name = contactName.trim();
-  if (!name) {
-    return {
-      success: false,
-      errorMessage: isArabic ? 'يرجى كتابة اسم جهة الاتصال' : 'Contact name is required',
-    };
-  }
-
-  const interpretation = interpretTransaction(name, parsed.amount, currencyCode, isArabic);
-
-  const tempTx: Transaction = {
-    id: 'temp-preview',
-    contactId: name.toLowerCase().replace(/\s+/g, '-'),
-    contactName: name,
-    signedAmount: parsed.amount,
-    category: 'General',
-    date: new Date().toISOString(),
-  };
-
-  const updatedTxs = [...existingTransactions, tempTx];
-  const updatedNetBalance = calculateNetBalance(
-    tempTx.contactId || '',
-    name,
-    updatedTxs,
-    currencyCode,
-    isArabic
-  );
-
-  return {
-    success: true,
-    interpretation,
-    updatedNetBalance,
-    projectedNetStatusText: updatedNetBalance.humanReadableText,
-  };
-}
-
-/**
- * Simplified Group Debt Settlement Algorithm
- */
-export function simplifyGroupDebts(
-  contacts: { id: string; name: string }[],
-  transactions: Transaction[],
-  currencyCode: CurrencyCode = 'USD',
-  isArabic: boolean = false
-): SimplifiedDebt[] {
-  const balances: Record<string, number> = {};
-  contacts.forEach((c) => {
-    balances[c.name] = 0;
-  });
-
-  transactions.forEach((tx) => {
-    const name = tx.contactName;
-    if (balances[name] === undefined) {
-      balances[name] = 0;
-    }
-    balances[name] += tx.signedAmount;
-  });
-
-  interface PersonBalance {
-    name: string;
-    amount: number;
-  }
-
-  const debtors: PersonBalance[] = [];
-  const creditors: PersonBalance[] = [];
-
-  Object.entries(balances).forEach(([name, bal]) => {
-    const rounded = Math.round(bal * 100) / 100;
-    if (rounded < -0.01) {
-      debtors.push({ name, amount: -rounded });
-    } else if (rounded > 0.01) {
-      creditors.push({ name, amount: rounded });
-    }
-  });
-
-  debtors.sort((a, b) => b.amount - a.amount);
-  creditors.sort((a, b) => b.amount - a.amount);
-
-  const simplified: SimplifiedDebt[] = [];
-  let dIdx = 0;
-  let cIdx = 0;
-
-  while (dIdx < debtors.length && cIdx < creditors.length) {
-    const debtor = debtors[dIdx];
-    const creditor = creditors[cIdx];
-
-    const settledAmount = Math.min(debtor.amount, creditor.amount);
-    const roundedSettled = Math.round(settledAmount * 100) / 100;
-
-    if (roundedSettled > 0) {
-      simplified.push({
-        fromContactName: debtor.name,
-        toContactName: creditor.name,
-        amount: roundedSettled,
-        formattedAmount: formatCurrencyValue(roundedSettled, currencyCode, isArabic),
-      });
-    }
-
-    debtor.amount -= settledAmount;
-    creditor.amount -= settledAmount;
-
-    if (debtor.amount < 0.01) dIdx++;
-    if (creditor.amount < 0.01) cIdx++;
-  }
-
-  return simplified;
-}
-
-/**
  * Generates WhatsApp settlement summary
  */
 export function generateWhatsAppSummary(
@@ -438,15 +306,6 @@ export function generateWhatsAppSummary(
     .replace(/<[^>]+>/g, '')
     .replace(/[\u202A-\u202E\u2066-\u2069]/g, '')
     .trim() || (isArabic ? 'جهة اتصال' : 'Contact');
-
-  const contactTxs = transactions.filter(
-    (t) =>
-      (t.contactId === contact.id || t.contactName.toLowerCase() === contact.name.toLowerCase()) &&
-      !t.isDirectCashflow &&
-      t.flowType !== 'INCOME' &&
-      t.flowType !== 'EXPENSE' &&
-      t.status !== 'REJECTED'
-  );
 
   let statusEmoji = '🤝';
   let statusStatement = isArabic ? 'الحساب مصفّى بالكامل!' : 'All settled up!';

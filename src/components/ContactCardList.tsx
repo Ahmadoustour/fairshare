@@ -18,7 +18,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
-import { formatCurrencyValue, formatRawInCurrency, getPaymentMethodPhrase, getTransactionTermBadge, convertToBase } from '../utils/currencyRates';
+import { formatCurrencyValue, formatRawInCurrency, getTransactionTermBadge, convertToBase } from '../utils/currencyRates';
 import { getRemainingTimeText } from '../services/notificationService';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { SettleConfirmModal, RepaymentPaymentMeta } from './SettleConfirmModal';
@@ -27,7 +27,7 @@ import { AddContactModal } from './AddContactModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
-import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, getNormalizedSignedAmount } from '../utils/debtMatching';
+import { isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, getNormalizedSignedAmount } from '../utils/debtMatching';
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
@@ -134,7 +134,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         .toLowerCase()
         .replace(/^@+/, '')
         .replace(/@+$/, '');
-      const isOnlineContact = isContactOnline(c);
       const isFriend = isFriendContact(c);
       // Friends key uses username; local contact key uses unique contact ID to guarantee that identical names never collide!
       const key = isFriend
@@ -867,7 +866,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         </span>
                         <div className="space-y-1.5">
                           {contactTxs.slice(0, 4).map((tx) => {
-                            const isCredit = tx.signedAmount >= 0;
                             const isDirectCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
                             const isActualExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && (tx.signedAmount ?? 0) < 0);
                             const isActualIncome = tx.flowType === 'INCOME' || (isDirectCashflow && (tx.signedAmount ?? 0) > 0);

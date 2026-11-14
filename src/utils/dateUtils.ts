@@ -57,36 +57,6 @@ export function formatLocalDateTime(
 }
 
 /**
- * Converts a Date or ISO string to the "YYYY-MM-DDTHH:mm" format expected by <input type="datetime-local" />
- * while preserving the user's exact local time.
- */
-export function toLocalDatetimeInputString(dateInput?: string | Date | null): string {
-  if (!dateInput) return '';
-  try {
-    const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
-    if (isNaN(d.getTime())) return '';
-    const localMs = d.getTime() - d.getTimezoneOffset() * 60000;
-    return new Date(localMs).toISOString().slice(0, 16);
-  } catch {
-    return '';
-  }
-}
-
-/**
- * Parses a "YYYY-MM-DDTHH:mm" value from <input type="datetime-local" /> into a standard ISO string.
- */
-export function parseLocalDateTimeInput(val?: string | null): string | undefined {
-  if (!val || !val.trim()) return undefined;
-  try {
-    const d = new Date(val);
-    if (isNaN(d.getTime())) return undefined;
-    return d.toISOString();
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * Smart calendar month arithmetic handling leap years and variable month lengths
  * (e.g. 2028-01-31 + 1 month = 2028-02-29 in leap year; 2027-01-31 + 1 month = 2027-02-28).
  */

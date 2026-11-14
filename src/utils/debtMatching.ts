@@ -105,8 +105,6 @@ export function isTransactionForContact(
   const isDated = Boolean(tx.dueDate && String(tx.dueDate).trim().length > 0);
   if (!isDated && (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')) return false;
 
-  const rawCName = String(contact.name || '').trim();
-  const rawCUser = String(contact.username || '').trim();
   const cName = cleanUsername(contact.name);
   const cUsername = cleanUsername(contact.username);
   const cId = String(contact.id || '').trim().toLowerCase();

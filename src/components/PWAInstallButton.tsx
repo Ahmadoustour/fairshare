@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Download, Smartphone, X, Sparkles, Scale, CheckCircle2 } from 'lucide-react';
+import { Download, Smartphone, X, Scale } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { Language } from '../utils/translations';
 

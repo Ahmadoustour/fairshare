@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { X, Bell, Share2, Copy, Send, CheckCircle2, MessageSquare, Shield, AlertCircle } from 'lucide-react';
+import { X, Bell, Share2, Copy, Send, CheckCircle2, AlertCircle } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates';
+import { formatRawInCurrency } from '../utils/currencyRates';
 import { Language } from '../utils/translations';
 import { getUnifiedLimitReachedMessage } from '../utils/debtMatching';
 

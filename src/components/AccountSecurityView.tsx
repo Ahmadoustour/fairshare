@@ -7,18 +7,15 @@ import {
   KeyRound,
   Grid,
   Layers,
-  Plus,
   UserPlus,
   LogIn,
   Camera,
   Trash2,
-  WifiOff,
   LogOut,
   Mail,
   AlertCircle,
   CheckCircle2,
   Check,
-  X,
   Edit2,
   AtSign,
   Eye,
@@ -26,16 +23,10 @@ import {
   RefreshCw,
   RotateCcw,
   Loader2,
-  Sparkles,
-  Cloud,
-  Database,
-  Terminal,
-  Play,
-  GitBranch,
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
-import { AuthUser, apiService, saveRegisteredUser, saveLocalCredential, removeLocalCredential, freeEmailFromLocalRegistries } from '../services/apiService';
+import { AuthUser, apiService, saveRegisteredUser, freeEmailFromLocalRegistries } from '../services/apiService';
 
 import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
@@ -52,6 +43,10 @@ import {
   getAvatarBgClass,
   isAvatarColorSelected,
 } from '../utils/avatarColors';
+import {
+  isValidEmailFormat,
+  validatePasswordClient as validatePasswordFmt,
+} from '../utils/authValidation';
 
 interface AccountSecurityViewProps {
   authUser: AuthUser | null;
@@ -249,148 +244,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setAvatarImage(activeAccount.avatarImage);
   }, [activeAccount.id, activeAccount.name, activeAccount.phone, activeAccount.age, activeAccount.avatarColor, activeAccount.avatarImage]);
 
-  // Format validation helpers
-  const isValidEmailFormat = (val: string): boolean => {
-    const clean = val.trim().toLowerCase();
-    if (!clean || clean.length < 6 || clean.length > 128) return false;
-    if (clean.includes('..')) return false;
-    const regex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
-    if (!regex.test(clean)) return false;
-    const parts = clean.split('@');
-    if (parts.length !== 2) return false;
-    const [local, domain] = parts;
-    if (!local || local.length > 64) return false;
-    if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.')) return false;
-    const tld = domain.split('.').pop();
-    return Boolean(tld && tld.length >= 2 && /^[a-zA-Z]{2,}$/.test(tld));
-  };
-
-  const validateUsernameFormat = (val: string): { valid: boolean; message: string | null } => {
-    const clean = val.trim();
-    if (!clean) return { valid: false, message: null };
-    if (clean.length < 3) {
-      return {
-        valid: false,
-        message: isArabic ? 'يجب أن يتكون اسم المستخدم من 3 أحرف على الأقل' : 'Must be at least 3 characters',
-      };
-    }
-    if (clean.length > 25) {
-      return {
-        valid: false,
-        message: isArabic ? 'الحد الأقصى لاسم المستخدم 25 حرفاً' : 'Maximum 25 characters',
-      };
-    }
-    if (!/^[a-zA-Z0-9._]+$/.test(clean)) {
-      return {
-        valid: false,
-        message: isArabic
-          ? 'أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات'
-          : 'English letters, numbers, dot, underscore only',
-      };
-    }
-    if (!/^[a-zA-Z0-9]/.test(clean)) {
-      return {
-        valid: false,
-        message: isArabic ? 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' : 'Must start with a letter or number',
-      };
-    }
-    if (/[._]$/.test(clean)) {
-      return {
-        valid: false,
-        message: isArabic ? 'لا يمكن أن ينتهي اسم المستخدم بنقطة أو شرطة سفلية' : 'Cannot end with dot or underscore',
-      };
-    }
-    if (/\.\./.test(clean) || /__/.test(clean)) {
-      return {
-        valid: false,
-        message: isArabic ? 'لا يمكن تكرار الرموز المتتالية' : 'No consecutive symbols',
-      };
-    }
-    return { valid: true, message: null };
-  };
-
+  // Format validation helpers (delegated to shared authValidation utility)
   const validatePasswordClient = (
     pwd: string,
     uName?: string,
     uEmail?: string
   ): { valid: boolean; message: string | null } => {
-    const clean = String(pwd || '');
-    if (!clean) {
-      return { valid: false, message: isArabic ? 'كلمة المرور مطلوبة' : 'Password is required' };
-    }
-    if (clean.length < 8) {
-      return {
-        valid: false,
-        message: isArabic
-          ? 'يجب أن لا تقل كلمة المرور عن 8 خانات لضمان أمان الحساب'
-          : 'Password must be at least 8 characters',
-      };
-    }
-    if (clean.length > 64) {
-      return {
-        valid: false,
-        message: isArabic
-          ? 'كلمة المرور طويلة جداً (الحد الأقصى 64 خانة)'
-          : 'Password cannot exceed 64 characters',
-      };
-    }
-    if (!/[a-zA-Z]/.test(clean)) {
-      return {
-        valid: false,
-        message: isArabic
-          ? 'يجب أن تحتوي كلمة المرور على حرف إنجليزي واحد على الأقل'
-          : 'Password must contain at least one letter',
-      };
-    }
-    if (!/[0-9]/.test(clean)) {
-      return {
-        valid: false,
-        message: isArabic
-          ? 'يجب أن تحتوي كلمة المرور على رقم واحد على الأقل'
-          : 'Password must contain at least one number',
-      };
-    }
-
-    let classCount = 0;
-    if (/[a-z]/.test(clean)) classCount++;
-    if (/[A-Z]/.test(clean)) classCount++;
-    if (/[0-9]/.test(clean)) classCount++;
-    if (/[^a-zA-Z0-9]/.test(clean)) classCount++;
-
-    if (classCount < 3) {
-      return {
-        valid: false,
-        message: isArabic
-          ? 'يجب أن تحتوي كلمة المرور على 3 أنواع مختلفة على الأقل من: أحرف كبيرة، أحرف صغيرة، أرقام، رموز خاصة'
-          : 'Password must contain at least 3 character classes (uppercase, lowercase, numbers, symbols)',
-      };
-    }
-
-    const lower = clean.toLowerCase();
-    if (uName) {
-      const uClean = uName.toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (uClean.length >= 3 && lower.includes(uClean)) {
-        return {
-          valid: false,
-          message: isArabic
-            ? 'لا يجوز تضمين اسم المستخدم كجزء من كلمة المرور'
-            : 'Cannot include username in password',
-        };
-      }
-    }
-    if (uEmail && uEmail.includes('@')) {
-      const localPart = uEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (localPart.length >= 3 && lower.includes(localPart)) {
-        return {
-          valid: false,
-          message: isArabic
-            ? 'لا يجوز تضمين البريد الإلكتروني كجزء من كلمة المرور'
-            : 'Cannot include email in password',
-        };
-      }
-    }
-
-    return { valid: true, message: null };
+    const res = validatePasswordFmt(pwd, uName, uEmail, isArabic);
+    return { valid: res.valid, message: res.message };
   };
 
   // Security Setup Modal State
@@ -2427,7 +2288,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               .filter((acc): acc is UserAccount => Boolean(acc && acc.id))
               .map((acc) => {
                 const isCurrent = Boolean(activeAccount && acc.id === activeAccount.id);
-                const isAccVerified = checkAccountVerified(acc);
 
                 return (
                   <div

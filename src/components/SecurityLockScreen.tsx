@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Lock, Fingerprint, ShieldCheck, AlertCircle } from 'lucide-react';
+import { Lock, Fingerprint, AlertCircle } from 'lucide-react';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
 import { SecurityConfig } from '../services/storageService';

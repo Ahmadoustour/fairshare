@@ -4,8 +4,6 @@ import {
   User,
   Mail,
   Lock,
-  Phone,
-  Calendar,
   ArrowRight,
   LogIn,
   UserPlus,
@@ -14,10 +12,8 @@ import {
   Check,
   X,
   Loader2,
-  Sparkles,
   KeyRound,
   RefreshCw,
-  ArrowLeft,
   ShieldCheck,
   Globe,
   Eye,
@@ -30,6 +26,7 @@ import { CooldownStorage } from '../utils/cooldown';
 import { AntiBotChallenge } from './AntiBotChallenge';
 import { UserAccount } from '../types';
 import { getAvatarBgClass } from '../utils/avatarColors';
+import { isValidEmailFormat, validateUsernameFormat as validateUsernameFmt, validatePasswordClient } from '../utils/authValidation';
 
 interface AuthScreenProps {
   onSuccess: (user: AuthUser, isNewRegistration?: boolean) => void;
@@ -172,7 +169,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   // Verification OTP Fields
   const [otpInput, setOtpInput] = useState('');
-  const [emailSent, setEmailSent] = useState<boolean | null>(null);
   const [resendCooldown, setResendCooldown] = useState(() => getRegVerifyCd());
 
   // Automatically scroll modal to top when switching auth modes
@@ -198,83 +194,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [isLoginBotVerified, setIsLoginBotVerified] = useState(false);
   const [isForgotBotVerified, setIsForgotBotVerified] = useState(false);
 
-  // Validation Helpers
-  const isValidEmailFormat = (val: string): boolean => {
-    const clean = val.trim().toLowerCase();
-    if (!clean || clean.length < 6 || clean.length > 128) return false;
-    if (clean.includes('..')) return false;
-    const regex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
-    if (!regex.test(clean)) return false;
-    const parts = clean.split('@');
-    if (parts.length !== 2) return false;
-    const [local, domain] = parts;
-    if (!local || local.length > 64) return false;
-    if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.')) return false;
-    const tld = domain.split('.').pop();
-    return Boolean(tld && tld.length >= 2 && /^[a-zA-Z]{2,}$/.test(tld));
-  };
-
-  const validateUsernameFormat = (val: string): { valid: boolean; message: string | null } => {
-    const clean = val.trim();
-    if (!clean) return { valid: false, message: null };
-    if (clean.length < 3) {
-      return {
-        valid: false,
-        message: isArabic ? 'يجب أن يتكون اسم المستخدم من 3 أحرف على الأقل' : 'Must be at least 3 characters',
-      };
-    }
-    if (clean.length > 25) {
-      return {
-        valid: false,
-        message: isArabic ? 'الحد الأقصى لاسم المستخدم 25 حرفاً' : 'Maximum 25 characters',
-      };
-    }
-    if (!/^[a-zA-Z0-9._]+$/.test(clean)) {
-      return {
-        valid: false,
-        message: isArabic
-          ? 'أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات'
-          : 'English letters, numbers, dot, underscore only',
-      };
-    }
-    if (!/^[a-zA-Z0-9]/.test(clean)) {
-      return {
-        valid: false,
-        message: isArabic ? 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' : 'Must start with a letter or number',
-      };
-    }
-    if (/[._]$/.test(clean)) {
-      return {
-        valid: false,
-        message: isArabic ? 'لا يمكن أن ينتهي اسم المستخدم بنقطة أو شرطة سفلية' : 'Cannot end with dot or underscore',
-      };
-    }
-    if (/\.\./.test(clean) || /__/.test(clean)) {
-      return {
-        valid: false,
-        message: isArabic ? 'لا يمكن تكرار النقاط أو الشرطات المتتالية' : 'Consecutive dots/underscores not allowed',
-      };
-    }
-    return { valid: true, message: null };
-  };
+  // Validation Helpers (delegated to shared authValidation utility)
+  const validateUsernameFormat = (val: string): { valid: boolean; message: string | null } =>
+    validateUsernameFmt(val, isArabic);
 
   // Live Password Criteria & Diversity
-  const passHasMinLength = password.length >= 8;
-  const passHasLower = /[a-z]/.test(password);
-  const passHasUpper = /[A-Z]/.test(password);
-  const passHasNumber = /[0-9]/.test(password);
-  const passHasSymbol = /[^a-zA-Z0-9]/.test(password);
-  const passClassCount = (passHasLower ? 1 : 0) + (passHasUpper ? 1 : 0) + (passHasNumber ? 1 : 0) + (passHasSymbol ? 1 : 0);
-  const passHas3Types = passClassCount >= 3;
+  const passEval = validatePasswordClient(password, username, email, isArabic);
+  const passHasMinLength = passEval.hasMinLength;
+  const passHas3Types = passEval.has3Types;
 
   const uClean = username.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
   const eClean = email.includes('@') ? email.split('@')[0].trim().toLowerCase().replace(/[^a-z0-9]/g, '') : '';
   const passLower = password.toLowerCase();
   const containsUsername = Boolean(uClean.length >= 3 && passLower.includes(uClean));
   const containsEmail = Boolean(eClean.length >= 3 && passLower.includes(eClean));
-  const passNoUserOrEmail = !containsUsername && !containsEmail;
+  const passNoUserOrEmail = passEval.noUserOrEmail;
 
-  const isPasswordValid = passHasMinLength && passHas3Types && passNoUserOrEmail;
+  const isPasswordValid = passEval.valid;
 
 
   // Timer for resend cooldown
@@ -403,41 +339,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       return;
     }
 
-    if (cleanNew.length < 8) {
-      setErrorMessage(isArabic ? 'يجب أن تتكون كلمة المرور من 8 أحرف على الأقل' : 'Password must be 8+ characters');
+    const resetPwdCheck = validatePasswordClient(cleanNew, undefined, cleanEmail, isArabic);
+    if (!resetPwdCheck.valid) {
+      setErrorMessage(resetPwdCheck.message || (isArabic ? 'كلمة المرور غير صالحة' : 'Invalid password'));
       return;
-    }
-    if (cleanNew.length > 64) {
-      setErrorMessage(isArabic ? 'كلمة المرور طويلة جداً (الحد الأقصى 64 خانة)' : 'Password cannot exceed 64 characters');
-      return;
-    }
-    if (!/[a-zA-Z]/.test(cleanNew)) {
-      setErrorMessage(isArabic ? 'يجب أن تحتوي كلمة المرور على حرف إنجليزي واحد على الأقل' : 'Must contain at least one letter');
-      return;
-    }
-    if (!/[0-9]/.test(cleanNew)) {
-      setErrorMessage(isArabic ? 'يجب أن تحتوي كلمة المرور على رقم واحد على الأقل' : 'Must contain at least one number');
-      return;
-    }
-    let fClassCount = 0;
-    if (/[a-z]/.test(cleanNew)) fClassCount++;
-    if (/[A-Z]/.test(cleanNew)) fClassCount++;
-    if (/[0-9]/.test(cleanNew)) fClassCount++;
-    if (/[^a-zA-Z0-9]/.test(cleanNew)) fClassCount++;
-    if (fClassCount < 3) {
-      setErrorMessage(
-        isArabic
-          ? 'يجب أن تحتوي كلمة المرور على 3 أنواع مختلفة على الأقل من: أحرف كبيرة، أحرف صغيرة، أرقام، رموز خاصة'
-          : 'Password must contain at least 3 character types: uppercase, lowercase, numbers, symbols'
-      );
-      return;
-    }
-    if (cleanEmail && cleanEmail.includes('@')) {
-      const localPart = cleanEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (localPart.length >= 3 && cleanNew.toLowerCase().includes(localPart)) {
-        setErrorMessage(isArabic ? 'لا يجوز تضمين البريد الإلكتروني كجزء من كلمة المرور' : 'Cannot include email in password');
-        return;
-      }
     }
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -716,7 +621,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           onSuccess(res.user, true);
           return;
         }
-        setEmailSent(res.emailSent !== false);
         setAuthMode('VERIFY_OTP');
         CooldownStorage.set('email_verify_' + cleanEmail, 60);
         setResendCooldown(60);
@@ -835,7 +739,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setLoading(false);
 
       if (res.success) {
-        setEmailSent(res.emailSent !== false);
         CooldownStorage.set('email_verify_' + cleanE, 60);
         setResendCooldown(60);
         setOtpInput('');

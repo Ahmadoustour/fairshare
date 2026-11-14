@@ -70,12 +70,10 @@
     "src/components/ProfessionalReminderModal.tsx": "نافذة صياغة وإرسال التنبيهات المهنية الراقية للمدينين بثلاث نبرات ومشاركتها عبر الواتساب.",
     "src/services/notificationService.ts": "خدمة إدارة الإشعارات المحلية والتنبيهات الدورية لمهل الديون والأحداث الأمنية والمالية.",
     "tests/debt-notifications-lifecycle.test.ts": "حزمة اختبارات مؤتمتة لدورة حياة الديون وانتقال الفلاتر الثلاثية، حظر السداد الزائد، التوكن أحادي الاستخدام، والسداد متعدد الأقساط والعملات عبر الطرق الـ 4.",
-    "src/components/ArchiveRoomModal.tsx": "نافذة غرفة الأرشيف لعرض واسترجاع جهات الاتصال والمعاملات ذات الرصيد الصفري وحمايتها من الحذف.",
     "src/components/DebtReductionModal.tsx": "نافذة إسقاط أو تخفيض الدين بشكل مباشر من الدائن أو تقديم طلب معلق من المدين.",
     "src/utils/dateUtils.ts": "دوال معالجة وتثبيت التواريخ المحلية عند وقت الظهيرة لمنع انزياح اليوم في توقيت UTC.",
     "LIVE_BOT_TESTS_GUIDE.md": "الدليل المرجعي الشامل لبروتوكول فحوصات البوت المالي وتوثيق الفحوصات الـ 2301 فحصاً حياً ومباشراً حرفياً عبر مصفوفة الطرق الـ 4.",
     "api/cloudflare.ts": "تكامل كامل مع Cloudflare Client API v4 لدعم تخزين Workers KV وتأكيد صحة التوكن ومزامنة قواعد البيانات D1.",
-    "src/services/cloudflare.ts": "عميل واجهة المستخدم للتواصل مع مسارات Cloudflare في السيرفر والتحقق من حالة الربط واختبار التوكن.",
     "tests/cloudflare-storage.test.ts": "حزمة اختبارات تكامل وتخزين Cloudflare KV و D1 واستقرار البيانات السحابية.",
     ".github/workflows/ci.yml": "سير عمل GitHub Actions للتحقق المزدوج والتكامل المستمر (بناء، فحص نمطي، 511 فحص Jest تجريبي، و 2301 فحص بوت حي = 2812 فحصاً إجمالياً).",
     "README.md": "الملف التعريفي الرئيسي للمستودع على GitHub متضمناً شارات الاختبارات (511 Jest + 2301 Live Bot = 2812 فحص) ودليل التشغيل.",
@@ -104,6 +102,13 @@
     "tests/direct-debts-online.test.ts": "حزمة اختبارات وتحقق مؤتمتة (direct-debts-online.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
     "tests/filters-and-contacts-search-isolation.test.ts": "حزمة اختبارات وتحقق مؤتمتة (filters-and-contacts-search-isolation.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
     "tests/search-exact-and-contact-edit-lifecycle.test.ts": "حزمة اختبارات وتحقق مؤتمتة (search-exact-and-contact-edit-lifecycle.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
-    "tests/self-contact-prevention.test.ts": "حزمة اختبارات وتحقق مؤتمتة (self-contact-prevention.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
+    "tests/self-contact-prevention.test.ts": "حزمة اختبارات وتحقق مؤتمتة (self-contact-prevention.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "src/utils/authValidation.ts": "دوال وأدوات مساعدة حسابية ومنطقية (authValidation).",
+    "tests/audit-fixes-regression.test.ts": "حزمة اختبارات وتحقق مؤتمتة (audit-fixes-regression.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/daily-limits-settlement-and-new-requests.test.ts": "حزمة اختبارات وتحقق مؤتمتة (daily-limits-settlement-and-new-requests.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/notifications-waiver-negotiation-updates.test.ts": "حزمة اختبارات وتحقق مؤتمتة (notifications-waiver-negotiation-updates.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/two-stage-settlement-and-networth-zero.test.ts": "حزمة اختبارات وتحقق مؤتمتة (two-stage-settlement-and-networth-zero.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/unified-modifications-and-payments-log.test.ts": "حزمة اختبارات وتحقق مؤتمتة (unified-modifications-and-payments-log.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/unified-notifications-and-pending-edit-limit.test.ts": "حزمة اختبارات وتحقق مؤتمتة (unified-notifications-and-pending-edit-limit.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
   }
 }

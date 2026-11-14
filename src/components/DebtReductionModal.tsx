@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { HeartHandshake, ShieldCheck, CheckCircle2, X, Sparkles, ArrowDown } from 'lucide-react';
+import { HeartHandshake, CheckCircle2, X, Sparkles, ArrowDown } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatCurrencyValue, formatRawInCurrency, convertBetweenCurrencies, CURRENCY_CONFIG } from '../utils/currencyRates';
+import { formatRawInCurrency, convertBetweenCurrencies } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { parseSignedAmount } from '../utils/smartParser';
 

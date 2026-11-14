@@ -1,8 +1,8 @@
 import React, { useState, useMemo } from 'react';
-import { X, Scale, ArrowRightLeft, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { X, Scale, ArrowRightLeft, AlertCircle } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatRawInCurrency } from '../utils/currencyRates';
-import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
+import { Language } from '../utils/translations';
 import { getNegotiationCountInLast24Hours, evaluateEditAmountWalletSufficiency, getUnifiedLimitReachedMessage } from '../utils/debtMatching';
 
 interface NegotiateDebtModalProps {
@@ -34,7 +34,6 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
   walletCurrency,
 }) => {
   const isArabic = lang === 'ar';
-  const t = TRANSLATIONS[lang];
 
   const currentAmt = transaction
     ? (transaction.originalAmount !== undefined
@@ -46,16 +45,9 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
   const currentCurr = (transaction?.originalCurrency || currencyCode) as CurrencyCode;
 
   const [proposedAmount, setProposedAmount] = useState<string>(() => String(currentAmt || ''));
-  const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCode>(currentCurr);
+  const selectedCurrency: CurrencyCode = currentCurr;
   const [negotiationNote, setNegotiationNote] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
-
-  if (!isOpen || !transaction) return null;
-
-  // Calculate negotiation rounds within the last 24 hours (rolling window)
-  const existingRounds = getNegotiationCountInLast24Hours(transaction);
-  const MAX_ROUNDS_24H = 3;
-  const isLimitReached = existingRounds >= MAX_ROUNDS_24H;
 
   const actualRepaid = useMemo(() => {
     if (!transaction) return 0;
@@ -79,6 +71,13 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
       .replace(/[،,]/g, '.');
     return Number(cleanAmt);
   }, [proposedAmount]);
+
+  if (!isOpen || !transaction) return null;
+
+  // Calculate negotiation rounds within the last 24 hours (rolling window)
+  const existingRounds = getNegotiationCountInLast24Hours(transaction);
+  const MAX_ROUNDS_24H = 3;
+  const isLimitReached = existingRounds >= MAX_ROUNDS_24H;
 
   const effectiveWalletCurr = walletCurrency || currencyCode;
   const walletCheck = evaluateEditAmountWalletSufficiency(
@@ -113,7 +112,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
       return;
     }
 
-    const val = parseFloat(proposedAmount);
+    const val = parsedProposedAmt;
     if (isNaN(val) || val < 0.05) {
       setErrorMessage(
         isArabic

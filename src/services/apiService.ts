@@ -267,18 +267,13 @@ export function findLocalRegisteredUser(identifier: string): StoredUserRecord | 
   const cleanIdNoAt = cleanId.replace(/^@+/, '');
   const isEmailInput = cleanId.includes('@');
 
-  // Strict check: if this email was retired, never return a matching record for it
-  if (isEmailInput && isEmailRetiredLocally(cleanId)) {
-    return null;
-  }
-
   const all = getRegisteredUsersList();
   
   for (const record of all) {
     const u = record.user;
     if (!u) continue;
     if (isEmailInput) {
-      if (u.email && areEmailsEqual(u.email, rawId) && !isEmailRetiredLocally(u.email)) {
+      if (u.email && areEmailsEqual(u.email, rawId)) {
         return record;
       }
       continue;
@@ -299,7 +294,7 @@ export function findLocalRegisteredUser(identifier: string): StoredUserRecord | 
         const aEmail = (a.email || '').trim().toLowerCase();
         const aId = String(a.id || '').trim().toLowerCase();
         if (isEmailInput) {
-          if (aEmail && areEmailsEqual(aEmail, rawId) && !isEmailRetiredLocally(aEmail)) {
+          if (aEmail && areEmailsEqual(aEmail, rawId)) {
             return {
               user: {
                 id: a.id,
@@ -350,30 +345,6 @@ export function findLocalRegisteredUser(identifier: string): StoredUserRecord | 
   return null;
 }
 
-export function removeRegisteredUser(identifier: string) {
-  if (!identifier) return;
-  try {
-    const raw = localStorage.getItem(USERS_REGISTRY_KEY);
-    if (!raw) return;
-    const registry: Record<string, StoredUserRecord> = JSON.parse(raw);
-    const cleanId = identifier.trim().toLowerCase().replace(/^@+/, '');
-    const isEmail = cleanId.includes('@');
-    for (const [key, val] of Object.entries(registry)) {
-      if (
-        key.toLowerCase() === cleanId ||
-        (isEmail && key.includes('@') && areEmailsEqual(key, cleanId)) ||
-        val.user?.id?.toLowerCase() === cleanId ||
-        val.user?.email?.toLowerCase() === cleanId ||
-        (isEmail && val.user?.email && areEmailsEqual(val.user.email, cleanId)) ||
-        val.user?.username?.toLowerCase().replace(/^@+/, '') === cleanId
-      ) {
-        delete registry[key];
-      }
-    }
-    localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(registry));
-  } catch {}
-}
-
 export function removeLocalCredential(identifier: string) {
   if (!identifier) return;
   try {
@@ -408,12 +379,6 @@ export function unretireEmailLocally(email: string) {
       localStorage.setItem('fairshare_retired_emails_v1', JSON.stringify(retired));
     }
   } catch {}
-}
-
-export function isEmailRetiredLocally(email: string): boolean {
-  if (!email || !email.includes('@')) return false;
-  // Freed emails are 100% reusable by new accounts and never locked out
-  return false;
 }
 
 export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string, userId?: string, username?: string) {
@@ -567,38 +532,6 @@ export function saveLocalCredential(identifier: string, password: string, user?:
   } catch {}
 }
 
-export function getLocalCredential(identifier: string): string | null {
-  if (!identifier) return null;
-  try {
-    const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
-    const cleanId = identifier.trim().toLowerCase().replace(/^@+/, '');
-    if (creds[cleanId]) return creds[cleanId];
-    if (creds[identifier.trim().toLowerCase()]) return creds[identifier.trim().toLowerCase()];
-
-    // Persistent fallback: check USERS_REGISTRY_KEY
-    const raw = localStorage.getItem(USERS_REGISTRY_KEY);
-    if (raw) {
-      const registry: Record<string, StoredUserRecord> = JSON.parse(raw);
-      if (registry[cleanId]?.password) return registry[cleanId].password!;
-      if (registry[identifier]?.password) return registry[identifier].password!;
-      for (const rec of Object.values(registry)) {
-        if (
-          rec.password &&
-          (rec.user?.id?.toLowerCase() === cleanId ||
-           rec.user?.email?.toLowerCase() === cleanId ||
-           areEmailsEqual(rec.user?.email || '', identifier) ||
-           rec.user?.username?.toLowerCase().replace(/^@+/, '') === cleanId)
-        ) {
-          return rec.password;
-        }
-      }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 export interface SyncResponse {
   success: boolean;
   message?: string;
@@ -675,15 +608,6 @@ export const apiService = {
 
   clearSession() {
     localStorage.removeItem(AUTH_STORAGE_KEY);
-  },
-
-  forceLogoutAndPurgeClient() {
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.clear();
-        window.sessionStorage.clear();
-      }
-    } catch {}
   },
 
   /**
@@ -905,46 +829,6 @@ export const apiService = {
     return { usernameTaken: false, emailTaken: false, serverVerified: false };
   },
 
-  /**
-   * Verifies a locally-matched email against the authoritative server and heals local registries
-   * if the email was already freed (e.g. after a multi-step 1 -> 2 -> 3 email change).
-   */
-  async healStaleLocalEmailIfFreedOnServer(candidateEmail: string): Promise<boolean> {
-    const clean = (candidateEmail || '').trim().toLowerCase();
-    if (!clean || !clean.includes('@')) return false;
-
-    reconcileLocalUserRegistries();
-
-    try {
-      // First refresh active session user if its cached email collides with candidateEmail
-      const curSess = this.getCurrentSession();
-      if (curSess?.user?.id && curSess.user.email && areEmailsEqual(curSess.user.email, clean)) {
-        const fresh = await this.refreshSessionUser();
-        if (fresh?.email && !areEmailsEqual(fresh.email, clean)) {
-          freeEmailFromLocalRegistries(clean, fresh.email, fresh.id, fresh.username);
-          saveRegisteredUser(fresh);
-        }
-      }
-
-      const q = new URLSearchParams({ email: clean });
-      const res = await fetch(`/api/auth/check-availability?${q.toString()}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'Cache-Control': 'no-cache',
-        },
-        body: JSON.stringify({ email: clean }),
-      });
-      if (!res.ok) return false;
-      const data = await res.json();
-      if (data && data.success && data.serverVerified && data.emailChecked && data.emailTaken === false) {
-        freeEmailFromLocalRegistries(clean);
-        return true;
-      }
-    } catch {}
-    return false;
-  },
 
   /**
    * Helper to fetch with automatic background retry (resolves cold starts & temporary 502/503 hiccups)
@@ -1387,12 +1271,6 @@ export const apiService = {
     };
   },
 
-  /**
-   * Helper to ensure local credential cache has updated password
-   */
-  updateLocalStoredPassword(userId: string, newPass: string, email?: string, username?: string) {
-    saveLocalCredential(userId, newPass, { id: userId, email, username });
-  },
 
   /**
    * Change Password Method 1: With Old Password
@@ -1828,20 +1706,6 @@ export const apiService = {
     }
   },
 
-  /**
-   * Search registered users by username for online transactions
-   */
-  async searchUsers(query: string): Promise<{ id: string; username: string; name: string; avatarColor?: string }[]> {
-    try {
-      const res = await fetch(`/api/users/search?q=${encodeURIComponent(query)}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.users) && data.users.length > 0) {
-        return data.users;
-      }
-    } catch {}
-
-    return [];
-  },
 
   /**
    * Create an online transaction and dispatch email notification to counterparty
@@ -2152,21 +2016,6 @@ export const apiService = {
 
 
 
-  /**
-   * Validates backup integrity and protects against corrupted files
-   */
-  async validateBackup(backupContent: string): Promise<{ success: boolean; valid: boolean; error?: string; message?: string }> {
-    try {
-      const res = await fetch('/api/sync/validate-backup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ backupContent }),
-      });
-      return await res.json();
-    } catch (err: any) {
-      return { success: false, valid: false, error: 'الملف تالف أو غير متوافق' };
-    }
-  },
 
   /**
    * Saves and syncs user accounts (profiles) list to Server & Cloudflare KV
@@ -2380,145 +2229,6 @@ export const apiService = {
     }
   },
 
-  /**
-   * Tri-Currency Cross-Settlement with triangular parity validation
-   */
-  async performTriCurrencySettle(params: {
-    debtTransactionId: string;
-    debtCurrency: string;
-    settlementCurrency: string;
-    accountLedgerCurrency: string;
-    paymentAmountInB: number;
-    exchangeRates: {
-      rateAtoB: number;
-      rateBtoC: number;
-      rateAtoC?: number;
-    };
-    payerUsername?: string;
-    recipientUsername?: string;
-    note?: string;
-  }): Promise<{
-    success: boolean;
-    triCurrencySettled?: boolean;
-    currencyA?: string;
-    currencyB?: string;
-    currencyC?: string;
-    paymentAmountInB?: number;
-    settledAmountInA?: number;
-    creditedAmountInC?: number;
-    remainingDebtInA?: number;
-    remainingAmount?: number;
-    isSettled?: boolean;
-    alreadySettled?: boolean;
-    overpaymentBlocked?: boolean;
-    exceedsDebt?: boolean;
-    repaymentHistory?: any[];
-    message?: string;
-    error?: string;
-  }> {
-    try {
-      const res = await fetch('/api/transactions/tri-currency-settle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      });
-      return await res.json();
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر معالجة التصفية الثلاثية' };
-    }
-  },
-
-  /**
-   * Smart non-destructive backup merge with conflict resolution
-   */
-  async mergeBackupData(params: {
-    userId: string;
-    contacts?: Contact[];
-    transactions?: Transaction[];
-    walletCash?: number;
-    mode?: string;
-  }): Promise<{
-    success: boolean;
-    merged?: boolean;
-    stats?: {
-      contactsBefore: number;
-      contactsAfter: number;
-      contactsAdded: number;
-      transactionsBefore: number;
-      transactionsAfter: number;
-      transactionsAdded: number;
-      conflictsResolved: number;
-    };
-    message?: string;
-    error?: string;
-  }> {
-    try {
-      const res = await fetch('/api/sync/backup-merge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      });
-      return await res.json();
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر دمج النسخة الاحتياطية' };
-    }
-  },
-
-  /**
-   * Step-Up Re-Authentication Guard (PIN / Biometrics / Pattern)
-   */
-  async verifyStepUp(params: {
-    userId?: string;
-    username?: string;
-    action: 'CREATE_TRANSACTION' | 'SETTLE_DEBT' | 'DELETE_TRANSACTION' | 'NETTING_SETTLEMENT' | 'CLEAR_LEDGER' | 'EXPORT_BACKUP';
-    pinCode?: string;
-    patternPath?: number[];
-    biometricVerified?: boolean;
-  }): Promise<{
-    success: boolean;
-    verified?: boolean;
-    action?: string;
-    stepUpToken?: string;
-    expiresInSeconds?: number;
-    message?: string;
-    error?: string;
-  }> {
-    try {
-      const res = await fetch('/api/security/verify-step-up', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      });
-      return await res.json();
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر تأكيد أمان العملية' };
-    }
-  },
-
-  /**
-   * Export Backup / Data with 15s rate-limiting & abuse guard
-   */
-  async exportBackupOnline(userId: string, options?: { bypassCooldown?: boolean }): Promise<{
-    success: boolean;
-    inCooldown?: boolean;
-    remainingSeconds?: number;
-    backup?: any;
-    error?: string;
-  }> {
-    try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (options?.bypassCooldown) {
-        headers['x-bypass-cooldown'] = 'true';
-      }
-      const res = await fetch(`/api/export-backup?userId=${encodeURIComponent(userId)}`, {
-        method: 'GET',
-        headers,
-      });
-      return await res.json();
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر تصدير البيانات' };
-    }
-  },
 
   /**
    * Consume Step-Up Token (Strict Single-Use Anti-Replay Guard)

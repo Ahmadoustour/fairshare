@@ -52,7 +52,6 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   onClose,
   onConfirm,
 }) => {
-  if (!isOpen || (!contact && !transaction)) return null;
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
 
@@ -62,7 +61,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const isIncome = Boolean(transaction?.flowType === 'INCOME' || (transaction?.isDirectCashflow && (transaction?.signedAmount ?? 0) > 0));
 
   const myClean = (currentUsername || '').replace(/^@+/, '').trim().toLowerCase();
-  const isYouOwe = isSingleTx
+  const isYouOwe = transaction
     ? (() => {
         if (isExpense) return true;
         if (isIncome) return false;
@@ -74,7 +73,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const debtCurrency: CurrencyCode = transaction?.originalCurrency || currencyCode;
 
   // Check for opposing debts (Stage 1 Mutual Offset)
-  const { hasOpposingDebts, totalOwedToYouUSD, totalYouOweUSD } = (!isSingleTx && contact) ? (() => {
+  const { hasOpposingDebts, totalOwedToYouUSD, totalYouOweUSD } = (isOpen && !isSingleTx && contact) ? (() => {
     const contactActiveDebts = (transactions || []).filter((t) => {
       if (!t || t.settled || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
       const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);
@@ -106,7 +105,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
     };
   })() : { hasOpposingDebts: false, totalOwedToYouUSD: 0, totalYouOweUSD: 0 };
 
-  const rawAmount = isSingleTx
+  const rawAmount = transaction
     ? (transaction.remainingAmount !== undefined
         ? transaction.remainingAmount
         : Math.abs(transaction.originalAmount || transaction.signedAmount))
@@ -130,20 +129,6 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
     ? Math.round(rawNetRemaining)
     : Math.round(rawNetRemaining * 100) / 100;
   const formattedNetRemaining = formatRawInCurrency(netRemainingAmount, debtCurrency, isArabic);
-  const remainingIsYouOwe = totalYouOweUSD > totalOwedToYouUSD;
-
-  const totalOwedToYouInDebt = convertFromBase(totalOwedToYouUSD, debtCurrency);
-  const totalYouOweInDebt = convertFromBase(totalYouOweUSD, debtCurrency);
-  const formattedTotalOwedToYou = formatRawInCurrency(
-    ['LBP', 'IQD'].includes(debtCurrency) ? Math.round(totalOwedToYouInDebt) : Math.round(totalOwedToYouInDebt * 100) / 100,
-    debtCurrency,
-    isArabic
-  );
-  const formattedTotalYouOwe = formatRawInCurrency(
-    ['LBP', 'IQD'].includes(debtCurrency) ? Math.round(totalYouOweInDebt) : Math.round(totalYouOweInDebt * 100) / 100,
-    debtCurrency,
-    isArabic
-  );
 
   const [paymentCurrency, setPaymentCurrency] = useState<CurrencyCode>(debtCurrency);
   const [paymentAmountInput, setPaymentAmountInput] = useState<string>(String(hasOpposingDebts ? offsetAmount : rawAmount));
@@ -154,6 +139,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
     setPaymentCurrency(debtCurrency);
     setIsSubmitting(false);
   }, [rawAmount, debtCurrency, isOpen, hasOpposingDebts, offsetAmount]);
+
+  if (!isOpen || (!contact && !transaction)) return null;
 
   const handlePaymentCurrencyChange = (newCurrency: CurrencyCode) => {
     const prevCurrency = paymentCurrency;

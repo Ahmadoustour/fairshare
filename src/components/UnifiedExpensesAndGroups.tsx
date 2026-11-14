@@ -15,7 +15,6 @@ import {
   FileText,
   Coins,
   Receipt,
-  Lock,
   XCircle,
   ShieldCheck,
   Bell,
@@ -42,7 +41,7 @@ import {
   CURRENCY_CONFIG,
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
-import { formatLocalDate, formatLocalDateTime, toLocalDatetimeInputString } from '../utils/dateUtils';
+import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
@@ -160,28 +159,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedTxId, setCopiedTxId] = useState<string | null>(null);
 
-  const isSettlementFilterSupported = (mode: FilterMode): boolean => {
-    return [
-      'EXPENSE',
-      'INCOME',
-      'EXPENSE_DATED',
-      'INCOME_DATED',
-      'CREDIT',
-      'DEBIT',
-      'DATED_LENT',
-      'DATED_BORROWED',
-      'OVERDUE',
-    ].includes(mode);
-  };
-
-  const isDebtFilter = (mode: FilterMode): boolean => {
-    return isSettlementFilterSupported(mode);
-  };
-
-  const filterSupportsDueDate = (mode: FilterMode): boolean => {
-    return ['ALL', 'EXPENSE', 'INCOME', 'EXPENSE_DATED', 'INCOME_DATED', 'DATED_LENT', 'DATED_BORROWED', 'OVERDUE'].includes(mode);
-  };
-
   const handleSelectFilter = (mode: FilterMode) => {
     setFilterType(mode);
     setIsOverdueOnly(mode === 'OVERDUE');
@@ -278,12 +255,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   // Edit Transaction state
   const [editingPendingTx, setEditingPendingTx] = useState<Transaction | null>(null);
-  const [editContactName, setEditContactName] = useState('');
   const [editFlowType, setEditFlowType] = useState<'INCOME' | 'EXPENSE'>('EXPENSE');
   const [editAmount, setEditAmount] = useState('');
   const [editCurrency, setEditCurrency] = useState<CurrencyCode>(currencyCode);
   const [editNote, setEditNote] = useState('');
-  const [editDueDate, setEditDueDate] = useState('');
   const [editReasons, setEditReasons] = useState<string[]>([]);
   const [isReasonPickerOpen, setIsReasonPickerOpen] = useState(false);
   const [customReasonText, setCustomReasonText] = useState('');
@@ -371,36 +346,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const isTransactionUnsettled = (t: Transaction): boolean => {
     if (!t || t.status === 'REJECTED') return false;
     return !isTransactionSettled(t);
-  };
-
-  // Helper: Determine if a debt transaction is currently active and unsettled (غير مسددة بعد)
-  const isActiveDebtTx = (t: Transaction): boolean => {
-    return isDebtTx(t) && isTransactionUnsettled(t);
-  };
-
-  // Helper: Determine if a debt transaction is settled (مسددة)
-  const isSettledDebtTx = (t: Transaction): boolean => {
-    return isDebtTx(t) && isTransactionSettled(t);
-  };
-
-  // Helper: Determine if a dated expense is active and unsettled (غير مسددة بعد)
-  const isActiveDatedExpenseTx = (t: Transaction): boolean => {
-    return isDatedExpenseTx(t) && isTransactionUnsettled(t);
-  };
-
-  // Helper: Determine if a dated expense is settled (مسددة ومصروفة)
-  const isSettledDatedExpenseTx = (t: Transaction): boolean => {
-    return isDatedExpenseTx(t) && isTransactionSettled(t);
-  };
-
-  // Helper: Determine if a dated income is active and unsettled (غير مقبوضة بعد)
-  const isActiveDatedIncomeTx = (t: Transaction): boolean => {
-    return isDatedIncomeTx(t) && isTransactionUnsettled(t);
-  };
-
-  // Helper: Determine if a dated income is settled (مقبوضة ومستلمة)
-  const isSettledDatedIncomeTx = (t: Transaction): boolean => {
-    return isDatedIncomeTx(t) && isTransactionSettled(t);
   };
 
   // Helper: Determine if transaction has passed its due date
@@ -504,10 +449,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     () => activeTransactions.filter((t) => isDebtTx(t) && t.signedAmount > 0).length,
     [activeTransactions]
   );
-  const totalOverdueCount = useMemo(() => {
-    const now = Date.now();
-    return activeTransactions.filter((t) => isOverdueTx(t, now)).length;
-  }, [activeTransactions]);
 
   // Transactions matching the selected primary filter category
   const categoryTransactions = useMemo(() => {
@@ -763,7 +704,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const handleStartEditPending = (tx: Transaction) => {
     if (tx.settled) return;
     setEditingPendingTx(tx);
-    setEditContactName(tx.contactName || '');
     setEditFlowType(
       tx.flowType === 'INCOME'
         ? 'INCOME'
@@ -782,7 +722,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     setEditAmount(String(effectiveDebtAmt));
     setEditCurrency(tx.originalCurrency || currencyCode);
     setEditNote(tx.note || '');
-    setEditDueDate(toLocalDatetimeInputString(tx.dueDate));
     setEditReasons(tx.reasons && tx.reasons.length > 0 ? [...tx.reasons] : [tx.category]);
     setIsReasonPickerOpen(false);
     setCustomReasonText('');
@@ -1461,7 +1400,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                   const isExpanded = expandedTxId === tx.id;
                   const isDirect = !!tx.isDirectCashflow;
                   const isIncome = tx.flowType === 'INCOME';
-                  const isExpense = tx.flowType === 'EXPENSE';
                   const isDirectCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
                   const isActualExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && (tx.signedAmount ?? 0) < 0);
                   const isActualIncome = tx.flowType === 'INCOME' || (isDirectCashflow && (tx.signedAmount ?? 0) > 0);

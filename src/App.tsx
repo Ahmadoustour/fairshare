@@ -3,8 +3,8 @@
  * Full Cross-Platform Implementation: Exact Wallet Cash, Contact Search, Custom Category, Accurate Localization
  */
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Contact, Transaction, Group, CurrencyCode, NetBalance, Language, UserAccount, AppSyncMode, AppNotification } from './types';
+import { useState, useEffect, useRef, useMemo } from 'react';
+import { Contact, Transaction, CurrencyCode, NetBalance, Language, UserAccount, AppSyncMode, AppNotification } from './types';
 import { storageService, AppSettings, SecurityConfig } from './services/storageService';
 import { generateWhatsAppSummary } from './utils/smartParser';
 import {
@@ -15,7 +15,7 @@ import {
   convertToBase,
   convertBetweenCurrencies,
 } from './utils/currencyRates';
-import { TRANSLATIONS, formatAccountName, translateServerMessage } from './utils/translations';
+import { TRANSLATIONS, translateServerMessage } from './utils/translations';
 
 import { Header } from './components/Header';
 import { BottomTabBar, TabletNavBar, DesktopSidebar, MainTab } from './components/BottomTabBar';
@@ -69,7 +69,7 @@ import {
   evaluateEditAmountWalletSufficiency,
   evaluateIncomingDebtModificationWalletSufficiency,
 } from './utils/debtMatching';
-import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
+import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
 import { areEmailsEqual } from './utils/canonicalEmail';
 
@@ -347,7 +347,6 @@ export default function App() {
         // we MUST reconcile it with clientExisting so an already-CONFIRMED transaction
         // NEVER downgrades back to PENDING_APPROVAL!
         const stabilizedTx = { ...tx };
-        const myUsername = cleanUsername(authUser?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : ''));
 
         if (clientExisting && (clientExisting.status === 'CONFIRMED' || clientExisting.status === 'REJECTED') && tx.status === 'PENDING_APPROVAL') {
           stabilizedTx.status = clientExisting.status;
@@ -1320,7 +1319,6 @@ export default function App() {
             const deletedKeys = storageService.getDeletedContactKeys(currentAcc.id, currentAcc.mode);
             const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
             const archivedKeys = new Set(storageService.getArchivedContactKeys(currentAcc.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
-            const isOnlineMode = currentAcc.mode === 'ONLINE';
             const localContactsMap = new Map<string, Contact>();
             const existingLocalContacts = (contactsRef.current && contactsRef.current.length > 0)
               ? contactsRef.current
@@ -1570,7 +1568,6 @@ export default function App() {
         }
         if (res.success && res.hasData) {
           const archivedSet = new Set(storageService.getArchivedContactKeys(acc.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
-          const isOnlineMode = acc.mode === 'ONLINE';
           if (res.transactions && res.transactions.length > 0) {
             const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions)
               .filter(isTransactionOnline)
@@ -2431,7 +2428,6 @@ export default function App() {
     const myIdClean = (authUser?.id || activeAccount.id || '').trim().toLowerCase();
     const myEmailClean = (authUser?.email || activeAccount.email || '').trim().toLowerCase();
     const myUserClean = (authUser?.username || activeAccount.username || '').replace(/^@+/, '').trim().toLowerCase();
-    const myAccountNameClean = (activeAccount.name || '').replace(/^@+/, '').trim().toLowerCase();
     if (
       targetUserClean &&
       ((myUserClean && targetUserClean === myUserClean) ||
@@ -3883,7 +3879,6 @@ export default function App() {
       : isDatedIncome
       ? false
       : (normSigned > 0 || (normSigned === 0 && (tx.flowType === 'THEY_GAVE_YOU' || (tx.targetUsername && tx.targetUsername.toLowerCase() === myUserClean))));
-    const isCreditor = !isDebtor;
 
     const targetContact = contacts.find(
       (c) => c.id === tx.contactId || c.name.toLowerCase() === tx.contactName.toLowerCase()
@@ -4252,23 +4247,6 @@ export default function App() {
     }
   };
 
-  const handleResetData = () => {
-    const fresh = storageService.resetToDefault();
-    setContacts(fresh.contacts);
-    setTransactions(fresh.transactions);
-    currentWalletCashRef.current = 0;
-    lastLocalWalletCashMutationRef.current = Date.now();
-    setSettings({
-      ...settings,
-      currentWalletCashUSD: 0,
-    });
-    storageService.saveSettings({
-      ...settings,
-      currentWalletCashUSD: 0,
-    });
-    showToast(t.resetSuccess);
-  };
-
   const handleCurrencyChange = (code: CurrencyCode) => {
     const oldCurr = settings.currency || 'USD';
     const oldWalletCurr = settings.walletCurrency || 'USD';
@@ -4526,8 +4504,6 @@ export default function App() {
   }) => {
     const cleanName = newContactData.name.trim();
     if (!cleanName) return;
-
-    const isOnline = activeAccount.mode === 'ONLINE';
 
     // Prevent adding a contact with the user's own username, email, or user ID
     if (isSelfAccountName(cleanName, activeAccount, authUser)) {
@@ -5600,7 +5576,6 @@ export default function App() {
     }
 
     const editPendingIso = new Date().toISOString();
-    const targetPeerClean = String(tx.targetUsername || tx.contactName || '').toLowerCase().replace(/^@+/, '').trim();
     const pendingTargetCurr = (updates.newCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
     const pendingNewAmt = updates.newAmount !== undefined ? updates.newAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
     if (isNaN(pendingNewAmt) || pendingNewAmt < 0.05) {
@@ -6261,7 +6236,6 @@ export default function App() {
     const isCreditor = isDatedRequestCashflow
       ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.signedAmount || 0) > 0)
       : (tx.signedAmount || 0) < 0;
-    const baseUsd = convertToBase(proposedAmount, currency);
     const nowIso = new Date().toISOString();
     const prevTimestamps = Array.isArray(tx.negotiationTimestamps) ? tx.negotiationTimestamps : [];
     const updatedTimestamps = [...prevTimestamps, nowIso];
@@ -7583,19 +7557,6 @@ export default function App() {
       finalUpdates.emailVerified = updates.emailVerified ? true : false;
     }
 
-    const targetEmail = finalUpdates.email || target?.email;
-    const hasEmail = Boolean(targetEmail && targetEmail.trim());
-
-    const isTargetVerified = hasEmail && (
-      updates.emailVerified !== undefined
-        ? Boolean(updates.emailVerified)
-        : isEmailChanged
-          ? Boolean(finalUpdates.emailVerified)
-          : (target?.id === authUser?.id
-              ? Boolean(authUser?.emailVerified || target?.emailVerified)
-              : Boolean(target?.emailVerified))
-    );
-
     finalUpdates.mode = 'ONLINE';
     if (updates.emailVerified !== undefined) {
       finalUpdates.emailVerified = Boolean(updates.emailVerified);
@@ -7817,11 +7778,41 @@ export default function App() {
     );
   };
 
-  const handleDeleteAccount = (id: string) => {
+  const handleDeleteAccount = async (id: string) => {
     const targetToDelete = accounts.find((a) => a.id === id) || (activeAccount?.id === id ? activeAccount : undefined);
     const targetEmail = targetToDelete?.email || (authUser?.id === id || activeAccount?.id === id ? authUser?.email : '');
     const targetUsername = targetToDelete?.username || (authUser?.id === id || activeAccount?.id === id ? authUser?.username : '');
     const serverUserId = (authUser && (authUser.id === id || activeAccount?.id === id)) ? authUser.id : (targetToDelete?.id || id);
+
+    // Call server first and confirm deletion before wiping local state (when deleting a server-backed account)
+    if (targetEmail || targetUsername || (serverUserId && serverUserId !== 'acc_current' && serverUserId !== 'acc_main')) {
+      try {
+        const res = await fetch('/api/auth/delete-account', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            userId: serverUserId,
+            email: targetEmail,
+            username: targetUsername,
+          }),
+        });
+        if (!res.ok && res.status !== 404) {
+          const errData = await res.json().catch(() => null);
+          showToast(
+            errData?.error || (isArabic ? 'تعذر حذف الحساب من الخادم، يرجى المحاولة لاحقاً' : 'Failed to delete account from server')
+          );
+          return;
+        }
+      } catch {
+        // Proceed with local cleanup only if user was not authenticated on server; otherwise abort and notify
+        if (authUser && (authUser.id === id || authUser.id === serverUserId)) {
+          showToast(isArabic ? 'تعذر الاتصال بالخادم لإتمام حذف الحساب' : 'Could not reach server to delete account');
+          return;
+        }
+      }
+    }
 
     if (targetEmail) {
       freeEmailFromLocalRegistries(targetEmail, undefined, serverUserId);
@@ -7831,20 +7822,8 @@ export default function App() {
       removeLocalCredential(targetUsername);
     }
 
-    // Call server to completely delete this account from server database
-    fetch('/api/auth/delete-account', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        userId: serverUserId,
-        email: targetEmail,
-        username: targetUsername,
-      }),
-    }).catch(() => {});
-
     notificationService.clearAccountNotifications(id);
+    storageService.purgeOnlineVault(id);
     const nextActive = storageService.deleteAccount(id);
     setActiveAccount(nextActive);
     const updatedAccountsList = storageService.getAccounts();
@@ -7854,7 +7833,7 @@ export default function App() {
     setNotifications(notificationService.getNotifications(nextActive.id));
 
     if (authUser && (authUser.id === id || authUser.id === serverUserId || activeAccount?.id === id)) {
-      if (nextActive && (nextActive.username || nextActive.email) && nextActive.id !== 'acc_current' && nextActive.id !== 'acc_main') {
+      if (nextActive && nextActive.id !== id && (nextActive.username || nextActive.email) && nextActive.id !== 'acc_current' && nextActive.id !== 'acc_main') {
         const nextAuth: AuthUser = {
           id: nextActive.id,
           username: nextActive.username || nextActive.name,
@@ -8002,7 +7981,6 @@ export default function App() {
     );
 
     if (restored.success && (restored.hasData || (restored.contacts && restored.contacts.length > 0) || (restored.transactions && restored.transactions.length > 0) || typeof restored.walletCash === 'number')) {
-      const isTargetOnline = targetAcc.mode === 'ONLINE';
       if (restored.contacts && restored.contacts.length > 0) {
         const localContacts = storageService.getContacts(targetAcc.id, targetAcc.mode);
         const localContactsMap = new Map<string, Contact>();
@@ -8158,29 +8136,26 @@ export default function App() {
     setAuthUser(null);
 
     // 3. Reset to guest online account
-    if (false) {
-    } else {
-      const guestAccount: UserAccount = {
-        id: 'acc_current',
-        name: 'حسابي',
-        phone: '',
-        avatarColor: 'from-emerald-500 to-teal-600',
-        createdAt: new Date().toISOString(),
-        mode: 'ONLINE',
-        isCurrent: true,
-        emailVerified: false,
-      };
-      storageService.saveAccounts([guestAccount]);
-      storageService.setActiveAccount(guestAccount.id);
-      setAccounts([guestAccount]);
-      setActiveAccount(guestAccount);
-      setContacts([]);
-      setTransactions([]);
-      setNotifications([]);
-      currentWalletCashRef.current = 0;
-      lastLocalWalletCashMutationRef.current = Date.now();
-      setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
-    }
+    const guestAccount: UserAccount = {
+      id: 'acc_current',
+      name: 'حسابي',
+      phone: '',
+      avatarColor: 'from-emerald-500 to-teal-600',
+      createdAt: new Date().toISOString(),
+      mode: 'ONLINE',
+      isCurrent: true,
+      emailVerified: false,
+    };
+    storageService.saveAccounts([guestAccount]);
+    storageService.setActiveAccount(guestAccount.id);
+    setAccounts([guestAccount]);
+    setActiveAccount(guestAccount);
+    setContacts([]);
+    setTransactions([]);
+    setNotifications([]);
+    currentWalletCashRef.current = 0;
+    lastLocalWalletCashMutationRef.current = Date.now();
+    setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
 
     showToast(isArabic ? 'تم تسجيل الخروج وتطهير الخزنة الأونلاين بنجاح ✓' : 'Logged out and online vault purged successfully');
   };

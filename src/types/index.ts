@@ -3,8 +3,6 @@
  * Designed for cross-platform compatibility (React Native / Expo, Flutter, React Web)
  */
 
-export type TransactionType = 'CREDIT' | 'DEBIT' | 'EXPENSE' | 'INCOME';
-
 export type FlowType = 'THEY_GAVE_YOU' | 'YOU_PAID_THEM' | 'INCOME' | 'EXPENSE';
 
 export type AppSyncMode = 'ONLINE';
@@ -303,22 +301,6 @@ export interface SmartInterpretation {
   badgeLabel: string;
 }
 
-export interface Group {
-  id: string;
-  name: string;
-  description?: string;
-  memberIds: string[];
-  createdAt: string;
-  currency: string;
-}
-
-export interface SimplifiedDebt {
-  fromContactName: string;
-  toContactName: string;
-  amount: number;
-  formattedAmount: string;
-}
-
 export type CurrencyCode =
   | 'USD'
   | 'SAR'
@@ -333,9 +315,3 @@ export type CurrencyCode =
   | 'AUD'
   | 'IQD';
 export type Language = 'ar' | 'en';
-
-export interface CurrencyConfig {
-  code: CurrencyCode;
-  symbol: string;
-  name: string;
-}

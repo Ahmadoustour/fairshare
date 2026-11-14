@@ -13,7 +13,7 @@ import {
 import { Contact, Transaction, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates';
 import { formatLocalDate } from '../utils/dateUtils';
-import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
+import { Language, translateCategory } from '../utils/translations';
 import { matchesContact } from '../utils/searchUtils';
 import { isTransactionOnline, isFriendContact, isLocalContact, isTransactionAssociatedWithContact, cleanUsername } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
@@ -39,7 +39,6 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   currentUsername,
 }) => {
   const isArabic = lang === 'ar';
-  const t = TRANSLATIONS[lang];
 
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedContactId, setExpandedContactId] = useState<string | null>(null);

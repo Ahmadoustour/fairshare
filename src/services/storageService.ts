@@ -4,13 +4,12 @@
  * Cleaned of all mock/seed data - starts with a completely fresh, empty ledger
  */
 
-import { Contact, Transaction, Group, CurrencyCode, Language, UserAccount, AppSyncMode } from '../types';
+import { Contact, Transaction, CurrencyCode, Language, UserAccount, AppSyncMode } from '../types';
 import { isFriendContact } from '../utils/debtMatching';
 
 const STORAGE_KEYS = {
   TRANSACTIONS: 'fairshare_clean_txs_v1',
   CONTACTS: 'fairshare_clean_contacts_v1',
-  GROUPS: 'fairshare_clean_groups_v1',
   SETTINGS: 'fairshare_clean_settings_v1',
   ACCOUNTS: 'fairshare_user_accounts_v1',
   ACTIVE_ACCOUNT_ID: 'fairshare_active_account_id_v1',
@@ -495,8 +494,6 @@ export const storageService = {
   getContacts(accountId?: string, mode?: AppSyncMode): Contact[] {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const accounts = this.getAccounts();
-    const acc = accounts.find((a) => a.id === activeId);
     const primaryKey = `fairshare_contacts_${activeId}_ONLINE`;
     let raw = safeLocalStorageGet(primaryKey);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
@@ -577,9 +574,6 @@ export const storageService = {
   saveContacts(contacts: Contact[], accountId?: string, mode?: AppSyncMode): void {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const accounts = this.getAccounts();
-    const acc = accounts.find((a) => a.id === activeId);
-    const effectiveMode: AppSyncMode = 'ONLINE';
     const primaryKey = `fairshare_contacts_${activeId}_ONLINE`;
     const deletedKeys = this.getDeletedContactKeys(accountId, mode);
     const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
@@ -708,8 +702,6 @@ export const storageService = {
   getTransactions(accountId?: string, mode?: AppSyncMode): Transaction[] {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const accounts = this.getAccounts();
-    const acc = accounts.find((a) => a.id === activeId);
     const primaryKey = `fairshare_txs_${activeId}_ONLINE`;
     let raw = safeLocalStorageGet(primaryKey);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
@@ -779,9 +771,6 @@ export const storageService = {
   saveTransactions(transactions: Transaction[], accountId?: string, mode?: AppSyncMode): void {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const accounts = this.getAccounts();
-    const acc = accounts.find((a) => a.id === activeId);
-    const effectiveMode: AppSyncMode = 'ONLINE';
     const primaryKey = `fairshare_txs_${activeId}_ONLINE`;
     const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
     const filtered = (transactions || [])
@@ -862,22 +851,6 @@ export const storageService = {
     } catch {}
   },
 
-  getGroups(): Group[] {
-    const raw = safeLocalStorageGet(STORAGE_KEYS.GROUPS);
-    if (!raw) {
-      return [];
-    }
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return [];
-    }
-  },
-
-  saveGroups(groups: Group[]): void {
-    safeLocalStorageSet(STORAGE_KEYS.GROUPS, JSON.stringify(groups));
-  },
-
   getSettings(accountId?: string, mode?: AppSyncMode): AppSettings {
     const raw = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
     const parsed: AppSettings = raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
@@ -894,28 +867,6 @@ export const storageService = {
       this.saveWalletCash(settings.currentWalletCashUSD, effectiveAccId, 'ONLINE');
     }
     safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
-  },
-
-  resetToDefault(): { contacts: Contact[]; transactions: Transaction[]; groups: Group[] } {
-    this.saveContacts([]);
-    this.saveTransactions([]);
-    this.saveGroups([]);
-    return {
-      contacts: [],
-      transactions: [],
-      groups: [],
-    };
-  },
-
-  clearAll(): void {
-    try {
-      localStorage.removeItem(STORAGE_KEYS.CONTACTS);
-      localStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
-      localStorage.removeItem(STORAGE_KEYS.GROUPS);
-    } catch {}
-    inMemoryStorage.delete(STORAGE_KEYS.CONTACTS);
-    inMemoryStorage.delete(STORAGE_KEYS.TRANSACTIONS);
-    inMemoryStorage.delete(STORAGE_KEYS.GROUPS);
   },
 
   getAccounts(): UserAccount[] {
@@ -1147,13 +1098,26 @@ export const storageService = {
 
   deleteAccount(id: string): UserAccount {
     const accounts = this.getAccounts();
-    if (accounts.length <= 1) {
-      return accounts[0] || this.createDefaultAccount();
+    if (accounts.length === 0) {
+      const def = this.createDefaultAccount();
+      this.saveAccounts([def]);
+      safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, def.id);
+      return def;
+    }
+    if (accounts.length === 1) {
+      if (accounts[0] && accounts[0].id === id) {
+        const def = this.createDefaultAccount();
+        this.saveAccounts([def]);
+        safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, def.id);
+        return def;
+      }
+      return accounts[0];
     }
     const filtered: UserAccount[] = accounts.filter((a) => a && a.id !== id);
     if (filtered.length === 0) {
       const def = this.createDefaultAccount();
       this.saveAccounts([def]);
+      safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, def.id);
       return def;
     }
     filtered[0].isCurrent = true;
@@ -1178,6 +1142,7 @@ export const storageService = {
           (k.includes(accountId) && k.includes('ONLINE')) ||
           k.startsWith(`fairshare_notifications_${accountId}`) ||
           k.startsWith(`fairshare_notifications_v1_${accountId}`) ||
+          k.startsWith(`fairshare_deleted_notifications_v1_${accountId}`) ||
           k.startsWith(`fairshare_notified_debt_deadlines_v1_${accountId}`) ||
           k.startsWith(`fairshare_txs_${accountId}`) ||
           k.startsWith(`fairshare_contacts_${accountId}`) ||
@@ -1195,6 +1160,26 @@ export const storageService = {
         }
       }
       keysToRemove.forEach((k) => localStorage.removeItem(k));
+      // Prune per-account entries from shared debt deadline cache
+      const deadlineCacheRaw = localStorage.getItem('fairshare_notified_debt_deadlines_v1');
+      if (deadlineCacheRaw) {
+        try {
+          const parsed = JSON.parse(deadlineCacheRaw);
+          if (parsed && typeof parsed === 'object') {
+            const prefix = `deadline_${accountId}_`;
+            let changed = false;
+            for (const key of Object.keys(parsed)) {
+              if (key.startsWith(prefix)) {
+                delete parsed[key];
+                changed = true;
+              }
+            }
+            if (changed) {
+              localStorage.setItem('fairshare_notified_debt_deadlines_v1', JSON.stringify(parsed));
+            }
+          }
+        } catch {}
+      }
       localStorage.removeItem('fairshare_draft_ONLINE');
       localStorage.removeItem('fairshare_wallet_cash_acc_current_ONLINE');
       localStorage.removeItem('fairshare_wallet_cash_acc_main_ONLINE');

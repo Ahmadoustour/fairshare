@@ -6,16 +6,12 @@ import {
   Trash2,
   Calendar,
   Clock,
-  Shield,
   ShieldAlert,
-  ShieldCheck,
   UserCheck,
   Coins,
   Send,
   CheckCircle2,
   XCircle,
-  AlertCircle,
-  Filter,
   HeartHandshake,
 } from 'lucide-react';
 import { AppNotification, NotificationType } from '../types';

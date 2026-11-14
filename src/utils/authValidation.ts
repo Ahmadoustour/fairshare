@@ -1,0 +1,187 @@
+/**
+ * Shared client-side authentication validation helpers.
+ * Consolidates email, username, and password validation across AuthScreen and AccountSecurityView.
+ */
+
+export function isValidEmailFormat(val: string): boolean {
+  const clean = String(val || '').trim().toLowerCase();
+  if (!clean || clean.length < 6 || clean.length > 128) return false;
+  if (clean.includes('..')) return false;
+  const regex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+  if (!regex.test(clean)) return false;
+  const parts = clean.split('@');
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts;
+  if (!local || local.length > 64) return false;
+  if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.')) return false;
+  const tld = domain.split('.').pop();
+  return Boolean(tld && tld.length >= 2 && /^[a-zA-Z]{2,}$/.test(tld));
+}
+
+export function validateUsernameFormat(
+  val: string,
+  isArabic: boolean = true
+): { valid: boolean; message: string | null } {
+  const clean = String(val || '').trim();
+  if (!clean) return { valid: false, message: null };
+  if (clean.length < 3) {
+    return {
+      valid: false,
+      message: isArabic ? 'يجب أن يتكون اسم المستخدم من 3 أحرف على الأقل' : 'Must be at least 3 characters',
+    };
+  }
+  if (clean.length > 25) {
+    return {
+      valid: false,
+      message: isArabic ? 'الحد الأقصى لاسم المستخدم 25 حرفاً' : 'Maximum 25 characters',
+    };
+  }
+  if (!/^[a-zA-Z0-9._]+$/.test(clean)) {
+    return {
+      valid: false,
+      message: isArabic
+        ? 'أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات'
+        : 'English letters, numbers, dot, underscore only',
+    };
+  }
+  if (!/^[a-zA-Z0-9]/.test(clean)) {
+    return {
+      valid: false,
+      message: isArabic ? 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' : 'Must start with a letter or number',
+    };
+  }
+  if (/[._]$/.test(clean)) {
+    return {
+      valid: false,
+      message: isArabic ? 'لا يمكن أن ينتهي اسم المستخدم بنقطة أو شرطة سفلية' : 'Cannot end with dot or underscore',
+    };
+  }
+  if (/\.\./.test(clean) || /__/.test(clean)) {
+    return {
+      valid: false,
+      message: isArabic ? 'لا يمكن تكرار النقاط أو الشرطات المتتالية' : 'Consecutive dots/underscores not allowed',
+    };
+  }
+  return { valid: true, message: null };
+}
+
+export interface PasswordValidationResult {
+  valid: boolean;
+  message: string | null;
+  hasMinLength: boolean;
+  hasMaxLength: boolean;
+  hasLower: boolean;
+  hasUpper: boolean;
+  hasNumber: boolean;
+  hasSymbol: boolean;
+  classCount: number;
+  has3Types: boolean;
+  noUserOrEmail: boolean;
+}
+
+export function validatePasswordClient(
+  pwd: string,
+  uName?: string,
+  uEmail?: string,
+  isArabic: boolean = true
+): PasswordValidationResult {
+  const clean = String(pwd || '');
+  const hasMinLength = clean.length >= 8;
+  const hasMaxLength = clean.length <= 64;
+  const hasLower = /[a-z]/.test(clean);
+  const hasUpper = /[A-Z]/.test(clean);
+  const hasNumber = /[0-9]/.test(clean);
+  const hasSymbol = /[^a-zA-Z0-9]/.test(clean);
+  const classCount = (hasLower ? 1 : 0) + (hasUpper ? 1 : 0) + (hasNumber ? 1 : 0) + (hasSymbol ? 1 : 0);
+  const has3Types = classCount >= 3;
+
+  const lower = clean.toLowerCase();
+  const uClean = (uName || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const eClean = uEmail && uEmail.includes('@')
+    ? uEmail.split('@')[0].trim().toLowerCase().replace(/[^a-z0-9]/g, '')
+    : '';
+  const containsUsername = Boolean(uClean.length >= 3 && lower.includes(uClean));
+  const containsEmail = Boolean(eClean.length >= 3 && lower.includes(eClean));
+  const noUserOrEmail = !containsUsername && !containsEmail;
+
+  const base = {
+    hasMinLength,
+    hasMaxLength,
+    hasLower,
+    hasUpper,
+    hasNumber,
+    hasSymbol,
+    classCount,
+    has3Types,
+    noUserOrEmail,
+  };
+
+  if (!clean) {
+    return { ...base, valid: false, message: isArabic ? 'كلمة المرور مطلوبة' : 'Password is required' };
+  }
+  if (!hasMinLength) {
+    return {
+      ...base,
+      valid: false,
+      message: isArabic
+        ? 'يجب أن لا تقل كلمة المرور عن 8 خانات لضمان أمان الحساب'
+        : 'Password must be at least 8 characters',
+    };
+  }
+  if (!hasMaxLength) {
+    return {
+      ...base,
+      valid: false,
+      message: isArabic
+        ? 'كلمة المرور طويلة جداً (الحد الأقصى 64 خانة)'
+        : 'Password cannot exceed 64 characters',
+    };
+  }
+  if (!/[a-zA-Z]/.test(clean)) {
+    return {
+      ...base,
+      valid: false,
+      message: isArabic
+        ? 'يجب أن تحتوي كلمة المرور على حرف إنجليزي واحد على الأقل'
+        : 'Password must contain at least one letter',
+    };
+  }
+  if (!hasNumber) {
+    return {
+      ...base,
+      valid: false,
+      message: isArabic
+        ? 'يجب أن تحتوي كلمة المرور على رقم واحد على الأقل'
+        : 'Password must contain at least one number',
+    };
+  }
+  if (!has3Types) {
+    return {
+      ...base,
+      valid: false,
+      message: isArabic
+        ? 'يجب أن تحتوي كلمة المرور على 3 أنواع مختلفة على الأقل من: أحرف كبيرة، أحرف صغيرة، أرقام، رموز خاصة'
+        : 'Password must contain at least 3 character classes (uppercase, lowercase, numbers, symbols)',
+    };
+  }
+  if (containsUsername) {
+    return {
+      ...base,
+      valid: false,
+      message: isArabic
+        ? 'لا يجوز تضمين اسم المستخدم كجزء من كلمة المرور'
+        : 'Cannot include username in password',
+    };
+  }
+  if (containsEmail) {
+    return {
+      ...base,
+      valid: false,
+      message: isArabic
+        ? 'لا يجوز تضمين البريد الإلكتروني كجزء من كلمة المرور'
+        : 'Cannot include email in password',
+    };
+  }
+
+  return { ...base, valid: true, message: null };
+}
