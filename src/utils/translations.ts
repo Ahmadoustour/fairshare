@@ -485,7 +485,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'إذا لم يقبل الطرف الآخر الطلب خلال 48 ساعة، سيتم حذفه تلقائياً.': 'If not accepted within 48h, the request is purged automatically.',
     'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.': 'You cannot send or record a financial transaction to yourself.',
     'لا يمكنك إرسال طلب صداقة لنفسك': 'You cannot send a friend request to yourself',
-    'وصلت للحد الأقصى اليومي لطلبات الصداقة (15 طلباً). يرجى المحاولة غداً.': 'Daily friend request limit reached (15 requests). Please try tomorrow.',
+    'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.': 'Maximum limit reached. Please try again after 24 hours.',
     'يوجد طلب صداقة معلق بالفعل لهذا المستخدم بانتظار موافقته.': 'A pending friend request already exists for this user.',
     'طلب الصداقة غير موجود أو انتهت صلاحيته': 'Friend request not found or expired',
     'غير مصرح لك بالرد على هذا الطلب': 'Unauthorized to respond to this friend request',
@@ -594,8 +594,8 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (lower.includes('friend request not found or expired')) {
       return 'طلب الصداقة غير موجود أو انتهت صلاحيته';
     }
-    if (lower.includes('daily friend request limit reached')) {
-      return 'وصلت للحد الأقصى اليومي لطلبات الصداقة (15 طلباً). يرجى المحاولة غداً.';
+    if (lower.includes('daily friend request limit reached') || lower.includes('maximum limit reached')) {
+      return 'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.';
     }
     if (lower.includes('at least 3 hours in the future')) {
       return 'يجب أن يكون موعد سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي.';

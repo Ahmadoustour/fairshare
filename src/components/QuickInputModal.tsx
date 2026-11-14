@@ -36,7 +36,7 @@ import {
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { apiService } from '../services/apiService';
 import { CooldownStorage } from '../utils/cooldown';
-import { isFriendContact, isLocalContact, cleanUsername } from '../utils/debtMatching';
+import { isFriendContact, isLocalContact, cleanUsername, getDailyNewRequestCountForPeer, isSettlementTransaction, getUnifiedLimitReachedMessage } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
 
@@ -441,6 +441,67 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     };
   }, [entryMode, contactInput, signedAmountUSD, selectedContact, transactions, finalCategory, computedReasons, currencyCode, isArabic, currentFlowType, rawAmountValue]);
 
+  const isNewRequestLimitReached = useMemo(() => {
+    const isPeerRequest =
+      activeSyncMode === 'ONLINE' &&
+      ((entryMode === 'DEBT' && onlineDebtType === 'REQUEST') ||
+        (entryMode === 'DIRECT' && onlineCashflowType === 'REQUEST'));
+    if (!isPeerRequest) return false;
+
+    if (entryMode === 'DEBT' && CooldownStorage.isAntiSpamCooldownActive('online')) {
+      return true;
+    }
+
+    const rawTrimmed = contactInput.trim();
+    if (!rawTrimmed) return false;
+    const cleanInputName = rawTrimmed.toLowerCase().replace(/^@+/, '');
+    const matchedFriend =
+      selectedContact && isFriendContact(selectedContact)
+        ? selectedContact
+        : contacts.find(
+            (c) =>
+              isFriendContact(c) &&
+              (cleanUsername(c.name) === cleanInputName || cleanUsername(c.username) === cleanInputName)
+          );
+    const resolvedContactId = matchedFriend?.id || (cleanInputName ? `c-online-${cleanInputName}` : undefined);
+    const nowMs = Date.now();
+
+    const recentNewCount = getDailyNewRequestCountForPeer(transactions, {
+      myUsername: currentUsername,
+      contactId: resolvedContactId,
+      contactName: rawTrimmed,
+      targetUsername: cleanInputName,
+      nowMs,
+    });
+    if (recentNewCount >= 7) return true;
+
+    const myCleanUser = cleanUsername(currentUsername);
+    const recentRejectedCount = transactions.filter((t) => {
+      if (t.isDirectCashflow || t.isDirectDebt || t.status !== 'REJECTED') return false;
+      if (isSettlementTransaction(t)) return false;
+      if (myCleanUser && t.senderUsername && cleanUsername(t.senderUsername) !== myCleanUser) return false;
+      const matchesContact =
+        (resolvedContactId && t.contactId && t.contactId === resolvedContactId) ||
+        (rawTrimmed && t.contactName && t.contactName.toLowerCase() === rawTrimmed.toLowerCase()) ||
+        (cleanInputName && t.targetUsername && t.targetUsername.toLowerCase() === cleanInputName);
+      if (!matchesContact) return false;
+      const txTime = new Date(t.date).getTime();
+      return !isNaN(txTime) && nowMs - txTime < 24 * 60 * 60 * 1000;
+    }).length;
+
+    return recentRejectedCount >= 3;
+  }, [
+    activeSyncMode,
+    entryMode,
+    onlineDebtType,
+    onlineCashflowType,
+    contactInput,
+    selectedContact,
+    contacts,
+    transactions,
+    currentUsername,
+  ]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (rawAmountValue.trim() === '' || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting) return;
@@ -537,15 +598,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
     const identifierKey = activeSyncMode === 'ONLINE' ? 'online' : 'global';
 
-    // Point 3: Anti-Spam Cooldown check (15-minute freeze)
+    // Point 3: Anti-Spam Cooldown check
     if (activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && CooldownStorage.isAntiSpamCooldownActive(identifierKey)) {
-      const remSeconds = CooldownStorage.getAntiSpamCooldownRemaining(identifierKey);
-      const remMin = Math.max(1, Math.ceil(remSeconds / 60));
-      setDuplicateWarning(
-        isArabic
-          ? `⚠️ تم حظر إرسال المعاملات مؤقتاً لمدة 15 دقيقة بسبب تكرار إدخال معرفات غير مسجلة (الوقت المتبقي: ${remMin} دقيقة).`
-          : `⚠️ Anti-spam protection: 15-minute temporary cooldown active due to repeated unknown user inputs (${remMin}m remaining).`
-      );
+      setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
       return;
     }
 
@@ -662,35 +717,31 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       }
     }
 
-    // 24-Hour Debt Rule per person
-    // ONLINE MODE: Maximum 4 transactions every 24 hours per counterparty.
-    if (!isDirect && entryMode === 'DEBT') {
+    // 24-Hour New Request Rule per person
+    // ONLINE MODE: Maximum 7 NEW transaction requests every 24 hours per counterparty (excludes settlement requests & direct entries).
+    if (isPeerRequest && activeSyncMode === 'ONLINE') {
       const nowMs = Date.now();
       const contactIdentifier = name.trim().toLowerCase();
-      const recentDebtsWithPerson = transactions.filter((t) => {
-        if (t.isDirectCashflow || t.status === 'REJECTED') return false;
-        const matchesContact =
-          (contactId && t.contactId && t.contactId === contactId) ||
-          (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
-          (finalTargetUser && t.targetUsername && t.targetUsername.toLowerCase() === finalTargetUser.toLowerCase());
-        if (!matchesContact) return false;
-        const txTime = new Date(t.date).getTime();
-        return !isNaN(txTime) && (nowMs - txTime < 24 * 60 * 60 * 1000);
+      const recentNewRequestsCount = getDailyNewRequestCountForPeer(transactions, {
+        myUsername: currentUsername,
+        contactId,
+        contactName: name,
+        targetUsername: finalTargetUser,
+        nowMs,
       });
 
-      if (recentDebtsWithPerson.length >= 4) {
-        setDuplicateWarning(
-          isArabic
-            ? '⚠️ الحد الأقصى للمعاملات: يُسمح بحد أقصى 4 معاملات كل 24 ساعة لكل شخص في وضع الأونلاين (تم استهلاك 4 معاملات). يرجى الانتظار أو تعديل المعاملات القائمة.'
-            : '⚠️ Limit reached: Maximum 4 transactions per 24 hours per person allowed in Online mode.'
-        );
+      if (recentNewRequestsCount >= 7) {
+        setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
         setIsSubmitting(false);
         return;
       }
 
-      // Max 3 Rejections Shield: if 3 consecutive requests to this person were rejected within 24h, temporarily block sender
+      // Max 3 Rejections Shield: if 3 consecutive NEW requests to this person were rejected within 24h, temporarily block sender
+      const myCleanUser = cleanUsername(currentUsername);
       const recentRejectedCount = transactions.filter((t) => {
-        if (t.isDirectCashflow || t.status !== 'REJECTED') return false;
+        if (t.isDirectCashflow || t.isDirectDebt || t.status !== 'REJECTED') return false;
+        if (isSettlementTransaction(t)) return false;
+        if (myCleanUser && t.senderUsername && cleanUsername(t.senderUsername) !== myCleanUser) return false;
         const matchesContact =
           (contactId && t.contactId && t.contactId === contactId) ||
           (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
@@ -701,11 +752,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       }).length;
 
       if (recentRejectedCount >= 3) {
-        setDuplicateWarning(
-          isArabic
-            ? `⚠️ حظر الإرسال المؤقت: تم رفض 3 طلبات سابقة لهذا الشخص خلال 24 ساعة. يُرجى التنسيق المباشر معه أولاً لتفادي الإزعاج.`
-            : `⚠️ Temporary block: 3 previous requests were rejected by this person in 24h. Please coordinate directly with them to prevent spam.`
-        );
+        setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
         setIsSubmitting(false);
         return;
       }
@@ -1687,13 +1734,20 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             />
           </div>
 
+          {isNewRequestLimitReached && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-500" />
+              <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+            </div>
+          )}
+
           {/* Submit */}
           <div className="pt-2 pb-2">
             <button
               type="submit"
-              disabled={(entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting}
+              disabled={(entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting || isNewRequestLimitReached}
               className={`w-full py-3.5 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${
-                (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting
+                (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting || isNewRequestLimitReached
                   ? 'bg-slate-200 dark:bg-zinc-900 text-slate-400 dark:text-zinc-600 cursor-not-allowed border border-slate-300 dark:border-zinc-800'
                   : amountSign === '+'
                   ? isRequestMode

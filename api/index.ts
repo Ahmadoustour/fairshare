@@ -8,6 +8,9 @@ import os from 'os';
 import { fileURLToPath } from 'url';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
+
+const SERVER_UNIFIED_LIMIT_AR = 'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.';
+const SERVER_UNIFIED_LIMIT_EN = 'Maximum limit reached. Please try again after 24 hours.';
 /**
  * Cloudflare Integration Service for FairShare (Inlined for Serverless & ESM Standalone Reliability)
  * Eliminates relative module resolution errors in serverless environments (e.g. Vercel)
@@ -1120,6 +1123,156 @@ function getRemainingWaitForPendingEditAr(tx: any): string | null {
   return `${Math.max(1, mins)} دقيقة`;
 }
 
+function isServerSettlementTx(tx: any): boolean {
+  if (!tx) return false;
+  return Boolean(
+    tx.subType === 'SETTLEMENT' ||
+    tx.debtTransactionId ||
+    String(tx.id || '').startsWith('tx-settle-') ||
+    String(tx.originalTxId || '').startsWith('tx-settle-') ||
+    (tx.note && /طلب تأكيد سداد|تصفية حساب|سداد وتصفية|settlement claim/i.test(String(tx.note)))
+  );
+}
+
+function getSettlementLimitResetTimestampServer(
+  debtTx: any,
+  nowMs: number = Date.now()
+): number {
+  if (!debtTx) return 0;
+  let resetMs = 0;
+
+  if (debtTx.settlementLimitResetAt) {
+    const t = new Date(debtTx.settlementLimitResetAt).getTime();
+    if (!isNaN(t) && t > 0 && t <= nowMs + 60000) {
+      resetMs = Math.max(resetMs, t);
+    }
+  }
+
+  if (Array.isArray(debtTx.amountModificationHistory)) {
+    for (const h of debtTx.amountModificationHistory) {
+      if (
+        !h ||
+        h.status !== 'ACCEPTED' ||
+        h.editKind === 'PENDING_REQUEST_EDIT' ||
+        h.editKind === 'EXTENSION'
+      ) {
+        continue;
+      }
+      const t = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
+      if (!isNaN(t) && t > 0 && t <= nowMs + 60000) {
+        resetMs = Math.max(resetMs, t);
+      }
+    }
+  }
+
+  return resetMs;
+}
+
+function collectSettlementRequestTimestampsServer(
+  debtId: string,
+  ledgers: Record<string, ServerLedgerEntry>,
+  nowMs: number = Date.now()
+): number[] {
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const txTimestamps: number[] = [];
+  const debtIds = new Set<string>();
+  if (debtId) debtIds.add(String(debtId));
+  const seenSettleKeys = new Set<string>();
+  const debtStsLists: number[][] = [];
+  let resetMs = 0;
+
+  for (const entry of Object.values(ledgers || {})) {
+    if (!Array.isArray(entry?.transactions)) continue;
+    for (const t of entry.transactions) {
+      if (!t) continue;
+      const isMatchingDebt =
+        !isServerSettlementTx(t) &&
+        ((t.id && debtIds.has(String(t.id))) || (t.originalTxId && debtIds.has(String(t.originalTxId))));
+      if (isMatchingDebt) {
+        if (t.id) debtIds.add(String(t.id));
+        if (t.originalTxId) debtIds.add(String(t.originalTxId));
+        resetMs = Math.max(resetMs, getSettlementLimitResetTimestampServer(t, nowMs));
+        if (Array.isArray(t.settlementRequestTimestamps)) {
+          const validSts = t.settlementRequestTimestamps
+            .map((ts: string) => new Date(ts).getTime())
+            .filter((ms: number) => !isNaN(ms) && nowMs - ms < ONE_DAY_MS && ms <= nowMs + 60000);
+          if (validSts.length > 0) {
+            debtStsLists.push(validSts);
+          }
+        }
+      }
+    }
+  }
+
+  let bestDebtSts: number[] = [];
+  for (const list of debtStsLists) {
+    const filtered = resetMs > 0 ? list.filter((ms) => ms > resetMs) : list;
+    if (filtered.length > bestDebtSts.length) {
+      bestDebtSts = filtered;
+    }
+  }
+
+  for (const entry of Object.values(ledgers || {})) {
+    if (!Array.isArray(entry?.transactions)) continue;
+    for (const t of entry.transactions) {
+      if (!t || !isServerSettlementTx(t)) continue;
+      const linkedDebtId = t.debtTransactionId ? String(t.debtTransactionId) : '';
+      const linkedOrigId = t.originalTxId && !String(t.originalTxId).startsWith('tx-settle-') ? String(t.originalTxId) : '';
+      if (!debtIds.has(linkedDebtId) && !debtIds.has(linkedOrigId)) continue;
+
+      const sKey = String(t.originalTxId && String(t.originalTxId).startsWith('tx-settle-') ? t.originalTxId : t.id || '');
+      if (sKey && seenSettleKeys.has(sKey)) continue;
+      if (sKey) seenSettleKeys.add(sKey);
+
+      const ms = new Date(t.date || t.createdAt || '').getTime();
+      if (!isNaN(ms) && nowMs - ms < ONE_DAY_MS && ms <= nowMs + 60000 && ms > resetMs) {
+        txTimestamps.push(ms);
+      }
+    }
+  }
+
+  const timestamps = [...txTimestamps];
+  const unmatchedTxPool = [...txTimestamps];
+  for (const ms of bestDebtSts) {
+    const matchIdx = unmatchedTxPool.findIndex((poolTs) => Math.abs(poolTs - ms) < 5000);
+    if (matchIdx !== -1) {
+      unmatchedTxPool.splice(matchIdx, 1);
+    } else {
+      timestamps.push(ms);
+    }
+  }
+
+  return timestamps;
+}
+
+function getSettlementRequestCountIn24h(
+  debtId: string,
+  ledgers: Record<string, ServerLedgerEntry>,
+  nowMs: number = Date.now()
+): number {
+  return collectSettlementRequestTimestampsServer(debtId, ledgers, nowMs).length;
+}
+
+function getRemainingWaitForSettlementRequest(
+  debtId: string,
+  ledgers: Record<string, ServerLedgerEntry>,
+  isArabic: boolean = true,
+  nowMs: number = Date.now()
+): string | null {
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const validTimes = collectSettlementRequestTimestampsServer(debtId, ledgers, nowMs);
+  if (validTimes.length < 3) return null;
+  validTimes.sort((a, b) => a - b);
+  const oldest = validTimes[validTimes.length - 3];
+  const remainingMs = Math.max(60000, oldest + ONE_DAY_MS - nowMs);
+  const hours = Math.floor(remainingMs / (60 * 60 * 1000));
+  const mins = Math.ceil((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
+  if (hours > 0) {
+    return isArabic ? `${hours} ساعة${mins > 0 ? ` و${mins} دقيقة` : ''}` : `${hours}h ${mins}m`;
+  }
+  return isArabic ? `${Math.max(1, mins)} دقيقة` : `${Math.max(1, mins)}m`;
+}
+
 function getUserServerNotifications(username?: string, userId?: string): ServerStoredNotification[] {
   const keys = resolveAllNotificationKeys(username, userId);
   if (keys.length === 0) return [];
@@ -1997,6 +2150,33 @@ function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
   const ptsB = Array.isArray(txB?.pendingEditTimestamps) ? txB.pendingEditTimestamps : [];
   const mergedPendingEditTimestamps = Array.from(new Set([...ptsA, ...ptsB])).filter(Boolean).sort();
 
+  const stsA = Array.isArray(txA?.settlementRequestTimestamps) ? txA.settlementRequestTimestamps : [];
+  const stsB = Array.isArray(txB?.settlementRequestTimestamps) ? txB.settlementRequestTimestamps : [];
+  const mergedSettlementRequestTimestamps = Array.from(new Set([...stsA, ...stsB])).filter(Boolean).sort();
+
+  let bestResetMs = 0;
+  let bestResetIso: string | undefined = undefined;
+  const considerReset = (iso?: string) => {
+    if (!iso) return;
+    const ms = new Date(iso).getTime();
+    if (!isNaN(ms) && ms > bestResetMs) {
+      bestResetMs = ms;
+      bestResetIso = iso;
+    }
+  };
+  considerReset(txA?.settlementLimitResetAt);
+  considerReset(txB?.settlementLimitResetAt);
+  for (const h of dedupedHistory) {
+    if (
+      h &&
+      h.status === 'ACCEPTED' &&
+      h.editKind !== 'PENDING_REQUEST_EDIT' &&
+      h.editKind !== 'EXTENSION'
+    ) {
+      considerReset(h.modifiedAt || h.requestedAt);
+    }
+  }
+
   const count = getNegotiationCountIn24h({
     negotiationTimestamps: mergedTimestamps,
     amountModificationHistory: dedupedHistory,
@@ -2008,6 +2188,8 @@ function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
     pendingAmountModification: finalPendingMod,
     negotiationTimestamps: mergedTimestamps.length > 0 ? mergedTimestamps : undefined,
     pendingEditTimestamps: mergedPendingEditTimestamps.length > 0 ? mergedPendingEditTimestamps : undefined,
+    settlementRequestTimestamps: mergedSettlementRequestTimestamps.length > 0 ? mergedSettlementRequestTimestamps : undefined,
+    settlementLimitResetAt: bestResetIso,
     negotiationCount: count,
   };
 }
@@ -8633,6 +8815,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             pendingAmountModification: modRec.pendingAmountModification,
             negotiationTimestamps: modRec.negotiationTimestamps,
             ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
+            ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+            ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           });
@@ -8650,6 +8834,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             pendingAmountModification: modRec.pendingAmountModification,
             negotiationTimestamps: modRec.negotiationTimestamps,
             ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
+            ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+            ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           });
@@ -8675,6 +8861,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             pendingAmountModification: modRec.pendingAmountModification,
             negotiationTimestamps: modRec.negotiationTimestamps,
             ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
+            ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+            ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           });
@@ -8687,6 +8875,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           pendingAmountModification: modRec.pendingAmountModification,
           negotiationTimestamps: modRec.negotiationTimestamps,
           ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
+          ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+          ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
           negotiationCount: modRec.negotiationCount,
           ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
         });
@@ -9177,6 +9367,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                     amountModificationHistory: modRec.amountModificationHistory,
                     pendingAmountModification: modRec.pendingAmountModification,
                     negotiationTimestamps: modRec.negotiationTimestamps,
+                    ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
+                    ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+                    ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
                     negotiationCount: modRec.negotiationCount,
                     ...(mergedExtHist && mergedExtHist.length > 0 ? { extensionHistory: mergedExtHist } : {}),
                     ...(bestReps.length > 0 ? { repaymentHistory: bestReps } : {}),
@@ -9457,6 +9650,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               pendingAmountModification: modRec.pendingAmountModification,
               negotiationTimestamps: modRec.negotiationTimestamps,
               ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
+              ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+              ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
               negotiationCount: modRec.negotiationCount,
               ...(mergedExtHist && mergedExtHist.length > 0 ? { extensionHistory: mergedExtHist } : {}),
               ...(bestReps.length > 0 ? { repaymentHistory: bestReps } : {}),
@@ -9697,9 +9892,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
       if (!canCreateSubAccount(req)) {
         return res.status(429).json({
           success: false,
-          error: isAr
-            ? 'تم تجاوز الحد الأقصى لإنشاء الحسابات الفرعية من هذا الجهاز (5 حسابات خلال 24 ساعة)'
-            : 'Maximum 5 sub-accounts per device reached within 24 hours',
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
         });
       }
       for (let i = 0; i < newSubCount; i++) {
@@ -10161,9 +10354,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
         success: false,
         isBanned: true,
         bannedRemainingMinutes: remainingMinutes,
-        error: isAr
-          ? `تم حظرك مؤقتاً من إرسال طلبات الصداقة لتكرار المحاولات العشوائية. يرجى الانتظار ${remainingMinutes} دقيقة.`
-          : `Temporarily banned from sending friend requests due to repeated invalid attempts. Wait ${remainingMinutes} minutes.`,
+        error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
       });
     }
 
@@ -10172,9 +10363,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       return res.status(429).json({
         success: false,
         dailyQuotaExceeded: true,
-        error: isAr
-          ? 'وصلت للحد الأقصى اليومي لطلبات الصداقة (15 طلباً). يرجى المحاولة غداً.'
-          : 'Daily friend request limit reached (15 requests). Please try tomorrow.',
+        error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
       });
     }
 
@@ -11189,33 +11378,63 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
 
-    // Quota rule: Max 4 online transactions per 24 hours per person (counterparty)
     const isTestReq = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
     const bypass24hQuota = isTestReq && (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
-    if (!bypass24hQuota && (!isTestReq || req.headers['x-check-quota'] === 'true')) {
+
+    // Settlement Limit Rule: Max 3 settlement requests per 24 hours per individual debt transaction ONLY
+    const targetSettlementDebtId = isNewSettlementReq
+      ? String(
+          transaction.debtTransactionId ||
+          (transaction.originalTxId && !String(transaction.originalTxId).startsWith('tx-settle-') ? transaction.originalTxId : '')
+        ).trim()
+      : '';
+    const enforceSettlementLimit =
+      (!isTestReq && !bypass24hQuota) ||
+      req.headers['x-check-settlement-limit'] === 'true' ||
+      req.headers['x-check-quota'] === 'true';
+
+    if (isNewSettlementReq && targetSettlementDebtId && enforceSettlementLimit) {
+      const allLedgersForSettleCheck = getLedgers();
+      const settleCount24h = getSettlementRequestCountIn24h(targetSettlementDebtId, allLedgersForSettleCheck);
+      if (settleCount24h >= 3) {
+        return res.status(429).json({
+          success: false,
+          settlementLimitReached: true,
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+        });
+      }
+    }
+
+    // Quota rule: Max 7 NEW online transaction requests per 24 hours per person (counterparty)
+    // Excludes settlement requests and direct entries!
+    if (
+      !isNewSettlementReq &&
+      !transaction.isDirectCashflow &&
+      !transaction.isDirectDebt &&
+      !bypass24hQuota &&
+      (!isTestReq || req.headers['x-check-quota'] === 'true')
+    ) {
       const ledgers = getLedgers();
       const nowMs = Date.now();
       const oneDayMs = 24 * 60 * 60 * 1000;
       let countIn24h = 0;
-      
-      const checkEntries = Object.entries(ledgers).filter(([k]) => 
+
+      const checkEntries = Object.entries(ledgers).filter(([k]) =>
         k.startsWith(`${senderUserId}_`) || (sender?.id && k.startsWith(`${sender.id}_`)) || (cleanSenderUser && k.startsWith(`${cleanSenderUser}_`))
       );
       const seen24hTxKeys = new Set<string>();
       for (const [, lEntry] of checkEntries) {
         if (!Array.isArray(lEntry?.transactions)) continue;
         for (const t of lEntry.transactions) {
-          if (!t || t.isDirectCashflow || t.status === 'REJECTED') continue;
+          if (!t || t.isDirectCashflow || t.isDirectDebt || t.status === 'REJECTED') continue;
+          if (isServerSettlementTx(t)) continue;
           const txKey = t.originalTxId || t.id;
           if (!txKey || seen24hTxKeys.has(txKey)) continue;
           seen24hTxKeys.add(txKey);
 
           const tTarget = sanitizeUsername(t.targetUsername || t.contactName);
           const tSender = sanitizeUsername(t.senderUsername);
-          if (
-            (tTarget === cleanTargetUser && tSender === cleanSenderUser) ||
-            (tTarget === cleanSenderUser && tSender === cleanTargetUser)
-          ) {
+          if (tTarget === cleanTargetUser && (!tSender || tSender === cleanSenderUser)) {
             const tTime = new Date(t.date || t.createdAt || '').getTime();
             if (!isNaN(tTime) && nowMs - tTime < oneDayMs) {
               countIn24h++;
@@ -11224,13 +11443,12 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         }
       }
 
-      if (countIn24h >= 4) {
+      if (countIn24h >= 7) {
         return res.status(429).json({
           success: false,
           quotaExceeded: true,
-          error: isAr
-            ? 'تم بلوغ الحد الأقصى (4 معاملات كل 24 ساعة) لهذا الشخص في وضع الأونلاين.'
-            : 'Maximum limit of 4 transactions per 24 hours reached for this person in Online mode.',
+          maxDailyNewRequests: 7,
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
         });
       }
     }
@@ -11405,6 +11623,37 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
 
       saveLedgers(ledgers);
+    }
+
+    // Record settlement request timestamp on the target debt across ledgers (for 3/24h per-transaction limit)
+    if (isNewSettlementReq && targetSettlementDebtId) {
+      const ledgers = getLedgers();
+      let updatedDebtTimestamps = false;
+      for (const entry of Object.values(ledgers)) {
+        if (!Array.isArray(entry?.transactions)) continue;
+        for (const t of entry.transactions) {
+          if (!t || isServerSettlementTx(t)) continue;
+          if (t.id === targetSettlementDebtId || t.originalTxId === targetSettlementDebtId) {
+            const reqIds = Array.isArray(t.settlementRequestTxIds) ? [...t.settlementRequestTxIds] : [];
+            if (transaction.id && reqIds.includes(transaction.id)) continue;
+            const sts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
+            let stampToAdd = normalizedUtcIso;
+            if (sts.includes(stampToAdd)) {
+              stampToAdd = new Date(new Date(normalizedUtcIso).getTime() + sts.length + 1).toISOString();
+            }
+            sts.push(stampToAdd);
+            t.settlementRequestTimestamps = sts;
+            if (transaction.id) {
+              reqIds.push(transaction.id);
+              t.settlementRequestTxIds = reqIds;
+            }
+            updatedDebtTimestamps = true;
+          }
+        }
+      }
+      if (updatedDebtTimestamps) {
+        saveLedgers(ledgers);
+      }
     }
 
     if (targetUser && cleanTargetUser) {
@@ -12995,11 +13244,10 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     const lastSentLedger = matchedTargetTx?.lastReminderSentAt ? new Date(matchedTargetTx.lastReminderSentAt).getTime() : 0;
     const lastSent = Math.max(lastSentMem || 0, lastSentLedger || 0);
 
-    if (!bypassCooldown && lastSent && nowMs - lastSent < cooldownMs) {
-      const hoursRemaining = Math.max(1, Math.ceil((cooldownMs - (nowMs - lastSent)) / (60 * 60 * 1000)));
+    if (!bypassCooldown && (((matchedTargetTx?.reminderCount || 0) >= 3) || (lastSent && nowMs - lastSent < cooldownMs))) {
       return res.status(429).json({
         success: false,
-        error: `تم إرسال تذكير مؤخراً لهذا الدين. يُسمح بإرسال تذكير واحد كل 24 ساعة (المتبقي: ${hoursRemaining} ساعة). يرجى الانتظار قليلاً قبل إعادة المحاولة.`,
+        error: SERVER_UNIFIED_LIMIT_AR,
       });
     }
 
@@ -13180,13 +13428,10 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       const isAuthTestEdit = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
       const enforcePendingEditLimit = !isAuthTestEdit || req.headers['x-check-pending-edit-limit'] === 'true';
       if (enforcePendingEditLimit && getPendingEditCountIn24h(targetTx) >= 3) {
-        const waitText = getRemainingWaitForPendingEditAr(targetTx);
         return res.status(400).json({
           success: false,
           pendingEditLimitReached: true,
-          error: waitText
-            ? `تم بلوغ الحد الأقصى للتعديلات اليومية لهذه المعاملة المعلقة (3 تعديلات كل 24 ساعة). يرجى الانتظار ${waitText}.`
-            : 'تم بلوغ الحد الأقصى للتعديلات اليومية لهذه المعاملة المعلقة (3 تعديلات كل 24 ساعة).',
+          error: SERVER_UNIFIED_LIMIT_AR,
         });
       }
 
@@ -14053,7 +14298,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         if (!isAuthTest && roundsIn24h >= 3) {
           return res.status(400).json({
             success: false,
-            error: 'تم استنفاد الحد الأقصى لجولات التفاوض والتعديل على هذا الدين (3 مرات كل 24 ساعة). يرجى الانتظار حتى انتهاء الـ 24 ساعة.',
+            error: SERVER_UNIFIED_LIMIT_AR,
           });
         }
 
@@ -14638,6 +14883,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             }
 
             delete tx.pendingAmountModification;
+            tx.settlementLimitResetAt = nowIso;
             tx.updatedAt = nowIso;
             modified = true;
             updatedCount++;
@@ -15973,6 +16219,8 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
             pendingAmountModification: modRec.pendingAmountModification,
             negotiationTimestamps: modRec.negotiationTimestamps,
             ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
+            ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+            ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           };

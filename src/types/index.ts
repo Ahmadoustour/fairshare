@@ -159,6 +159,8 @@ export interface Transaction {
   negotiationCount?: number; // Negotiation rounds count (max 3 per 24 hours)
   negotiationTimestamps?: string[]; // ISO timestamps of negotiation rounds for 24h rolling limit
   pendingEditTimestamps?: string[]; // ISO timestamps of pending transaction edits for 24h rolling limit (max 3 per 24h)
+  settlementRequestTimestamps?: string[]; // ISO timestamps of settlement requests for 24h rolling limit (max 3 per 24h per transaction)
+  settlementLimitResetAt?: string; // ISO timestamp when the daily settlement limit was last reset (e.g. upon an accepted modification)
   createdAt?: string;
   updatedAt?: string;
 }

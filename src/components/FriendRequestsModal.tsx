@@ -15,6 +15,7 @@ import { FriendRequest } from '../types';
 import { Language, TRANSLATIONS, translateServerMessage } from '../utils/translations';
 import { apiService } from '../services/apiService';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass } from '../utils/avatarColors';
+import { getUnifiedLimitReachedMessage } from '../utils/debtMatching';
 
 interface FriendRequestsModalProps {
   isOpen: boolean;
@@ -69,6 +70,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
   });
 
   const effectiveIsVerified = Boolean(isVerified && quotaStatus.emailVerified !== false);
+  const isFriendLimitReached = Boolean(quotaStatus.isBanned || quotaStatus.remainingDailyQuota <= 0);
 
   const isFetchingRef = React.useRef(false);
   const fetchSeqRef = React.useRef(0);
@@ -288,12 +290,10 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
       return;
     }
 
-    if (quotaStatus.isBanned) {
+    if (isFriendLimitReached) {
       setSendResult({
         success: false,
-        message: isArabic
-          ? `حسابك محظور مؤقتاً لتكرار محاولات عشوائية. يرجى الانتظار ${quotaStatus.bannedRemainingMinutes || 60} دقيقة.`
-          : `Temporarily banned from sending requests. Wait ${quotaStatus.bannedRemainingMinutes || 60}m.`,
+        message: getUnifiedLimitReachedMessage(isArabic),
       });
       return;
     }
@@ -505,15 +505,11 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           {/* TAB 2: SEND NEW REQUEST */}
           {activeTab === 'SEND' && (
             <div className="space-y-3.5">
-              {/* Ban Warning if triggered */}
-              {quotaStatus.isBanned && (
-                <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-start gap-2 text-rose-600 dark:text-rose-400 text-xs">
-                  <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                  <p>
-                    {isArabic
-                      ? `⚠️ تم حظر إرسال الطلبات مؤقتاً لتكرار محاولات عشوائية. متبقي: ${quotaStatus.bannedRemainingMinutes || 60} دقيقة.`
-                      : `⚠️ Temporarily banned due to repeated invalid attempts. Remaining: ${quotaStatus.bannedRemainingMinutes || 60}m.`}
-                  </p>
+              {/* Limit Reached Warning */}
+              {isFriendLimitReached && (
+                <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center gap-2 text-rose-600 dark:text-rose-400 text-xs font-bold">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
                 </div>
               )}
 
@@ -529,7 +525,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                       value={targetUsernameInput}
                       onChange={(e) => setTargetUsernameInput(e.target.value)}
                       placeholder="username"
-                      disabled={isSending || quotaStatus.isBanned}
+                      disabled={isSending || isFriendLimitReached}
                       className="w-full pl-8 pr-3 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs font-mono focus:outline-none focus:border-blue-500 disabled:opacity-50"
                       required
                     />
@@ -559,8 +555,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isSending || quotaStatus.isBanned || !targetUsernameInput.trim()}
-                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-98 disabled:opacity-50"
+                  disabled={isSending || isFriendLimitReached || !targetUsernameInput.trim()}
+                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>{isSending ? (isArabic ? 'جاري الإرسال...' : 'Sending...') : (isArabic ? 'إرسال طلب الصداقة' : 'Send Friend Request')}</span>

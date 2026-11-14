@@ -53,9 +53,11 @@ import {
   calculateContactDebtMetrics,
   cleanUsername,
   getNegotiationCountInLast24Hours,
-  getTimeUntilNextNegotiationSlot,
   getPendingEditCountInLast24Hours,
-  getTimeUntilNextPendingEditSlot,
+  getSettlementRequestCountInLast24Hours,
+  getDailyNewRequestCountForPeer,
+  getUnifiedLimitReachedMessage,
+  isSettlementTransaction,
   reconcilePendingAmountModification,
   isContactOnline,
   isTransactionOnline,
@@ -363,6 +365,12 @@ export default function App() {
           if (modRec.pendingEditTimestamps) {
             stabilizedTx.pendingEditTimestamps = modRec.pendingEditTimestamps;
           }
+          if (modRec.settlementRequestTimestamps) {
+            stabilizedTx.settlementRequestTimestamps = modRec.settlementRequestTimestamps;
+          }
+          if (modRec.settlementLimitResetAt) {
+            stabilizedTx.settlementLimitResetAt = modRec.settlementLimitResetAt;
+          }
           if (modRec.negotiationCount !== undefined) {
             stabilizedTx.negotiationCount = modRec.negotiationCount;
           }
@@ -402,6 +410,12 @@ export default function App() {
         }
         if (modRec.pendingEditTimestamps) {
           chosen.pendingEditTimestamps = modRec.pendingEditTimestamps;
+        }
+        if (modRec.settlementRequestTimestamps) {
+          chosen.settlementRequestTimestamps = modRec.settlementRequestTimestamps;
+        }
+        if (modRec.settlementLimitResetAt) {
+          chosen.settlementLimitResetAt = modRec.settlementLimitResetAt;
         }
         if (modRec.negotiationCount !== undefined) {
           chosen.negotiationCount = modRec.negotiationCount;
@@ -1370,6 +1384,8 @@ export default function App() {
                       pendingAmountModification: modRec.pendingAmountModification,
                       negotiationTimestamps: modRec.negotiationTimestamps,
                       pendingEditTimestamps: modRec.pendingEditTimestamps,
+                      settlementRequestTimestamps: modRec.settlementRequestTimestamps,
+                      ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
                       negotiationCount: modRec.negotiationCount,
                       ...(mergedExt.length > 0 ? { extensionHistory: mergedExt } : {}),
                     };
@@ -2439,35 +2455,31 @@ export default function App() {
       return;
     }
 
-    // Protection 3: 24-Hour Rule per Person for Debts
-    // Direct debts: UNLIMITED transactions!
-    // Online peer requests: Max 4 transactions every 24 hours per person!
+    // Protection 3: 24-Hour Rule per Person for NEW Requests Only
+    // Direct debts/cashflows & settlement requests: NOT counted toward this 7/24h quota!
+    // Online peer new requests: Max 7 new requests every 24 hours per person!
     if (!isDirect && !isDirectDebt && isOnline) {
       const nowMs = Date.now();
       const contactIdentifier = (txData.contactName || '').trim().toLowerCase();
-      const recentDebtsWithPerson = transactions.filter((t) => {
-        if (t.isDirectCashflow || t.isDirectDebt || t.status === 'REJECTED') return false;
-        const matchesContact =
-          (txData.contactId && t.contactId && t.contactId === txData.contactId) ||
-          (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
-          (targetUserClean && t.targetUsername && t.targetUsername.toLowerCase() === targetUserClean);
-        if (!matchesContact) return false;
-        const txTime = new Date(t.date).getTime();
-        return !isNaN(txTime) && (nowMs - txTime < 24 * 60 * 60 * 1000);
+      const recentNewRequestsCount = getDailyNewRequestCountForPeer(transactions, {
+        myUsername: authUser?.username || activeAccount.name,
+        contactId: txData.contactId,
+        contactName: txData.contactName,
+        targetUsername: targetUserClean,
+        nowMs,
       });
 
-      if (recentDebtsWithPerson.length >= 4) {
-        showToast(
-          isArabic
-            ? '⚠️ الحد الأقصى للمعاملات: يُسمح بحد أقصى 4 معاملات كل 24 ساعة لكل شخص في وضع الأونلاين (تم استهلاك 4 معاملات). يرجى الانتظار أو تعديل المعاملات القائمة.'
-            : '⚠️ Limit reached: Maximum 4 transactions per 24 hours per person allowed in Online mode.'
-        );
+      if (recentNewRequestsCount >= 7) {
+        showToast(getUnifiedLimitReachedMessage(isArabic));
         return;
       }
 
-      // Max 3 Rejections Shield: if 3 consecutive requests to this person were rejected within 24h, temporarily block sender
+      // Max 3 Rejections Shield: if 3 consecutive NEW requests to this person were rejected within 24h, temporarily block sender
+      const myCleanForReject = cleanUsername(authUser?.username || activeAccount.name);
       const recentRejectedCount = transactions.filter((t) => {
-        if (t.isDirectCashflow || t.status !== 'REJECTED') return false;
+        if (t.isDirectCashflow || t.isDirectDebt || t.status !== 'REJECTED') return false;
+        if (isSettlementTransaction(t)) return false;
+        if (myCleanForReject && t.senderUsername && cleanUsername(t.senderUsername) !== myCleanForReject) return false;
         const matchesContact =
           (txData.contactId && t.contactId && t.contactId === txData.contactId) ||
           (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
@@ -2478,11 +2490,7 @@ export default function App() {
       }).length;
 
       if (recentRejectedCount >= 3) {
-        showToast(
-          isArabic
-            ? `⚠️ حظر الإرسال المؤقت: تم رفض 3 طلبات سابقة لهذا الشخص خلال 24 ساعة. يُرجى التنسيق المباشر معه أولاً لتفادي الإزعاج.`
-            : `⚠️ Temporary block: 3 previous requests were rejected by this person in 24h. Please coordinate directly with them to prevent spam.`
-        );
+        showToast(getUnifiedLimitReachedMessage(isArabic));
         return;
       }
     }
@@ -3408,7 +3416,16 @@ export default function App() {
         const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
         return isDatedExpense || getNormalizedSignedAmount(t, authUser?.username) > 0;
       });
-      const candidateDebt = debtsUserOwes[0] || matchingDebts[0];
+      const candidatePool = debtsUserOwes.length > 0 ? debtsUserOwes : matchingDebts;
+      const eligibleCandidateDebt = candidatePool.find(
+        (d) => getSettlementRequestCountInLast24Hours(d, transactions) < 3
+      );
+      if (candidatePool.length > 0 && !eligibleCandidateDebt) {
+        showToast(getUnifiedLimitReachedMessage(isArabic));
+        return;
+      }
+      const candidateDebt = eligibleCandidateDebt || candidatePool[0];
+      const settleNowIso = new Date().toISOString();
 
       const settlementTx: Transaction = {
         id: `tx-settle-${Date.now()}`,
@@ -3435,7 +3452,7 @@ export default function App() {
               : (isCrossCurrency
                   ? `Full debt settlement claim (${payAmtVal} ${payCurrVal})`
                   : 'Full debt settlement claim')),
-        date: new Date().toISOString(),
+        date: settleNowIso,
         settled: false, // NOT settled until creditor approves!
         flowType: 'YOU_PAID_THEM',
         subType: 'SETTLEMENT',
@@ -3445,13 +3462,17 @@ export default function App() {
         targetUsername: contact.name.replace(/^@/, ''),
         senderUsername: authUser?.username,
         isImmutable: false,
-        updatedAt: new Date().toISOString(),
+        updatedAt: settleNowIso,
       };
 
+      const prevTxsBeforeSettle = transactions;
       const updatedTxs = transactions.map((t) => {
         if (candidateDebt && (t.id === candidateDebt.id || (candidateDebt.originalTxId && t.id === candidateDebt.originalTxId))) {
+          const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
+          nextSts.push(settleNowIso);
           return {
             ...t,
+            settlementRequestTimestamps: nextSts,
             pendingSettlement: {
               requestedBy: authUser?.username || activeAccount.name,
               requestedAmount: settleAmountInDisplay,
@@ -3459,11 +3480,11 @@ export default function App() {
               paidAmount: payAmtVal,
               exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : 1,
               status: 'PENDING' as const,
-              requestedAt: new Date().toISOString(),
+              requestedAt: settleNowIso,
               settlementTxId: settlementTx.id,
               isPartial,
             },
-            updatedAt: new Date().toISOString(),
+            updatedAt: settleNowIso,
           };
         }
         return t;
@@ -3482,6 +3503,13 @@ export default function App() {
             senderName: activeAccount.name,
             targetUsername: contact.name.replace(/^@/, ''),
             transaction: settlementTx,
+          }).then((res) => {
+            if (res && !res.success) {
+              setTransactions(prevTxsBeforeSettle);
+              storageService.saveTransactions(prevTxsBeforeSettle, activeAccount.id, activeAccount.mode);
+              syncCurrentLedger(contacts, prevTxsBeforeSettle);
+              showToast(res.error || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement request'));
+            }
           })
         ).catch(() => {});
       }
@@ -3872,6 +3900,13 @@ export default function App() {
         return;
       }
 
+      // Per-Transaction Daily Settlement Request Limit: Max 3 per 24h per individual debt transaction
+      if (getSettlementRequestCountInLast24Hours(tx, transactions) >= 3) {
+        showToast(getUnifiedLimitReachedMessage(isArabic));
+        return;
+      }
+
+      const settleNowIso = new Date().toISOString();
       const repaymentRecord = {
         repaymentId: `rep_${Date.now()}`,
         payerUsername: authUser.username,
@@ -3880,7 +3915,7 @@ export default function App() {
         paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
         debtCurrency: txCurr,
         exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : 1,
-        date: new Date().toISOString(),
+        date: settleNowIso,
         note: isPartial
           ? isCrossCurrency
             ? `طلب تأكيد سداد جزئي بقيمة ${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} (يعادل ${payAmt} ${txCurr})`
@@ -3901,7 +3936,7 @@ export default function App() {
         originalCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
         category: 'Loan & Repayment',
         note: repaymentRecord.note,
-        date: new Date().toISOString(),
+        date: settleNowIso,
         settled: false, // NOT settled until creditor approves!
         flowType: 'YOU_PAID_THEM',
         subType: 'SETTLEMENT',
@@ -3911,26 +3946,30 @@ export default function App() {
         targetUsername: targetUserClean,
         senderUsername: authUser.username,
         isImmutable: false,
-        updatedAt: new Date().toISOString(),
+        updatedAt: settleNowIso,
       };
 
-      // Mark the original debt as having a pending settlement
+      // Mark the original debt as having a pending settlement and record timestamp
+      const prevTxsBeforeSingleSettle = transactions;
       const updatedTxs = transactions.map((t) => {
         if (t.id === tx.id || (tx.originalTxId && t.id === tx.originalTxId)) {
+          const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
+          nextSts.push(settleNowIso);
           return {
             ...t,
+            settlementRequestTimestamps: nextSts,
             pendingSettlement: {
               requestedBy: authUser.username,
               requestedAmount: payAmt,
               paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
               paidAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
               status: 'PENDING' as const,
-              requestedAt: new Date().toISOString(),
+              requestedAt: settleNowIso,
               settlementTxId: settlementTx.id,
               repaymentRecord,
               isPartial,
             },
-            updatedAt: new Date().toISOString(),
+            updatedAt: settleNowIso,
           };
         }
         return t;
@@ -3948,6 +3987,13 @@ export default function App() {
           senderName: activeAccount.name,
           targetUsername: targetUserClean,
           transaction: settlementTx,
+        }).then((res) => {
+          if (res && !res.success) {
+            setTransactions(prevTxsBeforeSingleSettle);
+            storageService.saveTransactions(prevTxsBeforeSingleSettle, activeAccount.id, activeAccount.mode);
+            syncCurrentLedger(contacts, prevTxsBeforeSingleSettle);
+            showToast(res.error || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement claim'));
+          }
         })
       ).catch(() => {});
 
@@ -5373,16 +5419,7 @@ export default function App() {
     // Silent max 3 edits per 24 hours on PENDING_APPROVAL transactions (logic-only limit)
     const pendingEditsLast24h = getPendingEditCountInLast24Hours(tx);
     if (pendingEditsLast24h >= 3) {
-      const waitTime = getTimeUntilNextPendingEditSlot(tx, isArabic);
-      showToast(
-        isArabic
-          ? (waitTime
-              ? `تم بلوغ الحد الأقصى للتعديلات اليومية لهذه المعاملة المعلقة (3 تعديلات كل 24 ساعة). يرجى الانتظار ${waitTime}.`
-              : 'تم بلوغ الحد الأقصى للتعديلات اليومية لهذه المعاملة المعلقة (3 تعديلات كل 24 ساعة).')
-          : (waitTime
-              ? `Daily edit limit reached for this pending transaction (3 edits per 24h). Please wait ${waitTime}.`
-              : 'Daily edit limit reached for this pending transaction (3 edits per 24h).')
-      );
+      showToast(getUnifiedLimitReachedMessage(isArabic));
       return;
     }
 
@@ -5753,6 +5790,7 @@ export default function App() {
               : t.category,
           dueDate: pendingMod.newDueDate || t.dueDate,
           amountModificationHistory: modHist,
+          settlementLimitResetAt: nowIso,
           updatedAt: nowIso,
         };
         delete nextT.pendingAmountModification;
@@ -5980,12 +6018,7 @@ export default function App() {
 
     const currentRounds24h = getNegotiationCountInLast24Hours(tx);
     if (currentRounds24h >= 3) {
-      const waitTime = getTimeUntilNextNegotiationSlot(tx, isArabic);
-      showToast(
-        isArabic
-          ? `تم استنفاد الحد الأقصى للمفاوضات (3 مرات خلال 24 ساعة). يمكنك إرسال جولة جديدة بعد: ${waitTime}`
-          : `Negotiation limit reached (3 per 24 hours). Next round available in: ${waitTime}`
-      );
+      showToast(getUnifiedLimitReachedMessage(isArabic));
       return;
     }
 
@@ -6071,7 +6104,7 @@ export default function App() {
       previousNote: tx.note,
       previousDueDate: tx.dueDate,
       previousReasons: Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined),
-      reason: reason || (isArabic ? `اقتراح مفاوضة (الجولة ${newRounds} من 3 خلال 24 ساعة)` : `Negotiation proposal (Round ${newRounds} of 3 in 24h)`),
+      reason: reason || (isArabic ? 'اقتراح مفاوضة' : 'Negotiation proposal'),
       status: 'PENDING' as const,
       requestedAt: nowIso,
     };
@@ -6202,8 +6235,8 @@ export default function App() {
 
           showToast(
             isArabic
-              ? `✓ تم إرسال اقتراح المبلغ الجديد (${proposedAmount} ${currency}) للطرف الآخر بانتظار موافقته (الجولة ${newRounds} من 3)`
-              : `✓ Negotiation proposal (${proposedAmount} ${currency}) sent for approval (Round ${newRounds} of 3)`
+              ? `✓ تم إرسال اقتراح المبلغ الجديد (${proposedAmount} ${currency}) للطرف الآخر بانتظار موافقته`
+              : `✓ Negotiation proposal (${proposedAmount} ${currency}) sent for approval`
           );
           return;
         }
@@ -6240,8 +6273,8 @@ export default function App() {
 
     showToast(
       isArabic
-        ? `✓ تم إرسال اقتراح المبلغ الجديد (${proposedAmount} ${currency}) للطرف الآخر بانتظار موافقته (الجولة ${newRounds} من 3)`
-        : `✓ Negotiation proposal (${proposedAmount} ${currency}) sent for approval (Round ${newRounds} of 3)`
+        ? `✓ تم إرسال اقتراح المبلغ الجديد (${proposedAmount} ${currency}) للطرف الآخر بانتظار موافقته`
+        : `✓ Negotiation proposal (${proposedAmount} ${currency}) sent for approval`
     );
   };
 
@@ -7036,14 +7069,11 @@ export default function App() {
     if (!tx || !tx.id) return;
     if (inFlightReminderTxId === tx.id) return;
 
-    // Strict 24-Hour Cooldown Guard (Once every 24 hours)
+    // Strict 24-Hour Cooldown & Max Reminders Guard
     const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
     const cooldownMs = 24 * 60 * 60 * 1000;
-    if (lastSent > 0 && Date.now() - lastSent < cooldownMs) {
-      const hoursLeft = Math.max(1, Math.ceil((cooldownMs - (Date.now() - lastSent)) / (60 * 60 * 1000)));
-      showToast(isArabic
-        ? `تذكير السداد متاح بعد ${hoursLeft} ساعة (يُسمح بتذكير واحد كل 24 ساعة)`
-        : `Reminder available in ${hoursLeft}h (once per 24h)`);
+    if ((tx.reminderCount || 0) >= 3 || (lastSent > 0 && Date.now() - lastSent < cooldownMs)) {
+      showToast(getUnifiedLimitReachedMessage(isArabic));
       return;
     }
 

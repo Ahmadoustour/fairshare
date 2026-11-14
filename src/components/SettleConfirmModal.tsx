@@ -4,7 +4,15 @@ import { Contact, NetBalance, CurrencyCode, Transaction } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { formatRawInCurrency, convertFromBase, convertToBase, convertBetweenCurrencies, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning } from '../utils/currencyRates';
 import { parseSignedAmount } from '../utils/smartParser';
-import { getNormalizedSignedAmount, isTransactionForContact, isTransactionAssociatedWithContact, isFriendContact } from '../utils/debtMatching';
+import {
+  getNormalizedSignedAmount,
+  isTransactionForContact,
+  isTransactionAssociatedWithContact,
+  isFriendContact,
+  isSettlementTransaction,
+  getSettlementRequestCountInLast24Hours,
+  getUnifiedLimitReachedMessage,
+} from '../utils/debtMatching';
 
 export interface RepaymentPaymentMeta {
   paidAmount: number;
@@ -234,6 +242,31 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   const isRequestTransaction = !isDirectTx;
   const requiresPeerApproval = isRequestTransaction && isYouOwe && (activeSyncMode ?? 'ONLINE') === 'ONLINE';
 
+  const isSettlementLimitReached = (() => {
+    if (!requiresPeerApproval || hasOpposingDebts) {
+      return false;
+    }
+    if (isSingleTx && transaction) {
+      return getSettlementRequestCountInLast24Hours(transaction, transactions) >= 3;
+    }
+    if (!isSingleTx && contact) {
+      const contactDebts = (transactions || []).filter((t) => {
+        if (!t || t.settled || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+        if (isSettlementTransaction(t)) return false;
+        const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);
+        if (!isMatch) return false;
+        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+        const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+        if (!isRegularDebt && !isDatedExpense) return false;
+        return isDatedExpense || getNormalizedSignedAmount(t, myClean) > 0;
+      });
+      if (contactDebts.length > 0 && contactDebts.every((d) => getSettlementRequestCountInLast24Hours(d, transactions) >= 3)) {
+        return true;
+      }
+    }
+    return false;
+  })();
+
   const accentText = isRequestTransaction ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400';
   const accentBg = isRequestTransaction ? 'bg-blue-500/10' : 'bg-emerald-500/10';
   const accentBorder = isRequestTransaction ? 'border-blue-500/20' : 'border-emerald-500/20';
@@ -438,6 +471,14 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   <span className="font-medium">{getStaleRatesWarning(isArabic)}</span>
                 </div>
               )}
+
+              {/* Per-Transaction Settlement Request Limit Warning */}
+              {isSettlementLimitReached && (
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-2 leading-relaxed">
+                  <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-500" />
+                  <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -456,6 +497,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
             type="button"
             disabled={
               isSubmitting ||
+              isSettlementLimitReached ||
               (hasOpposingDebts
                 ? offsetAmount <= 0
                 : validPayAmt <= 0 || isBelowMin || isOver || isRemainingBelowMin || isInsufficientWallet)
@@ -463,6 +505,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
             onClick={() => {
               if (
                 isSubmitting ||
+                isSettlementLimitReached ||
                 (hasOpposingDebts
                   ? offsetAmount <= 0
                   : validPayAmt <= 0 || isBelowMin || isOver || isRemainingBelowMin || isInsufficientWallet)

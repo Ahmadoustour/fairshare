@@ -1312,7 +1312,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           currency: 'USD',
         });
         expect(rem2.status).toBe(429);
-        expect(rem2.body.error).toContain('الانتظار قليلاً');
+        expect(rem2.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
 
         // 7. Settled Debt Shield: Mark transaction as settled
         await request(app).post('/api/sync/backup').send({
@@ -2309,7 +2309,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           // Immediate spam dispatch returns HTTP 429 Cooldown
           expect(rem2.status).toBe(429);
-          expect(rem2.body.error).toContain('تم إرسال تذكير مؤخراً');
+          expect(rem2.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
         });
       });
 

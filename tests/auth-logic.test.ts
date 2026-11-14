@@ -4455,7 +4455,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         });
       expect(overLimitRes.status).toBe(429);
       expect(overLimitRes.body.success).toBe(false);
-      expect(overLimitRes.body.error).toMatch(/5 حسابات/i);
+      expect(overLimitRes.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
     });
 
     // 5. Financial Cool-Down Period (24 hours / 1 full day freeze on sensitive financial transactions)

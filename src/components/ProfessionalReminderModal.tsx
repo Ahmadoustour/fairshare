@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { X, Bell, Share2, Copy, Send, CheckCircle2, MessageSquare, Shield, Clock } from 'lucide-react';
+import { X, Bell, Share2, Copy, Send, CheckCircle2, MessageSquare, Shield, AlertCircle } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates';
 import { Language } from '../utils/translations';
+import { getUnifiedLimitReachedMessage } from '../utils/debtMatching';
 
 interface ProfessionalReminderModalProps {
   isOpen: boolean;
@@ -83,7 +84,7 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
   // Strictly once every 24 hours per transaction
   const cooldownMs = 24 * 60 * 60 * 1000;
   const isUnderCooldown = !isMaxRemindersReached && lastSentTime > 0 && Date.now() - lastSentTime < cooldownMs;
-  const cooldownHoursLeft = Math.max(1, Math.ceil((cooldownMs - (Date.now() - lastSentTime)) / (60 * 60 * 1000)));
+  const isReminderBlocked = isMaxRemindersReached || isUnderCooldown;
 
   const handleCopy = () => {
     if (isMaxRemindersReached) return;
@@ -134,7 +135,7 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
                 {isArabic ? 'تذكير بالسداد' : 'Payment Reminder'}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isArabic ? 'إرسال تذكير مهذب وراقٍ للمدين (مرة كل 24 ساعة كحد أقصى)' : 'Polite payment reminder (once every 24h max)'}
+                {isArabic ? 'إرسال تذكير مهذب وراقٍ للمدين' : 'Polite payment reminder'}
               </p>
             </div>
           </div>
@@ -149,51 +150,10 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
 
         {/* Content */}
         <div className="p-5 space-y-4 overflow-y-auto">
-          {/* Reminder Limit Status Banner */}
-          <div className="p-3 rounded-2xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-800/40 flex items-center justify-between text-xs">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              <span className="font-semibold text-blue-900 dark:text-blue-200">
-                {isArabic
-                  ? `التذكيرات المرسلة: (${reminderCount} من أصل ${maxReminders} كحد أقصى)`
-                  : `Reminders Sent: (${reminderCount} of ${maxReminders} max)`}
-              </span>
-            </div>
-            <span
-              className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                isMaxRemindersReached
-                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
-                  : 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30'
-              }`}
-            >
-              {isMaxRemindersReached
-                ? isArabic
-                  ? 'تم استنفاد الحد'
-                  : 'Limit reached'
-                : isArabic
-                ? `متبقي ${maxReminders - reminderCount}`
-                : `${maxReminders - reminderCount} left`}
-            </span>
-          </div>
-
-          {isMaxRemindersReached && (
-            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs">
-              {isArabic
-                ? '⚠️ تم إرسال 3 تذكيرات سابقة لهذا الدين (الحد الأقصى المسموح). لمنع الإزعاج، لا يمكن إرسال تذكيرات إضافية عبر النظام.'
-                : '⚠️ Maximum of 3 reminders sent for this debt. To prevent spam, no further automated reminders can be sent.'}
-            </div>
-          )}
-
-          {isUnderCooldown && (
-            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs space-y-1">
-              <p className="font-bold">
-                {isArabic ? '⏳ مهلة الـ 24 ساعة نشطة:' : '⏳ 24h Cooldown Active:'}
-              </p>
-              <p>
-                {isArabic
-                  ? `تم إرسال تذكير مؤخراً لهذا الدين. منعاً للإزعاج، يُسمح بإرسال تذكير واحد كل 24 ساعة (المتبقي: ${cooldownHoursLeft} ساعة).`
-                  : `A reminder was recently sent. Only one reminder every 24 hours is allowed (${cooldownHoursLeft}h remaining).`}
-              </p>
+          {isReminderBlocked && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-500" />
+              <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
             </div>
           )}
 
@@ -255,8 +215,8 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
               </div>
               <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-200">
                 {isArabic
-                  ? `هل أنت متأكد من رغبتك في إرسال هذا التذكير إلى @${contactName.replace(/^@+/, '')} الآن؟ سيتم تسجيل التذكير ولن تتمكن من إرسال تذكير آخر إلا بعد مرور 24 ساعة كاملة.`
-                  : `Are you sure you want to send this payment reminder to @${contactName.replace(/^@+/, '')} now? You will not be able to send another reminder for 24 hours.`}
+                  ? `هل أنت متأكد من رغبتك في إرسال هذا التذكير إلى @${contactName.replace(/^@+/, '')} الآن؟`
+                  : `Are you sure you want to send this payment reminder to @${contactName.replace(/^@+/, '')} now?`}
               </p>
               <div className="flex items-center gap-2 pt-1">
                 <button
@@ -330,15 +290,7 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
                   <>
                     <Send className="w-4 h-4" />
                     <span>
-                      {isMaxRemindersReached
-                        ? isArabic
-                          ? 'تم إرسال الحد الأقصى (3 تذكيرات)'
-                          : 'Max Reminders Reached (3)'
-                        : isUnderCooldown
-                        ? isArabic
-                          ? `انتظر ${cooldownHoursLeft} ساعة للتذكير القادم`
-                          : `Wait ${cooldownHoursLeft}h before next reminder`
-                        : isArabic
+                      {isArabic
                         ? 'إرسال تذكير مباشر أونلاين للمدين 🔔'
                         : 'Send In-App Payment Reminder 🔔'}
                     </span>

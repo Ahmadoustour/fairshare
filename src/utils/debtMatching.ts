@@ -516,6 +516,8 @@ export interface ReconciledModificationResult {
   pendingAmountModification?: any;
   negotiationTimestamps?: string[];
   pendingEditTimestamps?: string[];
+  settlementRequestTimestamps?: string[];
+  settlementLimitResetAt?: string;
   negotiationCount?: number;
 }
 
@@ -665,6 +667,33 @@ export function reconcilePendingAmountModification(
   const ptsB = Array.isArray(txB?.pendingEditTimestamps) ? txB.pendingEditTimestamps : [];
   const mergedPendingEditTimestamps = Array.from(new Set([...ptsA, ...ptsB])).filter(Boolean).sort();
 
+  const stsA = Array.isArray(txA?.settlementRequestTimestamps) ? txA.settlementRequestTimestamps : [];
+  const stsB = Array.isArray(txB?.settlementRequestTimestamps) ? txB.settlementRequestTimestamps : [];
+  const mergedSettlementRequestTimestamps = Array.from(new Set([...stsA, ...stsB])).filter(Boolean).sort();
+
+  let bestResetMs = 0;
+  let bestResetIso: string | undefined = undefined;
+  const considerReset = (iso?: string) => {
+    if (!iso) return;
+    const ms = new Date(iso).getTime();
+    if (!isNaN(ms) && ms > bestResetMs) {
+      bestResetMs = ms;
+      bestResetIso = iso;
+    }
+  };
+  considerReset(txA?.settlementLimitResetAt);
+  considerReset(txB?.settlementLimitResetAt);
+  for (const h of dedupedHistory) {
+    if (
+      h &&
+      h.status === 'ACCEPTED' &&
+      h.editKind !== 'PENDING_REQUEST_EDIT' &&
+      h.editKind !== 'EXTENSION'
+    ) {
+      considerReset(h.modifiedAt || h.requestedAt);
+    }
+  }
+
   const count = getNegotiationCountInLast24Hours({
     negotiationTimestamps: mergedTimestamps,
     amountModificationHistory: dedupedHistory,
@@ -676,6 +705,8 @@ export function reconcilePendingAmountModification(
     pendingAmountModification: finalPendingMod,
     negotiationTimestamps: mergedTimestamps.length > 0 ? mergedTimestamps : undefined,
     pendingEditTimestamps: mergedPendingEditTimestamps.length > 0 ? mergedPendingEditTimestamps : undefined,
+    settlementRequestTimestamps: mergedSettlementRequestTimestamps.length > 0 ? mergedSettlementRequestTimestamps : undefined,
+    settlementLimitResetAt: bestResetIso,
     negotiationCount: count,
   };
 }
@@ -1018,6 +1049,217 @@ export function getTimeUntilNextPendingEditSlot(
   }
   return isArabic ? `${mins} دقيقة` : `${mins}m`;
 }
+
+/**
+ * Identifies whether a transaction record represents a settlement claim / repayment request
+ * rather than a new debt or new cashflow request.
+ */
+export function isSettlementTransaction(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx) return false;
+  return Boolean(
+    tx.subType === 'SETTLEMENT' ||
+    tx.debtTransactionId ||
+    String(tx.id || '').startsWith('tx-settle-') ||
+    String(tx.originalTxId || '').startsWith('tx-settle-') ||
+    (tx.note && /طلب تأكيد سداد|تصفية حساب|سداد وتصفية|settlement claim/i.test(String(tx.note)))
+  );
+}
+
+export function getSettlementLimitResetTimestampMs(
+  debtTx: Partial<Transaction> | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (!debtTx) return 0;
+  let resetMs = 0;
+
+  if (debtTx.settlementLimitResetAt) {
+    const t = new Date(debtTx.settlementLimitResetAt).getTime();
+    if (!isNaN(t) && t > 0 && t <= nowMs + 60000) {
+      resetMs = Math.max(resetMs, t);
+    }
+  }
+
+  if (Array.isArray(debtTx.amountModificationHistory)) {
+    for (const h of debtTx.amountModificationHistory) {
+      if (
+        !h ||
+        h.status !== 'ACCEPTED' ||
+        h.editKind === 'PENDING_REQUEST_EDIT' ||
+        h.editKind === 'EXTENSION'
+      ) {
+        continue;
+      }
+      const t = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
+      if (!isNaN(t) && t > 0 && t <= nowMs + 60000) {
+        resetMs = Math.max(resetMs, t);
+      }
+    }
+  }
+
+  return resetMs;
+}
+
+function collectSettlementRequestTimestampsForDebt(
+  debtTx: Partial<Transaction> | null | undefined,
+  allTransactions: Partial<Transaction>[] = [],
+  nowMs: number = Date.now()
+): number[] {
+  if (!debtTx) return [];
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  const txTimestamps: number[] = [];
+
+  const debtIds = new Set<string>();
+  if (debtTx.id) debtIds.add(String(debtTx.id));
+  if (debtTx.originalTxId) debtIds.add(String(debtTx.originalTxId));
+
+  let resetMs = getSettlementLimitResetTimestampMs(debtTx, nowMs);
+  if (Array.isArray(allTransactions) && debtIds.size > 0) {
+    for (const t of allTransactions) {
+      if (!t || isSettlementTransaction(t)) continue;
+      const isSameDebt =
+        (t.id && debtIds.has(String(t.id))) ||
+        (t.originalTxId && debtIds.has(String(t.originalTxId)));
+      if (isSameDebt) {
+        resetMs = Math.max(resetMs, getSettlementLimitResetTimestampMs(t, nowMs));
+      }
+    }
+  }
+
+  if (Array.isArray(allTransactions) && debtIds.size > 0) {
+    const seenSettleKeys = new Set<string>();
+    for (const t of allTransactions) {
+      if (!t || !isSettlementTransaction(t)) continue;
+      if (t.id && debtIds.has(String(t.id)) && !String(t.id).startsWith('tx-settle-')) continue;
+      const linkedDebtId = t.debtTransactionId ? String(t.debtTransactionId) : '';
+      const linkedOrigId = t.originalTxId && !String(t.originalTxId).startsWith('tx-settle-') ? String(t.originalTxId) : '';
+      if (!debtIds.has(linkedDebtId) && !debtIds.has(linkedOrigId)) continue;
+
+      const key = String(t.originalTxId && String(t.originalTxId).startsWith('tx-settle-') ? t.originalTxId : t.id || '');
+      if (key && seenSettleKeys.has(key)) continue;
+      if (key) seenSettleKeys.add(key);
+
+      const tsVal = new Date(t.date || t.createdAt || '').getTime();
+      if (!isNaN(tsVal) && nowMs - tsVal < WINDOW_MS && tsVal <= nowMs + 60000 && tsVal > resetMs) {
+        txTimestamps.push(tsVal);
+      }
+    }
+  }
+
+  const timestamps = [...txTimestamps];
+  const unmatchedTxPool = [...txTimestamps];
+
+  if (Array.isArray(debtTx.settlementRequestTimestamps)) {
+    for (const ts of debtTx.settlementRequestTimestamps) {
+      const t = new Date(ts).getTime();
+      if (!isNaN(t) && nowMs - t < WINDOW_MS && t <= nowMs + 60000 && t > resetMs) {
+        const matchIdx = unmatchedTxPool.findIndex((poolTs) => Math.abs(poolTs - t) < 5000);
+        if (matchIdx !== -1) {
+          unmatchedTxPool.splice(matchIdx, 1);
+        } else {
+          timestamps.push(t);
+        }
+      }
+    }
+  }
+
+  return timestamps;
+}
+
+/**
+ * Counts settlement requests sent for a specific debt transaction within the rolling last 24 hours.
+ * Enforce max 3 settlement requests per 24 hours per individual debt transaction ONLY.
+ */
+export function getSettlementRequestCountInLast24Hours(
+  debtTx: Partial<Transaction> | null | undefined,
+  allTransactions: Partial<Transaction>[] = [],
+  nowMs: number = Date.now()
+): number {
+  return collectSettlementRequestTimestampsForDebt(debtTx, allTransactions, nowMs).length;
+}
+
+export function getTimeUntilNextSettlementRequestSlot(
+  debtTx: Partial<Transaction> | null | undefined,
+  allTransactions: Partial<Transaction>[] = [],
+  isArabic: boolean = true,
+  nowMs: number = Date.now()
+): string | null {
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  const timestamps = collectSettlementRequestTimestampsForDebt(debtTx, allTransactions, nowMs);
+  if (timestamps.length < 3) return null;
+  timestamps.sort((a, b) => a - b);
+  const oldestIdx = timestamps.length - 3;
+  const unlockAt = timestamps[oldestIdx] + WINDOW_MS;
+  const remainingMs = Math.max(60000, unlockAt - nowMs);
+  const hours = Math.floor(remainingMs / (1000 * 60 * 60));
+  const mins = Math.ceil((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
+  if (hours > 0) {
+    return isArabic ? `${hours} ساعة و ${mins} دقيقة` : `${hours}h ${mins}m`;
+  }
+  return isArabic ? `${mins} دقيقة` : `${mins}m`;
+}
+
+/**
+ * Counts NEW online transaction requests sent by the current user to a specific counterparty
+ * within the rolling last 24 hours (excludes settlement requests, direct entries, and rejected requests).
+ * Enforce max 7 new requests per 24 hours per person.
+ */
+export function getDailyNewRequestCountForPeer(
+  transactions: Partial<Transaction>[],
+  params: {
+    myUsername?: string;
+    contactId?: string;
+    contactName?: string;
+    targetUsername?: string;
+    nowMs?: number;
+  }
+): number {
+  const nowMs = params.nowMs ?? Date.now();
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  const myClean = cleanUsername(params.myUsername);
+  const contactIdentifier = String(params.contactName || '').trim().toLowerCase();
+  const targetClean = cleanUsername(params.targetUsername || params.contactName);
+  const seenKeys = new Set<string>();
+  let count = 0;
+
+  for (const t of transactions) {
+    if (!t) continue;
+    if (t.isDirectCashflow || t.isDirectDebt || t.status === 'REJECTED') continue;
+    if (isSettlementTransaction(t)) continue;
+
+    // If senderUsername is recorded, only count outgoing requests sent by current user
+    if (myClean && t.senderUsername) {
+      if (cleanUsername(t.senderUsername) !== myClean) continue;
+    }
+
+    const matchesContact =
+      Boolean(params.contactId && t.contactId && t.contactId === params.contactId) ||
+      Boolean(contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
+      Boolean(targetClean && t.targetUsername && cleanUsername(t.targetUsername) === targetClean) ||
+      Boolean(targetClean && t.contactName && cleanUsername(t.contactName) === targetClean);
+
+    if (!matchesContact) continue;
+
+    const txTime = new Date(t.date || t.createdAt || '').getTime();
+    if (isNaN(txTime) || nowMs - txTime >= WINDOW_MS || txTime > nowMs + 60000) continue;
+
+    const key = String(t.originalTxId || t.id || '');
+    if (key) {
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+    }
+    count++;
+  }
+
+  return count;
+}
+
+export const UNIFIED_LIMIT_REACHED_AR = 'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.';
+export const UNIFIED_LIMIT_REACHED_EN = 'Maximum limit reached. Please try again after 24 hours.';
+
+export function getUnifiedLimitReachedMessage(isArabic: boolean = true): string {
+  return isArabic ? UNIFIED_LIMIT_REACHED_AR : UNIFIED_LIMIT_REACHED_EN;
+}
+
 
 
 

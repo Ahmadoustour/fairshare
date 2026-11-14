@@ -43,7 +43,7 @@ import {
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime, toLocalDatetimeInputString } from '../utils/dateUtils';
-import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
@@ -799,6 +799,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const handleSaveEditPending = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingPendingTx) return;
+    const isPendingLimit = editingPendingTx.status === 'PENDING_APPROVAL' && getPendingEditCountInLast24Hours(editingPendingTx) >= 3;
+    const isDatedNegLimit = Boolean(
+      editingPendingTx.isRequestCashflow &&
+      editingPendingTx.dueDate &&
+      editingPendingTx.status !== 'PENDING_APPROVAL' &&
+      getNegotiationCountInLast24Hours(editingPendingTx) >= 3
+    );
+    if (isPendingLimit || isDatedNegLimit) {
+      setEditError(getUnifiedLimitReachedMessage(isArabic));
+      return;
+    }
     const cleanAmt = editAmount
       .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
       .replace(/[،,]/g, '.');
@@ -2168,15 +2179,15 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                       const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
                                       const cooldownMs = 24 * 60 * 60 * 1000;
                                       const isUnderCooldown = lastSent > 0 && Date.now() - lastSent < cooldownMs;
-                                      const hoursLeft = Math.max(1, Math.ceil((cooldownMs - (Date.now() - lastSent)) / (60 * 60 * 1000)));
+                                      const isReminderBlocked = (tx.reminderCount || 0) >= 3 || isUnderCooldown;
 
                                       return (
                                         <button
                                           type="button"
-                                          disabled={isUnderCooldown}
+                                          disabled={isReminderBlocked}
                                           onClick={(e) => {
                                             e.stopPropagation();
-                                            if (!isUnderCooldown) {
+                                            if (!isReminderBlocked) {
                                               if (onDirectSendReminder) {
                                                 onDirectSendReminder(tx);
                                               } else if (onOpenReminderModal) {
@@ -2185,22 +2196,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                             }
                                           }}
                                           title={
-                                            isUnderCooldown
-                                              ? (isArabic ? `تذكير بالسداد متاح بعد ${hoursLeft} ساعة (مرة واحدة كل 24 ساعة)` : `Available in ${hoursLeft}h (once per 24h)`)
+                                            isReminderBlocked
+                                              ? getUnifiedLimitReachedMessage(isArabic)
                                               : (isArabic ? 'إرسال تذكير بالسداد للمدين مباشرة بضغطة واحدة' : 'Send payment reminder with one click')
                                           }
                                           className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-xs transform-gpu select-none ${
-                                            isUnderCooldown
+                                            isReminderBlocked
                                               ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
                                               : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
                                           }`}
                                         >
                                           <Bell className="w-3.5 h-3.5" />
-                                          <span>
-                                            {isUnderCooldown
-                                              ? (isArabic ? `تذكير (بعد ${hoursLeft} س) ⏳` : `Reminder in ${hoursLeft}h ⏳`)
-                                              : (isArabic ? 'تذكير' : 'Remind')}
-                                          </span>
+                                          <span>{isArabic ? 'تذكير' : 'Remind'}</span>
                                         </button>
                                       );
                                     })() : null}
@@ -2228,7 +2235,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                       const isMaxNegotiations = negRounds >= 3;
 
                                       return (
-                                        <div className="col-span-2 pt-1">
+                                        <div className="col-span-2 pt-1 space-y-1.5">
                                           <button
                                             type="button"
                                             disabled={isMaxNegotiations}
@@ -2241,7 +2248,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                                 handleStartEditPending(tx);
                                               }
                                             }}
-                                            title={isMaxNegotiations ? (isArabic ? 'تم استنفاد جولات التفاوض والتعديل (3/3 خلال 24 ساعة)' : 'Max negotiation rounds reached (3/3 in 24h)') : undefined}
+                                            title={isMaxNegotiations ? getUnifiedLimitReachedMessage(isArabic) : undefined}
                                             className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
                                               isMaxNegotiations
                                                 ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
@@ -2250,11 +2257,15 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           >
                                             <Scale className="w-3.5 h-3.5" />
                                             <span>
-                                              {isMaxNegotiations
-                                                ? (isArabic ? 'تم استنفاد جولات التفاوض (3/3 خلال 24 ساعة)' : 'Max negotiations reached (3/3 in 24h)')
-                                                : (isArabic ? `طلب تعديل المعاملة (${negRounds}/3)` : `Request Transaction Edit (${negRounds}/3)`)}
+                                              {isArabic ? 'طلب تعديل المعاملة' : 'Request Transaction Edit'}
                                             </span>
                                           </button>
+                                          {isMaxNegotiations && (
+                                            <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
+                                              <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
+                                              <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+                                            </div>
+                                          )}
                                         </div>
                                       );
                                     })()}
@@ -2678,23 +2689,42 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             );
                             if (!canEditDirect) return null;
 
+                            const isCardEditLimitReached = Boolean(
+                              (isSenderOfPending && getPendingEditCountInLast24Hours(tx) >= 3) ||
+                              (isUnsettledDatedRequest && getNegotiationCountInLast24Hours(tx) >= 3)
+                            );
+
                             return (
-                              <div className="pt-1">
+                              <div className="pt-1 space-y-1.5">
                                 <button
                                   type="button"
+                                  disabled={isCardEditLimitReached}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleStartEditPending(tx);
+                                    if (!isCardEditLimitReached) handleStartEditPending(tx);
                                   }}
-                                  className="w-full py-2 px-3 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                                  title={isCardEditLimitReached ? getUnifiedLimitReachedMessage(isArabic) : undefined}
+                                  className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
+                                    isCardEditLimitReached
+                                      ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
+                                      : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
+                                  }`}
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
                                   <span>
                                     {isUnsettledDatedRequest
                                       ? (isArabic ? 'طلب تعديل المعاملة' : 'Request Transaction Edit')
+                                      : isSenderOfPending
+                                      ? (isArabic ? 'تعديل' : 'Edit')
                                       : (isArabic ? 'تعديل المعاملة' : 'Edit Entry')}
                                   </span>
                                 </button>
+                                {isCardEditLimitReached && (
+                                  <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
+                                    <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
+                                    <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+                                  </div>
+                                )}
                               </div>
                             );
                           })()}
@@ -2951,7 +2981,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           walletCheck.maxAllowedAmount !== null
             ? formatRawInCurrency(walletCheck.maxAllowedAmount, editCurrency, isArabic)
             : formatRawInCurrency(0, editCurrency, isArabic);
+        const isEditModalLimitReached = Boolean(
+          (editingPendingTx.status === 'PENDING_APPROVAL' && getPendingEditCountInLast24Hours(editingPendingTx) >= 3) ||
+          (isConfirmedDatedRequest && getNegotiationCountInLast24Hours(editingPendingTx) >= 3)
+        );
         const isSaveDisabled =
+          isEditModalLimitReached ||
           isAmountBelowSettled ||
           isInsufficientWallet ||
           isNaN(parsedPreviewAmt) ||
@@ -3135,6 +3170,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                 </div>
 
 
+
+                {isEditModalLimitReached && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-500" />
+                    <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+                  </div>
+                )}
 
                 {editError && (
                   <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold">

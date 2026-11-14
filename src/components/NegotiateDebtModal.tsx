@@ -3,7 +3,7 @@ import { X, Scale, ArrowRightLeft, AlertCircle, CheckCircle2 } from 'lucide-reac
 import { Transaction, CurrencyCode } from '../types';
 import { formatRawInCurrency } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
-import { getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, evaluateEditAmountWalletSufficiency } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, evaluateEditAmountWalletSufficiency, getUnifiedLimitReachedMessage } from '../utils/debtMatching';
 
 interface NegotiateDebtModalProps {
   isOpen: boolean;
@@ -56,8 +56,6 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
   const existingRounds = getNegotiationCountInLast24Hours(transaction);
   const MAX_ROUNDS_24H = 3;
   const isLimitReached = existingRounds >= MAX_ROUNDS_24H;
-  const currentRound = Math.min(existingRounds + 1, MAX_ROUNDS_24H);
-  const nextSlotTime = isLimitReached ? getTimeUntilNextNegotiationSlot(transaction, isArabic) : null;
 
   const actualRepaid = useMemo(() => {
     if (!transaction) return 0;
@@ -111,11 +109,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
     setErrorMessage('');
 
     if (isLimitReached) {
-      setErrorMessage(
-        isArabic
-          ? `تم استنفاد الحد الأقصى للمفاوضات (3 مرات كل 24 ساعة).${nextSlotTime ? ` يتاح التفاوض مجدداً بعد ${nextSlotTime}.` : ''} يمكنك إما قبول المعاملة بالمبلغ الحالي أو رفضها.`
-          : `Maximum negotiation limit reached (3 times per 24 hours).${nextSlotTime ? ` Available again in ${nextSlotTime}.` : ''} Please accept or reject.`
-      );
+      setErrorMessage(getUnifiedLimitReachedMessage(isArabic));
       return;
     }
 
@@ -205,33 +199,6 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
 
         {/* Content */}
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          {/* Round Indicator Badge */}
-          <div className="p-3 rounded-2xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-800/40 flex items-center justify-between text-xs">
-            <div className="flex items-center gap-2">
-              <ArrowRightLeft className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              <span className="font-semibold text-blue-900 dark:text-blue-200">
-                {isArabic
-                  ? `جولات التفاوض: (${existingRounds} من أصل ${MAX_ROUNDS_24H} خلال 24 ساعة)`
-                  : `Negotiations: (${existingRounds} of ${MAX_ROUNDS_24H} per 24h)`}
-              </span>
-            </div>
-            <span
-              className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                isLimitReached
-                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
-                  : 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30'
-              }`}
-            >
-              {isLimitReached
-                ? isArabic
-                  ? (nextSlotTime ? `يتاح بعد ${nextSlotTime}` : 'استُنفدت الـ 24 ساعة')
-                  : (nextSlotTime ? `In ${nextSlotTime}` : 'Limit Reached')
-                : isArabic
-                ? `متبقي ${MAX_ROUNDS_24H - existingRounds}`
-                : `${MAX_ROUNDS_24H - existingRounds} left`}
-            </span>
-          </div>
-
           {/* Current Amount Display */}
           <div className="p-3.5 rounded-2xl bg-slate-100/70 dark:bg-[#161C28] border border-slate-200 dark:border-zinc-800 flex items-center justify-between">
             <span className="text-xs text-slate-600 dark:text-zinc-400 font-medium">
@@ -243,18 +210,9 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
           </div>
 
           {isLimitReached ? (
-            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs space-y-2">
-              <div className="flex items-center gap-2 font-bold text-sm">
-                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                <span>
-                  {isArabic ? 'الحد الأقصى (3 مرات كل 24 ساعة)' : 'Limit Reached (3 per 24 hours)'}
-                </span>
-              </div>
-              <p className="leading-relaxed">
-                {isArabic
-                  ? `تم استنفاد الحد الأقصى لجولات التفاوض والتعديل (3 جولات خلال 24 ساعة).${nextSlotTime ? ` يمكنك إرسال اقتراح جديد بعد مرور 24 ساعة (يتاح بعد ${nextSlotTime}).` : ''} يمكنك الآن إما قبول المعاملة بالمبلغ الحالي أو رفضها.`
-                  : `Maximum negotiation limit reached (3 times in 24 hours).${nextSlotTime ? ` You can negotiate again after 24h (available in ${nextSlotTime}).` : ''} Please accept or reject current amount.`}
-              </p>
+            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2 leading-relaxed">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-500" />
+              <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
             </div>
           ) : (
             <>
@@ -333,30 +291,24 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
 
           {/* Action Buttons */}
           <div className="pt-2 flex items-center gap-2">
-            {!isLimitReached && (
-              <button
-                type="submit"
-                disabled={isSubmitDisabled}
-                className={`flex-1 py-2.5 px-4 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all ${
-                  isSubmitDisabled
-                    ? 'bg-slate-400 dark:bg-zinc-700 opacity-50 cursor-not-allowed select-none pointer-events-none'
-                    : 'bg-blue-600 hover:bg-blue-500 active:scale-[0.98] shadow-blue-600/20 cursor-pointer'
-                }`}
-              >
-                <ArrowRightLeft className="w-4 h-4" />
-                <span>
-                  {isArabic
-                    ? `إرسال عرض التفاوض (${currentRound}/3)`
-                    : `Send Negotiation Proposal (${currentRound}/3)`}
-                </span>
-              </button>
-            )}
+            <button
+              type="submit"
+              disabled={isSubmitDisabled}
+              className={`flex-1 py-2.5 px-4 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all ${
+                isSubmitDisabled
+                  ? 'bg-slate-400 dark:bg-zinc-700 opacity-50 cursor-not-allowed select-none pointer-events-none'
+                  : 'bg-blue-600 hover:bg-blue-500 active:scale-[0.98] shadow-blue-600/20 cursor-pointer'
+              }`}
+            >
+              <ArrowRightLeft className="w-4 h-4" />
+              <span>
+                {isArabic ? 'إرسال عرض التفاوض' : 'Send Negotiation Proposal'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={onClose}
-              className={`${
-                isLimitReached ? 'w-full' : 'px-4'
-              } py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-300 font-bold text-xs transition-all cursor-pointer`}
+              className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-300 font-bold text-xs transition-all cursor-pointer"
             >
               {isArabic ? 'إغلاق' : 'Close'}
             </button>

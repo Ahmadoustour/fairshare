@@ -18,7 +18,7 @@ import { formatTransactionInCurrency, formatRawInCurrency } from '../utils/curre
 import { Language, translateCategory } from '../utils/translations';
 import { AuthUser } from '../services/apiService';
 import { storageService } from '../services/storageService';
-import { getNegotiationCountInLast24Hours, evaluateIncomingDebtModificationWalletSufficiency } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, evaluateIncomingDebtModificationWalletSufficiency } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 
 interface PendingOnlineBannerProps {
@@ -405,25 +405,17 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     disabled={!canNegotiate}
                     title={
                       canNegotiate
-                        ? (isArabic ? `اقتراح تعديل المبلغ (الجولة ${rounds + 1} من ${maxRounds})` : 'Negotiate amount')
-                        : (isArabic ? 'تم استنفاد جولات التفاوض (3/3)' : 'Negotiation limit reached')
+                        ? (isArabic ? 'اقتراح تعديل المبلغ' : 'Negotiate amount')
+                        : getUnifiedLimitReachedMessage(isArabic)
                     }
-                    className={`py-2 px-1.5 sm:px-3 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border transition-all cursor-pointer whitespace-nowrap ${
+                    className={`py-2 px-1.5 sm:px-3 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border transition-all whitespace-nowrap ${
                       canNegotiate
-                        ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30'
+                        ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
                         : 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
                     }`}
                   >
                     <Scale className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span>
-                      {canNegotiate
-                        ? isArabic
-                          ? 'مفاوضة'
-                          : 'Negotiate'
-                        : isArabic
-                        ? 'المفاوضة مكتملة'
-                        : 'Max Negotiated'}
-                    </span>
+                    <span>{isArabic ? 'مفاوضة' : 'Negotiate'}</span>
                   </button>
 
                   <button
@@ -435,6 +427,12 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     <span>{isArabic ? 'رفض' : 'Reject'}</span>
                   </button>
                 </div>
+                {!canNegotiate && (
+                  <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
+                    <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
+                    <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+                  </div>
+                )}
               </div>
             );
           }
@@ -674,25 +672,17 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       disabled={!canNegotiate}
                       title={
                         canNegotiate
-                          ? (isArabic ? `اقتراح تعديل المبلغ (الجولة ${rounds + 1} من ${maxRounds})` : 'Negotiate amount')
-                          : (isArabic ? 'تم استنفاد جولات التفاوض (3/3)' : 'Negotiation limit reached')
+                          ? (isArabic ? 'اقتراح تعديل المبلغ' : 'Negotiate amount')
+                          : getUnifiedLimitReachedMessage(isArabic)
                       }
-                      className={`py-2 px-1.5 sm:px-3 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border transition-all cursor-pointer whitespace-nowrap ${
+                      className={`py-2 px-1.5 sm:px-3 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border transition-all whitespace-nowrap ${
                         canNegotiate
-                          ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30'
+                          ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
                           : 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
                       }`}
                     >
                       <Scale className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span>
-                        {canNegotiate
-                          ? isArabic
-                            ? 'مفاوضة'
-                            : 'Negotiate'
-                          : isArabic
-                          ? 'المفاوضة مكتملة'
-                          : 'Max Negotiated'}
-                      </span>
+                      <span>{isArabic ? 'مفاوضة' : 'Negotiate'}</span>
                     </button>
 
                     <button
@@ -703,6 +693,12 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
                       <span>{isArabic ? 'رفض' : 'Reject'}</span>
                     </button>
+                  </div>
+                )}
+                {!isSettlementClaim && !canNegotiate && (
+                  <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
+                    <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
+                    <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
                   </div>
                 )}
               </div>
@@ -799,26 +795,47 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {!isSettlementClaim && (
-                    <button
-                      type="button"
-                      onClick={() => onStartEditPending?.(tx)}
-                      className="flex-1 py-2 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-blue-200 dark:border-blue-500/30 transition-all cursor-pointer whitespace-nowrap"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                      <span>{isArabic ? 'تعديل المعاملة' : 'Edit'}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onCancelPendingTransaction?.(tx)}
-                    className={`${isSettlementClaim ? 'w-full' : 'py-2 px-3'} py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap`}
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    <span>{isSettlementClaim ? (isArabic ? 'إلغاء وسحب طلب السداد' : 'Cancel Settlement Request') : (isArabic ? 'إلغاء وسحب الطلب' : 'Cancel Request')}</span>
-                  </button>
-                </div>
+                {(() => {
+                  const isPendingEditLimitReached = !isSettlementClaim && getPendingEditCountInLast24Hours(tx) >= 3;
+                  return (
+                    <>
+                      <div className="flex items-center gap-2">
+                        {!isSettlementClaim && (
+                          <button
+                            type="button"
+                            disabled={isPendingEditLimitReached}
+                            onClick={() => {
+                              if (!isPendingEditLimitReached) onStartEditPending?.(tx);
+                            }}
+                            title={isPendingEditLimitReached ? getUnifiedLimitReachedMessage(isArabic) : undefined}
+                            className={`flex-1 py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border transition-all whitespace-nowrap ${
+                              isPendingEditLimitReached
+                                ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
+                                : 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
+                            }`}
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>{isArabic ? 'تعديل' : 'Edit'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onCancelPendingTransaction?.(tx)}
+                          className={`${isSettlementClaim ? 'w-full' : 'py-2 px-3'} py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap`}
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>{isSettlementClaim ? (isArabic ? 'إلغاء وسحب طلب السداد' : 'Cancel Settlement Request') : (isArabic ? 'إلغاء وسحب الطلب' : 'Cancel Request')}</span>
+                        </button>
+                      </div>
+                      {isPendingEditLimitReached && (
+                        <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
+                          <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
+                          <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             );
           }
