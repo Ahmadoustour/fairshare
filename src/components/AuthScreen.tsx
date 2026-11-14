@@ -191,6 +191,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [isRegBotVerified, setIsRegBotVerified] = useState(false);
+  const [regBotToken, setRegBotToken] = useState<string | undefined>(undefined);
+  const [regBotChallengeKey, setRegBotChallengeKey] = useState(0);
   const [isLoginBotVerified, setIsLoginBotVerified] = useState(false);
   const [isForgotBotVerified, setIsForgotBotVerified] = useState(false);
 
@@ -613,6 +615,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         phone: phone.trim() || undefined,
         age: age ? parseInt(age, 10) : undefined,
         fax_number: faxNumber,
+        botToken: regBotToken,
+        lang,
       });
 
       setLoading(false);
@@ -635,6 +639,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           containerRef.current.scrollTop = 0;
         }
       } else {
+        // Single-use bot token is consumed on server attempt; reset challenge cleanly for next submit
+        setIsRegBotVerified(false);
+        setRegBotToken(undefined);
+        setRegBotChallengeKey((k) => k + 1);
         if ((res as any).remainingSeconds) {
           const rem = Number((res as any).remainingSeconds);
           CooldownStorage.set('email_verify_' + cleanEmail, rem);
@@ -1525,9 +1533,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               {/* In-App Randomized Anti-Bot Challenge */}
               <AntiBotChallenge
+                key={regBotChallengeKey}
                 lang={lang}
-                onVerified={(ok) => {
+                requireServerToken={true}
+                onVerified={(ok, token) => {
                   setIsRegBotVerified(ok);
+                  setRegBotToken(ok ? token : undefined);
                   if (ok) {
                     apiService.getHandshakeToken(true).then(() => {
                       const cleanU = username.trim().toLowerCase().replace(/^@+/, '');

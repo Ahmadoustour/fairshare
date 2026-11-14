@@ -29,7 +29,24 @@ import {
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { apiService } from '../services/apiService';
 import { CooldownStorage } from '../utils/cooldown';
-import { isFriendContact, isLocalContact, cleanUsername, getDailyNewRequestCountForPeer, isDailyPeerRejectionShieldActive, getUnifiedLimitReachedMessage } from '../utils/debtMatching';
+import {
+  isFriendContact,
+  isLocalContact,
+  cleanUsername,
+  getDailyNewRequestCountForPeer,
+  isDailyPeerRejectionShieldActive,
+  getDailyGlobalOnlineRequestCount,
+  getPendingRequestCountForPeer,
+  getDailyDirectTransactionCount,
+  getActiveUnsettledTransactionCount,
+  MAX_DAILY_ONLINE_REQUESTS_PER_PEER,
+  MAX_DAILY_ONLINE_REQUESTS_GLOBAL,
+  MAX_PENDING_REQUESTS_PER_PEER,
+  MAX_DAILY_DIRECT_TRANSACTIONS,
+  MAX_ACTIVE_UNSETTLED_TRANSACTIONS,
+  isDuplicateDirectTransaction,
+  getUnifiedLimitReachedMessage,
+} from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
 
@@ -399,13 +416,24 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   }, [rawAmountValue, amountSign, txCurrency]);
 
   const isNewRequestLimitReached = useMemo(() => {
+    const nowMs = Date.now();
+    if (getActiveUnsettledTransactionCount(transactions) >= MAX_ACTIVE_UNSETTLED_TRANSACTIONS) {
+      return true;
+    }
+
     const isPeerRequest =
       activeSyncMode === 'ONLINE' &&
       ((entryMode === 'DEBT' && onlineDebtType === 'REQUEST') ||
         (entryMode === 'DIRECT' && onlineCashflowType === 'REQUEST'));
-    if (!isPeerRequest) return false;
+    if (!isPeerRequest) {
+      return getDailyDirectTransactionCount(transactions, nowMs) >= MAX_DAILY_DIRECT_TRANSACTIONS;
+    }
 
     if (entryMode === 'DEBT' && CooldownStorage.isAntiSpamCooldownActive('online')) {
+      return true;
+    }
+
+    if (getDailyGlobalOnlineRequestCount(transactions, currentUsername, nowMs) >= MAX_DAILY_ONLINE_REQUESTS_GLOBAL) {
       return true;
     }
 
@@ -421,7 +449,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               (cleanUsername(c.name) === cleanInputName || cleanUsername(c.username) === cleanInputName)
           );
     const resolvedContactId = matchedFriend?.id || (cleanInputName ? `c-online-${cleanInputName}` : undefined);
-    const nowMs = Date.now();
 
     const recentNewCount = getDailyNewRequestCountForPeer(transactions, {
       myUsername: currentUsername,
@@ -430,7 +457,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       targetUsername: cleanInputName,
       nowMs,
     });
-    if (recentNewCount >= 7) return true;
+    if (recentNewCount >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER) return true;
+
+    const pendingCount = getPendingRequestCountForPeer(transactions, {
+      myUsername: currentUsername,
+      contactId: resolvedContactId,
+      contactName: rawTrimmed,
+      targetUsername: cleanInputName,
+    });
+    if (pendingCount >= MAX_PENDING_REQUESTS_PER_PEER) return true;
 
     return isDailyPeerRejectionShieldActive(transactions, {
       myUsername: currentUsername,
@@ -560,7 +595,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
 
     setIsSubmitting(true);
-    lastSubmitTimeRef.current = now;
 
     let contactId = selectedContact?.id;
     let newContactName: string | undefined = undefined;
@@ -665,10 +699,52 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       }
     }
 
-    // 24-Hour New Request Rule per person
-    // ONLINE MODE: Maximum 7 NEW transaction requests every 24 hours per counterparty (excludes settlement requests & direct entries).
+    // Active Unsettled Cap (2,000) & 24-Hour Direct Transactions Cap (75)
+    if (getActiveUnsettledTransactionCount(transactions) >= MAX_ACTIVE_UNSETTLED_TRANSACTIONS) {
+      setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
+      setIsSubmitting(false);
+      return;
+    }
+
+    if (isDirect) {
+      const nowDirectMs = Date.now();
+      if (getDailyDirectTransactionCount(transactions, nowDirectMs) >= MAX_DAILY_DIRECT_TRANSACTIONS) {
+        setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
+        setIsSubmitting(false);
+        return;
+      }
+      if (
+        isDuplicateDirectTransaction(
+          {
+            isDirectDebt,
+            isDirectCashflow,
+            isRequestCashflow,
+            originalAmount: parsedAmountVal,
+            signedAmount: signedAmountUSD,
+            targetUsername: finalTargetUser,
+            contactName: name,
+            category: finalCategory,
+            originalCurrency: txCurrency,
+          },
+          transactions,
+          nowDirectMs
+        )
+      ) {
+        setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
+        setIsSubmitting(false);
+        return;
+      }
+    }
+
+    // 24-Hour New Request Rules (40 global/24h, 7 per-peer/24h, 5 pending/peer, 3 consecutive rejections shield)
     if (isPeerRequest && activeSyncMode === 'ONLINE') {
       const nowMs = Date.now();
+      if (getDailyGlobalOnlineRequestCount(transactions, currentUsername, nowMs) >= MAX_DAILY_ONLINE_REQUESTS_GLOBAL) {
+        setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
+        setIsSubmitting(false);
+        return;
+      }
+
       const contactIdentifier = name.trim().toLowerCase();
       const recentNewRequestsCount = getDailyNewRequestCountForPeer(transactions, {
         myUsername: currentUsername,
@@ -678,7 +754,20 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         nowMs,
       });
 
-      if (recentNewRequestsCount >= 7) {
+      if (recentNewRequestsCount >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER) {
+        setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
+        setIsSubmitting(false);
+        return;
+      }
+
+      const pendingPeerCount = getPendingRequestCountForPeer(transactions, {
+        myUsername: currentUsername,
+        contactId,
+        contactName: name,
+        targetUsername: finalTargetUser,
+      });
+
+      if (pendingPeerCount >= MAX_PENDING_REQUESTS_PER_PEER) {
         setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
         setIsSubmitting(false);
         return;
@@ -703,6 +792,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const displayContactName = (!isDirect || isRequestCashflow) && finalTargetUser
       ? `@${finalTargetUser}`
       : name;
+
+    lastSubmitTimeRef.current = Date.now();
 
     if (isRequestCashflow) {
       onAddTransaction(

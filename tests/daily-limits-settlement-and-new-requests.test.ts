@@ -7,6 +7,12 @@ import {
   isDailyPeerRejectionShieldActive,
   getPendingEditCountInLast24Hours,
   getNegotiationCountInLast24Hours,
+  getDailyGlobalOnlineRequestCount,
+  getPendingRequestCountForPeer,
+  getDailyDirectTransactionCount,
+  getActiveUnsettledTransactionCount,
+  isDuplicateDirectTransaction,
+  getUnifiedLimitReachedMessage,
 } from '../src/utils/debtMatching.ts';
 import { Transaction } from '../src/types/index.ts';
 
@@ -1685,5 +1691,957 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       expect(ep4En.body.error).toBe('Maximum limit reached. Please try again after 24 hours.');
     });
   });
-});
 
+  describe('3. Anti-Spam & Anti-Bot Limits (40 Global / 5 Pending / 75 Direct + 10s Dup / 2000 Active / 13-min Tx Write / Mandatory botToken)', () => {
+    const antiTs = Date.now();
+
+    test('Unit helpers accurately count 40 global, 5 pending per peer, 75 direct, and 2000 active unsettled without disclosing numbers', () => {
+      const now = Date.now();
+      const txs: Transaction[] = [
+        // 2 outgoing online requests to different peers
+        {
+          id: 'u_g_1',
+          contactName: '@peerX',
+          senderUsername: 'me',
+          targetUsername: 'peerX',
+          signedAmount: -10,
+          category: 'General',
+          date: new Date(now - 3600 * 1000).toISOString(),
+          status: 'PENDING_APPROVAL',
+        },
+        // Mirror copy of u_g_1 should deduplicate
+        {
+          id: 'u_g_1_mirror',
+          originalTxId: 'u_g_1',
+          contactName: '@peerX',
+          senderUsername: 'me',
+          targetUsername: 'peerX',
+          signedAmount: -10,
+          category: 'General',
+          date: new Date(now - 3600 * 1000).toISOString(),
+          status: 'PENDING_APPROVAL',
+        },
+        {
+          id: 'u_g_2',
+          contactName: '@peerY',
+          senderUsername: 'me',
+          targetUsername: 'peerY',
+          signedAmount: -20,
+          category: 'General',
+          date: new Date(now - 2 * 3600 * 1000).toISOString(),
+          status: 'CONFIRMED',
+        },
+        // Older than 24h PENDING_APPROVAL to peerX -> still pending for peerX, not counted in 24h global
+        {
+          id: 'u_pend_old',
+          contactName: '@peerX',
+          senderUsername: 'me',
+          targetUsername: 'peerX',
+          signedAmount: -15,
+          category: 'General',
+          date: new Date(now - 30 * 3600 * 1000).toISOString(),
+          status: 'PENDING_APPROVAL',
+        },
+        // Settlement & REJECTED excluded from pending and global new
+        {
+          id: 'u-settle-pend',
+          debtTransactionId: 'u_g_2',
+          subType: 'SETTLEMENT',
+          contactName: '@peerX',
+          senderUsername: 'me',
+          targetUsername: 'peerX',
+          signedAmount: -5,
+          category: 'Loan & Repayment',
+          date: new Date(now - 10 * 60 * 1000).toISOString(),
+          status: 'PENDING_APPROVAL',
+        },
+        {
+          id: 'u_rej',
+          contactName: '@peerX',
+          senderUsername: 'me',
+          targetUsername: 'peerX',
+          signedAmount: -5,
+          category: 'General',
+          date: new Date(now - 15 * 60 * 1000).toISOString(),
+          status: 'REJECTED',
+        },
+        // Direct debt & direct cashflow (inside 24h)
+        {
+          id: 'u_dir_1',
+          contactName: '@local1',
+          isDirectDebt: true,
+          signedAmount: -50,
+          category: 'Loan & Repayment',
+          date: new Date(now - 10 * 60 * 1000).toISOString(),
+        },
+        {
+          id: 'u_dir_2',
+          contactName: 'My Wallet',
+          isDirectCashflow: true,
+          signedAmount: -25,
+          category: 'Food',
+          date: new Date(now - 5 * 60 * 1000).toISOString(),
+        },
+        // Request cashflow is NOT a direct tx
+        {
+          id: 'u_req_cf',
+          contactName: '@peerZ',
+          senderUsername: 'me',
+          targetUsername: 'peerZ',
+          isDirectCashflow: false,
+          isRequestCashflow: true,
+          signedAmount: -12,
+          category: 'Work',
+          date: new Date(now - 4 * 60 * 1000).toISOString(),
+          status: 'CONFIRMED',
+        },
+        // Direct tx older than 24h (still unsettled -> active, not daily direct)
+        {
+          id: 'u_dir_old',
+          contactName: '@local1',
+          isDirectDebt: true,
+          signedAmount: -100,
+          category: 'Loan & Repayment',
+          date: new Date(now - 48 * 3600 * 1000).toISOString(),
+        },
+        // Settled direct tx -> excluded from active unsettled
+        {
+          id: 'u_dir_settled',
+          contactName: '@local1',
+          isDirectDebt: true,
+          settled: true,
+          signedAmount: -10,
+          category: 'Loan & Repayment',
+          date: new Date(now - 2 * 60 * 1000).toISOString(),
+        },
+        // Confirmed settlement receipt without settled flag -> excluded from active unsettled
+        {
+          id: 'tx-settle-conf-receipt',
+          debtTransactionId: 'u_g_2',
+          subType: 'SETTLEMENT',
+          contactName: '@peerY',
+          senderUsername: 'me',
+          targetUsername: 'peerY',
+          signedAmount: -20,
+          category: 'Loan & Repayment',
+          date: new Date(now - 3 * 60 * 1000).toISOString(),
+          status: 'CONFIRMED',
+        },
+        // Incoming request missing senderUsername (targeted to me) -> excluded from outgoing global & pending counts
+        {
+          id: 'u_inc_no_sender',
+          contactName: '@peerX',
+          targetUsername: 'me',
+          signedAmount: 30,
+          category: 'General',
+          date: new Date(now - 2 * 60 * 1000).toISOString(),
+          status: 'PENDING_APPROVAL',
+        },
+      ];
+
+      expect(getDailyGlobalOnlineRequestCount(txs, 'me', now)).toBe(4); // u_g_1, u_g_2, u_rej, u_req_cf
+      expect(getPendingRequestCountForPeer(txs, { myUsername: 'me', targetUsername: 'peerX' })).toBe(2); // u_g_1, u_pend_old
+      expect(getPendingRequestCountForPeer(txs, { myUsername: 'me', targetUsername: 'peerY' })).toBe(0);
+      expect(getDailyDirectTransactionCount(txs, now)).toBe(3); // u_dir_1, u_dir_2, u_dir_settled
+      expect(getActiveUnsettledTransactionCount(txs)).toBe(9); // includes u_inc_no_sender, excludes mirror, u_rej, u_dir_settled, tx-settle-conf-receipt
+
+      // Client 10s duplicate direct guard checks
+      expect(
+        isDuplicateDirectTransaction(
+          {
+            isDirectCashflow: true,
+            originalAmount: 25,
+            signedAmount: -25,
+            contactName: 'My Wallet',
+            category: 'Food',
+            originalCurrency: 'USD',
+            date: new Date(now - 4 * 60 * 1000).toISOString(), // within 10s of u_dir_2? Wait: u_dir_2 is now - 5 min
+          },
+          txs,
+          now - 4 * 60 * 1000
+        )
+      ).toBe(false);
+      expect(
+        isDuplicateDirectTransaction(
+          {
+            isDirectCashflow: true,
+            originalAmount: 25,
+            signedAmount: -25,
+            contactName: 'My Wallet',
+            category: 'Food',
+            originalCurrency: 'USD',
+            date: new Date(now - 5 * 60 * 1000 + 3000).toISOString(), // 3s after u_dir_2
+          },
+          txs,
+          now
+        )
+      ).toBe(true);
+
+      const msgAr = getUnifiedLimitReachedMessage(true);
+      const msgEn = getUnifiedLimitReachedMessage(false);
+      for (const forbidden of ['5', '7', '10', '13', '40', '75', '2000', '2,000']) {
+        expect(msgAr).not.toContain(forbidden);
+        expect(msgEn).not.toContain(forbidden);
+      }
+    });
+
+    test('enforces 13/min transaction write rate limiter without exposing limit number and leaves GET routes unblocked', async () => {
+      const rlSuffix = `${antiTs}_rl`;
+      const uRlA = `rla_${rlSuffix}`;
+      const uRlB = `rlb_${rlSuffix}`;
+      const [rA, rB] = await Promise.all([
+        request(app).post('/api/auth/register-init').send({
+          name: 'Rate A',
+          username: uRlA,
+          email: `${uRlA}@fairshare-test.org`,
+          password: 'Password123!',
+        }),
+        request(app).post('/api/auth/register-init').send({
+          name: 'Rate B',
+          username: uRlB,
+          email: `${uRlB}@fairshare-test.org`,
+          password: 'Password123!',
+        }),
+      ]);
+      const objA = rA.body.user;
+      const rlHeaders = {
+        'x-simulate-tx-write-rate-limit': 'true',
+        'x-device-id': `dev_txw_${rlSuffix}`,
+        'x-bypass-cooldown': 'true',
+      };
+
+      // 13 mutation requests must succeed
+      for (let i = 1; i <= 13; i++) {
+        const res = await request(app)
+          .post('/api/transactions/create-online')
+          .set(rlHeaders)
+          .send({
+            senderUserId: objA.id,
+            senderUsername: uRlA,
+            senderName: objA.name,
+            targetUsername: uRlB,
+            transaction: {
+              id: `tx_rl_${i}_${rlSuffix}`,
+              contactName: `@${uRlB}`,
+              signedAmount: -(10 + i),
+              originalAmount: 10 + i,
+              originalCurrency: 'USD',
+              category: 'General',
+              flowType: 'YOU_PAID_THEM',
+              isDirectCashflow: false,
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+        expect(res.status).toBe(200);
+      }
+
+      // 14th mutation request within 60s MUST be rejected with 429 & no '13' disclosed
+      const res14Ar = await request(app)
+        .post('/api/transactions/create-online')
+        .set(rlHeaders)
+        .send({
+          senderUserId: objA.id,
+          senderUsername: uRlA,
+          senderName: objA.name,
+          targetUsername: uRlB,
+          transaction: {
+            id: `tx_rl_14_${rlSuffix}`,
+            contactName: `@${uRlB}`,
+            signedAmount: -99,
+            originalAmount: 99,
+            originalCurrency: 'USD',
+            category: 'General',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(res14Ar.status).toBe(429);
+      expect(res14Ar.body.rateLimitExceeded).toBe(true);
+      expect(res14Ar.body.error).toBe('تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل');
+      expect(res14Ar.body.error).not.toContain('13');
+
+      const res14En = await request(app)
+        .post('/api/transactions/create-online')
+        .set({ ...rlHeaders, 'x-lang': 'en' })
+        .send({
+          senderUserId: objA.id,
+          senderUsername: uRlA,
+          senderName: objA.name,
+          targetUsername: uRlB,
+          lang: 'en',
+          transaction: {
+            id: `tx_rl_14_en_${rlSuffix}`,
+            contactName: `@${uRlB}`,
+            signedAmount: -99,
+            originalAmount: 99,
+            originalCurrency: 'USD',
+            category: 'General',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(res14En.status).toBe(429);
+      expect(res14En.body.error).toBe('Too many requests, please try again shortly.');
+      expect(res14En.body.error).not.toContain('13');
+
+      // Read endpoints with the exact same headers remain unaffected (not 429)
+      const readRes = await request(app)
+        .get(`/api/notifications?username=${uRlA}`)
+        .set(rlHeaders);
+      expect(readRes.status).toBe(200);
+    });
+
+    test('enforces max 5 pending requests per peer and unblocks immediately once one is resolved', async () => {
+      const pendSuffix = `${antiTs}_pend`;
+      const uPA = `pa_${pendSuffix}`;
+      const uPB = `pb_${pendSuffix}`;
+      const [rA] = await Promise.all([
+        request(app).post('/api/auth/register-init').send({
+          name: 'Pending A',
+          username: uPA,
+          email: `${uPA}@fairshare-test.org`,
+          password: 'Password123!',
+        }),
+        request(app).post('/api/auth/register-init').send({
+          name: 'Pending B',
+          username: uPB,
+          email: `${uPB}@fairshare-test.org`,
+          password: 'Password123!',
+        }),
+      ]);
+      const objA = rA.body.user;
+
+      for (let i = 1; i <= 5; i++) {
+        const res = await request(app)
+          .post('/api/transactions/create-online')
+          .set('x-check-pending-limit', 'true')
+          .send({
+            senderUserId: objA.id,
+            senderUsername: uPA,
+            senderName: objA.name,
+            targetUsername: uPB,
+            transaction: {
+              id: `tx_p5_${i}_${pendSuffix}`,
+              contactName: `@${uPB}`,
+              signedAmount: -(10 + i),
+              originalAmount: 10 + i,
+              originalCurrency: 'USD',
+              category: 'General',
+              flowType: 'YOU_PAID_THEM',
+              isDirectCashflow: false,
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+        expect(res.status).toBe(200);
+      }
+
+      // 6th pending request to same peer MUST fail cleanly without disclosing '5'
+      const res6 = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-check-pending-limit', 'true')
+        .send({
+          senderUserId: objA.id,
+          senderUsername: uPA,
+          senderName: objA.name,
+          targetUsername: uPB,
+          transaction: {
+            id: `tx_p5_6_${pendSuffix}`,
+            contactName: `@${uPB}`,
+            signedAmount: -25,
+            originalAmount: 25,
+            originalCurrency: 'USD',
+            category: 'General',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(res6.status).toBe(429);
+      expect(res6.body.pendingLimitReached).toBe(true);
+      expect(res6.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
+      expect(res6.body.error).not.toContain('5');
+
+      // Confirm 1st pending request -> pending count becomes 4 -> next request succeeds
+      const cf = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: uPB,
+        senderUsername: uPA,
+        actionType: 'CONFIRM',
+        transactionId: `tx_p5_1_${pendSuffix}`,
+        amount: 11,
+        currency: 'USD',
+      });
+      expect(cf.status).toBe(200);
+
+      const resAfterConfirm = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-check-pending-limit', 'true')
+        .send({
+          senderUserId: objA.id,
+          senderUsername: uPA,
+          senderName: objA.name,
+          targetUsername: uPB,
+          transaction: {
+            id: `tx_p5_after_${pendSuffix}`,
+            contactName: `@${uPB}`,
+            signedAmount: -30,
+            originalAmount: 30,
+            originalCurrency: 'USD',
+            category: 'General',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(resAfterConfirm.status).toBe(200);
+    });
+
+    test('enforces max 40 global online requests per 24h across all peers without exposing 40', async () => {
+      const globSuffix = `${antiTs}_glob`;
+      const uGS = `gs_${globSuffix}`;
+      const rGS = await request(app).post('/api/auth/register-init').send({
+        name: 'Global Sender',
+        username: uGS,
+        email: `${uGS}@fairshare-test.org`,
+        password: 'Password123!',
+      });
+      const objGS = rGS.body.user;
+
+      // Register 9 peers (peers 0..7 get 5 requests each = 40 total; peer 8 is blocked on 41st)
+      const peerNames = Array.from({ length: 9 }, (_, i) => `gp${i}_${globSuffix}`);
+      await Promise.all(
+        peerNames.map((pName) =>
+          request(app).post('/api/auth/register-init').send({
+            name: `Global Peer ${pName}`,
+            username: pName,
+            email: `${pName}@fairshare-test.org`,
+            password: 'Password123!',
+          })
+        )
+      );
+
+      for (let pIdx = 0; pIdx < 8; pIdx++) {
+        for (let k = 1; k <= 5; k++) {
+          const res = await request(app)
+            .post('/api/transactions/create-online')
+            .set('x-check-all-limits', 'true')
+            .send({
+              senderUserId: objGS.id,
+              senderUsername: uGS,
+              senderName: objGS.name,
+              targetUsername: peerNames[pIdx],
+              transaction: {
+                id: `tx_gl_${pIdx}_${k}_${globSuffix}`,
+                contactName: `@${peerNames[pIdx]}`,
+                signedAmount: -(10 + k),
+                originalAmount: 10 + k,
+                originalCurrency: 'USD',
+                category: 'General',
+                flowType: 'YOU_PAID_THEM',
+                isDirectCashflow: false,
+                date: new Date().toISOString(),
+                mode: 'ONLINE',
+                status: 'PENDING_APPROVAL',
+              },
+            });
+          expect(res.status).toBe(200);
+        }
+      }
+
+      // 41st request to a brand-new 9th peer MUST be rejected with 429 globalQuotaExceeded (and no '40' in error)
+      const res41 = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-check-all-limits', 'true')
+        .send({
+          senderUserId: objGS.id,
+          senderUsername: uGS,
+          senderName: objGS.name,
+          targetUsername: peerNames[8],
+          lang: 'en',
+          transaction: {
+            id: `tx_gl_41_${globSuffix}`,
+            contactName: `@${peerNames[8]}`,
+            signedAmount: -20,
+            originalAmount: 20,
+            originalCurrency: 'USD',
+            category: 'General',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(res41.status).toBe(429);
+      expect(res41.body.globalQuotaExceeded).toBe(true);
+      expect(res41.body.error).toBe('Maximum limit reached. Please try again after 24 hours.');
+      expect(res41.body.error).not.toContain('40');
+    });
+
+    test('enforces 10s duplicate direct guard & 75/24h direct cap across /api/sync/backup and /api/transactions/create-online', async () => {
+      const dirSuffix = `${antiTs}_dir`;
+      const uDir = `udir_${dirSuffix}`;
+      const rDir = await request(app).post('/api/auth/register-init').send({
+        name: 'Direct User',
+        username: uDir,
+        email: `${uDir}@fairshare-test.org`,
+        password: 'Password123!',
+      });
+      const objDir = rDir.body.user;
+
+      const baseDirectTx = {
+        id: `tx_d_seed_0_${dirSuffix}`,
+        contactName: 'My Wallet',
+        isDirectCashflow: true,
+        signedAmount: -15,
+        originalAmount: 15,
+        originalCurrency: 'USD',
+        category: 'Food',
+        flowType: 'EXPENSE',
+        date: new Date().toISOString(),
+        status: 'CONFIRMED',
+      };
+
+      const seed1 = await request(app)
+        .post('/api/sync/backup')
+        .set('x-check-duplicate-guard', 'true')
+        .send({
+          userId: objDir.id,
+          accountId: objDir.id,
+          transactions: [baseDirectTx],
+          contacts: [],
+        });
+      expect(seed1.status).toBe(200);
+
+      // Immediate duplicate direct transaction with different id within 10s MUST be blocked
+      const dupRes = await request(app)
+        .post('/api/sync/backup')
+        .set('x-check-duplicate-guard', 'true')
+        .send({
+          userId: objDir.id,
+          accountId: objDir.id,
+          transactions: [
+            baseDirectTx,
+            {
+              ...baseDirectTx,
+              id: `tx_d_dup_${dirSuffix}`,
+              date: new Date().toISOString(),
+            },
+          ],
+          contacts: [],
+        });
+      expect(dupRes.status).toBe(429);
+      expect(dupRes.body.duplicateBlocked).toBe(true);
+      expect(dupRes.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
+      expect(dupRes.body.error).not.toContain('10');
+
+      // Seed up to 75 distinct direct transactions via /api/sync/backup (1 + 74 = 75)
+      const all75 = [baseDirectTx];
+      for (let i = 1; i <= 74; i++) {
+        all75.push({
+          id: `tx_d_batch_${i}_${dirSuffix}`,
+          contactName: `LocalContact_${i}`,
+          isDirectCashflow: true,
+          signedAmount: -(20 + i),
+          originalAmount: 20 + i,
+          originalCurrency: 'USD',
+          category: 'Transport',
+          flowType: 'EXPENSE',
+          date: new Date(Date.now() - i * 1000).toISOString(),
+          status: 'CONFIRMED',
+        });
+      }
+      const batch75Res = await request(app)
+        .post('/api/sync/backup')
+        .set('x-check-direct-limit', 'true')
+        .send({
+          userId: objDir.id,
+          accountId: objDir.id,
+          transactions: all75,
+          contacts: [],
+        });
+      expect(batch75Res.status).toBe(200);
+
+      // Direct transaction #76 via /api/sync/backup MUST be rejected (429) without revealing '75'
+      const batch76Res = await request(app)
+        .post('/api/sync/backup')
+        .set('x-check-direct-limit', 'true')
+        .send({
+          userId: objDir.id,
+          accountId: objDir.id,
+          transactions: [
+            ...all75,
+            {
+              id: `tx_d_76_backup_${dirSuffix}`,
+              contactName: 'LocalContact_76',
+              isDirectCashflow: true,
+              signedAmount: -500,
+              originalAmount: 500,
+              originalCurrency: 'USD',
+              category: 'Bills',
+              flowType: 'EXPENSE',
+              date: new Date().toISOString(),
+              status: 'CONFIRMED',
+            },
+          ],
+          contacts: [],
+        });
+      expect(batch76Res.status).toBe(429);
+      expect(batch76Res.body.quotaExceeded).toBe(true);
+      expect(batch76Res.body.error).not.toContain('75');
+
+      // Direct transaction #76 via /api/transactions/create-online MUST also be rejected (429) without revealing '75'
+      const onlineDir76 = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-check-direct-limit', 'true')
+        .send({
+          senderUserId: objDir.id,
+          senderUsername: uDir,
+          senderName: objDir.name,
+          targetUsername: 'local_offline_peer',
+          lang: 'en',
+          transaction: {
+            id: `tx_d_76_online_${dirSuffix}`,
+            contactName: 'Local Offline Peer',
+            isDirectDebt: true,
+            signedAmount: -250,
+            originalAmount: 250,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+        });
+      expect(onlineDir76.status).toBe(429);
+      expect(onlineDir76.body.quotaExceeded).toBe(true);
+      expect(onlineDir76.body.error).toBe('Maximum limit reached. Please try again after 24 hours.');
+      expect(onlineDir76.body.error).not.toContain('75');
+    });
+
+    test('enforces 2,000 active unsettled transactions cap without disclosing 2000', async () => {
+      const capSuffix = `${antiTs}_cap`;
+      const uCap = `ucap_${capSuffix}`;
+      const uCapPeer = `ucapp_${capSuffix}`;
+      const [rCap] = await Promise.all([
+        request(app).post('/api/auth/register-init').send({
+          name: 'Cap User',
+          username: uCap,
+          email: `${uCap}@fairshare-test.org`,
+          password: 'Password123!',
+        }),
+        request(app).post('/api/auth/register-init').send({
+          name: 'Cap Peer',
+          username: uCapPeer,
+          email: `${uCapPeer}@fairshare-test.org`,
+          password: 'Password123!',
+        }),
+      ]);
+      const objCap = rCap.body.user;
+
+      // Seed 2,000 unsettled direct debts in a single backup payload (aged > 24h so 75/24h quota is not triggered)
+      const oldDate = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+      const txs2000 = Array.from({ length: 2000 }, (_, i) => ({
+        id: `tx_cap_${i}_${capSuffix}`,
+        contactName: `CapContact_${i}`,
+        isDirectDebt: true,
+        signedAmount: -(10 + (i % 50)),
+        originalAmount: 10 + (i % 50),
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        date: oldDate,
+        status: 'CONFIRMED',
+        settled: false,
+      }));
+
+      const seed2000 = await request(app)
+        .post('/api/sync/backup')
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          userId: objCap.id,
+          accountId: objCap.id,
+          transactions: txs2000,
+          contacts: [],
+        });
+      expect(seed2000.status).toBe(200);
+
+      // Adding transaction #2001 via /api/transactions/create-online MUST fail with 429 activeLimitReached
+      const overCapOnline = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-check-active-limit', 'true')
+        .send({
+          senderUserId: objCap.id,
+          senderUsername: uCap,
+          senderName: objCap.name,
+          targetUsername: uCapPeer,
+          transaction: {
+            id: `tx_cap_2001_${capSuffix}`,
+            contactName: `@${uCapPeer}`,
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(overCapOnline.status).toBe(429);
+      expect(overCapOnline.body.activeLimitReached).toBe(true);
+      expect(overCapOnline.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
+      expect(overCapOnline.body.error).not.toContain('2000');
+      expect(overCapOnline.body.error).not.toContain('2,000');
+
+      // Adding direct transaction #2001 via /api/sync/backup MUST also fail with 429 activeLimitReached
+      const overCapBackup = await request(app)
+        .post('/api/sync/backup')
+        .set('x-check-active-limit', 'true')
+        .send({
+          userId: objCap.id,
+          accountId: objCap.id,
+          transactions: [
+            ...txs2000,
+            {
+              id: `tx_cap_2001_dir_${capSuffix}`,
+              contactName: 'CapContact_2001',
+              isDirectDebt: true,
+              signedAmount: -75,
+              originalAmount: 75,
+              originalCurrency: 'USD',
+              category: 'Loan & Repayment',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date().toISOString(),
+              status: 'CONFIRMED',
+              settled: false,
+            },
+          ],
+          contacts: [],
+        });
+      expect(overCapBackup.status).toBe(429);
+      expect(overCapBackup.body.activeLimitReached).toBe(true);
+      expect(overCapBackup.body.error).not.toContain('2000');
+    }, 45000);
+
+    test('enforces mandatory single-use AntiBotChallenge botToken on /api/auth/register-init even with spoofed Chrome User-Agent', async () => {
+      const botSuffix = `${String(antiTs).slice(-6)}b`;
+      const chromeUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+      const strippedHeaders = {
+        'x-strip-test-privileges': 'true',
+        'user-agent': chromeUA,
+      };
+
+      // 1. Missing botToken + Chrome User-Agent -> MUST be rejected (403 isBot: true)
+      const uNoTok = `bn_${botSuffix}_1`;
+      const missingRes = await request(app)
+        .post('/api/auth/register-init')
+        .set(strippedHeaders)
+        .send({
+          name: 'Spoofed Chrome Bot',
+          username: uNoTok,
+          email: `${uNoTok}@gmail.com`,
+          password: 'Password123!',
+        });
+      expect(missingRes.status).toBe(403);
+      expect(missingRes.body.isBot).toBe(true);
+
+      // 2. Fetch real AntiBotChallenge, wait >=650ms (human timing check), verify challenge -> obtain single-use token
+      const chRes = await request(app).get('/api/auth/bot-challenge').set(strippedHeaders);
+      expect(chRes.status).toBe(200);
+      const { challengeId, prompt } = chRes.body;
+      const parts = String(prompt || '').split('+').map((n: string) => Number(n.trim()));
+      const answer = parts[0] + parts[1];
+
+      await new Promise((r) => setTimeout(r, 650));
+
+      const verRes = await request(app)
+        .post('/api/auth/verify-bot-challenge')
+        .set(strippedHeaders)
+        .send({
+          challengeId,
+          answer,
+          telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 650 },
+        });
+      expect(verRes.status).toBe(200);
+      expect(verRes.body.token).toBeTruthy();
+      const singleUseToken = verRes.body.token;
+
+      // 3. Register WITH valid single-use botToken -> MUST succeed
+      const uWithTok = `ht_${botSuffix}_2`;
+      const validReg = await request(app)
+        .post('/api/auth/register-init')
+        .set(strippedHeaders)
+        .send({
+          name: 'Verified Human',
+          username: uWithTok,
+          email: `${uWithTok}@gmail.com`,
+          password: 'Password123!',
+          botToken: singleUseToken,
+        });
+      expect([200, 201]).toContain(validReg.status);
+      expect(validReg.body.success).toBe(true);
+
+      // 4. Reusing the same single-use botToken -> MUST be rejected (403 isBot: true)
+      const uReplay = `br_${botSuffix}_3`;
+      const replayReg = await request(app)
+        .post('/api/auth/register-init')
+        .set(strippedHeaders)
+        .send({
+          name: 'Replay Bot',
+          username: uReplay,
+          email: `${uReplay}@gmail.com`,
+          password: 'Password123!',
+          botToken: singleUseToken,
+        });
+      expect(replayReg.status).toBe(403);
+      expect(replayReg.body.isBot).toBe(true);
+    });
+
+    test('deduplicates stale unsettled copies when settled or rejected copies share canonical keys', () => {
+      const mixed: Partial<Transaction>[] = [
+        { id: 'tx_stale_1', status: 'PENDING_APPROVAL', settled: false },
+        { id: 'tx_mirror_1', originalTxId: 'tx_stale_1', status: 'CONFIRMED', settled: true },
+        { id: 'tx_stale_2', status: 'PENDING_APPROVAL', settled: false },
+        { id: 'tx_mirror_2', originalTxId: 'tx_stale_2', status: 'REJECTED', settled: false },
+        { id: 'tx_active_only', status: 'CONFIRMED', settled: false },
+      ];
+      expect(getActiveUnsettledTransactionCount(mixed)).toBe(1);
+    });
+
+    test('/api/sync/backup allows recreating a direct tx immediately after deleting the prior direct tx via deletedTransactionIds', async () => {
+      const delSuffix = `${String(antiTs).slice(-6)}d`;
+      const uDel = `udel_${delSuffix}`;
+      const regDel = await request(app).post('/api/auth/register-init').send({
+        name: 'Delete Recreate User',
+        username: uDel,
+        email: `${uDel}@gmail.com`,
+        password: 'Password123!',
+      });
+      expect([200, 201]).toContain(regDel.status);
+      const userObj = regDel.body.user;
+      const nowIso = new Date().toISOString();
+
+      const txFirst = {
+        id: `tx_del_1_${delSuffix}`,
+        contactName: 'Corner Store',
+        isDirectCashflow: true,
+        signedAmount: -15,
+        originalAmount: 15,
+        originalCurrency: 'USD',
+        category: 'Food',
+        flowType: 'EXPENSE',
+        date: nowIso,
+        status: 'CONFIRMED',
+      };
+
+      const seedFirst = await request(app)
+        .post('/api/sync/backup')
+        .set('x-check-duplicate-guard', 'true')
+        .send({
+          userId: userObj.id,
+          accountId: userObj.id,
+          transactions: [txFirst],
+          contacts: [],
+        });
+      expect(seedFirst.status).toBe(200);
+
+      // Recreate identical direct tx within 10s while deleting txFirst in deletedTransactionIds -> MUST succeed (200)
+      const txRecreated = {
+        ...txFirst,
+        id: `tx_del_2_${delSuffix}`,
+        date: new Date().toISOString(),
+      };
+      const recreateRes = await request(app)
+        .post('/api/sync/backup')
+        .set('x-check-duplicate-guard', 'true')
+        .send({
+          userId: userObj.id,
+          accountId: userObj.id,
+          transactions: [txRecreated],
+          deletedTransactionIds: [txFirst.id],
+          contacts: [],
+        });
+      expect(recreateRes.status).toBe(200);
+      expect(recreateRes.body.success).toBe(true);
+    });
+
+    test('/api/sync/backup-merge enforces 10s duplicate guard and 75/24h direct cap without polluting stored ledger on 429', async () => {
+      const mSuffix = `${String(antiTs).slice(-6)}m`;
+      const uMerge = `umrg_${mSuffix}`;
+      const regMerge = await request(app).post('/api/auth/register-init').send({
+        name: 'Merge Limit User',
+        username: uMerge,
+        email: `${uMerge}@gmail.com`,
+        password: 'Password123!',
+      });
+      expect([200, 201]).toContain(regMerge.status);
+      const userObj = regMerge.body.user;
+      const nowIso = new Date().toISOString();
+
+      const txMergeBase = {
+        id: `tx_mrg_1_${mSuffix}`,
+        contactName: 'Bakery',
+        isDirectCashflow: true,
+        signedAmount: -22,
+        originalAmount: 22,
+        originalCurrency: 'USD',
+        category: 'Food',
+        flowType: 'EXPENSE',
+        date: nowIso,
+        status: 'CONFIRMED',
+      };
+
+      const firstMerge = await request(app)
+        .post('/api/sync/backup-merge')
+        .set('x-check-all-limits', 'true')
+        .send({
+          userId: userObj.id,
+          accountId: userObj.id,
+          transactions: [txMergeBase],
+          contacts: [],
+        });
+      expect(firstMerge.status).toBe(200);
+
+      // Duplicate direct tx via backup-merge within 10s -> MUST be rejected (429 duplicateBlocked) and NOT persisted
+      const dupMergeRes = await request(app)
+        .post('/api/sync/backup-merge')
+        .set('x-check-all-limits', 'true')
+        .send({
+          userId: userObj.id,
+          accountId: userObj.id,
+          transactions: [
+            {
+              ...txMergeBase,
+              id: `tx_mrg_dup_${mSuffix}`,
+              date: new Date().toISOString(),
+            },
+          ],
+          contacts: [],
+        });
+      expect(dupMergeRes.status).toBe(429);
+      expect(dupMergeRes.body.duplicateBlocked).toBe(true);
+
+      const restoreAfterReject = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: userObj.id, mode: 'ONLINE' });
+      expect(restoreAfterReject.status).toBe(200);
+      expect(restoreAfterReject.body.transactions.some((t: any) => t.id === `tx_mrg_dup_${mSuffix}`)).toBe(false);
+    });
+  });
+});

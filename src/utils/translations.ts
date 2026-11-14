@@ -486,6 +486,8 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.': 'You cannot send or record a financial transaction to yourself.',
     'لا يمكنك إرسال طلب صداقة لنفسك': 'You cannot send a friend request to yourself',
     'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.': 'Maximum limit reached. Please try again after 24 hours.',
+    'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل': 'Too many requests, please try again shortly.',
+    'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل (Too Many Requests - Rate Limit Exceeded)': 'Too many requests, please try again shortly.',
     'يوجد طلب صداقة معلق بالفعل لهذا المستخدم بانتظار موافقته.': 'A pending friend request already exists for this user.',
     'طلب الصداقة غير موجود أو انتهت صلاحيته': 'Friend request not found or expired',
     'غير مصرح لك بالرد على هذا الطلب': 'Unauthorized to respond to this friend request',
@@ -503,6 +505,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تم قبول واعتماد تمديد المهلة بنجاح': 'Debt extension approved and applied successfully',
     'تم رفض طلب تمديد المهلة': 'Debt extension request rejected',
     '✓ تم تحديث تفاصيل المعاملة بنجاح': '✓ Transaction details updated successfully',
+    'تم رفض التسجيل: تم رصد نشاط آلي غير مصرح به (Bot Detected). التحقق البشري إلزامي.': 'Registration rejected: Unauthorized bot detected. Human verification required.',
   };
 
   const toArMap: Record<string, string> = {};
@@ -537,7 +540,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
       return 'Friend request not found or expired.';
     }
     if (trimmed.includes('للحد الأقصى اليومي لطلبات الصداقة')) {
-      return 'Daily friend request limit reached (15 requests). Please try tomorrow.';
+      return 'Maximum limit reached. Please try again after 24 hours.';
     }
     if (trimmed.includes('بعد 3 ساعات على الأقل')) {
       return 'Debt due date must be at least 3 hours in the future from now.';

@@ -7,12 +7,14 @@ interface AntiBotChallengeProps {
   onVerified: (isVerified: boolean, token?: string) => void;
   lang?: Language;
   className?: string;
+  requireServerToken?: boolean;
 }
 
 export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
   onVerified,
   lang = 'ar',
   className = '',
+  requireServerToken = false,
 }) => {
   const isAr = lang === 'ar';
   const [challengeId, setChallengeId] = useState<string>('');
@@ -50,7 +52,20 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       }
     } catch {}
 
-    // Fallback: local random math challenge
+    if (requireServerToken) {
+      setChallengeId('');
+      setQuestion('');
+      setLocalAnswer(null);
+      setErrorMsg(
+        isAr
+          ? 'تعذر الاتصال بالسيرفر لتحميل التحقق الأمني، يرجى المحاولة مجدداً'
+          : 'Unable to reach the server to load the security challenge. Please retry.'
+      );
+      setLoading(false);
+      return;
+    }
+
+    // Fallback: local random math challenge (only for optional client checks)
     const a = Math.floor(2 + Math.random() * 8);
     const b = Math.floor(1 + Math.random() * 8);
     const sum = a + b;
@@ -120,7 +135,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     setErrorMsg(null);
 
     // If local fallback was used
-    if (localAnswer !== null) {
+    if (localAnswer !== null && !requireServerToken) {
       if (ansNum === localAnswer) {
         setIsVerified(true);
         setIsBotDetected(false);
@@ -130,6 +145,16 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
         setErrorMsg(isAr ? 'إجابة غير صحيحة، حاول مجدداً' : 'Incorrect answer, please try again');
         fetchNewChallenge();
       }
+      setLoading(false);
+      return;
+    }
+
+    if (!challengeId) {
+      setErrorMsg(
+        isAr
+          ? 'يرجى تحديث السؤال للاتصال بالسيرفر أولاً'
+          : 'Please refresh the challenge to connect to the server first.'
+      );
       setLoading(false);
       return;
     }

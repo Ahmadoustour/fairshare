@@ -1315,9 +1315,259 @@ export function isDailyPeerRejectionShieldActive(
   return getDailyPeerRejectionShieldCount(transactions, params) >= 3;
 }
 
+export const MAX_DAILY_ONLINE_REQUESTS_PER_PEER = 7;
+export const MAX_DAILY_ONLINE_REQUESTS_GLOBAL = 40;
+export const MAX_PENDING_REQUESTS_PER_PEER = 5;
+export const MAX_DAILY_DIRECT_TRANSACTIONS = 75;
+export const MAX_ACTIVE_UNSETTLED_TRANSACTIONS = 2000;
+
+/**
+ * Counts NEW outgoing online transaction requests across ALL peers within the rolling last 24 hours
+ * (excludes settlement requests and direct entries; deduplicated by originalTxId || id).
+ */
+export function getDailyGlobalOnlineRequestCount(
+  transactions: Partial<Transaction>[],
+  myUsername?: string,
+  nowMs: number = Date.now()
+): number {
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  const myClean = cleanUsername(myUsername);
+  const seenKeys = new Set<string>();
+  let count = 0;
+
+  for (const t of transactions) {
+    if (!t) continue;
+    if (t.isDirectCashflow || t.isDirectDebt) continue;
+    if (isSettlementTransaction(t)) continue;
+
+    if (myClean && t.senderUsername && cleanUsername(t.senderUsername) !== myClean) continue;
+    if (
+      myClean &&
+      t.targetUsername &&
+      cleanUsername(t.targetUsername) === myClean &&
+      (!t.senderUsername || cleanUsername(t.senderUsername) !== myClean)
+    ) {
+      continue;
+    }
+    if (!t.targetUsername && !(t.contactName && String(t.contactName).startsWith('@'))) continue;
+
+    const txTime = new Date(t.date || t.createdAt || '').getTime();
+    if (isNaN(txTime) || nowMs - txTime >= WINDOW_MS || txTime > nowMs + 60000) continue;
+
+    const key = String(t.originalTxId || t.id || '');
+    if (key) {
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+    }
+    count++;
+  }
+
+  return count;
+}
+
+/**
+ * Counts currently PENDING_APPROVAL outgoing online requests sent by the user to a specific peer
+ * (excludes settlement requests and direct entries).
+ */
+export function getPendingRequestCountForPeer(
+  transactions: Partial<Transaction>[],
+  params: {
+    myUsername?: string;
+    contactId?: string;
+    contactName?: string;
+    targetUsername?: string;
+  }
+): number {
+  const myClean = cleanUsername(params.myUsername);
+  const contactIdentifier = String(params.contactName || '').trim().toLowerCase();
+  const targetClean = cleanUsername(params.targetUsername || params.contactName);
+  const seenKeys = new Set<string>();
+  let count = 0;
+
+  for (const t of transactions) {
+    if (!t) continue;
+    if (t.status !== 'PENDING_APPROVAL') continue;
+    if (t.isDirectCashflow || t.isDirectDebt) continue;
+    if (isSettlementTransaction(t)) continue;
+
+    if (myClean && t.senderUsername && cleanUsername(t.senderUsername) !== myClean) continue;
+    if (
+      myClean &&
+      t.targetUsername &&
+      cleanUsername(t.targetUsername) === myClean &&
+      (!t.senderUsername || cleanUsername(t.senderUsername) !== myClean)
+    ) {
+      continue;
+    }
+
+    const matchesContact =
+      Boolean(params.contactId && t.contactId && t.contactId === params.contactId) ||
+      Boolean(contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
+      Boolean(targetClean && t.targetUsername && cleanUsername(t.targetUsername) === targetClean) ||
+      Boolean(targetClean && t.contactName && cleanUsername(t.contactName) === targetClean);
+
+    if (!matchesContact) continue;
+
+    const key = String(t.originalTxId || t.id || '');
+    if (key) {
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+    }
+    count++;
+  }
+
+  return count;
+}
+
+/**
+ * Counts direct transactions (direct debts and direct cashflows) created within the rolling last 24 hours.
+ */
+export function getDailyDirectTransactionCount(
+  transactions: Partial<Transaction>[],
+  nowMs: number = Date.now()
+): number {
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  const seenKeys = new Set<string>();
+  let count = 0;
+
+  for (const t of transactions) {
+    if (!t) continue;
+    const isDirect = Boolean(t.isDirectDebt || (t.isDirectCashflow && !t.isRequestCashflow));
+    if (!isDirect) continue;
+    if (isSettlementTransaction(t)) continue;
+
+    const txTime = new Date(t.date || t.createdAt || '').getTime();
+    if (isNaN(txTime) || nowMs - txTime >= WINDOW_MS || txTime > nowMs + 60000) continue;
+
+    const key = String(t.originalTxId || t.id || '');
+    if (key) {
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+    }
+    count++;
+  }
+
+  return count;
+}
+
+/**
+ * Counts active unsettled, non-rejected transactions in the account ledger.
+ */
+export function getActiveUnsettledTransactionCount(
+  transactions: Partial<Transaction>[]
+): number {
+  const inactiveKeys = new Set<string>();
+  for (const t of transactions) {
+    if (!t) continue;
+    const isSettle = isSettlementTransaction(t);
+    const isInactive =
+      Boolean(t.settled) ||
+      t.status === 'REJECTED' ||
+      (isSettle && t.status === 'CONFIRMED');
+    if (isInactive) {
+      if (t.id) inactiveKeys.add(String(t.id));
+      if (t.originalTxId && (!isSettle || String(t.id || '').startsWith('tx_mirror_') || String(t.originalTxId).startsWith('tx-settle-'))) {
+        inactiveKeys.add(String(t.originalTxId));
+      }
+    }
+  }
+
+  const seenKeys = new Set<string>();
+  let count = 0;
+
+  for (const t of transactions) {
+    if (!t) continue;
+    const isSettle = isSettlementTransaction(t);
+    if (t.settled || t.status === 'REJECTED') continue;
+    if (isSettle && t.status === 'CONFIRMED') continue;
+    const idStr = t.id ? String(t.id) : '';
+    const origStr =
+      t.originalTxId && (!isSettle || idStr.startsWith('tx_mirror_') || String(t.originalTxId).startsWith('tx-settle-'))
+        ? String(t.originalTxId)
+        : '';
+    if ((idStr && inactiveKeys.has(idStr)) || (origStr && inactiveKeys.has(origStr))) continue;
+
+    const key = origStr || idStr;
+    if (key) {
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+    }
+    count++;
+  }
+
+  return count;
+}
+
+export const DIRECT_DUPLICATE_WINDOW_MS = 10 * 1000;
+
+/**
+ * Prevents identical direct transactions (same amount, direction, contact, category, currency)
+ * within a 10-second window so client and server stay synchronized on duplicate protection.
+ */
+export function isDuplicateDirectTransaction(
+  candidate: {
+    id?: string;
+    isDirectDebt?: boolean;
+    isDirectCashflow?: boolean;
+    isRequestCashflow?: boolean;
+    originalAmount?: number;
+    signedAmount?: number;
+    targetUsername?: string;
+    contactName?: string;
+    category?: string;
+    originalCurrency?: string;
+    date?: string;
+    createdAt?: string;
+  },
+  existingTransactions: Partial<Transaction>[],
+  nowMs: number = Date.now()
+): boolean {
+  const isCandidateDirect = Boolean(
+    candidate.isDirectDebt || (candidate.isDirectCashflow && !candidate.isRequestCashflow)
+  );
+  if (!isCandidateDirect) return false;
+
+  const candAmt =
+    Math.round(Math.abs(Number(candidate.originalAmount ?? candidate.signedAmount ?? 0)) * 100) / 100;
+  const candSign = (Number(candidate.signedAmount) || 0) < 0 ? -1 : 1;
+  const candTarget = cleanUsername(candidate.targetUsername || candidate.contactName || '');
+  const candCat = String(candidate.category || '').trim().toLowerCase();
+  const candCurr = String(candidate.originalCurrency || 'USD').trim().toUpperCase();
+  const candTime = new Date(candidate.date || candidate.createdAt || nowMs).getTime();
+
+  for (const ex of existingTransactions) {
+    if (!ex) continue;
+    const isExDirect = Boolean(ex.isDirectDebt || (ex.isDirectCashflow && !ex.isRequestCashflow));
+    if (!isExDirect || isSettlementTransaction(ex)) continue;
+    if (candidate.id && ex.id && candidate.id === ex.id) continue;
+
+    const exTime = new Date(ex.date || ex.createdAt || '').getTime();
+    if (isNaN(exTime) || Math.abs(candTime - exTime) > DIRECT_DUPLICATE_WINDOW_MS) continue;
+
+    const exAmt = Math.round(Math.abs(Number(ex.originalAmount ?? ex.signedAmount ?? 0)) * 100) / 100;
+    const exSign = (Number(ex.signedAmount) || 0) < 0 ? -1 : 1;
+    const exTarget = cleanUsername(ex.targetUsername || ex.contactName || '');
+    const exCat = String(ex.category || '').trim().toLowerCase();
+    const exCurr = String(ex.originalCurrency || 'USD').trim().toUpperCase();
+
+    if (
+      candAmt === exAmt &&
+      candSign === exSign &&
+      candTarget === exTarget &&
+      candCat === exCat &&
+      candCurr === exCurr
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export const UNIFIED_LIMIT_REACHED_AR = 'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.';
 export const UNIFIED_LIMIT_REACHED_EN = 'Maximum limit reached. Please try again after 24 hours.';
 
 export function getUnifiedLimitReachedMessage(isArabic: boolean = true): string {
   return isArabic ? UNIFIED_LIMIT_REACHED_AR : UNIFIED_LIMIT_REACHED_EN;
 }
+

@@ -1123,6 +1123,76 @@ function isSameServerTransactionEntity(a: any, b: any): boolean {
   );
 }
 
+interface ServerTxIndex {
+  txs: any[];
+  byId: Map<string, number>;
+  nonSettleByKey: Map<string, number>;
+  settleByKey: Map<string, number>;
+}
+
+function buildServerTxIndex(txs: any[]): ServerTxIndex {
+  const byId = new Map<string, number>();
+  const nonSettleByKey = new Map<string, number>();
+  const settleByKey = new Map<string, number>();
+
+  for (let i = 0; i < txs.length; i++) {
+    const t = txs[i];
+    if (!t) continue;
+    if (t.id) {
+      const idStr = String(t.id);
+      if (!byId.has(idStr)) byId.set(idStr, i);
+    }
+    const canon = getCanonicalTxKeyServer(t);
+    if (isServerSettlementTx(t)) {
+      if (t.id) {
+        const idStr = String(t.id);
+        if (!settleByKey.has(idStr)) settleByKey.set(idStr, i);
+      }
+      if (canon && !settleByKey.has(canon)) settleByKey.set(canon, i);
+    } else {
+      if (t.id) {
+        const idStr = String(t.id);
+        if (!nonSettleByKey.has(idStr)) nonSettleByKey.set(idStr, i);
+      }
+      if (t.originalTxId) {
+        const origStr = String(t.originalTxId);
+        if (!nonSettleByKey.has(origStr)) nonSettleByKey.set(origStr, i);
+      }
+      if (canon && !nonSettleByKey.has(canon)) nonSettleByKey.set(canon, i);
+    }
+  }
+
+  return { txs, byId, nonSettleByKey, settleByKey };
+}
+
+function findSameServerTxInIndex(index: ServerTxIndex, candidate: any): any | undefined {
+  if (!candidate) return undefined;
+  let bestIdx = Infinity;
+
+  if (candidate.id) {
+    const idx = index.byId.get(String(candidate.id));
+    if (idx !== undefined && idx < bestIdx) bestIdx = idx;
+  }
+
+  const canon = getCanonicalTxKeyServer(candidate);
+  const keyMap = isServerSettlementTx(candidate) ? index.settleByKey : index.nonSettleByKey;
+
+  if (candidate.id) {
+    const idx = keyMap.get(String(candidate.id));
+    if (idx !== undefined && idx < bestIdx) bestIdx = idx;
+  }
+  if (!isServerSettlementTx(candidate) && candidate.originalTxId) {
+    const idx = keyMap.get(String(candidate.originalTxId));
+    if (idx !== undefined && idx < bestIdx) bestIdx = idx;
+  }
+  if (canon) {
+    const idx = keyMap.get(canon);
+    if (idx !== undefined && idx < bestIdx) bestIdx = idx;
+  }
+
+  return bestIdx < index.txs.length ? index.txs[bestIdx] : undefined;
+}
+
 /**
  * Canonical server-side contact debt balance recalculation.
  * Matches client-side `calculateContactDebtMetrics` semantics:
@@ -1286,6 +1356,109 @@ function getSettlementLimitResetTimestampServer(
 }
 
 const MAX_SETTLEMENTS_PER_CYCLE_SERVER = 3;
+const MAX_DAILY_ONLINE_REQUESTS_PER_PEER_SERVER = 7;
+const MAX_DAILY_ONLINE_REQUESTS_GLOBAL_SERVER = 40;
+const MAX_PENDING_REQUESTS_PER_PEER_SERVER = 5;
+const MAX_DAILY_DIRECT_TRANSACTIONS_SERVER = 75;
+const MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER = 2000;
+const DIRECT_DUPLICATE_WINDOW_MS_SERVER = 10 * 1000; // 10 seconds
+
+function isDirectTxServer(t: any): boolean {
+  if (!t || typeof t !== 'object') return false;
+  return Boolean(t.isDirectDebt || (t.isDirectCashflow && !t.isRequestCashflow));
+}
+
+function isDuplicateDirectTxServer(candidate: any, existingList: any[], nowMs: number = Date.now()): boolean {
+  if (!isDirectTxServer(candidate)) return false;
+  const candAmt = Math.round(Math.abs(Number(candidate.originalAmount ?? candidate.signedAmount ?? 0)) * 100) / 100;
+  const candSign = (Number(candidate.signedAmount) || 0) < 0 ? -1 : 1;
+  const candTarget = sanitizeUsername(candidate.targetUsername || candidate.contactName || '');
+  const candCat = String(candidate.category || '').trim().toLowerCase();
+  const candCurr = String(candidate.originalCurrency || 'USD').trim().toUpperCase();
+  const candTime = new Date(candidate.date || candidate.createdAt || nowMs).getTime();
+
+  for (const ex of existingList) {
+    if (!ex || !isDirectTxServer(ex)) continue;
+    if (ex.id && candidate.id && ex.id === candidate.id) continue;
+    const exTime = new Date(ex.date || ex.createdAt || '').getTime();
+    if (isNaN(exTime) || Math.abs(candTime - exTime) > DIRECT_DUPLICATE_WINDOW_MS_SERVER) continue;
+
+    const exAmt = Math.round(Math.abs(Number(ex.originalAmount ?? ex.signedAmount ?? 0)) * 100) / 100;
+    const exSign = (Number(ex.signedAmount) || 0) < 0 ? -1 : 1;
+    const exTarget = sanitizeUsername(ex.targetUsername || ex.contactName || '');
+    const exCat = String(ex.category || '').trim().toLowerCase();
+    const exCurr = String(ex.originalCurrency || 'USD').trim().toUpperCase();
+
+    if (
+      candAmt === exAmt &&
+      candSign === exSign &&
+      candTarget === exTarget &&
+      candCat === exCat &&
+      candCurr === exCurr
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function countDailyDirectTxsServer(transactions: any[], nowMs: number = Date.now()): number {
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  const seenDirect = new Set<string>();
+  let count = 0;
+  for (const t of transactions) {
+    if (!t || !isDirectTxServer(t) || isServerSettlementTx(t)) continue;
+    const tTime = new Date(t.date || t.createdAt || '').getTime();
+    if (isNaN(tTime) || nowMs - tTime >= oneDayMs || tTime > nowMs + 60000) continue;
+    const k = String(t.originalTxId || t.id || '');
+    if (k) {
+      if (seenDirect.has(k)) continue;
+      seenDirect.add(k);
+    }
+    count++;
+  }
+  return count;
+}
+
+function countActiveUnsettledTxsServer(transactions: any[]): number {
+  const inactiveKeys = new Set<string>();
+  for (const t of transactions) {
+    if (!t) continue;
+    const isSettle = isServerSettlementTx(t);
+    const isInactive =
+      Boolean(t.settled) ||
+      t.status === 'REJECTED' ||
+      (isSettle && t.status === 'CONFIRMED');
+    if (isInactive) {
+      if (t.id) inactiveKeys.add(String(t.id));
+      if (t.originalTxId && (!isSettle || String(t.id || '').startsWith('tx_mirror_') || String(t.originalTxId).startsWith('tx-settle-'))) {
+        inactiveKeys.add(String(t.originalTxId));
+      }
+    }
+  }
+
+  const seenActive = new Set<string>();
+  let activeCount = 0;
+  for (const t of transactions) {
+    if (!t || t.settled || t.status === 'REJECTED') continue;
+    const isSettle = isServerSettlementTx(t);
+    if (isSettle && t.status === 'CONFIRMED') continue;
+    const idStr = t.id ? String(t.id) : '';
+    const origStr =
+      t.originalTxId && (!isSettle || idStr.startsWith('tx_mirror_') || String(t.originalTxId).startsWith('tx-settle-'))
+        ? String(t.originalTxId)
+        : '';
+    if ((idStr && inactiveKeys.has(idStr)) || (origStr && inactiveKeys.has(origStr))) continue;
+
+    const k = origStr || idStr;
+    if (k) {
+      if (seenActive.has(k)) continue;
+      seenActive.add(k);
+    }
+    activeCount++;
+  }
+  return activeCount;
+}
 
 function resolveLinkedDebtIdsServer(
   debtId: string,
@@ -3442,6 +3615,109 @@ export const GLOBAL_RATE_LIMIT_WINDOW_MS = 60 * 1000; // 60-second sliding windo
 export const GLOBAL_RATE_LIMIT_MAX_REQUESTS = 180; // 180 requests per minute per IP / identity
 export const SIMULATED_STRICT_RATE_LIMIT = 5; // For explicit testing
 
+export const txWriteRateLimitStore = new Map<string, RateLimitEntry>();
+export const TX_WRITE_RATE_LIMIT_MAX_REQUESTS = 13; // 13 transaction write operations per minute
+
+const TX_WRITE_MUTATION_PATHS = new Set([
+  '/api/transactions/create-online',
+  '/transactions/create-online',
+  '/api/transactions/respond-online',
+  '/transactions/respond-online',
+  '/api/transactions/resolve-pending',
+  '/transactions/resolve-pending',
+  '/api/transactions/extend-debt',
+  '/transactions/extend-debt',
+  '/api/transactions/send-debt-reminder',
+  '/transactions/send-debt-reminder',
+  '/api/transactions/edit-pending',
+  '/transactions/edit-pending',
+  '/api/transactions/delete-direct',
+  '/transactions/delete-direct',
+  '/api/transactions/delete',
+  '/transactions/delete',
+  '/api/transactions/edit-direct',
+  '/transactions/edit-direct',
+  '/api/transactions/modify-debt',
+  '/transactions/modify-debt',
+  '/api/transactions/partial-repayment',
+  '/transactions/partial-repayment',
+  '/api/ledger/settle',
+  '/ledger/settle',
+  '/api/transactions/settle',
+  '/transactions/settle',
+  '/api/transactions/settle-multi-debt',
+  '/transactions/settle-multi-debt',
+  '/api/debts/netting',
+  '/debts/netting',
+  '/api/transactions/netting',
+  '/transactions/netting',
+  '/api/transactions/tri-currency-settle',
+  '/transactions/tri-currency-settle',
+]);
+
+function checkTxWriteRateLimit(req: express.Request, res: express.Response): boolean {
+  const isSimulatedTxWriteTest = req.headers['x-simulate-tx-write-rate-limit'] === 'true';
+  if (!isSimulatedTxWriteTest && isAuthorizedLiveTestBot(req)) {
+    return true;
+  }
+
+  const threat = extractThreatContext(req);
+  const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
+  const rawCookie = String(req.headers['cookie'] || '');
+  const cookieMatch = rawCookie.match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
+  const cookieToken = cookieMatch ? decodeURIComponent(cookieMatch[1].trim()) : '';
+  const effectiveToken = authHeader || cookieToken;
+  const identityHint = String(
+    req.body?.senderUserId ||
+    req.body?.userId ||
+    req.body?.senderUsername ||
+    req.body?.actorUsername ||
+    req.body?.username ||
+    ''
+  ).trim().toLowerCase();
+  const clientId = effectiveToken
+    ? `txw:auth:${effectiveToken.slice(0, 32)}`
+    : identityHint
+      ? `txw:user:${identityHint}:${threat.ip}`
+      : `txw:client:${threat.ip}:${threat.deviceId || 'dev'}`;
+
+  const now = Date.now();
+  const windowStart = now - GLOBAL_RATE_LIMIT_WINDOW_MS;
+  let entry = txWriteRateLimitStore.get(clientId);
+  if (!entry) {
+    entry = { timestamps: [] };
+    txWriteRateLimitStore.set(clientId, entry);
+  }
+  entry.timestamps = entry.timestamps.filter((ts) => ts > windowStart);
+
+  if (txWriteRateLimitStore.size > 2000) {
+    for (const [key, val] of txWriteRateLimitStore.entries()) {
+      if (!val.timestamps || val.timestamps.length === 0 || val.timestamps[val.timestamps.length - 1] <= windowStart) {
+        txWriteRateLimitStore.delete(key);
+      }
+    }
+  }
+
+  if (entry.timestamps.length >= TX_WRITE_RATE_LIMIT_MAX_REQUESTS) {
+    const oldest = entry.timestamps[0] || now;
+    const retryAfter = Math.max(1, Math.ceil((oldest + GLOBAL_RATE_LIMIT_WINDOW_MS - now) / 1000));
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    res.setHeader('Retry-After', String(retryAfter));
+    res.status(429).json({
+      success: false,
+      rateLimitExceeded: true,
+      error: isAr
+        ? 'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل'
+        : 'Too many requests, please try again shortly.',
+      retryAfter,
+    });
+    return false;
+  }
+
+  entry.timestamps.push(now);
+  return true;
+}
+
 // Helper to set secure HTTP-only cookies if needed
 export function setSecureAuthCookie(res: express.Response, name: string, value: string, maxAgeMs = 30 * 24 * 3600 * 1000) {
   const isProd = process.env.NODE_ENV === 'production';
@@ -3475,6 +3751,11 @@ app.use((req, res, next) => {
   // Exempt authorized live test bot unless explicitly running a rate limit test
   const isSimulatedTest = req.headers['x-simulate-rate-limit-test'] === 'true';
   if (!isSimulatedTest && isAuthorizedLiveTestBot(req)) {
+    if (req.headers['x-simulate-tx-write-rate-limit'] === 'true' && req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(path)) {
+      if (!checkTxWriteRateLimit(req, res)) {
+        return;
+      }
+    }
     return next();
   }
 
@@ -3527,6 +3808,13 @@ app.use((req, res, next) => {
   res.setHeader('RateLimit-Limit', String(maxAllowed));
   res.setHeader('RateLimit-Remaining', String(Math.max(0, maxAllowed - entry.timestamps.length)));
   res.setHeader('RateLimit-Reset', String(Math.ceil(GLOBAL_RATE_LIMIT_WINDOW_MS / 1000)));
+
+  if (req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(path)) {
+    if (!checkTxWriteRateLimit(req, res)) {
+      return;
+    }
+  }
+
   next();
 });
 
@@ -3601,6 +3889,7 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   pendingPasswordResets.clear();
   loginFailedAttempts.clear();
   threatStore.clear();
+  txWriteRateLimitStore.clear();
   botVerifiedTokens.clear();
   botChallenges.clear();
   deviceSubaccountCreations.clear();
@@ -5701,15 +5990,12 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       });
     }
 
-    // Strict Bot Check: Reject unauthorized bots unless valid botToken is provided
+    // Strict Bot Check: Reject any non-authorized registration without a valid single-use AntiBotChallenge token
     const isLiveBot = isAuthorizedLiveTestBot(req);
-    const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
-    const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const regBotToken = req.body?.botToken || req.headers['x-bot-token'];
     const hasValidToken = regBotToken ? isBotTokenValid(regBotToken, req) : false;
-    const isSuspectBot = !isLiveBot && (isBotClient || req.headers['x-simulate-unauthorized-bot'] === 'true');
 
-    if ((isSuspectBot && !hasValidToken) || (regBotToken && !hasValidToken)) {
+    if ((!isLiveBot && !hasValidToken) || (regBotToken && !hasValidToken)) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -8681,9 +8967,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
+    const serverExistingIndex = buildServerTxIndex(serverExistingTxs);
     let mergedTransactions: any[] = [];
     for (const clientTx of sanitizedTransactions) {
-      const serverMatch = serverExistingTxs.find((stx) => isSameServerTransactionEntity(stx, clientTx));
+      const serverMatch = findSameServerTxInIndex(serverExistingIndex, clientTx);
       if (serverMatch) {
         const serverFinalized = serverMatch.status === 'CONFIRMED' || serverMatch.status === 'REJECTED';
         const clientFinalized = clientTx.status === 'CONFIRMED' || clientTx.status === 'REJECTED';
@@ -8839,7 +9126,103 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       ? req.body.deletedTransactionIds.map((id: any) => String(id).trim())
       : [];
     const deletedTxSet = new Set(deletedTxIds);
+    const isTxDeletedInBackup = (t: any): boolean =>
+      Boolean(
+        t &&
+          ((t.id && deletedTxSet.has(String(t.id))) ||
+            (t.originalTxId && deletedTxSet.has(String(t.originalTxId))))
+      );
 
+    // Security Guard on /api/sync/backup for newly added direct transactions:
+    // enforces 13/min tx write rate limit, 75 direct/24h, 10s duplicate guard, and 2,000 active unsettled cap
+    const newlyAddedDirectTxs = sanitizedTransactions.filter(
+      (c: any) =>
+        !isTxDeletedInBackup(c) &&
+        isDirectTxServer(c) &&
+        !isServerSettlementTx(c) &&
+        !findSameServerTxInIndex(serverExistingIndex, c)
+    );
+    if (newlyAddedDirectTxs.length > 0) {
+      const isBackupTestReq = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const bypassBackupQuota = isBackupTestReq && (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
+      const enforceBackupLimits =
+        (!isBackupTestReq && !bypassBackupQuota) ||
+        req.headers['x-check-quota'] === 'true' ||
+        req.headers['x-check-direct-limit'] === 'true' ||
+        req.headers['x-check-active-limit'] === 'true' ||
+        req.headers['x-check-duplicate-guard'] === 'true' ||
+        req.headers['x-check-all-limits'] === 'true';
+
+      if (!checkTxWriteRateLimit(req, res)) {
+        return;
+      }
+
+      if (enforceBackupLimits) {
+        const nowMs = Date.now();
+
+        // 10s duplicate direct guard (against non-deleted existing server txs AND earlier items in the same batch)
+        const dupPool: any[] = serverExistingTxs.filter((t: any) => !isTxDeletedInBackup(t));
+        for (const newDirect of newlyAddedDirectTxs) {
+          if (isDuplicateDirectTxServer(newDirect, dupPool, nowMs)) {
+            return res.status(429).json({
+              success: false,
+              duplicateBlocked: true,
+              error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+            });
+          }
+          dupPool.push(newDirect);
+        }
+
+        // Aggregate across mergedTransactions + omitted active server txs + distinct sub-account ONLINE ledgers (excluding deleted & stale sameModeKeys mirrors)
+        const mergedInProgressIndex = buildServerTxIndex(mergedTransactions);
+        const sameModeKeySet = new Set(sameModeKeys);
+        const allUserBackupTxs: any[] = mergedTransactions.filter((t: any) => !isTxDeletedInBackup(t));
+        for (const oldTx of serverExistingTxs) {
+          if (!oldTx || !oldTx.id || isTxDeletedInBackup(oldTx)) continue;
+          if (oldTx.status === 'REJECTED' || oldTx.status === 'CANCELLED') continue;
+          if (!findSameServerTxInIndex(mergedInProgressIndex, oldTx)) {
+            allUserBackupTxs.push(oldTx);
+          }
+        }
+        for (const [k, lEntry] of Object.entries(ledgers)) {
+          if (
+            !sameModeKeySet.has(k) &&
+            k.startsWith(`${userId}_`) &&
+            k.endsWith('_ONLINE') &&
+            !k.endsWith('_accounts_list') &&
+            Array.isArray(lEntry?.transactions)
+          ) {
+            for (const lt of lEntry.transactions) {
+              if (!isTxDeletedInBackup(lt)) {
+                allUserBackupTxs.push(lt);
+              }
+            }
+          }
+        }
+
+        // 75 direct transactions / 24h cap
+        const direct24hCount = countDailyDirectTxsServer(allUserBackupTxs, nowMs);
+        if (direct24hCount > MAX_DAILY_DIRECT_TRANSACTIONS_SERVER) {
+          return res.status(429).json({
+            success: false,
+            quotaExceeded: true,
+            error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+          });
+        }
+
+        // 2,000 active unsettled transactions cap
+        const activeBackupCount = countActiveUnsettledTxsServer(allUserBackupTxs);
+        if (activeBackupCount > MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER) {
+          return res.status(429).json({
+            success: false,
+            activeLimitReached: true,
+            error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+          });
+        }
+      }
+    }
+
+    const mergedIndex = buildServerTxIndex(mergedTransactions);
     for (const oldTx of serverExistingTxs) {
       if (!oldTx || !oldTx.id) continue;
 
@@ -8849,7 +9232,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       // 4. Rejected / Cancelled transactions that client omitted: user cleared them from history! Never resurrect!
       if (oldTx.status === 'REJECTED' || oldTx.status === 'CANCELLED') continue;
 
-      const alreadyInMerged = mergedTransactions.some((t: any) => isSameServerTransactionEntity(t, oldTx));
+      const alreadyInMerged = Boolean(findSameServerTxInIndex(mergedIndex, oldTx));
       if (!alreadyInMerged) {
         mergedTransactions.push(oldTx);
       }
@@ -11304,62 +11687,144 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
 
-    // Quota rule: Max 7 NEW online transaction requests per 24 hours per person (counterparty)
-    // Excludes settlement requests and direct entries!
+    // Quota rules for NEW transactions across all types (production always enforced; test honors explicit flags):
+    // - Max 2,000 active unsettled transactions per account
+    // - Direct entries: Max 75/24h + 10s duplicate guard
+    // - Online peer requests (non-settlement, non-direct): Max 40/24h global, 7/24h per peer, 5 pending per peer, 3 consecutive rejections shield
+    const enforceAllLimits =
+      (!isTestReq && !bypass24hQuota) ||
+      req.headers['x-check-quota'] === 'true' ||
+      req.headers['x-check-all-limits'] === 'true';
+
+    // Collect sender's ledger transactions across matching keys once
+    const ledgersForQuota = getLedgers();
+    const senderEntriesForQuota = Object.entries(ledgersForQuota).filter(([k]) =>
+      k.startsWith(`${senderUserId}_`) || (sender?.id && k.startsWith(`${sender.id}_`)) || (cleanSenderUser && k.startsWith(`${cleanSenderUser}_`))
+    );
+    const senderAllTxsForQuota: any[] = [];
+    for (const [, lEntry] of senderEntriesForQuota) {
+      if (Array.isArray(lEntry?.transactions)) {
+        senderAllTxsForQuota.push(...lEntry.transactions);
+      }
+    }
+
+    // 1. Active Unsettled Cap (2,000)
+    const enforceActiveLimit = enforceAllLimits || req.headers['x-check-active-limit'] === 'true';
+    if (enforceActiveLimit && !isNewSettlementReq) {
+      const activeCount = countActiveUnsettledTxsServer(senderAllTxsForQuota);
+      if (activeCount >= MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER) {
+        return res.status(429).json({
+          success: false,
+          activeLimitReached: true,
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+        });
+      }
+    }
+
+    // 2. Direct Transactions Limits (75/24h + 10s duplicate guard)
+    const isDirectTxInput = isDirectTxServer(transaction);
+    const enforceDirectLimits =
+      (!isTestReq && !bypass24hQuota) ||
+      req.headers['x-check-direct-limit'] === 'true' ||
+      req.headers['x-check-duplicate-guard'] === 'true' ||
+      req.headers['x-check-all-limits'] === 'true';
+    if (isDirectTxInput && !isNewSettlementReq && enforceDirectLimits) {
+      const nowMs = Date.now();
+
+      if ((!isTestReq && !bypass24hQuota) || req.headers['x-check-duplicate-guard'] === 'true' || req.headers['x-check-all-limits'] === 'true') {
+        if (isDuplicateDirectTxServer(transaction, senderAllTxsForQuota, nowMs)) {
+          return res.status(429).json({
+            success: false,
+            duplicateBlocked: true,
+            error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+          });
+        }
+      }
+
+      if ((!isTestReq && !bypass24hQuota) || req.headers['x-check-direct-limit'] === 'true' || req.headers['x-check-all-limits'] === 'true') {
+        const direct24hCount = countDailyDirectTxsServer(senderAllTxsForQuota, nowMs);
+        if (direct24hCount >= MAX_DAILY_DIRECT_TRANSACTIONS_SERVER) {
+          return res.status(429).json({
+            success: false,
+            quotaExceeded: true,
+            error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+          });
+        }
+      }
+    }
+
+    // 3. Online New Request Quotas (40 global/24h, 7/24h per peer, 5 pending per peer, 3 consecutive rejections shield)
     if (
       !isNewSettlementReq &&
-      !transaction.isDirectCashflow &&
-      !transaction.isDirectDebt &&
+      !isDirectTxInput &&
       !bypass24hQuota &&
-      (!isTestReq || req.headers['x-check-quota'] === 'true')
+      (!isTestReq || req.headers['x-check-quota'] === 'true' || req.headers['x-check-pending-limit'] === 'true' || req.headers['x-check-all-limits'] === 'true')
     ) {
-      const ledgers = getLedgers();
       const nowMs = Date.now();
       const oneDayMs = 24 * 60 * 60 * 1000;
       let countIn24h = 0;
+      let global24hCount = 0;
+      let pendingForPeerCount = 0;
 
-      const checkEntries = Object.entries(ledgers).filter(([k]) =>
-        k.startsWith(`${senderUserId}_`) || (sender?.id && k.startsWith(`${sender.id}_`)) || (cleanSenderUser && k.startsWith(`${cleanSenderUser}_`))
-      );
+      const seenGlobalKeys = new Set<string>();
+      const seenPendingKeys = new Set<string>();
       const seen24hTxKeys = new Set<string>();
       const peerTimeline = new Map<string, { status: string; timeMs: number }>();
-      for (const [, lEntry] of checkEntries) {
-        if (!Array.isArray(lEntry?.transactions)) continue;
-        for (const t of lEntry.transactions) {
-          if (!t || t.isDirectCashflow || t.isDirectDebt) continue;
-          if (isServerSettlementTx(t)) continue;
 
-          const tTarget = sanitizeUsername(t.targetUsername || t.contactName);
-          const tSender = sanitizeUsername(t.senderUsername);
-          if (tTarget !== cleanTargetUser || (tSender && tSender !== cleanSenderUser)) continue;
+      for (const t of senderAllTxsForQuota) {
+        if (!t || t.isDirectCashflow || t.isDirectDebt) continue;
+        if (isServerSettlementTx(t)) continue;
 
-          const tTime = new Date(t.date || t.createdAt || '').getTime();
-          if (isNaN(tTime) || nowMs - tTime >= oneDayMs || tTime > nowMs + 60000) continue;
+        const tTarget = sanitizeUsername(t.targetUsername || t.contactName);
+        const tSender = sanitizeUsername(t.senderUsername);
+        if (tSender && cleanSenderUser && tSender !== cleanSenderUser) continue;
+        if (!tSender && cleanSenderUser && tTarget === cleanSenderUser) continue;
 
-          const txKey = String(t.originalTxId || t.id || '');
+        const txKey = String(t.originalTxId || t.id || '');
+        const tTime = new Date(t.date || t.createdAt || '').getTime();
+        const isIn24h = !isNaN(tTime) && nowMs - tTime < oneDayMs && tTime <= nowMs + 60000;
 
-          if (t.status === 'REJECTED') {
-            const canceledClean = sanitizeUsername(t.canceledBy);
-            const rejectedClean = sanitizeUsername(t.rejectedBy);
-            if (!cleanSenderUser || (canceledClean !== cleanSenderUser && rejectedClean !== cleanSenderUser)) {
-              const prevEntry = peerTimeline.get(txKey || `rej_${peerTimeline.size}`);
-              if (!prevEntry || prevEntry.status !== 'CONFIRMED') {
-                peerTimeline.set(txKey || `rej_${peerTimeline.size}`, { status: 'REJECTED', timeMs: tTime });
-              }
-            }
-            continue;
+        // Global 40/24h count (all outgoing non-direct, non-settlement requests across all peers)
+        if (isIn24h) {
+          if (!txKey || !seenGlobalKeys.has(txKey)) {
+            if (txKey) seenGlobalKeys.add(txKey);
+            global24hCount++;
           }
-
-          if (txKey) {
-            const prevEntry = peerTimeline.get(txKey);
-            if (!prevEntry || t.status === 'CONFIRMED') {
-              peerTimeline.set(txKey, { status: String(t.status || ''), timeMs: tTime });
-            }
-            if (seen24hTxKeys.has(txKey)) continue;
-            seen24hTxKeys.add(txKey);
-          }
-          countIn24h++;
         }
+
+        if (tTarget !== cleanTargetUser) continue;
+
+        // Pending per-peer count (currently PENDING_APPROVAL to same target)
+        if (t.status === 'PENDING_APPROVAL') {
+          if (!txKey || !seenPendingKeys.has(txKey)) {
+            if (txKey) seenPendingKeys.add(txKey);
+            pendingForPeerCount++;
+          }
+        }
+
+        if (!isIn24h) continue;
+
+        if (t.status === 'REJECTED') {
+          const canceledClean = sanitizeUsername(t.canceledBy);
+          const rejectedClean = sanitizeUsername(t.rejectedBy);
+          if (!cleanSenderUser || (canceledClean !== cleanSenderUser && rejectedClean !== cleanSenderUser)) {
+            const prevEntry = peerTimeline.get(txKey || `rej_${peerTimeline.size}`);
+            if (!prevEntry || prevEntry.status !== 'CONFIRMED') {
+              peerTimeline.set(txKey || `rej_${peerTimeline.size}`, { status: 'REJECTED', timeMs: tTime });
+            }
+          }
+          continue;
+        }
+
+        if (txKey) {
+          const prevEntry = peerTimeline.get(txKey);
+          if (!prevEntry || t.status === 'CONFIRMED') {
+            peerTimeline.set(txKey, { status: String(t.status || ''), timeMs: tTime });
+          }
+          if (seen24hTxKeys.has(txKey)) continue;
+          seen24hTxKeys.add(txKey);
+        }
+        countIn24h++;
       }
 
       const orderedPeerRequests = Array.from(peerTimeline.values()).sort((a, b) => b.timeMs - a.timeMs);
@@ -11381,11 +11846,33 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         });
       }
 
-      if (countIn24h >= 7) {
+      const enforcePendingLimit =
+        (!isTestReq && !bypass24hQuota) ||
+        req.headers['x-check-pending-limit'] === 'true' ||
+        req.headers['x-check-all-limits'] === 'true';
+      if (enforcePendingLimit && pendingForPeerCount >= MAX_PENDING_REQUESTS_PER_PEER_SERVER) {
         return res.status(429).json({
           success: false,
           quotaExceeded: true,
-          maxDailyNewRequests: 7,
+          pendingLimitReached: true,
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+        });
+      }
+
+      if (global24hCount >= MAX_DAILY_ONLINE_REQUESTS_GLOBAL_SERVER) {
+        return res.status(429).json({
+          success: false,
+          quotaExceeded: true,
+          globalQuotaExceeded: true,
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+        });
+      }
+
+      if (countIn24h >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER_SERVER) {
+        return res.status(429).json({
+          success: false,
+          quotaExceeded: true,
+          maxDailyNewRequests: MAX_DAILY_ONLINE_REQUESTS_PER_PEER_SERVER,
           error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
         });
       }
@@ -16129,24 +16616,28 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
     let transactionsAdded = 0;
     let conflictsResolved = 0;
 
+    const mergedContactsMerge = Array.isArray(userLedger.contacts) ? [...userLedger.contacts] : [];
+    const existingTransactionsBeforeMerge = Array.isArray(userLedger.transactions) ? [...userLedger.transactions] : [];
+    const mergedTransactionsMerge = [...existingTransactionsBeforeMerge];
+    const newlyAddedDirectMerge: any[] = [];
+
     // 1. Smart Merge Contacts
     if (Array.isArray(contacts)) {
-      if (!Array.isArray(userLedger.contacts)) userLedger.contacts = [];
       for (const rawInc of contacts) {
         if (!rawInc || (!rawInc.id && !rawInc.name)) continue;
         const incContact = {
           ...rawInc,
           mode: 'ONLINE',
         };
-        const existingIdx = userLedger.contacts.findIndex((c: any) =>
+        const existingIdx = mergedContactsMerge.findIndex((c: any) =>
           (incContact.id && c.id === incContact.id) ||
           (incContact.name && c.name && c.name.toLowerCase() === incContact.name.toLowerCase())
         );
 
         if (existingIdx !== -1) {
           // Conflict Resolution: merge non-empty attributes and take newer timestamp
-          const existing = userLedger.contacts[existingIdx];
-          userLedger.contacts[existingIdx] = {
+          const existing = mergedContactsMerge[existingIdx];
+          mergedContactsMerge[existingIdx] = {
             ...existing,
             ...incContact,
             phone: incContact.phone || existing.phone,
@@ -16156,24 +16647,23 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
           };
           conflictsResolved++;
         } else {
-          userLedger.contacts.push(incContact);
+          mergedContactsMerge.push(incContact);
           contactsAdded++;
         }
       }
     }
 
-    // 2. Smart Merge Transactions
+    // 2. Smart Merge Transactions (staged on copies before enforcing limits so 429 never pollutes in-memory ledger)
     if (Array.isArray(transactions)) {
-      if (!Array.isArray(userLedger.transactions)) userLedger.transactions = [];
       for (const incTx of transactions) {
         if (!incTx || (!incTx.id && !incTx.originalTxId)) continue;
-        const existingIdx = userLedger.transactions.findIndex((t: any) =>
+        const existingIdx = mergedTransactionsMerge.findIndex((t: any) =>
           isSameServerTransactionEntity(t, incTx)
         );
 
         if (existingIdx !== -1) {
           // Conflict resolution: whichever has lower remainingAmount or settled status takes precedence
-          const existing = userLedger.transactions[existingIdx];
+          const existing = mergedTransactionsMerge[existingIdx];
           const incSettled = incTx.settled === true;
           const existSettled = existing.settled === true;
           const incRem = incTx.remainingAmount !== undefined ? incTx.remainingAmount : incTx.originalAmount;
@@ -16201,7 +16691,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
             ? (incTx.lastReminderSentAt || existing.lastReminderSentAt)
             : (existing.lastReminderSentAt || incTx.lastReminderSentAt);
 
-          userLedger.transactions[existingIdx] = {
+          mergedTransactionsMerge[existingIdx] = {
             ...existing,
             ...incTx,
             remainingAmount: mergedRemaining,
@@ -16220,12 +16710,87 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
           };
           conflictsResolved++;
         } else {
-          userLedger.transactions.push(incTx);
+          mergedTransactionsMerge.push(incTx);
           transactionsAdded++;
+          if (isDirectTxServer(incTx) && !isServerSettlementTx(incTx)) {
+            newlyAddedDirectMerge.push(incTx);
+          }
+        }
+      }
+
+      if (newlyAddedDirectMerge.length > 0 && !checkTxWriteRateLimit(req, res)) {
+        return;
+      }
+
+      const isMergeTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const enforceMergeLimits =
+        (!isMergeTest && req.headers['x-bypass-cooldown'] !== 'true') ||
+        req.headers['x-check-quota'] === 'true' ||
+        req.headers['x-check-active-limit'] === 'true' ||
+        req.headers['x-check-direct-limit'] === 'true' ||
+        req.headers['x-check-duplicate-guard'] === 'true' ||
+        req.headers['x-check-all-limits'] === 'true';
+
+      if (enforceMergeLimits && transactionsAdded > 0) {
+        const isArMerge = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
+        const nowMergeMs = Date.now();
+
+        if (
+          newlyAddedDirectMerge.length > 0 &&
+          ((!isMergeTest && req.headers['x-bypass-cooldown'] !== 'true') ||
+            req.headers['x-check-duplicate-guard'] === 'true' ||
+            req.headers['x-check-all-limits'] === 'true')
+        ) {
+          const dupPoolMerge: any[] = [...existingTransactionsBeforeMerge];
+          for (const newDirectM of newlyAddedDirectMerge) {
+            if (isDuplicateDirectTxServer(newDirectM, dupPoolMerge, nowMergeMs)) {
+              return res.status(429).json({
+                success: false,
+                duplicateBlocked: true,
+                error: isArMerge ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+              });
+            }
+            dupPoolMerge.push(newDirectM);
+          }
+        }
+
+        if (
+          newlyAddedDirectMerge.length > 0 &&
+          ((!isMergeTest && req.headers['x-bypass-cooldown'] !== 'true') ||
+            req.headers['x-check-quota'] === 'true' ||
+            req.headers['x-check-direct-limit'] === 'true' ||
+            req.headers['x-check-all-limits'] === 'true')
+        ) {
+          const directMergeCount = countDailyDirectTxsServer(mergedTransactionsMerge, nowMergeMs);
+          if (directMergeCount > MAX_DAILY_DIRECT_TRANSACTIONS_SERVER) {
+            return res.status(429).json({
+              success: false,
+              quotaExceeded: true,
+              error: isArMerge ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+            });
+          }
+        }
+
+        if (
+          (!isMergeTest && req.headers['x-bypass-cooldown'] !== 'true') ||
+          req.headers['x-check-quota'] === 'true' ||
+          req.headers['x-check-active-limit'] === 'true' ||
+          req.headers['x-check-all-limits'] === 'true'
+        ) {
+          const activeMCount = countActiveUnsettledTxsServer(mergedTransactionsMerge);
+          if (activeMCount > MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER) {
+            return res.status(429).json({
+              success: false,
+              activeLimitReached: true,
+              error: isArMerge ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+            });
+          }
         }
       }
     }
 
+    userLedger.contacts = mergedContactsMerge;
+    userLedger.transactions = mergedTransactionsMerge;
     if (typeof walletCash === 'number' && !isNaN(walletCash)) {
       userLedger.walletCash = walletCash;
     }
@@ -16426,7 +16991,23 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
         for (const t of allTxs) {
           existingMap.set(t.id, t);
         }
-        entry.transactions = Array.from(existingMap.values());
+        const mergedBatchTxs = Array.from(existingMap.values());
+        const isBatchTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+        const enforceBatchLimits =
+          (!isBatchTest && req.headers['x-bypass-cooldown'] !== 'true') ||
+          req.headers['x-check-active-limit'] === 'true';
+        if (enforceBatchLimits) {
+          const isArBatch = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
+          const activeBCount = countActiveUnsettledTxsServer(mergedBatchTxs);
+          if (activeBCount > MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER) {
+            return res.status(429).json({
+              success: false,
+              activeLimitReached: true,
+              error: isArBatch ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+            });
+          }
+        }
+        entry.transactions = mergedBatchTxs;
         ledgers[lKey] = entry;
         saveLedgers(ledgers);
       }

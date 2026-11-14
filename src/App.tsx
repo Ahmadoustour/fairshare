@@ -45,7 +45,7 @@ import {
   inferTransactionRequestKind,
   isDirectOnlyTransaction,
 } from './services/notificationService';
-import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
+import { apiService, AuthUser, SyncResponse, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
 import {
   isTransactionForContact,
   isTransactionAssociatedWithContact,
@@ -57,6 +57,16 @@ import {
   getSettlementRequestCountInLast24Hours,
   getDailyNewRequestCountForPeer,
   isDailyPeerRejectionShieldActive,
+  getDailyGlobalOnlineRequestCount,
+  getPendingRequestCountForPeer,
+  getDailyDirectTransactionCount,
+  getActiveUnsettledTransactionCount,
+  MAX_DAILY_ONLINE_REQUESTS_PER_PEER,
+  MAX_DAILY_ONLINE_REQUESTS_GLOBAL,
+  MAX_PENDING_REQUESTS_PER_PEER,
+  MAX_DAILY_DIRECT_TRANSACTIONS,
+  MAX_ACTIVE_UNSETTLED_TRANSACTIONS,
+  isDuplicateDirectTransaction,
   getUnifiedLimitReachedMessage,
   isSettlementTransaction,
   isSameDebt,
@@ -2355,7 +2365,8 @@ export default function App() {
     updatedCash?: number,
     currentSettings?: AppSettings,
     deletedTransactionIds?: string[],
-    deletedContactIds?: string[]
+    deletedContactIds?: string[],
+    onRejected?: (res: SyncResponse) => void
   ) => {
     const rawEffectiveContacts = updatedContacts || contactsRef.current || contacts;
     const effectiveContacts = (rawEffectiveContacts || []).filter((c) => isContactOnline(c));
@@ -2395,6 +2406,26 @@ export default function App() {
         walletCurrency: effectiveSettings.walletCurrency || 'USD',
         secondaryCurrency: effectiveSettings.secondaryCurrency || 'LBP',
       })
+        .then((res) => {
+          if (
+            res &&
+            res.success === false &&
+            (res.rateLimitExceeded ||
+              res.quotaExceeded ||
+              res.activeLimitReached ||
+              res.duplicateBlocked ||
+              res.payloadTooLarge)
+          ) {
+            if (onRejected) {
+              onRejected(res);
+            } else {
+              showToast(
+                translateServerMessage(res.error || '', effectiveSettings.language) ||
+                  getUnifiedLimitReachedMessage(effectiveSettings.language === 'ar')
+              );
+            }
+          }
+        })
         .catch((e) => console.warn('[Backup ledger warning]', e))
         .finally(() => {
           inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
@@ -2521,28 +2552,73 @@ export default function App() {
       return;
     }
 
-    // Protection 3: 24-Hour Rule per Person for NEW Requests Only
-    // Direct debts/cashflows & settlement requests: NOT counted toward this 7/24h quota!
-    // Online peer new requests: Max 7 new requests every 24 hours per person!
+    // Protection 3: Active Unsettled Cap (2,000), Direct 24h Cap (75), and Online Request Rules (40 global/24h, 7/peer/24h, 5 pending/peer, 3 rejections shield)
+    if (getActiveUnsettledTransactionCount(transactions) >= MAX_ACTIVE_UNSETTLED_TRANSACTIONS) {
+      showToast(getUnifiedLimitReachedMessage(isArabic));
+      return;
+    }
+
+    if (isDirect || isDirectDebt) {
+      const nowDirectMs = Date.now();
+      if (getDailyDirectTransactionCount(transactions, nowDirectMs) >= MAX_DAILY_DIRECT_TRANSACTIONS) {
+        showToast(getUnifiedLimitReachedMessage(isArabic));
+        return;
+      }
+      if (
+        isDuplicateDirectTransaction(
+          {
+            ...txData,
+            isDirectDebt,
+            isDirectCashflow,
+            isRequestCashflow,
+          },
+          transactions,
+          nowDirectMs
+        )
+      ) {
+        showToast(getUnifiedLimitReachedMessage(isArabic));
+        return;
+      }
+    }
+
     if (!isDirect && !isDirectDebt && isOnline) {
       const nowMs = Date.now();
+      const myUsernameVal = authUser?.username || activeAccount.name;
+
+      if (getDailyGlobalOnlineRequestCount(transactions, myUsernameVal, nowMs) >= MAX_DAILY_ONLINE_REQUESTS_GLOBAL) {
+        showToast(getUnifiedLimitReachedMessage(isArabic));
+        return;
+      }
+
       const contactIdentifier = (txData.contactName || '').trim().toLowerCase();
       const recentNewRequestsCount = getDailyNewRequestCountForPeer(transactions, {
-        myUsername: authUser?.username || activeAccount.name,
+        myUsername: myUsernameVal,
         contactId: txData.contactId,
         contactName: txData.contactName,
         targetUsername: targetUserClean,
         nowMs,
       });
 
-      if (recentNewRequestsCount >= 7) {
+      if (recentNewRequestsCount >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER) {
+        showToast(getUnifiedLimitReachedMessage(isArabic));
+        return;
+      }
+
+      const pendingPeerCount = getPendingRequestCountForPeer(transactions, {
+        myUsername: myUsernameVal,
+        contactId: txData.contactId,
+        contactName: txData.contactName,
+        targetUsername: targetUserClean,
+      });
+
+      if (pendingPeerCount >= MAX_PENDING_REQUESTS_PER_PEER) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
         return;
       }
 
       // Max 3 Rejections Shield: if 3 consecutive NEW requests to this person were rejected within 24h, temporarily block sender
       const rejectionShieldActive = isDailyPeerRejectionShieldActive(transactions, {
-        myUsername: authUser?.username || activeAccount.name,
+        myUsername: myUsernameVal,
         contactId: txData.contactId,
         contactName: contactIdentifier,
         targetUsername: targetUserClean,
@@ -2721,6 +2797,40 @@ export default function App() {
     storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
     const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
+    const revertDirectRejection = (res: SyncResponse) => {
+      const revertedTxs = transactionsRef.current.filter((t) => t.id !== newTx.id);
+      const revertedContacts = recalculateContactBalances(currentContacts, revertedTxs);
+      setTransactions(revertedTxs);
+      transactionsRef.current = revertedTxs;
+      storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
+      setContacts(revertedContacts);
+      contactsRef.current = revertedContacts;
+      storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
+      if (cashDelta !== 0) {
+        const revertedSettings = { ...updatedSettings, currentWalletCashUSD: currentCash };
+        currentWalletCashRef.current = currentCash;
+        setSettings(revertedSettings);
+        storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
+        storageService.saveWalletCash(currentCash, activeAccount.id, activeAccount.mode);
+        if (authUser && activeAccount.mode === 'ONLINE') {
+          apiService.updateSessionUser({ walletCash: currentCash });
+          saveRegisteredUser({ ...authUser, walletCash: currentCash });
+          apiService.syncWalletCash({
+            userId: authUser.id,
+            walletCash: currentCash,
+            currency: revertedSettings.currency,
+            walletCurrency: revertedSettings.walletCurrency,
+            secondaryCurrency: revertedSettings.secondaryCurrency,
+            mode: activeAccount.mode,
+          }).catch(() => {});
+        }
+      }
+      showToast(
+        translateServerMessage(res.error || '', settings.language) ||
+          getUnifiedLimitReachedMessage(isArabic)
+      );
+    };
+
     if (isOnline && (!isDirect || isRequestCashflow) && !isDirectDebt) {
       if (authUser) {
         inFlightMutationsRef.current += 1;
@@ -2789,7 +2899,7 @@ export default function App() {
           });
         }).catch(() => {});
       }
-      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
+      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings, undefined, undefined, revertDirectRejection);
       if (txData.flowType === 'INCOME') {
         showToast(
           isArabic
@@ -2820,7 +2930,7 @@ export default function App() {
           });
         }).catch(() => {});
       }
-      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
+      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings, undefined, undefined, revertDirectRejection);
       if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
         showToast(
           isArabic
@@ -2835,7 +2945,7 @@ export default function App() {
         );
       }
     } else {
-      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
+      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings, undefined, undefined, revertDirectRejection);
       showToast(
         isArabic
           ? `تم تسجيل المعاملة بنجاح: ${txData.contactName} (${formatted})`

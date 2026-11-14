@@ -544,6 +544,12 @@ export interface SyncResponse {
   secondaryCurrency?: CurrencyCode;
   updatedAt?: string;
   error?: string;
+  rateLimitExceeded?: boolean;
+  quotaExceeded?: boolean;
+  activeLimitReached?: boolean;
+  duplicateBlocked?: boolean;
+  payloadTooLarge?: boolean;
+  retryAfter?: number;
 }
 
 const AUTH_STORAGE_KEY = 'fairshare_auth_session_v1';
@@ -901,6 +907,7 @@ export const apiService = {
     avatarColor?: string;
     fax_number?: string;
     botToken?: string;
+    lang?: string;
   }): Promise<AuthResponse> {
     const cleanUser = params.username.trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = params.email.trim().toLowerCase();
@@ -929,6 +936,7 @@ export const apiService = {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
           'x-device-id': getOrCreateDeviceId(),
+          ...(params.lang ? { 'x-lang': params.lang } : {}),
         },
         body: JSON.stringify(cleanParams),
         signal: controller.signal,
