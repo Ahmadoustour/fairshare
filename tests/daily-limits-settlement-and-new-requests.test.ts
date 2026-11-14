@@ -1477,6 +1477,212 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         currency: 'USD',
       });
       expect(rem2.status).toBe(429);
+
+      const rem2En = await request(app).post('/api/transactions/send-debt-reminder').send({
+        transactionId: remDebtId,
+        senderUsername: uShield,
+        targetUsername: uSender,
+        amount: 40,
+        currency: 'USD',
+        lang: 'en',
+      });
+      expect(rem2En.status).toBe(429);
+      expect(rem2En.body.error).toBe('Maximum limit reached. Please try again after 24 hours.');
+    });
+
+    test('enforces strict ID matching on reminders, pending edit limit on edit-direct cashflow requests, and English limit errors', async () => {
+      const regSuffix = `${String(ts).slice(-7)}_${Math.random().toString(36).slice(2, 6)}`;
+      const uA = `pa_${regSuffix}`;
+      const uB = `pb_${regSuffix}`;
+      const rA = await request(app).post('/api/auth/register-init').send({
+        name: 'Peer A',
+        username: uA,
+        email: `${uA}@fairshare-test.org`,
+        password: 'Password123!',
+      });
+      const rB = await request(app).post('/api/auth/register-init').send({
+        name: 'Peer B',
+        username: uB,
+        email: `${uB}@fairshare-test.org`,
+        password: 'Password123!',
+      });
+      const objA = rA.body.user;
+      const objB = rB.body.user;
+
+      await request(app).post('/api/friends/send-request').send({
+        senderUsername: uA,
+        targetIdentifier: uB,
+      });
+      const fReqs = await request(app).get(`/api/friends/requests?username=${uB}`);
+      await request(app).post('/api/friends/respond').send({
+        requestId: fReqs.body.incoming[0]?.id,
+        username: uB,
+        action: 'ACCEPT',
+      });
+
+      // 1. Substring ID non-collision: tx_sub_1 (CONFIRMED) vs tx_sub_10 (REJECTED)
+      const shortId = `tx_sub_${regSuffix}_1`;
+      const longId = `tx_sub_${regSuffix}_10`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: objA.id,
+        senderUsername: uA,
+        senderName: objA.name,
+        targetUsername: uB,
+        transaction: {
+          id: shortId,
+          contactName: `@${uB}`,
+          signedAmount: -25,
+          originalAmount: 25,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          isDirectCashflow: false,
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: uB,
+        senderUsername: uA,
+        actionType: 'CONFIRM',
+        transactionId: shortId,
+        amount: 25,
+        currency: 'USD',
+      });
+
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: objA.id,
+        senderUsername: uA,
+        senderName: objA.name,
+        targetUsername: uB,
+        transaction: {
+          id: longId,
+          contactName: `@${uB}`,
+          signedAmount: -25,
+          originalAmount: 25,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          isDirectCashflow: false,
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: uB,
+        senderUsername: uA,
+        actionType: 'REJECT',
+        transactionId: longId,
+        amount: 25,
+        currency: 'USD',
+      });
+
+      const strictRem = await request(app).post('/api/transactions/send-debt-reminder').send({
+        transactionId: shortId,
+        senderUsername: uA,
+        targetUsername: uB,
+        amount: 25,
+        currency: 'USD',
+      });
+      expect(strictRem.status).toBe(200);
+
+      // 2. edit-direct enforces 3/24h pending edit limit for pending isRequestCashflow
+      const cashReqId = `tx_cash_pend_${regSuffix}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: objA.id,
+        senderUsername: uA,
+        senderName: objA.name,
+        targetUsername: uB,
+        transaction: {
+          id: cashReqId,
+          contactName: `@${uB}`,
+          signedAmount: 30,
+          originalAmount: 30,
+          originalCurrency: 'USD',
+          category: 'Work',
+          flowType: 'INCOME',
+          isDirectCashflow: false,
+          isRequestCashflow: true,
+          requestCashflowKind: 'INCOME',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+      for (let i = 1; i <= 3; i++) {
+        const ed = await request(app)
+          .post('/api/transactions/edit-direct')
+          .set('x-check-pending-edit-limit', 'true')
+          .send({
+            userId: objA.id,
+            username: uA,
+            transactionId: cashReqId,
+            updates: { originalAmount: 30 + i, note: `rev ${i}` },
+          });
+        expect(ed.status).toBe(200);
+      }
+
+      const ed4 = await request(app)
+        .post('/api/transactions/edit-direct')
+        .set('x-check-pending-edit-limit', 'true')
+        .send({
+          userId: objA.id,
+          username: uA,
+          transactionId: cashReqId,
+          lang: 'en',
+          updates: { originalAmount: 40, note: 'rev 4' },
+        });
+      expect(ed4.status).toBe(400);
+      expect(ed4.body.pendingEditLimitReached).toBe(true);
+      expect(ed4.body.error).toBe('Maximum limit reached. Please try again after 24 hours.');
+
+      // 3. edit-pending respects lang: 'en' on 4th edit
+      const pendDebtId = `tx_pend_en_${regSuffix}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: objA.id,
+        senderUsername: uA,
+        senderName: objA.name,
+        targetUsername: uB,
+        transaction: {
+          id: pendDebtId,
+          contactName: `@${uB}`,
+          signedAmount: -50,
+          originalAmount: 50,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          isDirectCashflow: false,
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      for (let i = 1; i <= 3; i++) {
+        const ep = await request(app)
+          .post('/api/transactions/edit-pending')
+          .set('x-check-pending-edit-limit', 'true')
+          .send({
+            transactionId: pendDebtId,
+            senderUsername: uA,
+            newAmount: 50 + i,
+          });
+        expect(ep.status).toBe(200);
+      }
+      const ep4En = await request(app)
+        .post('/api/transactions/edit-pending')
+        .set('x-check-pending-edit-limit', 'true')
+        .send({
+          transactionId: pendDebtId,
+          senderUsername: uA,
+          newAmount: 60,
+          lang: 'en',
+        });
+      expect(ep4En.status).toBe(400);
+      expect(ep4En.body.pendingEditLimitReached).toBe(true);
+      expect(ep4En.body.error).toBe('Maximum limit reached. Please try again after 24 hours.');
     });
   });
 });

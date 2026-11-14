@@ -87,7 +87,6 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
   const isReminderBlocked = isMaxRemindersReached || isUnderCooldown;
 
   const handleCopy = () => {
-    if (isMaxRemindersReached) return;
     if (navigator.clipboard) {
       navigator.clipboard.writeText(messageText);
       setCopied(true);

@@ -1088,42 +1088,6 @@ function getPendingEditCountIn24h(tx: any): number {
   return Math.max(tsCount, histCount);
 }
 
-function getRemainingWaitForPendingEditAr(tx: any): string | null {
-  if (!tx) return null;
-  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-  const now = Date.now();
-  const ptsTimes: number[] = [];
-  const histTimes: number[] = [];
-
-  if (Array.isArray(tx.pendingEditTimestamps)) {
-    for (const ts of Array.from(new Set(tx.pendingEditTimestamps.filter(Boolean)))) {
-      const t = new Date(ts as string).getTime();
-      if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) ptsTimes.push(t);
-    }
-  }
-  if (Array.isArray(tx.amountModificationHistory)) {
-    for (const h of tx.amountModificationHistory) {
-      if (!h || h.editKind !== 'PENDING_REQUEST_EDIT') continue;
-      const timeStr = h.modifiedAt || h.requestedAt;
-      if (timeStr) {
-        const t = new Date(timeStr).getTime();
-        if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) histTimes.push(t);
-      }
-    }
-  }
-  const validTimes = ptsTimes.length >= histTimes.length ? ptsTimes : histTimes;
-  if (validTimes.length < 3) return null;
-  validTimes.sort((a, b) => a - b);
-  const oldest = validTimes[validTimes.length - 3];
-  const remainingMs = Math.max(60000, oldest + ONE_DAY_MS - now);
-  const hours = Math.floor(remainingMs / (60 * 60 * 1000));
-  const mins = Math.ceil((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
-  if (hours > 0) {
-    return `${hours} ساعة${mins > 0 ? ` و${mins} دقيقة` : ''}`;
-  }
-  return `${Math.max(1, mins)} دقيقة`;
-}
-
 function isServerSettlementTx(tx: any): boolean {
   if (!tx) return false;
   return Boolean(
@@ -1318,27 +1282,6 @@ function getSettlementRequestCountIn24h(
   nowMs: number = Date.now()
 ): number {
   return collectSettlementRequestTimestampsWithResetServer(debtId, ledgers, nowMs).sinceReset.length;
-}
-
-function getRemainingWaitForSettlementRequest(
-  debtId: string,
-  ledgers: Record<string, ServerLedgerEntry>,
-  isArabic: boolean = true,
-  nowMs: number = Date.now()
-): string | null {
-  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-  const { sinceReset } = collectSettlementRequestTimestampsWithResetServer(debtId, ledgers, nowMs);
-  if (sinceReset.length < MAX_SETTLEMENTS_PER_CYCLE_SERVER) return null;
-
-  const sorted = [...sinceReset].sort((a, b) => a - b);
-  const unlockAt = sorted[sorted.length - MAX_SETTLEMENTS_PER_CYCLE_SERVER] + ONE_DAY_MS;
-  const remainingMs = Math.max(60000, unlockAt - nowMs);
-  const hours = Math.floor(remainingMs / (60 * 60 * 1000));
-  const mins = Math.ceil((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
-  if (hours > 0) {
-    return isArabic ? `${hours} ساعة${mins > 0 ? ` و${mins} دقيقة` : ''}` : `${hours}h ${mins}m`;
-  }
-  return isArabic ? `${Math.max(1, mins)} دقيقة` : `${Math.max(1, mins)}m`;
 }
 
 function getUserServerNotifications(username?: string, userId?: string): ServerStoredNotification[] {
@@ -3335,6 +3278,9 @@ const otpRateLimits = new Map<string, number>();
 // Server-wide rate limiting to prevent export spam & resource abuse (15s cooldown per user/IP)
 const exportRateLimits = new Map<string, number>();
 
+// Per-debt/pair reminder cooldown store (24h production, 30s in tests)
+const reminderCooldownMap = new Map<string, number>();
+
 // Step-up verification tokens for sensitive operations (5-minute validity)
 export const stepUpTokens = new Map<string, { userId: string; action: string; expiresAt: number }>();
 export const consumedStepUpTokens = new Set<string>();
@@ -3578,6 +3524,7 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   globalRateLimitStore.clear();
   otpRateLimits.clear();
   exportRateLimits.clear();
+  reminderCooldownMap.clear();
   stepUpTokens.clear();
   pendingRegistrations.clear();
   pendingEmailChanges.clear();
@@ -11903,7 +11850,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       return Boolean(
         tx.id === cleanTxId ||
         tx.originalTxId === cleanTxId ||
-        (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))
+        (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))
       );
     };
     for (const entry of Object.values(ledgers)) {
@@ -12111,7 +12058,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             ? (
                 isSameServerTransactionEntity(tx, foundTargetTx) ||
                 (isServerSettlementTx(tx) === isServerSettlementTx(foundTargetTx) &&
-                  Boolean(transactionId && tx.id && (tx.id.includes(transactionId) || transactionId.includes(tx.id))))
+                  Boolean(transactionId && tx.id && (tx.id === transactionId || tx.originalTxId === transactionId || tx.id === `tx_mirror_${transactionId}` || transactionId === `tx_mirror_${tx.id}`)))
               )
             : matchesInitialTx(tx);
 
@@ -12983,7 +12930,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
         const found = entry.transactions.find((tx: any) =>
           tx.id === cleanTxId ||
           tx.originalTxId === cleanTxId ||
-          (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))
+          (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))
         );
         if (found) {
           if (!matchedTargetTx) {
@@ -13115,7 +13062,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           tx.originalTxId === cleanTxId ||
           (matchedTargetTx?.originalTxId && (tx.id === matchedTargetTx.originalTxId || tx.originalTxId === matchedTargetTx.originalTxId)) ||
           (matchedTargetTx?.id && (tx.id === matchedTargetTx.id || tx.originalTxId === matchedTargetTx.id)) ||
-          (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)));
+          (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`));
 
         if (isMatch) {
           const pushUniqueExt = (extEntry: any) => {
@@ -13297,11 +13244,10 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
 });
 
 // 9. PROFESSIONAL DEBT PAYMENT REMINDER NOTICE DISPATCH
-const reminderCooldownMap = new Map<string, number>();
-
 app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-reminder'], async (req, res) => {
   try {
-    const { transactionId, senderUsername, targetUsername, amount, currency, customMessage } = req.body;
+    const { transactionId, senderUsername, targetUsername, amount, currency, customMessage, lang } = req.body || {};
+    const isAr = !String(lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
 
     if (!targetUsername || !senderUsername) {
       return res.status(400).json({ success: false, error: 'اسم المرسل والمستلم مطلوبان' });
@@ -13324,8 +13270,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
             if (!tx || isServerSettlementTx(tx)) continue;
             const isMatch =
               tx.id === cleanTxId ||
-              tx.originalTxId === cleanTxId ||
-              (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)));
+              tx.originalTxId === cleanTxId;
             if (!isMatch) continue;
             if (!matchedTargetTx || tx.settled || tx.status === 'REJECTED') {
               matchedTargetTx = tx;
@@ -13360,7 +13305,8 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     // Rate-limiting cooldown (anti-spam protection: 24h between reminders, 30s during tests)
     const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
-    const cooldownKey = transactionId ? String(transactionId).trim() : `${cleanSender}_to_${cleanTarget}`;
+    const canonicalCooldownId = matchedTargetTx?.originalTxId || matchedTargetTx?.id || (transactionId ? String(transactionId).trim() : '');
+    const cooldownKey = canonicalCooldownId ? String(canonicalCooldownId) : `${cleanSender}_to_${cleanTarget}`;
     const nowMs = Date.now();
     const cooldownMs = isAuthorizedTest ? 30000 : 24 * 60 * 60 * 1000; // Strictly once every 24 hours
     const lastSentMem = reminderCooldownMap.get(cooldownKey);
@@ -13369,7 +13315,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     if (!bypassCooldown && (maxReminderCount >= 3 || (lastSent && nowMs - lastSent < cooldownMs))) {
       return res.status(429).json({
         success: false,
-        error: SERVER_UNIFIED_LIMIT_AR,
+        error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
       });
     }
 
@@ -13593,13 +13539,14 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         }
       }
 
+      const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
       const isAuthTestEdit = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
       const enforcePendingEditLimit = !isAuthTestEdit || req.headers['x-check-pending-edit-limit'] === 'true';
       if (enforcePendingEditLimit && maxPendingEditsIn24h >= 3) {
         return res.status(400).json({
           success: false,
           pendingEditLimitReached: true,
-          error: SERVER_UNIFIED_LIMIT_AR,
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
         });
       }
 
@@ -14075,6 +14022,34 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
           });
         }
       }
+
+      if (locatedTx.isRequestCashflow && locatedTx.status === 'PENDING_APPROVAL') {
+        const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
+        let maxPendingEditsIn24h = getPendingEditCountIn24h(locatedTx);
+        for (const entry of Object.values(ledgers)) {
+          if (!Array.isArray(entry?.transactions)) continue;
+          for (const tx of entry.transactions) {
+            if (!tx || isServerSettlementTx(tx)) continue;
+            const isMatch =
+              tx.id === cleanTxId ||
+              tx.originalTxId === cleanTxId ||
+              (locatedTx?.originalTxId && (tx.id === locatedTx.originalTxId || tx.originalTxId === locatedTx.originalTxId)) ||
+              (locatedTx?.id && (tx.id === locatedTx.id || tx.originalTxId === locatedTx.id));
+            if (isMatch) {
+              maxPendingEditsIn24h = Math.max(maxPendingEditsIn24h, getPendingEditCountIn24h(tx));
+            }
+          }
+        }
+        const isAuthTestDirect = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+        const enforcePendingEditLimitDirect = !isAuthTestDirect || req.headers['x-check-pending-edit-limit'] === 'true';
+        if (enforcePendingEditLimitDirect && maxPendingEditsIn24h >= 3) {
+          return res.status(400).json({
+            success: false,
+            pendingEditLimitReached: true,
+            error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+          });
+        }
+      }
     }
 
     let updatedCount = 0;
@@ -14184,6 +14159,13 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
               status: 'APPLIED_DIRECTLY',
             });
           }
+          if (tx.isRequestCashflow && tx.status === 'PENDING_APPROVAL') {
+            const pts = Array.isArray(tx.pendingEditTimestamps) ? [...tx.pendingEditTimestamps] : [];
+            if (!pts.includes(nowIso)) {
+              pts.push(nowIso);
+            }
+            tx.pendingEditTimestamps = pts;
+          }
         }
 
         tx.updatedAt = nowIso;
@@ -14283,6 +14265,13 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
                 modifiedAt: nowIso,
                 status: 'APPLIED_DIRECTLY',
               });
+            }
+            if (tx.status === 'PENDING_APPROVAL') {
+              const pts = Array.isArray(tx.pendingEditTimestamps) ? [...tx.pendingEditTimestamps] : [];
+              if (!pts.includes(nowIso)) {
+                pts.push(nowIso);
+              }
+              tx.pendingEditTimestamps = pts;
             }
           }
 
@@ -14528,10 +14517,11 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             }
           }
         }
+        const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
         if (!isAuthTest && !skipNegotiationCap && roundsIn24h >= 3) {
           return res.status(400).json({
             success: false,
-            error: SERVER_UNIFIED_LIMIT_AR,
+            error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
           });
         }
         while (!requestedAt && existingNegIsoSet.has(new Date(clampedReqMs).toISOString())) {
@@ -15414,7 +15404,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       if (Array.isArray(entry.transactions)) {
         const found = entry.transactions.find((tx: any) =>
           tx.id === debtTransactionId || tx.originalTxId === debtTransactionId ||
-          (debtTransactionId && tx.id && (tx.id.includes(debtTransactionId) || debtTransactionId.includes(tx.id)))
+          (debtTransactionId && tx.id && (tx.id === `tx_mirror_${debtTransactionId}` || debtTransactionId === `tx_mirror_${tx.id}`))
         );
         if (found) {
           debtTx = found;
@@ -15513,7 +15503,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
         if (tx.id === debtTransactionId || tx.originalTxId === debtTransactionId ||
             (debtTx?.originalTxId && (tx.id === debtTx.originalTxId || tx.originalTxId === debtTx.originalTxId)) ||
             (debtTx?.id && (tx.id === debtTx.id || tx.originalTxId === debtTx.id)) ||
-            (debtTransactionId && tx.id && (tx.id.includes(debtTransactionId) || debtTransactionId.includes(tx.id)))) {
+            (debtTransactionId && tx.id && (tx.id === `tx_mirror_${debtTransactionId}` || debtTransactionId === `tx_mirror_${tx.id}`))) {
           tx.originalAmount = origAmount;
           tx.remainingAmount = newRemaining;
           if (!Array.isArray(tx.repaymentHistory)) tx.repaymentHistory = [];
@@ -15667,7 +15657,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     const found = entry.transactions.find((tx: any) =>
       tx.id === cleanTxId ||
       tx.originalTxId === cleanTxId ||
-      (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))
+      (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))
     );
     if (found) {
       targetTx = found;
@@ -15730,7 +15720,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
         if (tx.id === cleanTxId || tx.originalTxId === cleanTxId ||
             (targetTx?.originalTxId && (tx.id === targetTx.originalTxId || tx.originalTxId === targetTx.originalTxId)) ||
             (targetTx?.id && (tx.id === targetTx.id || tx.originalTxId === targetTx.id)) ||
-            (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))) {
+            (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))) {
           tx.settled = true;
           tx.remainingAmount = 0;
           tx.status = 'CONFIRMED';
@@ -16231,7 +16221,7 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       if (Array.isArray(entry.transactions)) {
         const found = entry.transactions.find((tx: any) =>
           tx.id === debtTransactionId || tx.originalTxId === debtTransactionId ||
-          (debtTransactionId && tx.id && (tx.id.includes(debtTransactionId) || debtTransactionId.includes(tx.id)))
+          (debtTransactionId && tx.id && (tx.id === `tx_mirror_${debtTransactionId}` || debtTransactionId === `tx_mirror_${tx.id}`))
         );
         if (found) {
           debtTx = found;

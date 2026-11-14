@@ -590,8 +590,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
     const identifierKey = activeSyncMode === 'ONLINE' ? 'online' : 'global';
 
-    // Point 3: Anti-Spam Cooldown check
-    if (activeSyncMode === 'ONLINE' && entryMode === 'DEBT' && CooldownStorage.isAntiSpamCooldownActive(identifierKey)) {
+    // Point 3: Anti-Spam Cooldown check (only applies to peer debt requests, never direct personal debts)
+    if (isPeerRequest && entryMode === 'DEBT' && CooldownStorage.isAntiSpamCooldownActive(identifierKey)) {
       setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
       return;
     }

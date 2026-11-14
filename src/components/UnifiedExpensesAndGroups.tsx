@@ -811,11 +811,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       (activeSyncMode ?? 'ONLINE') === 'ONLINE' &&
       Boolean(editingPendingTx.targetUsername || editingPendingTx.senderUsername);
     const baseAmtForLimit =
-      editingPendingTx.isRequestCashflow && editingPendingTx.dueDate
-        ? (editingPendingTx.originalAmount || Math.abs(editingPendingTx.signedAmount))
+      editingPendingTx.originalAmount !== undefined
+        ? editingPendingTx.originalAmount
         : (editingPendingTx.remainingAmount !== undefined
             ? editingPendingTx.remainingAmount
-            : (editingPendingTx.originalAmount || Math.abs(editingPendingTx.signedAmount)));
+            : Math.abs(editingPendingTx.signedAmount));
     const parsedCheckAmt = Number(
       editAmount
         .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
@@ -2955,11 +2955,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         const isCreditorOnEdit = isConfirmedDatedRequest
           ? (editingPendingTx.flowType === 'INCOME' || editingPendingTx.requestCashflowKind === 'INCOME' || (editingPendingTx.signedAmount || 0) > 0)
           : (editingPendingTx.signedAmount || 0) < 0;
-        const baseEffectiveAmt = isConfirmedDatedRequest
-          ? (editingPendingTx.originalAmount || Math.abs(editingPendingTx.signedAmount))
-          : (!isEditingDirect && !isRequestCashflow && editingPendingTx.remainingAmount !== undefined
-              ? editingPendingTx.remainingAmount
-              : (editingPendingTx.originalAmount || Math.abs(editingPendingTx.signedAmount)));
+        const baseEffectiveAmt =
+          editingPendingTx.originalAmount !== undefined
+            ? editingPendingTx.originalAmount
+            : (!isEditingDirect && !isRequestCashflow && editingPendingTx.remainingAmount !== undefined
+                ? editingPendingTx.remainingAmount
+                : Math.abs(editingPendingTx.signedAmount));
         const parsedPreviewAmt = Number(
           editAmount
             .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))

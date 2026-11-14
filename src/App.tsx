@@ -59,6 +59,7 @@ import {
   isDailyPeerRejectionShieldActive,
   getUnifiedLimitReachedMessage,
   isSettlementTransaction,
+  isSameDebt,
   reconcilePendingAmountModification,
   isContactOnline,
   isTransactionOnline,
@@ -2752,7 +2753,7 @@ export default function App() {
                 storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
                 storageService.saveWalletCash(currentCash, activeAccount.id, activeAccount.mode);
               }
-              showToast(res.error || (isArabic ? '⚠️ تعذر إرسال المعاملة' : '⚠️ Failed to send transaction'));
+              showToast(translateServerMessage(res.error, settings.language) || (isArabic ? '⚠️ تعذر إرسال المعاملة' : '⚠️ Failed to send transaction'));
               return;
             }
             syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
@@ -3545,7 +3546,7 @@ export default function App() {
 
       const prevTxsBeforeSettle = transactions;
       const updatedTxs = transactions.map((t) => {
-        if (candidateDebt && (t.id === candidateDebt.id || (candidateDebt.originalTxId && t.id === candidateDebt.originalTxId))) {
+        if (candidateDebt && !isSettlementTransaction(t) && isSameDebt(t, candidateDebt)) {
           const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
           nextSts.push(settleNowIso);
           return {
@@ -3586,7 +3587,7 @@ export default function App() {
               setTransactions(prevTxsBeforeSettle);
               storageService.saveTransactions(prevTxsBeforeSettle, activeAccount.id, activeAccount.mode);
               syncCurrentLedger(contacts, prevTxsBeforeSettle);
-              showToast(res.error || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement request'));
+              showToast(translateServerMessage(res.error, settings.language) || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement request'));
             }
           })
         ).catch(() => {});
@@ -4035,7 +4036,7 @@ export default function App() {
       // Mark the original debt as having a pending settlement and record timestamp
       const prevTxsBeforeSingleSettle = transactions;
       const updatedTxs = transactions.map((t) => {
-        if (t.id === tx.id || (tx.originalTxId && t.id === tx.originalTxId)) {
+        if (!isSettlementTransaction(t) && isSameDebt(t, tx)) {
           const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
           nextSts.push(settleNowIso);
           return {
@@ -4075,7 +4076,7 @@ export default function App() {
             setTransactions(prevTxsBeforeSingleSettle);
             storageService.saveTransactions(prevTxsBeforeSingleSettle, activeAccount.id, activeAccount.mode);
             syncCurrentLedger(contacts, prevTxsBeforeSingleSettle);
-            showToast(res.error || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement claim'));
+            showToast(translateServerMessage(res.error, settings.language) || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement claim'));
           }
         })
       ).catch(() => {});
@@ -5285,7 +5286,7 @@ export default function App() {
 
         const case2ModId = `mod_debt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const updatedTxs = transactions.map((t) => {
-          if (t.id !== tx.id) return t;
+          if (isSettlementTransaction(t) || !isSameDebt(t, tx)) return t;
           const prevNote = t.note;
           const prevDueDate = t.dueDate;
           const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
@@ -5319,6 +5320,21 @@ export default function App() {
               status: 'APPLIED_DIRECTLY',
             });
           }
+          const nextNegTimestamps =
+            !isSinglePartyDirect && !metadataOnly
+              ? [
+                  ...(Array.isArray(t.negotiationTimestamps) ? t.negotiationTimestamps : []),
+                  nowIso,
+                ]
+              : t.negotiationTimestamps;
+          const nextNegCount =
+            !isSinglePartyDirect && !metadataOnly
+              ? getNegotiationCountInLast24Hours({
+                  ...t,
+                  negotiationTimestamps: nextNegTimestamps,
+                  amountModificationHistory: modHist,
+                })
+              : t.negotiationCount;
           const nextT: Transaction = {
             ...t,
             originalAmount: nextTotalOrig,
@@ -5331,6 +5347,8 @@ export default function App() {
             reasons: updatedReasons,
             category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
             amountModificationHistory: modHist,
+            ...(nextNegTimestamps ? { negotiationTimestamps: nextNegTimestamps } : {}),
+            ...(nextNegCount !== undefined ? { negotiationCount: nextNegCount } : {}),
             updatedAt: nowIso,
           };
           delete nextT.pendingAmountModification;
@@ -5398,7 +5416,7 @@ export default function App() {
                 apiService.updateSessionUser({ walletCash: currentCash });
                 saveRegisteredUser({ ...authUser, walletCash: currentCash });
                 syncCurrentLedger(prevContactsSnap, prevTxsSnap, currentCash, prevSettingsSnap);
-                showToast(res.error || getUnifiedLimitReachedMessage(isArabic));
+                showToast(translateServerMessage(res.error, settings.language) || getUnifiedLimitReachedMessage(isArabic));
                 return;
               }
             } catch {}
@@ -5487,12 +5505,26 @@ export default function App() {
       };
 
       const prevTxsCaseB = transactions;
-      const updatedTxs = transactions.map((t) =>
-        t.id === tx.id ? { ...t, pendingAmountModification: pendingModObj, updatedAt: nowIso } : t
-      );
+      const updatedNegTimestampsCaseB = [...(Array.isArray(tx.negotiationTimestamps) ? tx.negotiationTimestamps : []), nowIso];
+      const newRoundsCaseB = getNegotiationCountInLast24Hours({
+        ...tx,
+        negotiationTimestamps: updatedNegTimestampsCaseB,
+        pendingAmountModification: pendingModObj,
+      });
+      const updatedTxs = transactions.map((t) => {
+        if (isSettlementTransaction(t) || !isSameDebt(t, tx)) return t;
+        const perCopyNegTs = [...(Array.isArray(t.negotiationTimestamps) ? t.negotiationTimestamps : [])];
+        if (!perCopyNegTs.includes(nowIso)) perCopyNegTs.push(nowIso);
+        return {
+          ...t,
+          negotiationTimestamps: perCopyNegTs,
+          negotiationCount: Math.max(newRoundsCaseB, getNegotiationCountInLast24Hours({ ...t, negotiationTimestamps: perCopyNegTs, pendingAmountModification: pendingModObj })),
+          pendingAmountModification: pendingModObj,
+          updatedAt: nowIso,
+        };
+      });
       setTransactions(updatedTxs);
       storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-      syncCurrentLedger(contacts, updatedTxs);
 
       if (authUser) {
         const myClean = authUser.username.toLowerCase();
@@ -5522,14 +5554,30 @@ export default function App() {
             setTransactions(prevTxsCaseB);
             storageService.saveTransactions(prevTxsCaseB, activeAccount.id, activeAccount.mode);
             syncCurrentLedger(contacts, prevTxsCaseB);
-            showToast(res.error || getUnifiedLimitReachedMessage(isArabic));
+            showToast(translateServerMessage(res.error, settings.language) || getUnifiedLimitReachedMessage(isArabic));
             return;
           }
+          const authTx = (res as any)?.transaction;
+          const serverPendingMod = (res as any)?.pendingAmountModification || pendingModObj;
+          const finalTxsCaseB = updatedTxs.map((t) => {
+            if (isSettlementTransaction(t) || !isSameDebt(t, tx)) return t;
+            if (authTx) {
+              return { ...t, ...authTx, signedAmount: t.signedAmount };
+            }
+            return { ...t, pendingAmountModification: serverPendingMod };
+          });
+          setTransactions(finalTxsCaseB);
+          storageService.saveTransactions(finalTxsCaseB, activeAccount.id, activeAccount.mode);
+          syncCurrentLedger(contacts, finalTxsCaseB);
           if (res.success && res.message) {
-            showToast(res.message);
+            showToast(translateServerMessage(res.message, settings.language));
             return;
           }
-        } catch {}
+        } catch {
+          syncCurrentLedger(contacts, updatedTxs);
+        }
+      } else {
+        syncCurrentLedger(contacts, updatedTxs);
       }
 
       showToast(
@@ -5743,7 +5791,7 @@ export default function App() {
             apiService.updateSessionUser({ walletCash: currentCashPending });
             saveRegisteredUser({ ...authUser, walletCash: currentCashPending });
           }
-          showToast(res.error);
+          showToast(translateServerMessage(res.error, settings.language));
         }
       } catch {}
     } else {
@@ -6302,7 +6350,7 @@ export default function App() {
           })
         );
         if (res && res.success === false) {
-          showToast(res.error || (isArabic ? 'تعذر إرسال طلب المفاوضة' : 'Failed to send negotiation proposal'));
+          showToast(translateServerMessage(res.error, settings.language) || (isArabic ? 'تعذر إرسال طلب المفاوضة' : 'Failed to send negotiation proposal'));
           return;
         }
         if (res && res.success !== false) {
@@ -7239,6 +7287,7 @@ export default function App() {
         : `Reminder to pay the amount of ${effectiveAmt} ${activeCurrency} to @${myUsername || 'Creditor'} as soon as possible, thank you`;
 
       // Dispatch online to server
+      let serverSuccessMessage: string | undefined;
       if (activeAccount.mode === 'ONLINE' && authUser) {
         try {
           const res = await apiService.sendDebtReminderOnline({
@@ -7249,12 +7298,12 @@ export default function App() {
             currency: activeCurrency,
             customMessage: unifiedReminderMessage,
           });
-          if (res && res.success === false && res.error) {
-            showToast(res.error);
+          if (res && res.success === false) {
+            showToast(translateServerMessage(res.error, settings.language) || getUnifiedLimitReachedMessage(isArabic));
             return;
           }
           if (res?.message) {
-            showToast(res.message);
+            serverSuccessMessage = translateServerMessage(res.message, settings.language);
           }
         } catch {
           // Fall through to update local state when offline/unreachable
@@ -7264,9 +7313,7 @@ export default function App() {
       // Update transaction reminder timestamp and count locally across matching debt copies
       const nowIso = new Date().toISOString();
       const updatedTxs = transactions.map((t) =>
-        t.id === tx.id ||
-        (t.originalTxId && t.originalTxId === tx.id) ||
-        (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId))
+        !isSettlementTransaction(t) && isSameDebt(t, tx)
           ? {
               ...t,
               dueDateReminderSent: true,
@@ -7275,8 +7322,10 @@ export default function App() {
             }
           : t
       );
+      transactionsRef.current = updatedTxs;
       setTransactions(updatedTxs);
       storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+      syncCurrentLedger(contacts, updatedTxs);
 
       // DELIVER NOTIFICATION TO DEBTOR ONLY:
       // If the debtor has a local profile/account in this app, deliver the reminder into their inbox
@@ -7299,9 +7348,12 @@ export default function App() {
         }, debtorAccount.id);
       }
 
-      showToast(isArabic
-        ? `✓ تم إرسال تذكير بالسداد إلى @${debtorUsername} بنجاح 🔔`
-        : `✓ Payment reminder sent to @${debtorUsername} successfully 🔔`);
+      showToast(
+        serverSuccessMessage ||
+        (isArabic
+          ? `✓ تم إرسال تذكير بالسداد إلى @${debtorUsername} بنجاح 🔔`
+          : `✓ Payment reminder sent to @${debtorUsername} successfully 🔔`)
+      );
     } finally {
       setTimeout(() => setInFlightReminderTxId(null), 1000);
     }

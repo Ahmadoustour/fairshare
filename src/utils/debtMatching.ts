@@ -462,60 +462,6 @@ export function getNegotiationCountInLast24Hours(tx?: {
   return Math.max(tsCount, histCount + pendingCount);
 }
 
-/**
- * Returns formatted remaining time until the next negotiation slot opens (if 3 reached).
- */
-export function getTimeUntilNextNegotiationSlot(tx?: {
-  negotiationTimestamps?: string[];
-  amountModificationHistory?: Array<{ modifiedAt?: string; status?: string; editKind?: string }>;
-  pendingAmountModification?: { requestedAt?: string; status?: string };
-} | null, isArabic: boolean = true, nowMs: number = Date.now()): string | null {
-  if (!tx) return null;
-  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-  const tsTimes: number[] = [];
-  const histTimes: number[] = [];
-
-  if (Array.isArray(tx.negotiationTimestamps)) {
-    for (const ts of Array.from(new Set(tx.negotiationTimestamps.filter(Boolean)))) {
-      const t = new Date(ts).getTime();
-      if (!isNaN(t) && (nowMs - t) < ONE_DAY_MS && t <= nowMs + 60000) tsTimes.push(t);
-    }
-  }
-  if (Array.isArray(tx.amountModificationHistory)) {
-    for (const h of tx.amountModificationHistory) {
-      if (!h) continue;
-      const isNonNegotiationEdit =
-        h.editKind === 'PENDING_REQUEST_EDIT' ||
-        h.editKind === 'DIRECT_EDIT' ||
-        h.editKind === 'EXTENSION' ||
-        (h.editKind === 'METADATA' && h.status === 'APPLIED_DIRECTLY');
-      if (isNonNegotiationEdit) continue;
-      const timeStr = h?.modifiedAt || (h as any)?.requestedAt;
-      if (timeStr) {
-        const t = new Date(timeStr).getTime();
-        if (!isNaN(t) && (nowMs - t) < ONE_DAY_MS && t <= nowMs + 60000) histTimes.push(t);
-      }
-    }
-  }
-  if (tx.pendingAmountModification?.requestedAt && tx.pendingAmountModification.status === 'PENDING') {
-    const t = new Date(tx.pendingAmountModification.requestedAt).getTime();
-    if (!isNaN(t) && (nowMs - t) < ONE_DAY_MS && t <= nowMs + 60000) histTimes.push(t);
-  }
-
-  const times = tsTimes.length >= histTimes.length ? tsTimes : histTimes;
-  if (times.length < 3) return null;
-  times.sort((a, b) => a - b);
-  const oldestTime = times[times.length - 3];
-  const msRemaining = Math.max(60000, ONE_DAY_MS - (nowMs - oldestTime));
-  const hours = Math.ceil(msRemaining / (60 * 60 * 1000));
-
-  if (hours <= 1) {
-    const mins = Math.max(1, Math.ceil(msRemaining / (60 * 1000)));
-    return isArabic ? `${mins} دقيقة` : `${mins} min`;
-  }
-  return isArabic ? `${hours} ساعة` : `${hours} hours`;
-}
-
 export interface ReconciledModificationResult {
   amountModificationHistory?: any[];
   pendingAmountModification?: any;
