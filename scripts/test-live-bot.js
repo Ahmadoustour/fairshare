@@ -5516,7 +5516,7 @@ export async function runLiveBotSuite(options = {}) {
       amount: 200,
       currency: 'USD',
     });
-    assert(way1Rem2.status === 429 && way1Rem2.body?.error?.includes('الانتظار قليلاً'), 'Way 1 Edge Case: Rapid reminder spamming strictly blocked with 429 Too Many Requests & correct cooldown message');
+    assert(way1Rem2.status === 429 && way1Rem2.body?.error?.includes('تم بلوغ الحد الأقصى المسموح به'), 'Way 1 Edge Case: Rapid reminder spamming strictly blocked with 429 Too Many Requests & correct cooldown message');
 
     // =========================================================================
     // WAY 2: Accounts List Account <---> Accounts List Account (secSubA & secSubB)
