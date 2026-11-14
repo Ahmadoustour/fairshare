@@ -183,12 +183,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const debtorNotif = notifs.find((n) => n.transactionId === 'tx_debtor_1');
       expect(debtorNotif).toBeDefined();
       expect(debtorNotif?.type).toBe('DEBT_EXPIRED');
-      expect(debtorNotif?.message).toContain('انقضت مهلة سداد الدين المستحق عليك');
+      expect(debtorNotif?.message).toContain('انتهى موعد سداد الدين مع Omar');
 
       const creditorNotif = notifs.find((n) => n.transactionId === 'tx_creditor_1');
       expect(creditorNotif).toBeDefined();
       expect(creditorNotif?.type).toBe('DEBT_EXPIRED');
-      expect(creditorNotif?.message).toContain('انقضت مهلة سداد الدين المستحق لك');
+      expect(creditorNotif?.message).toContain('انتهى موعد استحقاق الدين مع Sami');
     });
 
     test('does NOT trigger deadline notification for direct expenses or already settled debts', () => {

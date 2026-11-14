@@ -953,6 +953,136 @@ function pushServerNotification(targetIdentifier: string, notif: Omit<ServerStor
   }
 }
 
+type ServerRequestKind =
+  | 'NEW_TRANSACTION'
+  | 'MODIFICATION'
+  | 'PARTIAL_SETTLEMENT'
+  | 'FULL_SETTLEMENT'
+  | 'EXTENSION';
+
+const SERVER_REQUEST_LABELS_AR: Record<ServerRequestKind, string> = {
+  NEW_TRANSACTION: 'معاملة مالية جديدة',
+  MODIFICATION: 'طلب تعديل',
+  PARTIAL_SETTLEMENT: 'طلب سداد جزئي',
+  FULL_SETTLEMENT: 'طلب سداد كلي',
+  EXTENSION: 'طلب تمديد مهلة',
+};
+
+function buildServerUnifiedNotification(params: {
+  kind: ServerRequestKind;
+  phase: 'INCOMING' | 'ACCEPTED' | 'REJECTED';
+  actorUsername?: string;
+  amount?: number | string;
+  currency?: string;
+}): { title: string; message: string } {
+  const cleanActor = String(params.actorUsername || '').trim().replace(/^@+/, '');
+  const handle = cleanActor ? `@${cleanActor}` : 'الطرف الآخر';
+  const label = SERVER_REQUEST_LABELS_AR[params.kind];
+  const curr = params.currency || 'USD';
+  const hasAmt = params.amount !== undefined && params.amount !== null && params.amount !== '' && !isNaN(Number(params.amount));
+  const amtPart = hasAmt ? ` بمبلغ (${params.amount} ${curr})` : '';
+
+  if (params.phase === 'INCOMING') {
+    const title = params.kind === 'NEW_TRANSACTION' ? '📩 لديك معاملة مالية جديدة' : `📩 لديك ${label} جديد`;
+    const message = `أرسل لك ${handle} ${label}${amtPart} بانتظار موافقتك.`;
+    return { title, message };
+  }
+  if (params.phase === 'ACCEPTED') {
+    return {
+      title: `✅ تم قبول ${label}`,
+      message: `وافق ${handle} على ${label}${amtPart}.`,
+    };
+  }
+  return {
+    title: `❌ تم رفض ${label}`,
+    message: `رفض ${handle} ${label}${amtPart}.`,
+  };
+}
+
+function inferServerRequestKind(tx: any): ServerRequestKind {
+  if (!tx) return 'NEW_TRANSACTION';
+  const isSettlement = Boolean(
+    tx.subType === 'SETTLEMENT' ||
+    tx.debtTransactionId ||
+    String(tx.id || '').startsWith('tx-settle-') ||
+    String(tx.originalTxId || '').startsWith('tx-settle-') ||
+    (tx.note && /طلب تأكيد سداد|تصفية حساب|سداد وتصفية|settlement claim/i.test(String(tx.note)))
+  );
+  if (isSettlement) {
+    const isPartial = Boolean(
+      tx.pendingSettlement?.isPartial === true ||
+      (tx.note && /جزئي|جزئية|partial/i.test(String(tx.note)))
+    );
+    return isPartial ? 'PARTIAL_SETTLEMENT' : 'FULL_SETTLEMENT';
+  }
+  return 'NEW_TRANSACTION';
+}
+
+function getPendingEditCountIn24h(tx: any): number {
+  if (!tx) return 0;
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const seen = new Set<string>();
+
+  if (Array.isArray(tx.pendingEditTimestamps)) {
+    for (const ts of tx.pendingEditTimestamps) {
+      if (!ts) continue;
+      const t = new Date(ts).getTime();
+      if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
+        seen.add(String(ts));
+      }
+    }
+  }
+  if (Array.isArray(tx.amountModificationHistory)) {
+    for (const h of tx.amountModificationHistory) {
+      if (!h || h.editKind !== 'PENDING_REQUEST_EDIT') continue;
+      const timeStr = h.modifiedAt || h.requestedAt;
+      if (timeStr) {
+        const t = new Date(timeStr).getTime();
+        if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
+          seen.add(String(timeStr));
+        }
+      }
+    }
+  }
+  return seen.size;
+}
+
+function getRemainingWaitForPendingEditAr(tx: any): string | null {
+  if (!tx) return null;
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const validTimes: number[] = [];
+
+  if (Array.isArray(tx.pendingEditTimestamps)) {
+    for (const ts of tx.pendingEditTimestamps) {
+      if (!ts) continue;
+      const t = new Date(ts).getTime();
+      if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) validTimes.push(t);
+    }
+  }
+  if (Array.isArray(tx.amountModificationHistory)) {
+    for (const h of tx.amountModificationHistory) {
+      if (!h || h.editKind !== 'PENDING_REQUEST_EDIT') continue;
+      const timeStr = h.modifiedAt || h.requestedAt;
+      if (timeStr) {
+        const t = new Date(timeStr).getTime();
+        if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) validTimes.push(t);
+      }
+    }
+  }
+  if (validTimes.length < 3) return null;
+  validTimes.sort((a, b) => a - b);
+  const oldest = validTimes[0];
+  const remainingMs = Math.max(0, oldest + ONE_DAY_MS - now);
+  const hours = Math.floor(remainingMs / (60 * 60 * 1000));
+  const mins = Math.ceil((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
+  if (hours > 0) {
+    return `${hours} ساعة${mins > 0 ? ` و${mins} دقيقة` : ''}`;
+  }
+  return `${Math.max(1, mins)} دقيقة`;
+}
+
 function getUserServerNotifications(username?: string, userId?: string): ServerStoredNotification[] {
   const keys = resolveAllNotificationKeys(username, userId);
   if (keys.length === 0) return [];
@@ -1826,6 +1956,10 @@ function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
   const tsB = Array.isArray(txB?.negotiationTimestamps) ? txB.negotiationTimestamps : [];
   const mergedTimestamps = Array.from(new Set([...tsA, ...tsB])).filter(Boolean).sort();
 
+  const ptsA = Array.isArray(txA?.pendingEditTimestamps) ? txA.pendingEditTimestamps : [];
+  const ptsB = Array.isArray(txB?.pendingEditTimestamps) ? txB.pendingEditTimestamps : [];
+  const mergedPendingEditTimestamps = Array.from(new Set([...ptsA, ...ptsB])).filter(Boolean).sort();
+
   const count = getNegotiationCountIn24h({
     negotiationTimestamps: mergedTimestamps,
     amountModificationHistory: dedupedHistory,
@@ -1836,6 +1970,7 @@ function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
     amountModificationHistory: dedupedHistory.length > 0 ? dedupedHistory : undefined,
     pendingAmountModification: finalPendingMod,
     negotiationTimestamps: mergedTimestamps.length > 0 ? mergedTimestamps : undefined,
+    pendingEditTimestamps: mergedPendingEditTimestamps.length > 0 ? mergedPendingEditTimestamps : undefined,
     negotiationCount: count,
   };
 }
@@ -8460,6 +8595,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             amountModificationHistory: modRec.amountModificationHistory,
             pendingAmountModification: modRec.pendingAmountModification,
             negotiationTimestamps: modRec.negotiationTimestamps,
+            ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           });
@@ -8476,6 +8612,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             amountModificationHistory: modRec.amountModificationHistory,
             pendingAmountModification: modRec.pendingAmountModification,
             negotiationTimestamps: modRec.negotiationTimestamps,
+            ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           });
@@ -8500,6 +8637,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             amountModificationHistory: modRec.amountModificationHistory,
             pendingAmountModification: modRec.pendingAmountModification,
             negotiationTimestamps: modRec.negotiationTimestamps,
+            ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           });
@@ -8511,6 +8649,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           amountModificationHistory: modRec.amountModificationHistory,
           pendingAmountModification: modRec.pendingAmountModification,
           negotiationTimestamps: modRec.negotiationTimestamps,
+          ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
           negotiationCount: modRec.negotiationCount,
           ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
         });
@@ -9280,6 +9419,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               amountModificationHistory: modRec.amountModificationHistory,
               pendingAmountModification: modRec.pendingAmountModification,
               negotiationTimestamps: modRec.negotiationTimestamps,
+              ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
               negotiationCount: modRec.negotiationCount,
               ...(mergedExtHist && mergedExtHist.length > 0 ? { extensionHistory: mergedExtHist } : {}),
               ...(bestReps.length > 0 ? { repaymentHistory: bestReps } : {}),
@@ -11232,20 +11372,14 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     if (targetUser && cleanTargetUser) {
       const txAmt = Math.abs(Number(transaction.originalAmount || transaction.signedAmount || 0));
       const txCurr = transaction.originalCurrency || 'USD';
-      let notifTitle = '📩 معاملة جديدة بانتظار موافقتك!';
-      let notifMsg = `أرسل لك @${cleanSenderUser} معاملة جديدة بمبلغ (${txAmt} ${txCurr}). يرجى المراجعة والقبول أو الرفض.`;
-      if (isNewSettlementReq) {
-        notifTitle = '🤝 طلب تصفية حساب بانتظار موافقتك!';
-        notifMsg = `أرسل لك @${cleanSenderUser} طلب تصفية ديون بمبلغ (${txAmt} ${txCurr})${transaction.note ? ` [${transaction.note}]` : ''}. يرجى المراجعة والاعتماد أو الرفض.`;
-      } else if (transaction.isRequestCashflow || transaction.flowType === 'EXPENSE' || transaction.flowType === 'INCOME') {
-        if (transaction.flowType === 'EXPENSE') {
-          notifTitle = '🧾 طلب تسجيل مصروف بانتظار موافقتك!';
-          notifMsg = `أرسل لك @${cleanSenderUser} طلب تسجيل مصروف بمبلغ (${txAmt} ${txCurr}) (لا يعتبر ديناً). يرجى المراجعة والقبول أو الرفض.`;
-        } else if (transaction.flowType === 'INCOME') {
-          notifTitle = '💰 طلب تسجيل عوائد بانتظار موافقتك!';
-          notifMsg = `أرسل لك @${cleanSenderUser} طلب تسجيل عوائد بمبلغ (${txAmt} ${txCurr}) (لا يعتبر ديناً). يرجى المراجعة والقبول أو الرفض.`;
-        }
-      }
+      const reqKind = inferServerRequestKind(transaction);
+      const { title: notifTitle, message: notifMsg } = buildServerUnifiedNotification({
+        kind: reqKind,
+        phase: 'INCOMING',
+        actorUsername: cleanSenderUser,
+        amount: txAmt,
+        currency: txCurr,
+      });
       pushServerNotification(cleanTargetUser, {
         id: `txpend_${transaction.id}`,
         type: 'TRANSACTION_PENDING',
@@ -11257,6 +11391,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           currency: txCurr,
           contactName: `@${cleanSenderUser}`,
           counterUsername: cleanSenderUser,
+          requestKind: reqKind,
         },
       });
     }
@@ -12354,7 +12489,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         }
       } catch {}
 
-      // Push persistent in-app notification to counterparty (zero emails)
+      // Push persistent in-app notification to requester ONLY (never self-notify responder)
       const notifyTarget = isCancelledBySender
         ? String(foundTargetTx?.targetUsername || '').trim().toLowerCase().replace(/^@+/, '')
         : cleanSender;
@@ -12363,27 +12498,23 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         const respCurr = currency || foundTargetTx?.originalCurrency || 'USD';
         const canonicalNotifyTxKey = foundTargetTx?.originalTxId || foundTargetTx?.id || cleanTxId;
         const respSuffix = isConfirmed ? 'CONFIRMED' : (isCancelledBySender ? 'CANCELLED' : 'REJECTED');
+        const reqKind = inferServerRequestKind(foundTargetTx || { id: cleanTxId });
 
-        const isSettlementTarget = Boolean(
-          foundTargetTx?.debtTransactionId ||
-          cleanTxId.startsWith('tx-settle-') ||
-          foundTargetTx?.subType === 'SETTLEMENT' ||
-          (foundTargetTx?.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل/i.test(foundTargetTx.note))
-        );
-
-        let finalNotifTitle = isConfirmed ? '✓ تم تأكيد المعاملة!' : (isCancelledBySender ? '✕ تم إلغاء المعاملة المعلقة' : '✕ تم رفض المعاملة');
-        let finalNotifMsg = isConfirmed
-          ? `قام @${cleanResponder} بالموافقة على المعاملة (${respAmt} ${respCurr}) وتم اعتمادها في السجل.`
-          : `قام @${cleanResponder} بـ${isCancelledBySender ? 'إلغاء' : 'رفض'} المعاملة (${respAmt} ${respCurr}).`;
-
-        if (isSettlementTarget) {
-          if (isConfirmed) {
-            finalNotifTitle = '🤝 ✓ تم اعتماد سداد وتصفية الحساب!';
-            finalNotifMsg = `قام @${cleanResponder} بالموافقة على طلب السداد (${respAmt} ${respCurr}) وتمت تصفية المعاملات بنجاح ✓`;
-          } else if (!isCancelledBySender) {
-            finalNotifTitle = '✕ تم رفض طلب تصفية الحساب';
-            finalNotifMsg = `قام @${cleanResponder} برفض طلب تصفية الحساب (${respAmt} ${respCurr}). ستبقى المعاملة مسجلة كـ مرفوضة.`;
-          }
+        let finalNotifTitle = '';
+        let finalNotifMsg = '';
+        if (isCancelledBySender) {
+          finalNotifTitle = '✕ تم إلغاء المعاملة المعلقة';
+          finalNotifMsg = `قام @${cleanResponder} بإلغاء المعاملة (${respAmt} ${respCurr}).`;
+        } else {
+          const built = buildServerUnifiedNotification({
+            kind: reqKind,
+            phase: isConfirmed ? 'ACCEPTED' : 'REJECTED',
+            actorUsername: cleanResponder,
+            amount: respAmt,
+            currency: respCurr,
+          });
+          finalNotifTitle = built.title;
+          finalNotifMsg = built.message;
         }
 
         pushServerNotification(notifyTarget, {
@@ -12397,6 +12528,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             currency: respCurr,
             contactName: `@${cleanResponder}`,
             counterUsername: cleanResponder,
+            requestKind: reqKind,
             reason,
           },
         });
@@ -12667,8 +12799,12 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
 
     saveLedgers(ledgers);
 
-    // Push persistent in-app notification for debt extension (zero emails)
-    if (cleanCounter && cleanCounter !== cleanActor) {
+    // Push persistent in-app notification for Request debt extension ONLY (never for Direct transactions)
+    const isDirectTxExt = Boolean(
+      matchedTargetTx?.isDirectDebt ||
+      (matchedTargetTx?.isDirectCashflow && !matchedTargetTx?.isRequestCashflow)
+    );
+    if (!isDirectTxExt && cleanCounter && cleanCounter !== cleanActor) {
       const extAmt = Math.abs(Number(matchedTargetTx?.remainingAmount ?? matchedTargetTx?.originalAmount ?? matchedTargetTx?.signedAmount ?? 0));
       const extCurr = matchedTargetTx?.originalCurrency || 'USD';
       const extType =
@@ -12679,31 +12815,27 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           : actionType === 'ACCEPT'
           ? 'DEBT_EXTENSION_ACCEPTED'
           : 'DEBT_EXTENSION_REJECTED';
+      const extPhase: 'INCOMING' | 'ACCEPTED' | 'REJECTED' =
+        actionType === 'REQUEST' ? 'INCOMING' : actionType === 'REJECT' ? 'REJECTED' : 'ACCEPTED';
+      const { title: extTitle, message: extMsg } = buildServerUnifiedNotification({
+        kind: 'EXTENSION',
+        phase: extPhase,
+        actorUsername: cleanActor,
+        amount: extAmt,
+        currency: extCurr,
+      });
       pushServerNotification(cleanCounter, {
         id: `ext_${cleanTxId}_${actionType}_${Date.now()}`,
         type: extType,
-        title:
-          actionType === 'DIRECT_EXTEND'
-            ? '📅 تم تمديد أجل الدين'
-            : actionType === 'REQUEST'
-            ? '⏳ طلب تمديد أجل سداد دين'
-            : actionType === 'ACCEPT'
-            ? '✓ تمت الموافقة على تمديد الأجل'
-            : '✕ تم رفض طلب تمديد الأجل',
-        message:
-          actionType === 'DIRECT_EXTEND'
-            ? `قام @${cleanActor} بتمديد مهلة سداد الدين (${extAmt} ${extCurr}).`
-            : actionType === 'REQUEST'
-            ? `يطلب @${cleanActor} تمديد مهلة سداد الدين (${extAmt} ${extCurr}).`
-            : actionType === 'ACCEPT'
-            ? `وافق @${cleanActor} على طلب تمديد مهلة سداد الدين (${extAmt} ${extCurr}).`
-            : `رفض @${cleanActor} طلب تمديد مهلة سداد الدين (${extAmt} ${extCurr}).`,
+        title: extTitle,
+        message: extMsg,
         transactionId: cleanTxId,
         meta: {
           amount: extAmt,
           currency: extCurr,
           contactName: `@${cleanActor}`,
           counterUsername: cleanActor,
+          requestKind: 'EXTENSION',
           dueDate: newDueDate || matchedTargetTx?.dueDate,
           reason,
         },
@@ -12980,6 +13112,20 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         });
       }
 
+      // Silent max 3 edits per 24 hours on pending transactions
+      const isAuthTestEdit = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const enforcePendingEditLimit = !isAuthTestEdit || req.headers['x-check-pending-edit-limit'] === 'true';
+      if (enforcePendingEditLimit && getPendingEditCountIn24h(targetTx) >= 3) {
+        const waitText = getRemainingWaitForPendingEditAr(targetTx);
+        return res.status(400).json({
+          success: false,
+          pendingEditLimitReached: true,
+          error: waitText
+            ? `تم بلوغ الحد الأقصى للتعديلات اليومية لهذه المعاملة المعلقة (3 تعديلات كل 24 ساعة). يرجى الانتظار ${waitText}.`
+            : 'تم بلوغ الحد الأقصى للتعديلات اليومية لهذه المعاملة المعلقة (3 تعديلات كل 24 ساعة).',
+        });
+      }
+
       // Validate new amount if provided
       if (newAmount !== undefined) {
         const numAmt = Number(newAmount);
@@ -13078,6 +13224,11 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
                   status: 'APPLIED_DIRECTLY',
                 });
               }
+              const pts = Array.isArray(tx.pendingEditTimestamps) ? [...tx.pendingEditTimestamps] : [];
+              if (!pts.includes(effNowIso)) {
+                pts.push(effNowIso);
+              }
+              tx.pendingEditTimestamps = pts;
             }
 
             tx.updatedAt = effNowIso;
@@ -13092,29 +13243,40 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
 
       saveLedgers(ledgers);
 
-      // Also update any pending server notifications for this transaction in notificationsStore
+      // Update the existing pending notification in place AND reset read = false so recipient sees the change
       try {
         const notifStore = getNotificationsStore();
         let notifModified = false;
-        const targetCurr = String(newCurrency || targetTx.originalCurrency || 'USD').toUpperCase();
-        const displayAmt = newAmount !== undefined ? Number(newAmount) : targetTx.originalAmount;
+        const notifTargetCurr = String(newCurrency || targetTx.originalCurrency || 'USD').toUpperCase();
+        const displayAmt = newAmount !== undefined ? Number(newAmount) : Number(targetTx.originalAmount || Math.abs(targetTx.signedAmount || 0));
+        const reqKind = inferServerRequestKind(targetTx);
+        const { title: updatedTitle, message: updatedMsg } = buildServerUnifiedNotification({
+          kind: reqKind,
+          phase: 'INCOMING',
+          actorUsername: cleanSender,
+          amount: displayAmt,
+          currency: notifTargetCurr,
+        });
         const matchIds = new Set([
           `txpend_${cleanTxId}`,
           targetTx?.id ? `txpend_${targetTx.id}` : '',
           targetTx?.originalTxId ? `txpend_${targetTx.originalTxId}` : '',
         ].filter(Boolean));
 
-        for (const [uKey, items] of Object.entries(notifStore.itemsByUser)) {
+        for (const [, items] of Object.entries(notifStore.itemsByUser)) {
           if (!Array.isArray(items)) continue;
           for (const item of items) {
             if (item && (matchIds.has(item.id) || (item.transactionId && (item.transactionId === cleanTxId || item.transactionId === targetTx?.id || item.transactionId === targetTx?.originalTxId)))) {
               if (item.type === 'TRANSACTION_PENDING') {
-                if (newAmount !== undefined) {
-                  item.message = `أرسل لك @${cleanSender} معاملة جديدة بمبلغ (${displayAmt} ${targetCurr}). يرجى المراجعة والقبول أو الرفض.`;
-                  if (!item.meta) item.meta = {};
-                  item.meta.amount = displayAmt;
-                  item.meta.currency = targetCurr;
-                }
+                item.title = updatedTitle;
+                item.message = updatedMsg;
+                if (!item.meta) item.meta = {};
+                item.meta.amount = displayAmt;
+                item.meta.currency = notifTargetCurr;
+                item.meta.requestKind = reqKind;
+                item.meta.counterUsername = cleanSender;
+                item.meta.contactName = `@${cleanSender}`;
+                item.read = false;
                 item.createdAt = new Date().toISOString();
                 item.timestamp = item.createdAt;
                 notifModified = true;
@@ -14046,17 +14208,27 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
           saveLedgers(ledgers);
 
-          if (isDecrease && cleanCounter && cleanCounter !== cleanActor) {
+          const isDirectTxMod = Boolean(refTx?.isDirectDebt || (refTx?.isDirectCashflow && !refTx?.isRequestCashflow));
+          if (!isDirectTxMod && isDecrease && cleanCounter && cleanCounter !== cleanActor) {
+            const { title: accTitle, message: accMsg } = buildServerUnifiedNotification({
+              kind: 'MODIFICATION',
+              phase: 'ACCEPTED',
+              actorUsername: cleanActor,
+              amount: normalizedNew,
+              currency: baseCurr,
+            });
             pushServerNotification(cleanCounter, {
               id: `mod_direct_${cleanTxId}_${Date.now()}`,
               type: 'DEBT_MODIFICATION_ACCEPTED',
-              title: '📉 تم تخفيض مبلغ الدين مباشرة',
-              message: `قام الدائن (@${cleanActor}) بتخفيض مبلغ الدين من ${currentEffective} إلى ${normalizedNew} ${baseCurr}.`,
+              title: accTitle,
+              message: accMsg,
               transactionId: cleanTxId,
               meta: {
                 amount: normalizedNew,
                 currency: baseCurr,
                 contactName: `@${cleanActor}`,
+                counterUsername: cleanActor,
+                requestKind: 'MODIFICATION',
               },
             });
           }
@@ -14138,12 +14310,13 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         saveLedgers(ledgers);
 
         if (cleanCounter && cleanCounter !== cleanActor) {
-          const notifTitle = isDatedRequestCashflow
-            ? (deltaAmt > 0 ? '📈 طلب زيادة مبلغ المعاملة بأجل' : deltaAmt < 0 ? '📉 طلب تخفيض مبلغ المعاملة بأجل' : '📝 طلب تعديل تفاصيل المعاملة بأجل')
-            : (deltaAmt > 0 ? '📈 طلب زيادة مبلغ الدين' : '📉 طلب تخفيض مبلغ الدين');
-          const notifMsg = isDatedRequestCashflow
-            ? `طلب @${cleanActor} تعديل مبلغ المعاملة بأجل من ${currentEffective} إلى ${normalizedNew} ${baseCurr}.`
-            : `طلب @${cleanActor} تعديل مبلغ الدين من ${currentEffective} إلى ${normalizedNew} ${baseCurr}.`;
+          const { title: notifTitle, message: notifMsg } = buildServerUnifiedNotification({
+            kind: 'MODIFICATION',
+            phase: 'INCOMING',
+            actorUsername: cleanActor,
+            amount: normalizedNew,
+            currency: baseCurr,
+          });
           pushServerNotification(cleanCounter, {
             id: `mod_req_${cleanTxId}`,
             type: 'DEBT_MODIFICATION_REQUESTED',
@@ -14154,6 +14327,8 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               amount: normalizedNew,
               currency: baseCurr,
               contactName: `@${cleanActor}`,
+              counterUsername: cleanActor,
+              requestKind: 'MODIFICATION',
             },
           });
         }
@@ -14466,16 +14641,25 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           saveUsers(users);
         }
         if (requesterClean && requesterClean !== cleanActor) {
+          const { title: accTitle, message: accMsg } = buildServerUnifiedNotification({
+            kind: 'MODIFICATION',
+            phase: 'ACCEPTED',
+            actorUsername: cleanActor,
+            amount: approvedNewAmt,
+            currency: modCurr,
+          });
           pushServerNotification(requesterClean, {
             id: `mod_acc_${cleanTxId}_${Date.now()}`,
             type: 'DEBT_MODIFICATION_ACCEPTED',
-            title: '✓ تمت الموافقة على تعديل مبلغ الدين',
-            message: `وافق @${cleanActor} على تعديل مبلغ الدين ليصبح (${approvedNewAmt} ${modCurr}).`,
+            title: accTitle,
+            message: accMsg,
             transactionId: cleanTxId,
             meta: {
               amount: approvedNewAmt,
               currency: modCurr,
               contactName: `@${cleanActor}`,
+              counterUsername: cleanActor,
+              requestKind: 'MODIFICATION',
             },
           });
         }
@@ -14554,14 +14738,27 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
         saveLedgers(ledgers);
         if (actionType === 'REJECT' && requesterClean && requesterClean !== cleanActor) {
+          const rejAmt = Number(pendingMod.newAmount);
+          const rejCurr = String(pendingMod.currency || baseCurr).toUpperCase();
+          const { title: rejTitle, message: rejMsg } = buildServerUnifiedNotification({
+            kind: 'MODIFICATION',
+            phase: 'REJECTED',
+            actorUsername: cleanActor,
+            amount: rejAmt,
+            currency: rejCurr,
+          });
           pushServerNotification(requesterClean, {
             id: `mod_rej_${cleanTxId}_${Date.now()}`,
             type: 'DEBT_MODIFICATION_REJECTED',
-            title: '✕ تم رفض طلب تعديل مبلغ الدين',
-            message: `رفض @${cleanActor} طلب تعديل مبلغ الدين وبقي المبلغ الأصلي كما هو.`,
+            title: rejTitle,
+            message: rejMsg,
             transactionId: cleanTxId,
             meta: {
+              amount: rejAmt,
+              currency: rejCurr,
               contactName: `@${cleanActor}`,
+              counterUsername: cleanActor,
+              requestKind: 'MODIFICATION',
             },
           });
         }
@@ -15599,6 +15796,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
             amountModificationHistory: modRec.amountModificationHistory,
             pendingAmountModification: modRec.pendingAmountModification,
             negotiationTimestamps: modRec.negotiationTimestamps,
+            ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           };

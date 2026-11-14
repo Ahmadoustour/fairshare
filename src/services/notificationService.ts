@@ -84,11 +84,175 @@ export function getRemainingTimeText(
   };
 }
 
-export function isSettlementNotification(n?: { type?: string; title?: string; message?: string } | null): boolean {
+export type RequestKind =
+  | 'NEW_TRANSACTION'
+  | 'MODIFICATION'
+  | 'PARTIAL_SETTLEMENT'
+  | 'FULL_SETTLEMENT'
+  | 'EXTENSION';
+
+export type DeadlineStage = 'WEEK' | 'DAY' | 'HOUR' | 'EXPIRED';
+
+const REQUEST_LABELS_AR: Record<RequestKind, string> = {
+  NEW_TRANSACTION: 'معاملة مالية جديدة',
+  MODIFICATION: 'طلب تعديل',
+  PARTIAL_SETTLEMENT: 'طلب سداد جزئي',
+  FULL_SETTLEMENT: 'طلب سداد كلي',
+  EXTENSION: 'طلب تمديد مهلة',
+};
+
+const REQUEST_LABELS_EN: Record<RequestKind, string> = {
+  NEW_TRANSACTION: 'new financial transaction',
+  MODIFICATION: 'modification request',
+  PARTIAL_SETTLEMENT: 'partial settlement request',
+  FULL_SETTLEMENT: 'full settlement request',
+  EXTENSION: 'extension request',
+};
+
+export function getRequestKindLabel(kind: RequestKind, isArabic: boolean = true): string {
+  return isArabic ? REQUEST_LABELS_AR[kind] : REQUEST_LABELS_EN[kind];
+}
+
+export function buildUnifiedRequestNotification(params: {
+  kind: RequestKind;
+  phase: 'INCOMING' | 'ACCEPTED' | 'REJECTED';
+  actorUsername?: string;
+  amount?: number | string;
+  currency?: string;
+  isArabic?: boolean;
+}): { title: string; message: string } {
+  const isArabic = params.isArabic ?? true;
+  const cleanActor = String(params.actorUsername || '').trim().replace(/^@+/, '');
+  const handle = cleanActor ? `@${cleanActor}` : (isArabic ? 'الطرف الآخر' : 'counterparty');
+  const label = getRequestKindLabel(params.kind, isArabic);
+  const curr = params.currency || 'USD';
+  const hasAmt = params.amount !== undefined && params.amount !== null && params.amount !== '' && !isNaN(Number(params.amount));
+  const amtPartAr = hasAmt ? ` بمبلغ (${params.amount} ${curr})` : '';
+  const amtPartEn = hasAmt ? ` for (${params.amount} ${curr})` : '';
+
+  if (params.phase === 'INCOMING') {
+    const title = isArabic
+      ? (params.kind === 'NEW_TRANSACTION' ? '📩 لديك معاملة مالية جديدة' : `📩 لديك ${label} جديد`)
+      : (params.kind === 'NEW_TRANSACTION' ? '📩 New Financial Transaction' : `📩 New ${label}`);
+    const message = isArabic
+      ? `أرسل لك ${handle} ${label}${amtPartAr} بانتظار موافقتك.`
+      : `${handle} sent you a ${label}${amtPartEn} awaiting your approval.`;
+    return { title, message };
+  }
+
+  if (params.phase === 'ACCEPTED') {
+    const title = isArabic ? `✅ تم قبول ${label}` : `✅ Accepted: ${label}`;
+    const message = isArabic
+      ? `وافق ${handle} على ${label}${amtPartAr}.`
+      : `${handle} accepted your ${label}${amtPartEn}.`;
+    return { title, message };
+  }
+
+  const title = isArabic ? `❌ تم رفض ${label}` : `❌ Rejected: ${label}`;
+  const message = isArabic
+    ? `رفض ${handle} ${label}${amtPartAr}.`
+    : `${handle} rejected your ${label}${amtPartEn}.`;
+  return { title, message };
+}
+
+export function buildUnifiedDeadlineNotification(params: {
+  stage: DeadlineStage;
+  txKindLabelAr: string;
+  txKindLabelEn: string;
+  contactName?: string;
+  includeParty?: boolean;
+  amount: number | string;
+  currency?: string;
+  isArabic?: boolean;
+}): { title: string; message: string } {
+  const isArabic = params.isArabic ?? true;
+  const curr = params.currency || 'USD';
+  const amtStr = `${params.amount} ${curr}`;
+  const cleanContact = String(params.contactName || '').trim();
+  const partyAr = params.includeParty !== false && cleanContact ? ` مع ${cleanContact}` : '';
+  const partyEn = params.includeParty !== false && cleanContact ? ` with ${cleanContact}` : '';
+
+  if (params.stage === 'WEEK') {
+    return {
+      title: isArabic ? '⏳ متبقي أسبوع على موعد الاستحقاق' : '⏳ 1 Week Left Until Due Date',
+      message: isArabic
+        ? `تذكير: يتبقى أسبوع على موعد ${params.txKindLabelAr}${partyAr} بمبلغ (${amtStr}).`
+        : `Reminder: 1 week left for ${params.txKindLabelEn}${partyEn} of (${amtStr}).`,
+    };
+  }
+  if (params.stage === 'DAY') {
+    return {
+      title: isArabic ? '⏳ متبقي يوم واحد على موعد الاستحقاق' : '⏳ 1 Day Left Until Due Date',
+      message: isArabic
+        ? `تذكير: يتبقى يوم واحد على موعد ${params.txKindLabelAr}${partyAr} بمبلغ (${amtStr}).`
+        : `Reminder: 1 day left for ${params.txKindLabelEn}${partyEn} of (${amtStr}).`,
+    };
+  }
+  if (params.stage === 'HOUR') {
+    return {
+      title: isArabic ? '⏰ متبقي ساعة واحدة على موعد الاستحقاق' : '⏰ 1 Hour Left Until Due Date',
+      message: isArabic
+        ? `تذكير: يتبقى ساعة واحدة على موعد ${params.txKindLabelAr}${partyAr} بمبلغ (${amtStr}).`
+        : `Reminder: 1 hour left for ${params.txKindLabelEn}${partyEn} of (${amtStr}).`,
+    };
+  }
+  return {
+    title: isArabic ? '🚨 انتهى موعد الاستحقاق' : '🚨 Due Date Expired',
+    message: isArabic
+      ? `انتهى موعد ${params.txKindLabelAr}${partyAr} بمبلغ (${amtStr}) دون سداد حتى الآن.`
+      : `Due date expired for ${params.txKindLabelEn}${partyEn} of (${amtStr}) without settlement.`,
+  };
+}
+
+export function inferTransactionRequestKind(tx?: Partial<Transaction> | null): RequestKind {
+  if (!tx) return 'NEW_TRANSACTION';
+  const isSettlement = Boolean(
+    tx.subType === 'SETTLEMENT' ||
+    tx.debtTransactionId ||
+    String(tx.id || '').startsWith('tx-settle-') ||
+    String(tx.originalTxId || '').startsWith('tx-settle-') ||
+    (tx.note && /طلب تأكيد سداد|تصفية حساب|سداد وتصفية|settlement claim/i.test(tx.note))
+  );
+  if (isSettlement) {
+    const isPartial = Boolean(
+      tx.pendingSettlement?.isPartial === true ||
+      (tx.note && /جزئي|جزئية|partial/i.test(tx.note))
+    );
+    return isPartial ? 'PARTIAL_SETTLEMENT' : 'FULL_SETTLEMENT';
+  }
+  return 'NEW_TRANSACTION';
+}
+
+export function isDirectOnlyTransaction(tx?: Partial<Transaction> | null): boolean {
+  if (!tx) return false;
+  if (tx.isRequestCashflow) return false;
+  if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return true;
+  if (tx.isDirectDebt) return true;
+  if (!tx.targetUsername && !tx.senderUsername && tx.status !== 'PENDING_APPROVAL') return true;
+  return false;
+}
+
+export function isSettlementNotification(n?: { type?: string; title?: string; message?: string; meta?: any } | null): boolean {
   if (!n) return false;
   if (n.type === 'TRANSACTION_SETTLED') return true;
+  const rk = n.meta?.requestKind;
+  if (rk === 'PARTIAL_SETTLEMENT' || rk === 'FULL_SETTLEMENT') {
+    return false;
+  }
   const t = (n.title || '').toLowerCase();
   const m = (n.message || '').toLowerCase();
+  if (
+    t.includes('طلب سداد جزئي') ||
+    m.includes('طلب سداد جزئي') ||
+    t.includes('طلب سداد كلي') ||
+    m.includes('طلب سداد كلي') ||
+    t.includes('partial settlement request') ||
+    m.includes('partial settlement request') ||
+    t.includes('full settlement request') ||
+    m.includes('full settlement request')
+  ) {
+    return false;
+  }
   const settlementKeywords = [
     'تم تصفية',
     'تصفير الرصيد',
@@ -237,30 +401,58 @@ class NotificationService {
     }
 
     // Avoid duplicate by ID, identical content, or transactionId + type for pending request notifications
-    const existingIdx = list.findIndex(
-      (n) =>
-        n.id === newNotif.id ||
-        (newNotif.transactionId && n.transactionId === newNotif.transactionId && n.type === newNotif.type) ||
-        (newNotif.id.startsWith('mod_req_') && n.id.startsWith('mod_req_') && newNotif.transactionId && n.transactionId === newNotif.transactionId) ||
-        (n.type === newNotif.type &&
-          n.title === newNotif.title &&
-          n.message === newNotif.message &&
-          Math.abs(new Date(n.createdAt).getTime() - new Date(newNotif.createdAt).getTime()) < 5000)
-    );
+    const isDeadlineNotif = newNotif.type === 'DEBT_DUE_SOON' || newNotif.type === 'DEBT_EXPIRED';
+    const existingIdx = list.findIndex((n) => {
+      if (n.id === newNotif.id) return true;
+      if (isDeadlineNotif) {
+        return Boolean(
+          newNotif.transactionId &&
+          n.transactionId === newNotif.transactionId &&
+          n.type === newNotif.type &&
+          n.meta?.deadlineStage === newNotif.meta?.deadlineStage &&
+          n.meta?.dueDate === newNotif.meta?.dueDate
+        );
+      }
+      if (newNotif.transactionId && n.transactionId === newNotif.transactionId && n.type === newNotif.type) {
+        return true;
+      }
+      if (newNotif.id.startsWith('mod_req_') && n.id.startsWith('mod_req_') && newNotif.transactionId && n.transactionId === newNotif.transactionId) {
+        return true;
+      }
+      return (
+        n.type === newNotif.type &&
+        n.title === newNotif.title &&
+        n.message === newNotif.message &&
+        Math.abs(new Date(n.createdAt).getTime() - new Date(newNotif.createdAt).getTime()) < 5000
+      );
+    });
 
     if (existingIdx !== -1) {
       // Update existing notification in place with latest proposal without spamming duplicates
+      const prevItem = list[existingIdx];
+      const contentChanged =
+        prevItem.title !== newNotif.title ||
+        prevItem.message !== newNotif.message ||
+        prevItem.meta?.amount !== newNotif.meta?.amount ||
+        prevItem.meta?.currency !== newNotif.meta?.currency;
+      const shouldResetUnread =
+        newNotif.read === false &&
+        (contentChanged || newNotif.type === 'TRANSACTION_PENDING' || newNotif.type === 'DEBT_MODIFICATION_REQUESTED');
+
       list[existingIdx] = {
-        ...list[existingIdx],
+        ...prevItem,
         id: newNotif.id,
         title: newNotif.title,
         message: newNotif.message,
         createdAt: newNotif.createdAt,
         meta: newNotif.meta,
+        read: shouldResetUnread ? false : prevItem.read,
       };
-      const cleaned = list.filter(
-        (n, idx) => idx === existingIdx || !(newNotif.transactionId && n.transactionId === newNotif.transactionId && n.type === newNotif.type)
-      );
+      const cleaned = isDeadlineNotif
+        ? list.filter((n, idx) => idx === existingIdx || n.id !== newNotif.id)
+        : list.filter(
+            (n, idx) => idx === existingIdx || !(newNotif.transactionId && n.transactionId === newNotif.transactionId && n.type === newNotif.type)
+          );
       try {
         const storage = this.getStorage();
         if (storage) {
@@ -297,12 +489,38 @@ class NotificationService {
     for (const sItem of serverItems) {
       if (!sItem || !sItem.id) continue;
       if (deletedMap[sItem.id]) continue;
+      if (isSettlementNotification(sItem)) continue;
       const createdMs = new Date(sItem.createdAt).getTime();
       if (!isNaN(createdMs) && createdMs < oneWeekAgo) continue;
 
-      // Deduplicate request notifications by transactionId + type (e.g. pending debt modification or approval)
+      // Deduplicate request & deadline notifications by transactionId + type so client sync polling & server push never stack duplicates
       let matchedKey = sItem.id;
-      if (sItem.transactionId && (sItem.type === 'DEBT_MODIFICATION_REQUESTED' || sItem.type === 'TRANSACTION_PENDING')) {
+      const isServerDeadline = sItem.type === 'DEBT_DUE_SOON' || sItem.type === 'DEBT_EXPIRED';
+      const isServerRequestNotif =
+        sItem.type === 'DEBT_MODIFICATION_REQUESTED' ||
+        sItem.type === 'DEBT_MODIFICATION_ACCEPTED' ||
+        sItem.type === 'DEBT_MODIFICATION_REJECTED' ||
+        sItem.type === 'TRANSACTION_PENDING' ||
+        sItem.type === 'TRANSACTION_CONFIRMED' ||
+        sItem.type === 'TRANSACTION_REJECTED' ||
+        sItem.type === 'DEBT_EXTENSION_REQUESTED' ||
+        sItem.type === 'DEBT_EXTENSION_ACCEPTED' ||
+        sItem.type === 'DEBT_EXTENSION_REJECTED' ||
+        sItem.type === 'DEBT_EXTENDED';
+
+      if (sItem.transactionId && isServerDeadline) {
+        for (const [k, existingItem] of byId.entries()) {
+          if (
+            existingItem.transactionId === sItem.transactionId &&
+            existingItem.type === sItem.type &&
+            existingItem.meta?.deadlineStage === sItem.meta?.deadlineStage &&
+            existingItem.meta?.dueDate === sItem.meta?.dueDate
+          ) {
+            matchedKey = k;
+            break;
+          }
+        }
+      } else if (sItem.transactionId && isServerRequestNotif) {
         for (const [k, existingItem] of byId.entries()) {
           if (
             existingItem.transactionId === sItem.transactionId &&
@@ -329,8 +547,21 @@ class NotificationService {
         });
         changed = true;
       } else {
-        // Update in-place to reflect updated amount or message without spamming duplicate cards
-        if (existing.message !== sItem.message || existing.title !== sItem.title || (sItem.read && !existing.read)) {
+        // Update in-place to reflect updated amount, message, or unread status without spamming duplicate cards
+        const serverUnreadReset =
+          sItem.read === false &&
+          (existing.message !== sItem.message ||
+            existing.title !== sItem.title ||
+            existing.createdAt !== sItem.createdAt ||
+            existing.meta?.amount !== sItem.meta?.amount);
+        if (
+          existing.message !== sItem.message ||
+          existing.title !== sItem.title ||
+          existing.createdAt !== sItem.createdAt ||
+          existing.meta?.amount !== sItem.meta?.amount ||
+          (sItem.read && !existing.read) ||
+          serverUnreadReset
+        ) {
           byId.set(matchedKey, {
             ...existing,
             id: sItem.id,
@@ -338,7 +569,7 @@ class NotificationService {
             message: sItem.message || existing.message,
             createdAt: sItem.createdAt || existing.createdAt,
             meta: sItem.meta || existing.meta,
-            read: sItem.read ? true : existing.read,
+            read: serverUnreadReset ? false : (sItem.read ? true : existing.read),
           });
           changed = true;
         }
@@ -482,32 +713,44 @@ class NotificationService {
       return false;
     };
 
-    // Prune any existing premature deadline alerts (DEBT_DUE_SOON, DEBT_EXPIRED) for transactions that are unconfirmed/pending approval!
-    const unconfirmedTxIdSet = new Set<string>();
+    // Prune any existing premature or stale deadline alerts (unconfirmed, settled, or extended to a different dueDate)
+    const inactiveDeadlineTxIds = new Set<string>();
+    const activeTxDueDateById = new Map<string, string>();
     transactions.forEach((tx) => {
       const isUnsettledDatedObligation =
         (tx.flowType === 'EXPENSE' || tx.flowType === 'INCOME') && tx.settled === false;
       const isRegularDebt = !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE';
-      if (isUnconfirmedDebt(tx) || (!isRegularDebt && !isUnsettledDatedObligation) || tx.settled) {
-        if (tx.id) unconfirmedTxIdSet.add(tx.id);
-        if (tx.originalTxId) unconfirmedTxIdSet.add(tx.originalTxId);
+      const isSettledOrZero =
+        Boolean(tx.settled) ||
+        tx.signedAmount === 0 ||
+        (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0);
+      if (isUnconfirmedDebt(tx) || (!isRegularDebt && !isUnsettledDatedObligation) || isSettledOrZero || !tx.dueDate) {
+        if (tx.id) inactiveDeadlineTxIds.add(tx.id);
+        if (tx.originalTxId) inactiveDeadlineTxIds.add(tx.originalTxId);
+      } else {
+        if (tx.id) activeTxDueDateById.set(tx.id, tx.dueDate);
+        if (tx.originalTxId) activeTxDueDateById.set(tx.originalTxId, tx.dueDate);
       }
     });
 
-    if (unconfirmedTxIdSet.size > 0) {
+    if (inactiveDeadlineTxIds.size > 0 || activeTxDueDateById.size > 0) {
       const allNotifs = this.getNotifications(accountId);
       const filtered = allNotifs.filter((n) => {
+        if (n.type !== 'DEBT_DUE_SOON' && n.type !== 'DEBT_EXPIRED') return true;
         const notifTxId = n.transactionId || (n.meta as any)?.transactionId;
-        if ((n.type === 'DEBT_DUE_SOON' || n.type === 'DEBT_EXPIRED') && notifTxId && unconfirmedTxIdSet.has(notifTxId)) {
+        if (!notifTxId) return true;
+        if (inactiveDeadlineTxIds.has(notifTxId)) return false;
+        const activeDue = activeTxDueDateById.get(notifTxId);
+        if (activeDue && n.meta?.dueDate && n.meta.dueDate !== activeDue) {
           return false;
         }
         return true;
       });
       if (filtered.length !== allNotifs.length) {
         try {
-          const storage = this.getStorage();
-          if (storage) {
-            storage.setItem(this.getStorageKey(accountId), JSON.stringify(filtered));
+          const st = this.getStorage();
+          if (st) {
+            st.setItem(this.getStorageKey(accountId), JSON.stringify(filtered));
           }
         } catch {}
         this.dispatchUpdateEvent();
@@ -515,6 +758,9 @@ class NotificationService {
     }
 
     const now = Date.now();
+    const ONE_HOUR_MS = 60 * 60 * 1000;
+    const ONE_DAY_MS = 24 * ONE_HOUR_MS;
+    const ONE_WEEK_MS = 7 * ONE_DAY_MS;
 
     for (const tx of transactions) {
       // STRICT REQUIREMENT: Debts that are pending approval, settled, or direct cashflows without active deferred term MUST NEVER trigger deadline alerts!
@@ -536,181 +782,128 @@ class NotificationService {
       const dueDateObj = new Date(tx.dueDate);
       if (isNaN(dueDateObj.getTime())) continue;
 
-      // Grace period: ensure deadline extends through the entire due date day
+      // Grace period: ensure deadline extends through the entire date-only due day
       if (dueDateObj.getUTCHours() === 0 && dueDateObj.getUTCMinutes() === 0 && dueDateObj.getUTCSeconds() === 0) {
         dueDateObj.setUTCHours(23, 59, 59, 999);
       }
       const dueTime = dueDateObj.getTime();
-
       const diff = dueTime - now;
-      const isOverdue = diff <= 0;
-      const isDueSoon = diff > 0 && diff <= 24 * 60 * 60 * 1000; // Less than 24h
 
-      const isDatedExpense = tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && tx.signedAmount < 0);
-      const isDatedIncome = tx.flowType === 'INCOME' || (tx.isDirectCashflow && tx.signedAmount > 0);
-      const isCreditor = !isDatedExpense && !isDatedIncome && tx.signedAmount < 0; // counterparty owes you
-      const isDebtor = isDatedExpense || (!isDatedIncome && tx.signedAmount > 0); // you owe
+      let stage: DeadlineStage | null = null;
+      if (diff <= 0) {
+        stage = 'EXPIRED';
+      } else if (diff <= ONE_HOUR_MS) {
+        stage = 'HOUR';
+      } else if (diff <= ONE_DAY_MS) {
+        stage = 'DAY';
+      } else if (diff <= ONE_WEEK_MS) {
+        stage = 'WEEK';
+      }
+
+      if (!stage) continue;
+
+      // Non-retroactive / total-duration check:
+      // E.g. if a 20h deadline is created, NEVER fire 'WEEK' or 'DAY' — only 'HOUR' and 'EXPIRED'!
+      let baselineStartMs: number | null = null;
+      if (Array.isArray(tx.extensionHistory) && tx.extensionHistory.length > 0) {
+        const validExtTimes = tx.extensionHistory
+          .filter((h) => h && h.status !== 'REJECTED' && h.extendedAt)
+          .map((h) => new Date(h.extendedAt).getTime())
+          .filter((t) => !isNaN(t));
+        if (validExtTimes.length > 0) {
+          baselineStartMs = Math.max(...validExtTimes);
+        }
+      }
+      if (baselineStartMs === null) {
+        const createdIso = (tx as any).createdAt || tx.date;
+        if (createdIso) {
+          const parsedCreated = new Date(createdIso).getTime();
+          if (!isNaN(parsedCreated)) {
+            baselineStartMs = parsedCreated;
+          }
+        }
+      }
+
+      const totalTermMs =
+        baselineStartMs !== null && baselineStartMs < dueTime ? dueTime - baselineStartMs : null;
+
+      if (totalTermMs !== null) {
+        if (stage === 'WEEK' && totalTermMs < ONE_WEEK_MS - 15 * 60 * 1000) continue;
+        if (stage === 'DAY' && totalTermMs < ONE_DAY_MS - 15 * 60 * 1000) continue;
+        if (stage === 'HOUR' && totalTermMs < ONE_HOUR_MS - 5 * 60 * 1000) continue;
+      }
+
+      const canonicalId = tx.originalTxId || tx.id;
+      const cacheKey = `deadline_${accountId}_${canonicalId}_${dueTime}_${stage}`;
+      if (notifiedMap[cacheKey]) continue;
+
+      notifiedMap[cacheKey] = now;
+
+      const isDatedExpense =
+        tx.flowType === 'EXPENSE' || tx.requestCashflowKind === 'EXPENSE' || (tx.isDirectCashflow && tx.signedAmount < 0);
+      const isDatedIncome =
+        tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.isDirectCashflow && tx.signedAmount > 0);
+      const isCreditor = !isDatedExpense && !isDatedIncome && tx.signedAmount < 0;
+
+      const txKindLabelAr = isDatedExpense
+        ? 'سداد المصروف'
+        : isDatedIncome
+        ? 'استلام العائد'
+        : isCreditor
+        ? 'استحقاق الدين'
+        : 'سداد الدين';
+      const txKindLabelEn = isDatedExpense
+        ? 'expense payment'
+        : isDatedIncome
+        ? 'expected income'
+        : isCreditor
+        ? 'debt due'
+        : 'debt payment';
+
+      const isDirectTx = isDirectOnlyTransaction(tx);
+      const rawContact = String(tx.contactName || '').trim();
+      const genericNames = new Set(['حسابي', 'my account', 'الطرف الآخر', 'counterparty', 'مصروف', 'عائد', 'expense', 'income']);
+      const hasMeaningfulParty = Boolean(
+        rawContact && !((isDatedExpense || isDatedIncome) && !tx.isRequestCashflow && genericNames.has(rawContact.toLowerCase()))
+      );
 
       const effectiveAmt =
         tx.remainingAmount !== undefined
           ? tx.remainingAmount
           : Math.abs(tx.originalAmount || tx.signedAmount);
-      const amtStr = `${effectiveAmt} ${tx.originalCurrency || 'USD'}`;
-      const contact = tx.contactName || (isArabic ? 'الطرف الآخر' : 'Counterparty');
+      const curr = tx.originalCurrency || 'USD';
+      const { title, message } = buildUnifiedDeadlineNotification({
+        stage,
+        txKindLabelAr,
+        txKindLabelEn,
+        contactName: rawContact,
+        includeParty: hasMeaningfulParty,
+        amount: effectiveAmt,
+        currency: curr,
+        isArabic,
+      });
 
-      // 1. Overdue Alert
-      if (isOverdue) {
-        const cacheKey = `overdue_${accountId}_${tx.id}_${Math.floor(dueTime / (1000 * 3600 * 24))}`;
-        if (!notifiedMap[cacheKey]) {
-          notifiedMap[cacheKey] = now;
-
-          if (isDatedExpense) {
-            this.addNotification(
-              {
-                type: 'DEBT_EXPIRED',
-                title: isArabic ? '🚨 انقضت مهلة سداد المصروف!' : '🚨 Expense Payment Overdue!',
-                message: isArabic
-                  ? `🚨 انقضت مهلة المصروف المستحق بمبلغ (${amtStr}) دون دفع.`
-                  : `🚨 Expense of (${amtStr}) is overdue without payment.`,
-                transactionId: tx.id,
-                meta: {
-                  amount: effectiveAmt,
-                  currency: tx.originalCurrency || 'USD',
-                  contactName: contact,
-                  dueDate: tx.dueDate,
-                  mode: tx.mode,
-                },
-              },
-              accountId
-            );
-          } else if (isDatedIncome) {
-            this.addNotification(
-              {
-                type: 'DEBT_EXPIRED',
-                title: isArabic ? '🚨 انقضت مهلة استلام العائد' : '🚨 Expected Income Overdue',
-                message: isArabic
-                  ? `🚨 انقضت مهلة العائد المتوقع بمبلغ (${amtStr}) دون استلام.`
-                  : `🚨 Expected income of (${amtStr}) is overdue without receipt.`,
-                transactionId: tx.id,
-                meta: {
-                  amount: effectiveAmt,
-                  currency: tx.originalCurrency || 'USD',
-                  contactName: contact,
-                  dueDate: tx.dueDate,
-                  mode: tx.mode,
-                },
-              },
-              accountId
-            );
-          } else if (isDebtor) {
-            this.addNotification(
-              {
-                type: 'DEBT_EXPIRED',
-                title: isArabic ? '🚨 انقضت مهلة سداد الدين!' : '🚨 Debt Payment Overdue!',
-                message: isArabic
-                  ? `انقضت مهلة سداد الدين المستحق عليك لـ ${contact} بمبلغ (${amtStr}). يرجى المبادرة بالسداد أو طلب تمديد الأجل.`
-                  : `Payment of (${amtStr}) owed to ${contact} is overdue. Please settle or request an extension.`,
-                transactionId: tx.id,
-                meta: {
-                  amount: effectiveAmt,
-                  currency: tx.originalCurrency || 'USD',
-                  contactName: contact,
-                  dueDate: tx.dueDate,
-                  mode: tx.mode,
-                },
-              },
-              accountId
-            );
-          } else if (isCreditor) {
-            this.addNotification(
-              {
-                type: 'DEBT_EXPIRED',
-                title: isArabic ? '⏰ انقضت مهلة استحقاق دين لك' : '⏰ Debt Due Date Reached',
-                message: isArabic
-                  ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amtStr}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`
-                  : `Debt of (${amtStr}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`,
-                transactionId: tx.id,
-                meta: {
-                  amount: effectiveAmt,
-                  currency: tx.originalCurrency || 'USD',
-                  contactName: contact,
-                  dueDate: tx.dueDate,
-                  mode: tx.mode,
-                },
-              },
-              accountId
-            );
-          }
-        }
-      }
-
-      // 2. Due Soon Alert (Within 24 Hours)
-      if (isDueSoon) {
-        const cacheKey = `due_soon_${accountId}_${tx.id}`;
-        if (!notifiedMap[cacheKey]) {
-          notifiedMap[cacheKey] = now;
-
-          const hoursLeft = Math.max(1, Math.round(diff / (1000 * 60 * 60)));
-          if (isDatedExpense) {
-            this.addNotification(
-              {
-                type: 'DEBT_DUE_SOON',
-                title: isArabic ? '⏰ اقترب موعد استحقاق المصروف' : '⏰ Expense Due Soon',
-                message: isArabic
-                  ? `⏰ تذكير: يحل موعد استحقاق مصروف (${amtStr}) غداً.`
-                  : `⏰ Reminder: Expense of (${amtStr}) is due tomorrow.`,
-                transactionId: tx.id,
-                meta: {
-                  amount: effectiveAmt,
-                  currency: tx.originalCurrency || 'USD',
-                  contactName: contact,
-                  dueDate: tx.dueDate,
-                  mode: tx.mode,
-                },
-              },
-              accountId
-            );
-          } else if (isDatedIncome) {
-            this.addNotification(
-              {
-                type: 'DEBT_DUE_SOON',
-                title: isArabic ? '⏰ اقترب موعد استلام العائد' : '⏰ Expected Income Due Soon',
-                message: isArabic
-                  ? `⏰ تذكير: يحل موعد استلام عائد (${amtStr}) غداً.`
-                  : `⏰ Reminder: Expected income of (${amtStr}) is due tomorrow.`,
-                transactionId: tx.id,
-                meta: {
-                  amount: effectiveAmt,
-                  currency: tx.originalCurrency || 'USD',
-                  contactName: contact,
-                  dueDate: tx.dueDate,
-                  mode: tx.mode,
-                },
-              },
-              accountId
-            );
-          } else if (isDebtor) {
-            this.addNotification(
-              {
-                type: 'DEBT_DUE_SOON',
-                title: isArabic ? '⏳ اقترب موعد سداد الدين' : '⏳ Debt Payment Due Soon',
-                message: isArabic
-                  ? `تذكير: يحل موعد سداد دينك لـ ${contact} (${amtStr}) خلال ${hoursLeft} ساعة تقريباً.`
-                  : `Reminder: Your payment of (${amtStr}) to ${contact} is due in approx ${hoursLeft} hours.`,
-                transactionId: tx.id,
-                meta: {
-                  amount: effectiveAmt,
-                  currency: tx.originalCurrency || 'USD',
-                  contactName: contact,
-                  dueDate: tx.dueDate,
-                  mode: tx.mode,
-                },
-              },
-              accountId
-            );
-          }
-        }
-      }
+      this.addNotification(
+        {
+          id: cacheKey,
+          type: stage === 'EXPIRED' ? 'DEBT_EXPIRED' : 'DEBT_DUE_SOON',
+          title,
+          message,
+          transactionId: tx.id,
+          meta: {
+            amount: effectiveAmt,
+            currency: curr,
+            contactName: rawContact || (isArabic ? 'الطرف الآخر' : 'Counterparty'),
+            dueDate: tx.dueDate,
+            mode: tx.mode,
+            deadlineStage: stage,
+            txKindLabel: isArabic ? txKindLabelAr : txKindLabelEn,
+            isDirect: isDirectTx,
+            role: isCreditor ? 'CREDITOR' : 'DEBTOR',
+          },
+        },
+        accountId
+      );
     }
 
     try {

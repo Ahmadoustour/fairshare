@@ -158,6 +158,7 @@ export interface Transaction {
   lastReminderSentAt?: string; // Timestamp of last reminder sent for rate limiting
   negotiationCount?: number; // Negotiation rounds count (max 3 per 24 hours)
   negotiationTimestamps?: string[]; // ISO timestamps of negotiation rounds for 24h rolling limit
+  pendingEditTimestamps?: string[]; // ISO timestamps of pending transaction edits for 24h rolling limit (max 3 per 24h)
   createdAt?: string;
   updatedAt?: string;
 }
@@ -226,6 +227,11 @@ export interface AppNotification {
     email?: string;
     oldEmail?: string;
     mode?: AppSyncMode;
+    requestKind?: 'NEW_TRANSACTION' | 'MODIFICATION' | 'PARTIAL_SETTLEMENT' | 'FULL_SETTLEMENT' | 'EXTENSION';
+    deadlineStage?: 'WEEK' | 'DAY' | 'HOUR' | 'EXPIRED';
+    txKindLabel?: string;
+    isDirect?: boolean;
+    role?: 'CREDITOR' | 'DEBTOR';
   };
 }
 

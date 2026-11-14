@@ -18,7 +18,14 @@ import {
   Filter,
 } from 'lucide-react';
 import { AppNotification, NotificationType } from '../types';
-import { notificationService, isSettlementNotification } from '../services/notificationService';
+import {
+  notificationService,
+  isSettlementNotification,
+  buildUnifiedRequestNotification,
+  buildUnifiedDeadlineNotification,
+  RequestKind,
+  DeadlineStage,
+} from '../services/notificationService';
 import { Language } from '../utils/translations';
 
 interface NotificationCenterModalProps {
@@ -238,12 +245,27 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         };
       }
       case 'TRANSACTION_CONFIRMED': {
-        const cName = item.meta?.contactName || '';
+        const rk = (item.meta?.requestKind as RequestKind) || (
+          item.title?.includes('سداد جزئي') || item.message?.includes('طلب سداد جزئي')
+            ? 'PARTIAL_SETTLEMENT'
+            : item.title?.includes('سداد كلي') || item.message?.includes('طلب سداد كلي')
+            ? 'FULL_SETTLEMENT'
+            : 'NEW_TRANSACTION'
+        );
+        const actor = item.meta?.counterUsername || item.meta?.contactName;
+        if (actor || item.meta?.amount !== undefined) {
+          return buildUnifiedRequestNotification({
+            kind: rk,
+            phase: 'ACCEPTED',
+            actorUsername: actor,
+            amount: item.meta?.amount,
+            currency: item.meta?.currency,
+            isArabic: arabicMode,
+          });
+        }
         return {
-          title: arabicMode ? '✓ تم تأكيد واعتماد المعاملة' : '✓ Transaction Confirmed',
-          message: arabicMode
-            ? (cName ? `تم تأكيد واعتماد المعاملة المالية مع ${cName} رسمياً.` : item.message)
-            : (cName ? `Transaction with ${cName} was confirmed.` : item.message),
+          title: item.title || (arabicMode ? '✅ تم قبول معاملة مالية جديدة' : '✅ Accepted'),
+          message: item.message,
         };
       }
       case 'TRANSACTION_REJECTED': {
@@ -254,29 +276,59 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           item.message?.includes('ملغاة') ||
           item.message?.toLowerCase().includes('cancel')
         );
+        if (isCancel) {
+          return {
+            title: arabicMode ? '✕ تم إلغاء المعاملة' : '✕ Transaction Cancelled',
+            message: arabicMode
+              ? item.message || (cName ? `تم إلغاء المعاملة المالية مع ${cName}.` : 'المعاملة ملغاة.')
+              : (cName ? `Pending transaction with ${cName} was cancelled.` : 'Transaction cancelled.'),
+          };
+        }
+        const rk = (item.meta?.requestKind as RequestKind) || (
+          item.title?.includes('سداد جزئي') || item.message?.includes('طلب سداد جزئي')
+            ? 'PARTIAL_SETTLEMENT'
+            : item.title?.includes('سداد كلي') || item.message?.includes('طلب سداد كلي')
+            ? 'FULL_SETTLEMENT'
+            : 'NEW_TRANSACTION'
+        );
+        const actor = item.meta?.counterUsername || item.meta?.contactName;
+        if (actor || item.meta?.amount !== undefined) {
+          return buildUnifiedRequestNotification({
+            kind: rk,
+            phase: 'REJECTED',
+            actorUsername: actor,
+            amount: item.meta?.amount,
+            currency: item.meta?.currency,
+            isArabic: arabicMode,
+          });
+        }
         return {
-          title: arabicMode
-            ? (isCancel ? '✕ تم إلغاء المعاملة' : '✕ تم رفض المعاملة المالية')
-            : (isCancel ? '✕ Transaction Cancelled' : '✕ Transaction Rejected'),
-          message: arabicMode
-            ? item.message || (cName ? `تم رفض المعاملة المالية مع ${cName}.` : 'المعاملة مرفوضة.')
-            : (isCancel
-                ? (cName ? `Pending transaction with ${cName} was cancelled.` : 'Transaction cancelled.')
-                : (cName ? `Transaction with ${cName} was rejected by counterparty.` : item.message)),
+          title: item.title || (arabicMode ? '❌ تم رفض معاملة مالية جديدة' : '❌ Rejected'),
+          message: item.message,
         };
       }
       case 'TRANSACTION_PENDING': {
-        const contact = item.meta?.contactName;
-        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
-        let msg = item.message;
-        if (contact && amt) {
-          msg = arabicMode
-            ? `أرسل لك ${contact} معاملة جديدة بمبلغ (${amt}) بانتظار موافقتك.`
-            : `New transaction from ${contact} for (${amt}) pending your approval.`;
+        const rk = (item.meta?.requestKind as RequestKind) || (
+          item.title?.includes('سداد جزئي') || item.message?.includes('طلب سداد جزئي')
+            ? 'PARTIAL_SETTLEMENT'
+            : item.title?.includes('سداد كلي') || item.message?.includes('طلب سداد كلي')
+            ? 'FULL_SETTLEMENT'
+            : 'NEW_TRANSACTION'
+        );
+        const actor = item.meta?.counterUsername || item.meta?.contactName;
+        if (actor && item.meta?.amount !== undefined) {
+          return buildUnifiedRequestNotification({
+            kind: rk,
+            phase: 'INCOMING',
+            actorUsername: actor,
+            amount: item.meta?.amount,
+            currency: item.meta?.currency,
+            isArabic: arabicMode,
+          });
         }
         return {
-          title: arabicMode ? '📋 معاملة مالية جديدة بانتظار موافقتك' : '📋 New Transaction Pending Approval',
-          message: msg,
+          title: item.title || (arabicMode ? '📩 لديك معاملة مالية جديدة' : '📩 New Financial Transaction'),
+          message: item.message,
         };
       }
       case 'TRANSACTION_SETTLED': {
@@ -285,47 +337,56 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           message: item.message || (arabicMode ? 'تم تسجيل المعاملة بنجاح.' : 'Payment recorded successfully.'),
         };
       }
-      case 'DEBT_EXTENSION_ACCEPTED': {
-        const contact = item.meta?.contactName;
-        let msg = item.message;
-        if (contact) {
-          msg = arabicMode
-            ? `وافق ${contact} على طلب تمديد مهلة الدين بنجاح.`
-            : `${contact} accepted your debt extension request.`;
+      case 'DEBT_EXTENSION_ACCEPTED':
+      case 'DEBT_EXTENDED': {
+        const actor = item.meta?.counterUsername || item.meta?.contactName;
+        if (actor || item.meta?.amount !== undefined) {
+          return buildUnifiedRequestNotification({
+            kind: 'EXTENSION',
+            phase: 'ACCEPTED',
+            actorUsername: actor,
+            amount: item.meta?.amount,
+            currency: item.meta?.currency,
+            isArabic: arabicMode,
+          });
         }
         return {
-          title: arabicMode ? '✓ تم قبول تمديد مهلة الدين' : '✓ Debt Extension Accepted',
-          message: msg,
+          title: item.title || (arabicMode ? '✅ تم قبول طلب تمديد مهلة' : '✅ Accepted: extension request'),
+          message: item.message,
         };
       }
       case 'DEBT_EXTENSION_REJECTED': {
-        const contact = item.meta?.contactName;
-        let msg = item.message;
-        if (contact) {
-          msg = arabicMode
-            ? `اعتذر ${contact} عن قبول طلب تمديد مهلة الدين.`
-            : `${contact} rejected the debt extension request.`;
+        const actor = item.meta?.counterUsername || item.meta?.contactName;
+        if (actor || item.meta?.amount !== undefined) {
+          return buildUnifiedRequestNotification({
+            kind: 'EXTENSION',
+            phase: 'REJECTED',
+            actorUsername: actor,
+            amount: item.meta?.amount,
+            currency: item.meta?.currency,
+            isArabic: arabicMode,
+          });
         }
         return {
-          title: arabicMode ? '✕ تم رفض تمديد مهلة الدين' : '✕ Debt Extension Rejected',
-          message: msg,
+          title: item.title || (arabicMode ? '❌ تم رفض طلب تمديد مهلة' : '❌ Rejected: extension request'),
+          message: item.message,
         };
       }
       case 'DEBT_EXTENSION_REQUESTED': {
-        const contact = item.meta?.contactName;
+        const actor = item.meta?.counterUsername || item.meta?.contactName;
+        if (actor || item.meta?.amount !== undefined) {
+          return buildUnifiedRequestNotification({
+            kind: 'EXTENSION',
+            phase: 'INCOMING',
+            actorUsername: actor,
+            amount: item.meta?.amount,
+            currency: item.meta?.currency,
+            isArabic: arabicMode,
+          });
+        }
         return {
-          title: arabicMode ? '⏳ طلب تمديد مهلة الدين' : '⏳ Debt Extension Requested',
-          message: arabicMode
-            ? (contact ? `أرسل ${contact} طلباً لتمديد موعد سداد الدين.` : item.message)
-            : (contact ? `${contact} requested an extension for debt due date.` : item.message),
-        };
-      }
-      case 'DEBT_EXTENDED': {
-        return {
-          title: arabicMode ? '📅 تم تمديد مهلة الدين' : '📅 Debt Due Date Extended',
-          message: arabicMode
-            ? 'تم تمديد موعد استحقاق الدين وتحديث تاريخ السداد بنجاح.'
-            : 'Debt due date was extended successfully.',
+          title: item.title || (arabicMode ? '📩 لديك طلب تمديد مهلة جديد' : '📩 New extension request'),
+          message: item.message,
         };
       }
       case 'DEBT_REMINDER_RECEIVED': {
@@ -342,41 +403,32 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           message: msg,
         };
       }
-      case 'DEBT_EXPIRED': {
-        const isOverdueCreditor = item.title?.includes('استحقاق دين لك') || item.title?.includes('Due Date Reached');
-        const contact = item.meta?.contactName;
-        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
-        let msg = item.message;
-        if (contact && amt) {
-          if (isOverdueCreditor) {
-            msg = arabicMode
-              ? `انقضت مهلة سداد الدين المستحق لك على ${contact} بمبلغ (${amt}). يمكنك الآن إرسال تذكير بالسداد أو تمديد الوقت.`
-              : `Debt of (${amt}) owed by ${contact} has passed its due date. You may send a polite reminder or extend the time.`;
-          } else {
-            msg = arabicMode
-              ? `انقضت مهلة سداد الدين المستحق عليك لـ ${contact} بمبلغ (${amt}). يرجى المبادرة بالسداد أو طلب تمديد الأجل.`
-              : `Payment of (${amt}) owed to ${contact} is overdue. Please settle or request an extension.`;
-          }
-        }
-        return {
-          title: arabicMode
-            ? (isOverdueCreditor ? '⏰ انقضت مهلة استحقاق دين لك' : '🚨 انقضت مهلة سداد الدين!')
-            : (isOverdueCreditor ? '⏰ Debt Due Date Reached' : '🚨 Debt Payment Overdue!'),
-          message: msg,
-        };
-      }
+      case 'DEBT_EXPIRED':
       case 'DEBT_DUE_SOON': {
-        const contact = item.meta?.contactName;
-        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
-        let msg = item.message;
-        if (contact && amt) {
-          msg = arabicMode
-            ? `تذكير: يحل موعد سداد دينك لـ ${contact} (${amt}) قريباً.`
-            : `Reminder: Your payment of (${amt}) to ${contact} is due soon.`;
+        const stage = (item.meta?.deadlineStage as DeadlineStage) || (item.type === 'DEBT_EXPIRED' ? 'EXPIRED' : 'DAY');
+        if (arabicMode && item.title && item.message) {
+          return { title: item.title, message: item.message };
+        }
+        if (item.meta?.amount !== undefined) {
+          const isCred = item.meta?.role === 'CREDITOR' || item.message?.includes('استحقاق الدين');
+          const isExp = item.message?.includes('سداد المصروف');
+          const isInc = item.message?.includes('استلام العائد');
+          const txKindLabelAr = isExp ? 'سداد المصروف' : isInc ? 'استلام العائد' : isCred ? 'استحقاق الدين' : 'سداد الدين';
+          const txKindLabelEn = isExp ? 'expense payment' : isInc ? 'expected income' : isCred ? 'debt due' : 'debt payment';
+          return buildUnifiedDeadlineNotification({
+            stage,
+            txKindLabelAr,
+            txKindLabelEn,
+            contactName: item.meta?.contactName,
+            includeParty: Boolean(item.meta?.contactName),
+            amount: item.meta.amount,
+            currency: item.meta?.currency || 'USD',
+            isArabic: arabicMode,
+          });
         }
         return {
-          title: arabicMode ? '⏳ اقترب موعد سداد الدين' : '⏳ Debt Payment Due Soon',
-          message: msg,
+          title: item.title,
+          message: item.message,
         };
       }
       case 'FRIEND_REQUEST_RECEIVED': {
@@ -402,32 +454,54 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         };
       }
       case 'DEBT_MODIFICATION_REQUESTED': {
-        const sender = (item.meta?.counterUsername || item.meta?.contactName || '').replace(/^@+/, '');
-        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
+        const actor = item.meta?.counterUsername || item.meta?.contactName;
+        if (actor || item.meta?.amount !== undefined) {
+          return buildUnifiedRequestNotification({
+            kind: 'MODIFICATION',
+            phase: 'INCOMING',
+            actorUsername: actor,
+            amount: item.meta?.amount,
+            currency: item.meta?.currency,
+            isArabic: arabicMode,
+          });
+        }
         return {
-          title: arabicMode ? '📋 طلب تعديل مبلغ الدين' : '📋 Debt Modification Request',
-          message: arabicMode
-            ? item.message
-            : (sender && amt
-                ? `@${sender} requested modifying the debt amount to (${amt}).`
-                : 'Counterparty requested modifying the debt amount.'),
+          title: item.title || (arabicMode ? '📩 لديك طلب تعديل جديد' : '📩 New modification request'),
+          message: item.message,
         };
       }
       case 'DEBT_MODIFICATION_ACCEPTED': {
-        const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
+        const actor = item.meta?.counterUsername || item.meta?.contactName;
+        if (actor || item.meta?.amount !== undefined) {
+          return buildUnifiedRequestNotification({
+            kind: 'MODIFICATION',
+            phase: 'ACCEPTED',
+            actorUsername: actor,
+            amount: item.meta?.amount,
+            currency: item.meta?.currency,
+            isArabic: arabicMode,
+          });
+        }
         return {
-          title: arabicMode ? '✓ تم تحديث مبلغ الدين' : '✓ Debt Amount Updated',
-          message: arabicMode
-            ? item.message
-            : (amt ? `Debt amount has been updated to (${amt}).` : 'Debt modification was approved and applied.'),
+          title: item.title || (arabicMode ? '✅ تم قبول طلب تعديل' : '✅ Accepted: modification request'),
+          message: item.message,
         };
       }
       case 'DEBT_MODIFICATION_REJECTED': {
+        const actor = item.meta?.counterUsername || item.meta?.contactName;
+        if (actor || item.meta?.amount !== undefined) {
+          return buildUnifiedRequestNotification({
+            kind: 'MODIFICATION',
+            phase: 'REJECTED',
+            actorUsername: actor,
+            amount: item.meta?.amount,
+            currency: item.meta?.currency,
+            isArabic: arabicMode,
+          });
+        }
         return {
-          title: arabicMode ? '✕ تم رفض طلب تعديل الدين' : '✕ Debt Modification Rejected',
-          message: arabicMode
-            ? item.message
-            : 'Counterparty rejected the debt amount modification request.',
+          title: item.title || (arabicMode ? '❌ تم رفض طلب تعديل' : '❌ Rejected: modification request'),
+          message: item.message,
         };
       }
       default:
@@ -683,22 +757,11 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                   </div>
                 )}
 
-                {item.type === 'DEBT_EXPIRED' && item.transactionId && (
+                {item.type === 'DEBT_EXPIRED' && item.transactionId && (() => {
+                  const isCreditorAlert = item.meta?.role === 'CREDITOR' || item.message?.includes('استحقاق الدين');
+                  return (
                   <div className="mt-3 pt-2.5 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center gap-2">
-                    {localized.title?.includes('سداد الدين') || localized.title?.includes('Overdue') ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onClose();
-                          onOpenTransactionDetails?.(item.transactionId!);
-                        }}
-                        className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
-                      >
-                        <Clock className="w-3 h-3" />
-                        <span>{isArabic ? 'عرض تفاصيل الدين والمهلة 📋' : 'View Debt Details & Due Date 📋'}</span>
-                      </button>
-                    ) : onOpenReminderModal ? (
+                    {isCreditorAlert && !item.meta?.isDirect && onOpenReminderModal ? (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -725,7 +788,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                       </button>
                     ) : null}
                   </div>
-                )}
+                  );
+                })()}
               </div>
             );
           })

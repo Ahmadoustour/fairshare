@@ -38,9 +38,32 @@ import { ArchiveView } from './components/ArchiveView';
 import { FriendRequestsModal } from './components/FriendRequestsModal';
 import { AddContactModal } from './components/AddContactModal';
 
-import { notificationService } from './services/notificationService';
+import {
+  notificationService,
+  buildUnifiedRequestNotification,
+  inferTransactionRequestKind,
+  isDirectOnlyTransaction,
+} from './services/notificationService';
 import { apiService, AuthUser, saveRegisteredUser, reconcileLocalUserRegistries, findLocalRegisteredUser, removeLocalCredential, freeEmailFromLocalRegistries } from './services/apiService';
-import { isTransactionForContact, isTransactionAssociatedWithContact, getNormalizedSignedAmount, calculateContactDebtMetrics, cleanUsername, getNegotiationCountInLast24Hours, getTimeUntilNextNegotiationSlot, reconcilePendingAmountModification, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, isSelfAccountName, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency } from './utils/debtMatching';
+import {
+  isTransactionForContact,
+  isTransactionAssociatedWithContact,
+  getNormalizedSignedAmount,
+  calculateContactDebtMetrics,
+  cleanUsername,
+  getNegotiationCountInLast24Hours,
+  getTimeUntilNextNegotiationSlot,
+  getPendingEditCountInLast24Hours,
+  getTimeUntilNextPendingEditSlot,
+  reconcilePendingAmountModification,
+  isContactOnline,
+  isTransactionOnline,
+  isFriendContact,
+  isLocalContact,
+  isSelfAccountName,
+  evaluateEditAmountWalletSufficiency,
+  evaluateIncomingDebtModificationWalletSufficiency,
+} from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, Wifi, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
 import { areEmailsEqual } from './utils/canonicalEmail';
@@ -336,6 +359,9 @@ export default function App() {
           if (modRec.negotiationTimestamps) {
             stabilizedTx.negotiationTimestamps = modRec.negotiationTimestamps;
           }
+          if (modRec.pendingEditTimestamps) {
+            stabilizedTx.pendingEditTimestamps = modRec.pendingEditTimestamps;
+          }
           if (modRec.negotiationCount !== undefined) {
             stabilizedTx.negotiationCount = modRec.negotiationCount;
           }
@@ -372,6 +398,9 @@ export default function App() {
         }
         if (modRec.negotiationTimestamps) {
           chosen.negotiationTimestamps = modRec.negotiationTimestamps;
+        }
+        if (modRec.pendingEditTimestamps) {
+          chosen.pendingEditTimestamps = modRec.pendingEditTimestamps;
         }
         if (modRec.negotiationCount !== undefined) {
           chosen.negotiationCount = modRec.negotiationCount;
@@ -1339,6 +1368,7 @@ export default function App() {
                       amountModificationHistory: modRec.amountModificationHistory,
                       pendingAmountModification: modRec.pendingAmountModification,
                       negotiationTimestamps: modRec.negotiationTimestamps,
+                      pendingEditTimestamps: modRec.pendingEditTimestamps,
                       negotiationCount: modRec.negotiationCount,
                       ...(mergedExt.length > 0 ? { extensionHistory: mergedExt } : {}),
                     };
@@ -1715,25 +1745,39 @@ export default function App() {
                       return { ...prev, currentWalletCashUSD: newCash };
                     });
                   }
-                  notificationService.addNotification({
-                    id: `txresp_${canonicalTxKey}_CONFIRMED`,
-                    type: 'TRANSACTION_CONFIRMED',
-                    title: isArabic ? '✓ تم تأكيد واعتماد المعاملة' : '✓ Transaction Confirmed',
-                    message: isArabic
-                      ? `قام الطرف الآخر بتأكيد واعتماد المعاملة (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}) رسمياً.`
-                      : `Transaction (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}) was confirmed by counterparty.`,
-                    transactionId: ntx.id,
-                    meta: {
-                      amount: Math.abs(ntx.originalAmount || ntx.signedAmount),
-                      currency: ntx.originalCurrency || 'USD',
-                      contactName: ntx.contactName,
-                    },
-                  }, activeAccount.id);
-                  showToast(
-                    settings.language === 'ar'
-                      ? `✓ تم تأكيد واعتماد المعاملة المالية رسمياً من الطرف الآخر (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'})!`
-                      : `✓ Transaction confirmed by counterparty!`
-                  );
+                  if (!isDirectOnlyTransaction(ntx)) {
+                    const reqKind = inferTransactionRequestKind(ntx);
+                    const ntxAmt = Math.abs(ntx.originalAmount || ntx.signedAmount);
+                    const ntxCurr = ntx.originalCurrency || 'USD';
+                    const actorU = ntx.confirmedBy || ntx.targetUsername || ntx.senderUsername || ntx.contactName;
+                    const { title: confTitle, message: confMsg } = buildUnifiedRequestNotification({
+                      kind: reqKind,
+                      phase: 'ACCEPTED',
+                      actorUsername: actorU,
+                      amount: ntxAmt,
+                      currency: ntxCurr,
+                      isArabic,
+                    });
+                    notificationService.addNotification({
+                      id: `txresp_${canonicalTxKey}_CONFIRMED`,
+                      type: 'TRANSACTION_CONFIRMED',
+                      title: confTitle,
+                      message: confMsg,
+                      transactionId: ntx.id,
+                      meta: {
+                        amount: ntxAmt,
+                        currency: ntxCurr,
+                        contactName: ntx.contactName,
+                        counterUsername: String(actorU || '').replace(/^@+/, ''),
+                        requestKind: reqKind,
+                      },
+                    }, activeAccount.id);
+                    showToast(
+                      settings.language === 'ar'
+                        ? `✓ تم تأكيد واعتماد المعاملة المالية رسمياً من الطرف الآخر (${ntxAmt} ${ntxCurr})!`
+                        : `✓ Transaction confirmed by counterparty!`
+                    );
+                  }
                 }
 
                 // 2. Transaction Rejected or Cancelled (Filter out if acted upon by current user themselves!)
@@ -1752,7 +1796,7 @@ export default function App() {
                     (isCancellation && currentUsername && senderUser && currentUsername === senderUser)
                   );
 
-                  if (!wasActionByMe) {
+                  if (!wasActionByMe && !isDirectOnlyTransaction(ntx)) {
                     if (isCancellation) {
                       notificationService.addNotification({
                         id: `txresp_${canonicalTxKey}_CANCELLED`,
@@ -1772,16 +1816,30 @@ export default function App() {
                           : `✕ Transaction cancelled by sender`
                       );
                     } else {
+                      const reqKind = inferTransactionRequestKind(ntx);
+                      const ntxAmt = Math.abs(ntx.originalAmount || ntx.signedAmount);
+                      const ntxCurr = ntx.originalCurrency || 'USD';
+                      const actorU = rejectedBy || ntx.targetUsername || ntx.contactName;
+                      const { title: rejTitle, message: rejMsg } = buildUnifiedRequestNotification({
+                        kind: reqKind,
+                        phase: 'REJECTED',
+                        actorUsername: actorU,
+                        amount: ntxAmt,
+                        currency: ntxCurr,
+                        isArabic,
+                      });
                       notificationService.addNotification({
                         id: `txresp_${canonicalTxKey}_REJECTED`,
                         type: 'TRANSACTION_REJECTED',
-                        title: isArabic ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
-                        message: isArabic
-                          ? `قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`
-                          : `Transaction rejected by counterparty${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}.`,
+                        title: rejTitle,
+                        message: rejMsg,
                         transactionId: ntx.id,
                         meta: {
+                          amount: ntxAmt,
+                          currency: ntxCurr,
                           contactName: ntx.contactName,
+                          counterUsername: String(actorU || '').replace(/^@+/, ''),
+                          requestKind: reqKind,
                         },
                       }, activeAccount.id);
                       showToast(
@@ -1793,76 +1851,144 @@ export default function App() {
                   }
                 }
 
-                // 3. New Pending Transaction from counterparty
-                else if (!match && ntx.status === 'PENDING_APPROVAL') {
+                // 3. New or Edited Pending Transaction from counterparty
+                else if (
+                  ntx.status === 'PENDING_APPROVAL' &&
+                  !isDirectOnlyTransaction(ntx) &&
+                  (
+                    !match ||
+                    (match.status === 'PENDING_APPROVAL' &&
+                      (Math.abs(Number(match.originalAmount || match.signedAmount) - Number(ntx.originalAmount || ntx.signedAmount)) > 0.0001 ||
+                        (match.originalCurrency || 'USD') !== (ntx.originalCurrency || 'USD') ||
+                        (match.note || '') !== (ntx.note || '') ||
+                        (match.dueDate || '') !== (ntx.dueDate || '') ||
+                        JSON.stringify(match.reasons || []) !== JSON.stringify(ntx.reasons || [])))
+                  )
+                ) {
                   const senderClean = (ntx.senderUsername || '').replace(/^@+/, '').toLowerCase();
                   const myClean = (authUser?.username || '').replace(/^@+/, '').toLowerCase();
                   if (!senderClean || senderClean !== myClean) {
+                    const reqKind = inferTransactionRequestKind(ntx);
+                    const ntxAmt = Math.abs(ntx.originalAmount || ntx.signedAmount);
+                    const ntxCurr = ntx.originalCurrency || 'USD';
+                    const actorU = ntx.senderUsername || ntx.contactName;
+                    const { title: pendTitle, message: pendMsg } = buildUnifiedRequestNotification({
+                      kind: reqKind,
+                      phase: 'INCOMING',
+                      actorUsername: actorU,
+                      amount: ntxAmt,
+                      currency: ntxCurr,
+                      isArabic,
+                    });
                     notificationService.addNotification({
                       id: `txpend_${canonicalTxKey}`,
                       type: 'TRANSACTION_PENDING',
-                      title: isArabic ? '📋 معاملة مالية جديدة بانتظار موافقتك' : '📋 New Transaction Pending Approval',
-                      message: isArabic
-                        ? `أرسل لك ${ntx.senderUsername ? `@${ntx.senderUsername}` : ntx.contactName} معاملة جديدة بمبلغ (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}).`
-                        : `New transaction from ${ntx.senderUsername || ntx.contactName} for (${Math.abs(ntx.originalAmount || ntx.signedAmount)} ${ntx.originalCurrency || 'USD'}).`,
+                      title: pendTitle,
+                      message: pendMsg,
+                      read: false,
                       transactionId: ntx.id,
                       meta: {
-                        amount: Math.abs(ntx.originalAmount || ntx.signedAmount),
-                        currency: ntx.originalCurrency || 'USD',
+                        amount: ntxAmt,
+                        currency: ntxCurr,
                         contactName: ntx.contactName,
+                        counterUsername: String(actorU || '').replace(/^@+/, ''),
+                        requestKind: reqKind,
                       },
                     }, activeAccount.id);
                   }
                 }
 
-              // 4. Incoming Debt Extension Request from debtor
+              // 4. Incoming Debt Extension Request from debtor (Requests only)
               if (
+                !isDirectOnlyTransaction(ntx) &&
                 ntx.pendingExtension?.status === 'PENDING' &&
                 (!match?.pendingExtension || match.pendingExtension.status !== 'PENDING') &&
-                ntx.pendingExtension.requestedBy.toLowerCase() !== activeAccount.name.toLowerCase()
+                cleanUsername(ntx.pendingExtension.requestedBy) !== cleanUsername(authUser?.username || activeAccount.name)
               ) {
+                const extAmt = Math.abs(Number(ntx.remainingAmount ?? ntx.originalAmount ?? ntx.signedAmount ?? 0));
+                const extCurr = ntx.originalCurrency || 'USD';
+                const actorU = ntx.pendingExtension.requestedBy || ntx.contactName;
+                const { title: extReqTitle, message: extReqMsg } = buildUnifiedRequestNotification({
+                  kind: 'EXTENSION',
+                  phase: 'INCOMING',
+                  actorUsername: actorU,
+                  amount: extAmt,
+                  currency: extCurr,
+                  isArabic,
+                });
                 notificationService.addNotification({
                   type: 'DEBT_EXTENSION_REQUESTED',
-                  title: isArabic ? '⏳ طلب تمديد مهلة دين من الطرف الآخر' : '⏳ Debt Extension Requested',
-                  message: isArabic
-                    ? `أرسل الطرف الآخر طلب تمديد لسداد الدين حتى تاريخ ${new Date(ntx.pendingExtension.newDueDate).toLocaleDateString('ar-SA')}.${ntx.pendingExtension.reason ? ` الملاحظة: "${ntx.pendingExtension.reason}"` : ''}`
-                    : `Counterparty requested debt extension until ${new Date(ntx.pendingExtension.newDueDate).toLocaleDateString()}.`,
+                  title: extReqTitle,
+                  message: extReqMsg,
                   transactionId: ntx.id,
                   meta: {
+                    amount: extAmt,
+                    currency: extCurr,
                     requestedDueDate: ntx.pendingExtension.newDueDate,
                     contactName: ntx.contactName,
+                    counterUsername: String(actorU || '').replace(/^@+/, ''),
+                    requestKind: 'EXTENSION',
                   },
                 }, activeAccount.id);
               }
 
-              // 5. Debt Extension Accepted / Directly Extended / Rejected
+              // 5. Debt Extension Accepted / Directly Extended / Rejected (Requests only)
               const newHistLen = Array.isArray(ntx.extensionHistory) ? ntx.extensionHistory.length : 0;
               const oldHistLen = Array.isArray(match?.extensionHistory) ? match.extensionHistory.length : 0;
-              if (newHistLen > oldHistLen) {
+              if (!isDirectOnlyTransaction(ntx) && newHistLen > oldHistLen) {
                 const latest = ntx.extensionHistory![newHistLen - 1];
-                if (latest.status === 'REJECTED') {
-                  notificationService.addNotification({
-                    type: 'DEBT_EXTENSION_REJECTED',
-                    title: isArabic ? '✕ تم رفض طلب تمديد المهلة' : '✕ Extension Request Rejected',
-                    message: isArabic
-                      ? `تم رفض طلب تمديد مهلة الدين من قبل الطرف الآخر.${latest.reason ? ` السبب: "${latest.reason}"` : ''}`
-                      : `Debt extension request was rejected by counterparty.`,
-                    transactionId: ntx.id,
-                    meta: { contactName: ntx.contactName },
-                  }, activeAccount.id);
-                } else if (latest.extendedBy.toLowerCase() !== activeAccount.name.toLowerCase()) {
-                  notificationService.addNotification({
-                    type: 'DEBT_EXTENDED',
-                    title: isArabic ? '📅 تم تمديد مهلة الدين لك' : '📅 Debt Extended For You',
-                    message: isArabic
-                      ? `قام الدائن (${latest.extendedBy}) بتمديد مهلة سداد الدين لمعاملة ${ntx.contactName} حتى تاريخ ${new Date(latest.newDueDate).toLocaleDateString('ar-SA')}.`
-                      : `Debt due date extended by (${latest.extendedBy}) until ${new Date(latest.newDueDate).toLocaleDateString()}.`,
-                    transactionId: ntx.id,
-                    meta: {
-                      dueDate: latest.newDueDate,
-                      contactName: ntx.contactName,
-                    },
-                  }, activeAccount.id);
+                const myCleanExt = cleanUsername(authUser?.username || activeAccount.name);
+                const extByClean = cleanUsername(latest.extendedBy);
+                if (!extByClean || extByClean !== myCleanExt) {
+                  const extAmt = Math.abs(Number(ntx.remainingAmount ?? ntx.originalAmount ?? ntx.signedAmount ?? 0));
+                  const extCurr = ntx.originalCurrency || 'USD';
+                  const actorU = latest.extendedBy || ntx.contactName;
+                  if (latest.status === 'REJECTED') {
+                    const { title: extRejTitle, message: extRejMsg } = buildUnifiedRequestNotification({
+                      kind: 'EXTENSION',
+                      phase: 'REJECTED',
+                      actorUsername: actorU,
+                      amount: extAmt,
+                      currency: extCurr,
+                      isArabic,
+                    });
+                    notificationService.addNotification({
+                      type: 'DEBT_EXTENSION_REJECTED',
+                      title: extRejTitle,
+                      message: extRejMsg,
+                      transactionId: ntx.id,
+                      meta: {
+                        amount: extAmt,
+                        currency: extCurr,
+                        contactName: ntx.contactName,
+                        counterUsername: String(actorU || '').replace(/^@+/, ''),
+                        requestKind: 'EXTENSION',
+                      },
+                    }, activeAccount.id);
+                  } else {
+                    const { title: extAccTitle, message: extAccMsg } = buildUnifiedRequestNotification({
+                      kind: 'EXTENSION',
+                      phase: 'ACCEPTED',
+                      actorUsername: actorU,
+                      amount: extAmt,
+                      currency: extCurr,
+                      isArabic,
+                    });
+                    notificationService.addNotification({
+                      type: latest.status === 'ACCEPTED' ? 'DEBT_EXTENSION_ACCEPTED' : 'DEBT_EXTENDED',
+                      title: extAccTitle,
+                      message: extAccMsg,
+                      transactionId: ntx.id,
+                      meta: {
+                        amount: extAmt,
+                        currency: extCurr,
+                        dueDate: latest.newDueDate,
+                        contactName: ntx.contactName,
+                        counterUsername: String(actorU || '').replace(/^@+/, ''),
+                        requestKind: 'EXTENSION',
+                      },
+                    }, activeAccount.id);
+                  }
                 }
               }
 
@@ -1870,37 +1996,40 @@ export default function App() {
               const newRepLen = Array.isArray(ntx.repaymentHistory) ? ntx.repaymentHistory.length : 0;
               const oldRepLen = Array.isArray(match?.repaymentHistory) ? match.repaymentHistory.length : 0;
               if (match && newRepLen > oldRepLen) {
-                // Settlement notifications permanently suppressed as requested
+                // Settlement request notifications are sent on create/respond via REQUEST flows
               }
 
-              // 7. Incoming Debt Amount Modification Request from counterparty
+              // 7. Incoming Debt Amount Modification Request from counterparty (Requests only)
               if (
+                !isDirectOnlyTransaction(ntx) &&
                 ntx.pendingAmountModification?.status === 'PENDING' &&
                 (!match?.pendingAmountModification || match.pendingAmountModification.status !== 'PENDING') &&
                 ntx.pendingAmountModification.requestedBy.toLowerCase() !== String(authUser.username || activeAccount.name || '').replace(/^@/, '').toLowerCase()
               ) {
                 const pm = ntx.pendingAmountModification;
                 const isInc = pm.deltaAmount > 0;
-                const isDec = pm.deltaAmount < 0;
                 const diffAbs = Math.abs(pm.deltaAmount);
+                const { title: modReqTitle, message: modReqMsg } = buildUnifiedRequestNotification({
+                  kind: 'MODIFICATION',
+                  phase: 'INCOMING',
+                  actorUsername: pm.requestedBy,
+                  amount: pm.newAmount,
+                  currency: pm.currency,
+                  isArabic,
+                });
                 notificationService.addNotification({
                   id: `mod_req_${canonicalTxKey}`,
                   type: 'DEBT_MODIFICATION_REQUESTED',
-                  title: isArabic
-                    ? (isInc ? '📈 طلب زيادة مبلغ الدين' : (isDec ? '📉 طلب تخفيض مبلغ الدين' : '📋 طلب تعديل تفاصيل الدين'))
-                    : (isInc ? '📈 Debt Increase Request' : (isDec ? '📉 Debt Reduction Request' : '📋 Debt Modification Request')),
-                  message: isArabic
-                    ? (isInc
-                        ? `طلب @${pm.requestedBy} زيادة مبلغ الدين بمقدار (+${diffAbs} ${pm.currency}) من (${pm.previousAmount} ${pm.currency}) إلى (${pm.newAmount} ${pm.currency}).${pm.reason ? ` السبب: "${pm.reason}"` : ''}`
-                        : (isDec
-                            ? `طلب @${pm.requestedBy} تخفيض مبلغ الدين بمقدار (-${diffAbs} ${pm.currency}) من (${pm.previousAmount} ${pm.currency}) إلى (${pm.newAmount} ${pm.currency}).${pm.reason ? ` السبب: "${pm.reason}"` : ''}`
-                            : `طلب @${pm.requestedBy} تعديل تفاصيل المعاملة (${pm.newAmount} ${pm.currency}).${pm.reason ? ` السبب: "${pm.reason}"` : ''}`))
-                    : `@${pm.requestedBy} requested ${isInc ? 'increasing' : (isDec ? 'reducing' : 'modifying')} debt by ${diffAbs} ${pm.currency} (from ${pm.previousAmount} to ${pm.newAmount} ${pm.currency}).`,
+                  title: modReqTitle,
+                  message: modReqMsg,
+                  read: false,
                   transactionId: ntx.id,
                   meta: {
                     amount: pm.newAmount,
                     currency: pm.currency,
                     contactName: ntx.contactName,
+                    counterUsername: String(pm.requestedBy || '').replace(/^@+/, ''),
+                    requestKind: 'MODIFICATION',
                   },
                 }, activeAccount.id);
                 showToast(
@@ -1912,55 +2041,76 @@ export default function App() {
                 );
               }
 
-              // 8. Debt Amount Modification History Updates (Accepted, Directly Applied, or Rejected)
+              // 8. Debt Amount Modification History Updates (Notify ONLY requester on ACCEPT/REJECT; counterparty on APPLIED_DIRECTLY)
               const newModHistLen = Array.isArray(ntx.amountModificationHistory) ? ntx.amountModificationHistory.length : 0;
               const oldModHistLen = Array.isArray(match?.amountModificationHistory) ? match.amountModificationHistory.length : 0;
-              if (newModHistLen > oldModHistLen) {
+              if (!isDirectOnlyTransaction(ntx) && newModHistLen > oldModHistLen) {
                 const latestMod = ntx.amountModificationHistory![newModHistLen - 1];
                 const modByClean = String(latestMod.modifiedBy || '').replace(/^@/, '').toLowerCase();
                 const myClean = String(authUser?.username || activeAccount.name || '').replace(/^@/, '').toLowerCase();
                 const curr = latestMod.currency || ntx.originalCurrency || 'USD';
-                const deltaNum = Number(latestMod.deltaAmount || 0);
-                const isInc = deltaNum > 0;
-                const diffAbs = Math.abs(deltaNum);
+                const responderClean =
+                  cleanUsername(ntx.senderUsername) && cleanUsername(ntx.senderUsername) !== myClean
+                    ? ntx.senderUsername!
+                    : (cleanUsername(ntx.targetUsername) && cleanUsername(ntx.targetUsername) !== myClean
+                        ? ntx.targetUsername!
+                        : ntx.contactName);
 
+                const isModSelfCancel = Boolean(
+                  latestMod.reason &&
+                  (String(latestMod.reason).includes('تم سحب وإلغاء') ||
+                    String(latestMod.reason).toLowerCase().includes('cancelled by sender'))
+                );
                 if (latestMod.status === 'REJECTED') {
-                  if (modByClean === myClean) {
+                  if (modByClean === myClean && !isModSelfCancel) {
+                    const { title: modRejTitle, message: modRejMsg } = buildUnifiedRequestNotification({
+                      kind: 'MODIFICATION',
+                      phase: 'REJECTED',
+                      actorUsername: responderClean,
+                      amount: latestMod.newAmount,
+                      currency: curr,
+                      isArabic,
+                    });
                     notificationService.addNotification({
                       type: 'DEBT_MODIFICATION_REJECTED',
-                      title: isArabic ? '✕ تم رفض طلب تعديل مبلغ الدين' : '✕ Debt Modification Rejected',
-                      message: isArabic
-                        ? `رفض الطرف الآخر طلب تعديل المبلغ وبقي الدين السابق (${latestMod.previousAmount} ${curr}) سارياً دون تغيير.${latestMod.reason ? ` السبب: "${latestMod.reason}"` : ''}`
-                        : `Counterparty rejected debt modification request. Original amount (${latestMod.previousAmount} ${curr}) remains active.`,
-                      transactionId: ntx.id,
-                      meta: { contactName: ntx.contactName },
-                    }, activeAccount.id);
-                  }
-                } else if (latestMod.status === 'ACCEPTED' || latestMod.status === 'APPLIED_DIRECTLY') {
-                  if (modByClean !== myClean || latestMod.status === 'ACCEPTED') {
-                    notificationService.addNotification({
-                      type: 'DEBT_MODIFICATION_ACCEPTED',
-                      title: isArabic
-                        ? (latestMod.status === 'APPLIED_DIRECTLY'
-                            ? (isInc ? '📈 تم تعديل وزيادة مبلغ الدين' : '📉 تم تخفيض مبلغ الدين مباشرة')
-                            : (isInc ? '📈 تمت الموافقة على زيادة مبلغ الدين' : '📉 تمت الموافقة على تخفيض مبلغ الدين'))
-                        : (latestMod.status === 'APPLIED_DIRECTLY'
-                            ? (isInc ? '📈 Debt Directly Increased' : '📉 Debt Directly Reduced')
-                            : (isInc ? '📈 Debt Increase Approved' : '📉 Debt Reduction Approved')),
-                      message: isArabic
-                        ? (latestMod.status === 'APPLIED_DIRECTLY'
-                            ? (isInc
-                                ? `تم تعديل وزيادة مبلغ الدين بمقدار (+${diffAbs} ${curr}) ليصبح (${latestMod.newAmount} ${curr}) بدلاً من (${latestMod.previousAmount} ${curr}) ✓`
-                                : `قام الدائن (@${latestMod.modifiedBy}) بتخفيض مبلغ الدين بمقدار (-${diffAbs} ${curr}) ليصبح (${latestMod.newAmount} ${curr}) بدلاً من (${latestMod.previousAmount} ${curr}) ✓`)
-                            : (isInc
-                                ? `تمت الموافقة على زيادة مبلغ الدين بمقدار (+${diffAbs} ${curr}) ليصبح (${latestMod.newAmount} ${curr}) بدلاً من (${latestMod.previousAmount} ${curr}) ✓`
-                                : `تمت الموافقة على تخفيض مبلغ الدين بمقدار (-${diffAbs} ${curr}) ليصبح (${latestMod.newAmount} ${curr}) بدلاً من (${latestMod.previousAmount} ${curr}) ✓`))
-                        : `Debt amount was ${isInc ? 'increased' : 'reduced'} by ${diffAbs} ${curr} (${latestMod.previousAmount} -> ${latestMod.newAmount} ${curr}).`,
+                      title: modRejTitle,
+                      message: modRejMsg,
                       transactionId: ntx.id,
                       meta: {
                         amount: latestMod.newAmount,
                         currency: curr,
                         contactName: ntx.contactName,
+                        counterUsername: String(responderClean || '').replace(/^@+/, ''),
+                        requestKind: 'MODIFICATION',
+                      },
+                    }, activeAccount.id);
+                  }
+                } else if (latestMod.status === 'ACCEPTED' || latestMod.status === 'APPLIED_DIRECTLY') {
+                  const shouldNotifyMe =
+                    latestMod.status === 'ACCEPTED'
+                      ? modByClean === myClean
+                      : (latestMod.editKind !== 'PENDING_REQUEST_EDIT' && modByClean !== myClean);
+                  if (shouldNotifyMe) {
+                    const actorForMsg = latestMod.status === 'APPLIED_DIRECTLY' ? latestMod.modifiedBy : responderClean;
+                    const { title: modAccTitle, message: modAccMsg } = buildUnifiedRequestNotification({
+                      kind: 'MODIFICATION',
+                      phase: 'ACCEPTED',
+                      actorUsername: actorForMsg,
+                      amount: latestMod.newAmount,
+                      currency: curr,
+                      isArabic,
+                    });
+                    notificationService.addNotification({
+                      type: 'DEBT_MODIFICATION_ACCEPTED',
+                      title: modAccTitle,
+                      message: modAccMsg,
+                      transactionId: ntx.id,
+                      meta: {
+                        amount: latestMod.newAmount,
+                        currency: curr,
+                        contactName: ntx.contactName,
+                        counterUsername: String(actorForMsg || '').replace(/^@+/, ''),
+                        requestKind: 'MODIFICATION',
                       },
                     }, activeAccount.id);
                   }
@@ -5184,6 +5334,22 @@ export default function App() {
       return;
     }
 
+    // Silent max 3 edits per 24 hours on PENDING_APPROVAL transactions (logic-only limit)
+    const pendingEditsLast24h = getPendingEditCountInLast24Hours(tx);
+    if (pendingEditsLast24h >= 3) {
+      const waitTime = getTimeUntilNextPendingEditSlot(tx, isArabic);
+      showToast(
+        isArabic
+          ? (waitTime
+              ? `تم بلوغ الحد الأقصى للتعديلات اليومية لهذه المعاملة المعلقة (3 تعديلات كل 24 ساعة). يرجى الانتظار ${waitTime}.`
+              : 'تم بلوغ الحد الأقصى للتعديلات اليومية لهذه المعاملة المعلقة (3 تعديلات كل 24 ساعة).')
+          : (waitTime
+              ? `Daily edit limit reached for this pending transaction (3 edits per 24h). Please wait ${waitTime}.`
+              : 'Daily edit limit reached for this pending transaction (3 edits per 24h).')
+      );
+      return;
+    }
+
     const editPendingIso = new Date().toISOString();
     const targetPeerClean = String(tx.targetUsername || tx.contactName || '').toLowerCase().replace(/^@+/, '').trim();
     const pendingTargetCurr = (updates.newCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
@@ -5262,6 +5428,7 @@ export default function App() {
             JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []);
 
           const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+          let nextPendingEditTimestamps = Array.isArray(t.pendingEditTimestamps) ? [...t.pendingEditTimestamps] : [];
           if (hasAnyChange) {
             modHist.push({
               modId: pendingModId,
@@ -5282,6 +5449,9 @@ export default function App() {
               modifiedAt: editPendingIso,
               status: 'APPLIED_DIRECTLY',
             });
+            if (!nextPendingEditTimestamps.includes(editPendingIso)) {
+              nextPendingEditTimestamps.push(editPendingIso);
+            }
           }
 
           updatedTxs.push({
@@ -5295,6 +5465,7 @@ export default function App() {
             category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
             remainingAmount: t.remainingAmount !== undefined ? newAmt : undefined,
             amountModificationHistory: modHist.length > 0 ? modHist : t.amountModificationHistory,
+            ...(nextPendingEditTimestamps.length > 0 ? { pendingEditTimestamps: nextPendingEditTimestamps } : {}),
             updatedAt: editPendingIso,
           });
           replacedOne = true;
@@ -5358,6 +5529,19 @@ export default function App() {
           // Sync backup only after server successfully applies edit-pending
           syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, nextWalletCashPending, effectiveSettingsForSync);
         } else if (res.error) {
+          // Rollback optimistic local edit when server rejects (e.g. silent daily edit limit or 409 conflict)
+          setContacts(contacts);
+          storageService.saveContacts(contacts, activeAccount.id, activeAccount.mode);
+          setTransactions(transactions);
+          storageService.saveTransactions(transactions, activeAccount.id, activeAccount.mode);
+          if (walletCashChangedPending) {
+            currentWalletCashRef.current = currentCashPending;
+            setSettings(settings);
+            storageService.saveSettings(settings, activeAccount.id, activeAccount.mode);
+            storageService.saveWalletCash(currentCashPending, activeAccount.id, activeAccount.mode);
+            apiService.updateSessionUser({ walletCash: currentCashPending });
+            saveRegisteredUser({ ...authUser, walletCash: currentCashPending });
+          }
           showToast(res.error);
         }
       } catch {}
@@ -5564,22 +5748,7 @@ export default function App() {
         ).catch(() => {});
       }
 
-      notificationService.addNotification({
-        type: 'DEBT_MODIFICATION_ACCEPTED',
-        title: isDatedRequestCashflow
-          ? (isArabic ? '✓ تمت الموافقة على تعديل المعاملة بأجل' : '✓ Dated Transaction Modification Approved')
-          : (isArabic ? '✓ تمت الموافقة على تعديل مبلغ الدين' : '✓ Debt Modification Approved'),
-        message: isDatedRequestCashflow
-          ? (isArabic
-              ? `وافقت على تعديل المعاملة بأجل مع ${tx.contactName} من (${prevAmt} ${txCurr}) إلى (${approvedNewAmt} ${txCurr}).`
-              : `Approved modifying dated transaction with ${tx.contactName} from (${prevAmt} ${txCurr}) to (${approvedNewAmt} ${txCurr}).`)
-          : (isArabic
-              ? `وافقت على تعديل مبلغ الدين مع ${tx.contactName} من (${prevAmt} ${txCurr}) إلى (${approvedNewAmt} ${txCurr}).`
-              : `Approved modifying debt with ${tx.contactName} from (${prevAmt} ${txCurr}) to (${approvedNewAmt} ${txCurr}).`),
-        transactionId: tx.id,
-        meta: { amount: approvedNewAmt, currency: txCurr, contactName: tx.contactName },
-      }, activeAccount.id);
-
+      // Requester receives acceptance notification via server & polling; do not self-notify acceptor
       showToast(
         isDatedRequestCashflow
           ? (isArabic
@@ -6333,16 +6502,6 @@ export default function App() {
           notificationService.removePendingNotifications(targetTx.originalTxId, activeAccount.id);
         }
 
-        notificationService.addNotification({
-          type: 'TRANSACTION_REJECTED',
-          title: isArabic ? '✕ تم إلغاء المعاملة المعلقة' : '✕ Transaction Cancelled',
-          message: isArabic
-            ? `قمت بإلغاء المعاملة المالية المعلقة مع ${targetTx?.contactName || ''}.`
-            : `You cancelled the pending transaction with ${targetTx?.contactName || ''}.`,
-          transactionId: txId,
-          meta: { contactName: targetTx?.contactName },
-        }, activeAccount.id);
-
         // Sweep all other local profiles / sub-accounts on this device so the pending request does not linger
         storageService.getAccounts().forEach((acc) => {
           if (acc.id === activeAccount.id) return;
@@ -6386,51 +6545,63 @@ export default function App() {
           }, counterAccount.id);
         }
       } else {
-        notificationService.addNotification({
-          type: 'TRANSACTION_REJECTED',
-          title: isArabic ? '✕ قمت برفض المعاملة المالية' : '✕ You Rejected Transaction',
-          message: isArabic
-            ? `قمت برفض المعاملة المالية مع ${targetTx?.contactName || ''}${reason ? `: "${reason}"` : ''}.`
-            : `You rejected transaction with ${targetTx?.contactName || ''}${reason ? `: "${reason}"` : ''}.`,
-          transactionId: txId,
-          meta: { contactName: targetTx?.contactName },
-        }, activeAccount.id);
-
+        // Notify ONLY requester (counterAccount), never responder self
         const counterAccount = accounts.find((a) => a.name.toLowerCase() === senderClean || a.id.toLowerCase() === senderClean);
-        if (counterAccount && counterAccount.id !== activeAccount.id) {
+        if (counterAccount && counterAccount.id !== activeAccount.id && !isDirectOnlyTransaction(targetTx)) {
+          const reqKind = inferTransactionRequestKind(targetTx);
+          const respAmt = Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0);
+          const respCurr = targetTx?.originalCurrency || currencyCode;
+          const { title: rejTitle, message: rejMsg } = buildUnifiedRequestNotification({
+            kind: reqKind,
+            phase: 'REJECTED',
+            actorUsername: authUser?.username || activeAccount.name,
+            amount: respAmt,
+            currency: respCurr,
+            isArabic,
+          });
           notificationService.addNotification({
             type: 'TRANSACTION_REJECTED',
-            title: isArabic ? '✕ تم رفض المعاملة المالية' : '✕ Transaction Rejected',
-            message: isArabic
-              ? `قام ${activeAccount.name} برفض المعاملة المالية${reason ? `: "${reason}"` : ''}.`
-              : `Transaction was rejected by ${activeAccount.name}${reason ? `: "${reason}"` : ''}.`,
+            title: rejTitle,
+            message: rejMsg,
             transactionId: txId,
-            meta: { contactName: activeAccount.name },
+            meta: {
+              amount: respAmt,
+              currency: respCurr,
+              contactName: activeAccount.name,
+              counterUsername: (authUser?.username || activeAccount.name).replace(/^@+/, ''),
+              requestKind: reqKind,
+            },
           }, counterAccount.id);
         }
       }
     } else if (actionType === 'CONFIRM') {
-      notificationService.addNotification({
-        type: 'TRANSACTION_CONFIRMED',
-        title: isArabic ? '✓ قمت بتأكيد واعتماد المعاملة' : '✓ You Confirmed Transaction',
-        message: isArabic
-          ? `قمت بتأكيد واعتماد المعاملة المالية مع ${targetTx?.contactName || ''} رسمياً.`
-          : `You confirmed transaction with ${targetTx?.contactName || ''}.`,
-        transactionId: txId,
-        meta: { contactName: targetTx?.contactName },
-      }, activeAccount.id);
-
+      // Notify ONLY requester (counterAccount), never responder self
       const senderUser = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
       const counterAccount = accounts.find((a) => a.name.toLowerCase() === senderUser || a.id.toLowerCase() === senderUser);
-      if (counterAccount && counterAccount.id !== activeAccount.id) {
+      if (counterAccount && counterAccount.id !== activeAccount.id && !isDirectOnlyTransaction(targetTx)) {
+        const reqKind = inferTransactionRequestKind(targetTx);
+        const respAmt = Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0);
+        const respCurr = targetTx?.originalCurrency || currencyCode;
+        const { title: confTitle, message: confMsg } = buildUnifiedRequestNotification({
+          kind: reqKind,
+          phase: 'ACCEPTED',
+          actorUsername: authUser?.username || activeAccount.name,
+          amount: respAmt,
+          currency: respCurr,
+          isArabic,
+        });
         notificationService.addNotification({
           type: 'TRANSACTION_CONFIRMED',
-          title: isArabic ? '✓ تم تأكيد واعتماد المعاملة' : '✓ Transaction Confirmed',
-          message: isArabic
-            ? `قام ${activeAccount.name} بتأكيد واعتماد المعاملة المالية معك رسمياً.`
-            : `Transaction was confirmed by ${activeAccount.name}.`,
+          title: confTitle,
+          message: confMsg,
           transactionId: txId,
-          meta: { contactName: activeAccount.name },
+          meta: {
+            amount: respAmt,
+            currency: respCurr,
+            contactName: activeAccount.name,
+            counterUsername: (authUser?.username || activeAccount.name).replace(/^@+/, ''),
+            requestKind: reqKind,
+          },
         }, counterAccount.id);
       }
     }
@@ -6493,36 +6664,37 @@ export default function App() {
       ).catch(() => {});
     }
 
-    // 1. Notification for active user (the one who decided to extend)
-    notificationService.addNotification({
-      type: 'DEBT_EXTENDED',
-      title: isArabic ? '📅 لقد قمت بتمديد مهلة الدين' : '📅 You Extended Debt Due Date',
-      message: isArabic
-        ? `قمت بتمديد مهلة سداد الدين لمعاملة ${targetTx?.contactName || ''} بنجاح حتى تاريخ ${new Date(newDueDate).toLocaleDateString('ar-SA')}.`
-        : `You extended debt due date for ${targetTx?.contactName || ''} until ${new Date(newDueDate).toLocaleDateString()}.`,
-      transactionId: txId,
-      meta: {
-        dueDate: newDueDate,
-        contactName: targetTx?.contactName,
-      },
-    }, activeAccount.id);
-
-    // 2. Notification for counterparty (the debtor) if in account list
-    const counterparty = (targetTx?.targetUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
-    const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
-    if (counterAccount && counterAccount.id !== activeAccount.id) {
-      notificationService.addNotification({
-        type: 'DEBT_EXTENDED',
-        title: isArabic ? '📅 تم تمديد مهلة الدين لك' : '📅 Debt Extended For You',
-        message: isArabic
-          ? `قام الدائن (${activeAccount.name}) بتمديد مهلة سداد الدين لمعاملتك حتى تاريخ ${new Date(newDueDate).toLocaleDateString('ar-SA')}.`
-          : `Debt due date was extended for you by (${activeAccount.name}) until ${new Date(newDueDate).toLocaleDateString()}.`,
-        transactionId: txId,
-        meta: {
-          dueDate: newDueDate,
-          contactName: activeAccount.name,
-        },
-      }, counterAccount.id);
+    // Request-only notification for counterparty (never self-notify and never notify on Direct transactions)
+    const isDirectExt = isDirectOnlyTransaction(targetTx);
+    if (!isDirectExt) {
+      const counterparty = (targetTx?.targetUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+      const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
+      if (counterAccount && counterAccount.id !== activeAccount.id) {
+        const extAmt = Math.abs(Number(targetTx?.remainingAmount ?? targetTx?.originalAmount ?? targetTx?.signedAmount ?? 0));
+        const extCurr = targetTx?.originalCurrency || 'USD';
+        const { title: extTitle, message: extMsg } = buildUnifiedRequestNotification({
+          kind: 'EXTENSION',
+          phase: 'ACCEPTED',
+          actorUsername: authUser?.username || activeAccount.name,
+          amount: extAmt,
+          currency: extCurr,
+          isArabic,
+        });
+        notificationService.addNotification({
+          type: 'DEBT_EXTENDED',
+          title: extTitle,
+          message: extMsg,
+          transactionId: txId,
+          meta: {
+            amount: extAmt,
+            currency: extCurr,
+            dueDate: newDueDate,
+            contactName: activeAccount.name,
+            counterUsername: (authUser?.username || activeAccount.name).replace(/^@+/, ''),
+            requestKind: 'EXTENSION',
+          },
+        }, counterAccount.id);
+      }
     }
 
     showToast(isArabic ? '✓ تم تمديد مهلة الدين مباشرة بنجاح' : 'Debt extended successfully');
@@ -6569,36 +6741,36 @@ export default function App() {
       ).catch(() => {});
     }
 
-    // 1. Notification for debtor (who requested)
-    notificationService.addNotification({
-      type: 'DEBT_EXTENSION_REQUESTED',
-      title: isArabic ? '⏳ تم إرسال طلب تمديد المهلة' : '⏳ Debt Extension Requested',
-      message: isArabic
-        ? `تم إرسال طلبك لتمديد سداد الدين إلى الدائن (${targetTx?.contactName || ''}) وبانتظار موافقته.`
-        : `Extension request sent to creditor (${targetTx?.contactName || ''}) awaiting approval.`,
-      transactionId: txId,
-      meta: {
-        requestedDueDate: newDueDate,
-        contactName: targetTx?.contactName,
-      },
-    }, activeAccount.id);
-
-    // 2. Notification for creditor (if in account list)
-    const counterparty = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
-    const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
-    if (counterAccount && counterAccount.id !== activeAccount.id) {
-      notificationService.addNotification({
-        type: 'DEBT_EXTENSION_REQUESTED',
-        title: isArabic ? '⏳ طلب تمديد مهلة دين من الطرف الآخر' : '⏳ Debt Extension Requested',
-        message: isArabic
-          ? `أرسل المدين (${activeAccount.name}) طلباً لتمديد مهلة سداد الدين حتى تاريخ ${new Date(newDueDate).toLocaleDateString('ar-SA')}.${reason ? ` الملاحظة: "${reason}"` : ''}`
-          : `Debt extension requested by ${activeAccount.name} until ${new Date(newDueDate).toLocaleDateString()}.`,
-        transactionId: txId,
-        meta: {
-          requestedDueDate: newDueDate,
-          contactName: activeAccount.name,
-        },
-      }, counterAccount.id);
+    // Notify ONLY receiver (creditor) if in local account list; never self-notify requester
+    if (!isDirectOnlyTransaction(targetTx)) {
+      const counterparty = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+      const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
+      if (counterAccount && counterAccount.id !== activeAccount.id) {
+        const extAmt = Math.abs(Number(targetTx?.remainingAmount ?? targetTx?.originalAmount ?? targetTx?.signedAmount ?? 0));
+        const extCurr = targetTx?.originalCurrency || 'USD';
+        const { title: extReqTitle, message: extReqMsg } = buildUnifiedRequestNotification({
+          kind: 'EXTENSION',
+          phase: 'INCOMING',
+          actorUsername: authUser?.username || activeAccount.name,
+          amount: extAmt,
+          currency: extCurr,
+          isArabic,
+        });
+        notificationService.addNotification({
+          type: 'DEBT_EXTENSION_REQUESTED',
+          title: extReqTitle,
+          message: extReqMsg,
+          transactionId: txId,
+          meta: {
+            amount: extAmt,
+            currency: extCurr,
+            requestedDueDate: newDueDate,
+            contactName: activeAccount.name,
+            counterUsername: (authUser?.username || activeAccount.name).replace(/^@+/, ''),
+            requestKind: 'EXTENSION',
+          },
+        }, counterAccount.id);
+      }
     }
 
     showToast(
@@ -6651,36 +6823,36 @@ export default function App() {
       ).catch(() => {});
     }
 
-    // 1. Notification for creditor
-    notificationService.addNotification({
-      type: 'DEBT_EXTENSION_ACCEPTED',
-      title: isArabic ? '✓ لقد وافقت على تمديد مهلة الدين' : '✓ You Approved Debt Extension',
-      message: isArabic
-        ? `وافقت على تمديد مهلة سداد الدين لـ ${targetTx?.contactName || ''} حتى تاريخ ${new Date(newDue).toLocaleDateString('ar-SA')}.`
-        : `You approved debt extension for ${targetTx?.contactName || ''} until ${new Date(newDue).toLocaleDateString()}.`,
-      transactionId: txId,
-      meta: {
-        dueDate: newDue,
-        contactName: targetTx?.contactName,
-      },
-    }, activeAccount.id);
-
-    // 2. Notification for debtor (if in account list)
-    const counterparty = (targetTx?.pendingExtension?.requestedBy || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
-    const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
-    if (counterAccount && counterAccount.id !== activeAccount.id) {
-      notificationService.addNotification({
-        type: 'DEBT_EXTENSION_ACCEPTED',
-        title: isArabic ? '✓ تمت الموافقة على طلب تمديد مهلة الدين' : '✓ Debt Extension Approved',
-        message: isArabic
-          ? `وافق الدائن (${activeAccount.name}) على طلب تمديد مهلة سداد الدين حتى تاريخ ${new Date(newDue).toLocaleDateString('ar-SA')}.`
-          : `Creditor (${activeAccount.name}) approved your debt extension until ${new Date(newDue).toLocaleDateString()}.`,
-        transactionId: txId,
-        meta: {
-          dueDate: newDue,
-          contactName: activeAccount.name,
-        },
-      }, counterAccount.id);
+    // Notify ONLY requester (debtor) if in local account list; never self-notify creditor
+    if (!isDirectOnlyTransaction(targetTx)) {
+      const counterparty = (targetTx?.pendingExtension?.requestedBy || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+      const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
+      if (counterAccount && counterAccount.id !== activeAccount.id) {
+        const extAmt = Math.abs(Number(targetTx?.remainingAmount ?? targetTx?.originalAmount ?? targetTx?.signedAmount ?? 0));
+        const extCurr = targetTx?.originalCurrency || 'USD';
+        const { title: extAccTitle, message: extAccMsg } = buildUnifiedRequestNotification({
+          kind: 'EXTENSION',
+          phase: 'ACCEPTED',
+          actorUsername: authUser?.username || activeAccount.name,
+          amount: extAmt,
+          currency: extCurr,
+          isArabic,
+        });
+        notificationService.addNotification({
+          type: 'DEBT_EXTENSION_ACCEPTED',
+          title: extAccTitle,
+          message: extAccMsg,
+          transactionId: txId,
+          meta: {
+            amount: extAmt,
+            currency: extCurr,
+            dueDate: newDue,
+            contactName: activeAccount.name,
+            counterUsername: (authUser?.username || activeAccount.name).replace(/^@+/, ''),
+            requestKind: 'EXTENSION',
+          },
+        }, counterAccount.id);
+      }
     }
 
     showToast(isArabic ? '✓ تمت الموافقة على تمديد المهلة بنجاح' : 'Debt extension approved');
@@ -6727,28 +6899,35 @@ export default function App() {
       ).catch(() => {});
     }
 
-    // 1. Notification for creditor
-    notificationService.addNotification({
-      type: 'DEBT_EXTENSION_REJECTED',
-      title: isArabic ? '✕ قمت برفض طلب تمديد المهلة' : '✕ You Rejected Extension Request',
-      message: isArabic
-        ? `قمت برفض طلب تمديد مهلة الدين الخاص بـ ${targetTx?.contactName || ''}.`
-        : `You rejected debt extension request for ${targetTx?.contactName || ''}.`,
-      transactionId: txId,
-    }, activeAccount.id);
-
-    // 2. Notification for debtor (if in account list)
-    const counterparty = (targetTx?.pendingExtension?.requestedBy || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
-    const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
-    if (counterAccount && counterAccount.id !== activeAccount.id) {
-      notificationService.addNotification({
-        type: 'DEBT_EXTENSION_REJECTED',
-        title: isArabic ? '✕ تم رفض طلب تمديد المهلة' : '✕ Debt Extension Rejected',
-        message: isArabic
-          ? `قام الدائن (${activeAccount.name}) برفض طلب تمديد مهلة الدين.`
-          : `Creditor (${activeAccount.name}) rejected your debt extension request.`,
-        transactionId: txId,
-      }, counterAccount.id);
+    // Notify ONLY requester (debtor) if in local account list; never self-notify creditor
+    if (!isDirectOnlyTransaction(targetTx)) {
+      const counterparty = (targetTx?.pendingExtension?.requestedBy || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
+      const counterAccount = accounts.find((a) => a.name.toLowerCase() === counterparty || a.id.toLowerCase() === counterparty);
+      if (counterAccount && counterAccount.id !== activeAccount.id) {
+        const extAmt = Math.abs(Number(targetTx?.remainingAmount ?? targetTx?.originalAmount ?? targetTx?.signedAmount ?? 0));
+        const extCurr = targetTx?.originalCurrency || 'USD';
+        const { title: extRejTitle, message: extRejMsg } = buildUnifiedRequestNotification({
+          kind: 'EXTENSION',
+          phase: 'REJECTED',
+          actorUsername: authUser?.username || activeAccount.name,
+          amount: extAmt,
+          currency: extCurr,
+          isArabic,
+        });
+        notificationService.addNotification({
+          type: 'DEBT_EXTENSION_REJECTED',
+          title: extRejTitle,
+          message: extRejMsg,
+          transactionId: txId,
+          meta: {
+            amount: extAmt,
+            currency: extCurr,
+            contactName: activeAccount.name,
+            counterUsername: (authUser?.username || activeAccount.name).replace(/^@+/, ''),
+            requestKind: 'EXTENSION',
+          },
+        }, counterAccount.id);
+      }
     }
 
     showToast(isArabic ? 'تم رفض طلب التمديد' : 'Extension request rejected');
@@ -6998,25 +7177,6 @@ export default function App() {
         })
       ).catch(() => {});
     }
-
-    notificationService.addNotification({
-      type: 'TRANSACTION_SETTLED',
-      title: isFull
-        ? (isArabic ? '🤝 إبراء ذمة وتنازل كامل عن الدين' : '🤝 Full Debt Waiver')
-        : (isArabic ? '📉 تم تخفيض جزء من الدين' : '📉 Debt Reduction Applied'),
-      message: isFull
-        ? (isArabic
-            ? `قمت بإبراء ذمة ${tx.contactName} والتنازل عن كامل الدين (${rawOrig} ${activeCurrency}). تم إغلاق المعاملة بنجاح ✓`
-            : `You waived full remaining debt (${rawOrig} ${activeCurrency}) for ${tx.contactName}.`)
-        : (isArabic
-            ? `قمت بتخفيض (${waiveAmt} ${activeCurrency}) من دين ${tx.contactName}. المتبقي: (${newRemaining} ${activeCurrency}).`
-            : `You reduced (${waiveAmt} ${activeCurrency}) from ${tx.contactName}'s debt. Remaining: (${newRemaining} ${activeCurrency}).`),
-      transactionId: tx.id,
-      meta: {
-        contactName: tx.contactName,
-        amount: waiveAmt,
-      },
-    }, activeAccount.id);
 
     showToast(
       isFull

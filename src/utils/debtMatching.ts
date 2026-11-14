@@ -515,6 +515,7 @@ export interface ReconciledModificationResult {
   amountModificationHistory?: any[];
   pendingAmountModification?: any;
   negotiationTimestamps?: string[];
+  pendingEditTimestamps?: string[];
   negotiationCount?: number;
 }
 
@@ -660,6 +661,10 @@ export function reconcilePendingAmountModification(
   const tsB = Array.isArray(txB?.negotiationTimestamps) ? txB.negotiationTimestamps : [];
   const mergedTimestamps = Array.from(new Set([...tsA, ...tsB])).filter(Boolean).sort();
 
+  const ptsA = Array.isArray(txA?.pendingEditTimestamps) ? txA.pendingEditTimestamps : [];
+  const ptsB = Array.isArray(txB?.pendingEditTimestamps) ? txB.pendingEditTimestamps : [];
+  const mergedPendingEditTimestamps = Array.from(new Set([...ptsA, ...ptsB])).filter(Boolean).sort();
+
   const count = getNegotiationCountInLast24Hours({
     negotiationTimestamps: mergedTimestamps,
     amountModificationHistory: dedupedHistory,
@@ -670,6 +675,7 @@ export function reconcilePendingAmountModification(
     amountModificationHistory: dedupedHistory.length > 0 ? dedupedHistory : undefined,
     pendingAmountModification: finalPendingMod,
     negotiationTimestamps: mergedTimestamps.length > 0 ? mergedTimestamps : undefined,
+    pendingEditTimestamps: mergedPendingEditTimestamps.length > 0 ? mergedPendingEditTimestamps : undefined,
     negotiationCount: count,
   };
 }
@@ -940,6 +946,79 @@ export function evaluateIncomingDebtModificationWalletSufficiency(
     modCurrency: modCurr,
   };
 }
+
+/**
+ * Counts how many edits were made to a pending transaction within the rolling last 24 hours.
+ * Used to enforce the silent max 3 edits per 24 hours rule on PENDING_APPROVAL transactions.
+ */
+export function getPendingEditCountInLast24Hours(tx: Partial<Transaction> | null | undefined, nowMs: number = Date.now()): number {
+  if (!tx) return 0;
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  const timestamps: number[] = [];
+
+  if (Array.isArray(tx.pendingEditTimestamps)) {
+    for (const ts of tx.pendingEditTimestamps) {
+      const t = new Date(ts).getTime();
+      if (!isNaN(t)) timestamps.push(t);
+    }
+  }
+
+  if (Array.isArray(tx.amountModificationHistory)) {
+    for (const h of tx.amountModificationHistory) {
+      if (!h || h.editKind !== 'PENDING_REQUEST_EDIT') continue;
+      const t = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
+      if (!isNaN(t) && t > 0) {
+        if (!timestamps.some((existing) => Math.abs(existing - t) < 3000)) {
+          timestamps.push(t);
+        }
+      }
+    }
+  }
+
+  return timestamps.filter((t) => nowMs - t < WINDOW_MS && t <= nowMs + 60000).length;
+}
+
+export function getTimeUntilNextPendingEditSlot(
+  tx: Partial<Transaction> | null | undefined,
+  isArabic: boolean = true,
+  nowMs: number = Date.now()
+): string | null {
+  if (!tx) return null;
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  const timestamps: number[] = [];
+
+  if (Array.isArray(tx.pendingEditTimestamps)) {
+    for (const ts of tx.pendingEditTimestamps) {
+      const t = new Date(ts).getTime();
+      if (!isNaN(t) && nowMs - t < WINDOW_MS && t <= nowMs + 60000) timestamps.push(t);
+    }
+  }
+
+  if (Array.isArray(tx.amountModificationHistory)) {
+    for (const h of tx.amountModificationHistory) {
+      if (!h || h.editKind !== 'PENDING_REQUEST_EDIT') continue;
+      const t = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
+      if (!isNaN(t) && t > 0 && nowMs - t < WINDOW_MS && t <= nowMs + 60000) {
+        if (!timestamps.some((existing) => Math.abs(existing - t) < 3000)) {
+          timestamps.push(t);
+        }
+      }
+    }
+  }
+
+  if (timestamps.length < 3) return null;
+  timestamps.sort((a, b) => a - b);
+  const oldestIdx = timestamps.length - 3;
+  const unlockAt = timestamps[oldestIdx] + WINDOW_MS;
+  const remainingMs = Math.max(60000, unlockAt - nowMs);
+  const hours = Math.floor(remainingMs / (1000 * 60 * 60));
+  const mins = Math.ceil((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
+  if (hours > 0) {
+    return isArabic ? `${hours} ساعة و ${mins} دقيقة` : `${hours}h ${mins}m`;
+  }
+  return isArabic ? `${mins} دقيقة` : `${mins}m`;
+}
+
 
 
 
