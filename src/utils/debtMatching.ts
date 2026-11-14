@@ -417,18 +417,16 @@ export function getNegotiationCountInLast24Hours(tx?: {
   amountModificationHistory?: Array<{ modifiedAt?: string; status?: string; editKind?: string }>;
   pendingAmountModification?: { requestedAt?: string; status?: string };
   negotiationCount?: number;
-} | null): number {
+} | null, nowMs: number = Date.now()): number {
   if (!tx) return 0;
 
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-  const now = Date.now();
 
   let tsCount = 0;
   if (Array.isArray(tx.negotiationTimestamps)) {
-    const validTs = tx.negotiationTimestamps.filter((ts) => {
-      if (!ts) return false;
+    const validTs = Array.from(new Set(tx.negotiationTimestamps.filter(Boolean))).filter((ts) => {
       const t = new Date(ts).getTime();
-      return !isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0;
+      return !isNaN(t) && (nowMs - t) < ONE_DAY_MS && t <= nowMs + 60000;
     });
     tsCount = validTs.length;
   }
@@ -443,9 +441,10 @@ export function getNegotiationCountInLast24Hours(tx?: {
         h.editKind === 'EXTENSION' ||
         (h.editKind === 'METADATA' && h.status === 'APPLIED_DIRECTLY');
       if (isNonNegotiationEdit) continue;
-      if (h.modifiedAt) {
-        const t = new Date(h.modifiedAt).getTime();
-        if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
+      const timeStr = h.modifiedAt || (h as any).requestedAt;
+      if (timeStr) {
+        const t = new Date(timeStr).getTime();
+        if (!isNaN(t) && (nowMs - t) < ONE_DAY_MS && t <= nowMs + 60000) {
           histCount++;
         }
       }
@@ -455,7 +454,7 @@ export function getNegotiationCountInLast24Hours(tx?: {
   let pendingCount = 0;
   if (tx.pendingAmountModification?.requestedAt && tx.pendingAmountModification.status === 'PENDING') {
     const t = new Date(tx.pendingAmountModification.requestedAt).getTime();
-    if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
+    if (!isNaN(t) && (nowMs - t) < ONE_DAY_MS && t <= nowMs + 60000) {
       pendingCount = 1;
     }
   }
@@ -470,19 +469,19 @@ export function getTimeUntilNextNegotiationSlot(tx?: {
   negotiationTimestamps?: string[];
   amountModificationHistory?: Array<{ modifiedAt?: string; status?: string; editKind?: string }>;
   pendingAmountModification?: { requestedAt?: string; status?: string };
-} | null, isArabic: boolean = true): string | null {
+} | null, isArabic: boolean = true, nowMs: number = Date.now()): string | null {
   if (!tx) return null;
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-  const now = Date.now();
-  const times: number[] = [];
+  const tsTimes: number[] = [];
+  const histTimes: number[] = [];
 
   if (Array.isArray(tx.negotiationTimestamps)) {
-    for (const ts of tx.negotiationTimestamps) {
+    for (const ts of Array.from(new Set(tx.negotiationTimestamps.filter(Boolean)))) {
       const t = new Date(ts).getTime();
-      if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) times.push(t);
+      if (!isNaN(t) && (nowMs - t) < ONE_DAY_MS && t <= nowMs + 60000) tsTimes.push(t);
     }
   }
-  if (times.length === 0 && Array.isArray(tx.amountModificationHistory)) {
+  if (Array.isArray(tx.amountModificationHistory)) {
     for (const h of tx.amountModificationHistory) {
       if (!h) continue;
       const isNonNegotiationEdit =
@@ -491,17 +490,23 @@ export function getTimeUntilNextNegotiationSlot(tx?: {
         h.editKind === 'EXTENSION' ||
         (h.editKind === 'METADATA' && h.status === 'APPLIED_DIRECTLY');
       if (isNonNegotiationEdit) continue;
-      if (h?.modifiedAt) {
-        const t = new Date(h.modifiedAt).getTime();
-        if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) times.push(t);
+      const timeStr = h?.modifiedAt || (h as any)?.requestedAt;
+      if (timeStr) {
+        const t = new Date(timeStr).getTime();
+        if (!isNaN(t) && (nowMs - t) < ONE_DAY_MS && t <= nowMs + 60000) histTimes.push(t);
       }
     }
   }
+  if (tx.pendingAmountModification?.requestedAt && tx.pendingAmountModification.status === 'PENDING') {
+    const t = new Date(tx.pendingAmountModification.requestedAt).getTime();
+    if (!isNaN(t) && (nowMs - t) < ONE_DAY_MS && t <= nowMs + 60000) histTimes.push(t);
+  }
 
+  const times = tsTimes.length >= histTimes.length ? tsTimes : histTimes;
   if (times.length < 3) return null;
   times.sort((a, b) => a - b);
-  const oldestTime = times[0];
-  const msRemaining = Math.max(0, ONE_DAY_MS - (now - oldestTime));
+  const oldestTime = times[times.length - 3];
+  const msRemaining = Math.max(60000, ONE_DAY_MS - (nowMs - oldestTime));
   const hours = Math.ceil(msRemaining / (60 * 60 * 1000));
 
   if (hours <= 1) {
@@ -985,28 +990,28 @@ export function evaluateIncomingDebtModificationWalletSufficiency(
 export function getPendingEditCountInLast24Hours(tx: Partial<Transaction> | null | undefined, nowMs: number = Date.now()): number {
   if (!tx) return 0;
   const WINDOW_MS = 24 * 60 * 60 * 1000;
-  const timestamps: number[] = [];
 
+  let tsCount = 0;
   if (Array.isArray(tx.pendingEditTimestamps)) {
-    for (const ts of tx.pendingEditTimestamps) {
+    const validPts = Array.from(new Set(tx.pendingEditTimestamps.filter(Boolean))).filter((ts) => {
       const t = new Date(ts).getTime();
-      if (!isNaN(t)) timestamps.push(t);
-    }
+      return !isNaN(t) && nowMs - t < WINDOW_MS && t <= nowMs + 60000;
+    });
+    tsCount = validPts.length;
   }
 
+  let histCount = 0;
   if (Array.isArray(tx.amountModificationHistory)) {
     for (const h of tx.amountModificationHistory) {
       if (!h || h.editKind !== 'PENDING_REQUEST_EDIT') continue;
       const t = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
-      if (!isNaN(t) && t > 0) {
-        if (!timestamps.some((existing) => Math.abs(existing - t) < 3000)) {
-          timestamps.push(t);
-        }
+      if (!isNaN(t) && t > 0 && nowMs - t < WINDOW_MS && t <= nowMs + 60000) {
+        histCount++;
       }
     }
   }
 
-  return timestamps.filter((t) => nowMs - t < WINDOW_MS && t <= nowMs + 60000).length;
+  return Math.max(tsCount, histCount);
 }
 
 export function getTimeUntilNextPendingEditSlot(
@@ -1016,12 +1021,13 @@ export function getTimeUntilNextPendingEditSlot(
 ): string | null {
   if (!tx) return null;
   const WINDOW_MS = 24 * 60 * 60 * 1000;
-  const timestamps: number[] = [];
+  const ptsTimes: number[] = [];
+  const histTimes: number[] = [];
 
   if (Array.isArray(tx.pendingEditTimestamps)) {
-    for (const ts of tx.pendingEditTimestamps) {
+    for (const ts of Array.from(new Set(tx.pendingEditTimestamps.filter(Boolean)))) {
       const t = new Date(ts).getTime();
-      if (!isNaN(t) && nowMs - t < WINDOW_MS && t <= nowMs + 60000) timestamps.push(t);
+      if (!isNaN(t) && nowMs - t < WINDOW_MS && t <= nowMs + 60000) ptsTimes.push(t);
     }
   }
 
@@ -1030,13 +1036,12 @@ export function getTimeUntilNextPendingEditSlot(
       if (!h || h.editKind !== 'PENDING_REQUEST_EDIT') continue;
       const t = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
       if (!isNaN(t) && t > 0 && nowMs - t < WINDOW_MS && t <= nowMs + 60000) {
-        if (!timestamps.some((existing) => Math.abs(existing - t) < 3000)) {
-          timestamps.push(t);
-        }
+        histTimes.push(t);
       }
     }
   }
 
+  const timestamps = ptsTimes.length >= histTimes.length ? ptsTimes : histTimes;
   if (timestamps.length < 3) return null;
   timestamps.sort((a, b) => a - b);
   const oldestIdx = timestamps.length - 3;
@@ -1099,6 +1104,8 @@ export function getSettlementLimitResetTimestampMs(
   return resetMs;
 }
 
+export const MAX_SETTLEMENTS_PER_CYCLE = 3;
+
 function collectSettlementRequestTimestampsForDebt(
   debtTx: Partial<Transaction> | null | undefined,
   allTransactions: Partial<Transaction>[] = [],
@@ -1106,13 +1113,36 @@ function collectSettlementRequestTimestampsForDebt(
 ): number[] {
   if (!debtTx) return [];
   const WINDOW_MS = 24 * 60 * 60 * 1000;
-  const txTimestamps: number[] = [];
 
   const debtIds = new Set<string>();
   if (debtTx.id) debtIds.add(String(debtTx.id));
   if (debtTx.originalTxId) debtIds.add(String(debtTx.originalTxId));
 
+  // Fixpoint discovery of all linked IDs for this debt across allTransactions (ignoring settlement claims)
+  if (Array.isArray(allTransactions) && debtIds.size > 0) {
+    let added = true;
+    while (added) {
+      added = false;
+      for (const t of allTransactions) {
+        if (!t || isSettlementTransaction(t)) continue;
+        const tId = t.id ? String(t.id) : '';
+        const tOrig = t.originalTxId ? String(t.originalTxId) : '';
+        if ((tId && debtIds.has(tId)) || (tOrig && debtIds.has(tOrig))) {
+          if (tId && !debtIds.has(tId)) {
+            debtIds.add(tId);
+            added = true;
+          }
+          if (tOrig && !debtIds.has(tOrig)) {
+            debtIds.add(tOrig);
+            added = true;
+          }
+        }
+      }
+    }
+  }
+
   let resetMs = getSettlementLimitResetTimestampMs(debtTx, nowMs);
+  const matchingDebtCopies: Array<Partial<Transaction>> = [debtTx];
   if (Array.isArray(allTransactions) && debtIds.size > 0) {
     for (const t of allTransactions) {
       if (!t || isSettlementTransaction(t)) continue;
@@ -1121,10 +1151,12 @@ function collectSettlementRequestTimestampsForDebt(
         (t.originalTxId && debtIds.has(String(t.originalTxId)));
       if (isSameDebt) {
         resetMs = Math.max(resetMs, getSettlementLimitResetTimestampMs(t, nowMs));
+        if (t !== debtTx) matchingDebtCopies.push(t);
       }
     }
   }
 
+  const txTimestamps: number[] = [];
   if (Array.isArray(allTransactions) && debtIds.size > 0) {
     const seenSettleKeys = new Set<string>();
     for (const t of allTransactions) {
@@ -1145,29 +1177,36 @@ function collectSettlementRequestTimestampsForDebt(
     }
   }
 
-  const timestamps = [...txTimestamps];
-  const unmatchedTxPool = [...txTimestamps];
-
-  if (Array.isArray(debtTx.settlementRequestTimestamps)) {
-    for (const ts of debtTx.settlementRequestTimestamps) {
+  let bestResetSts: number[] = [];
+  for (const copy of matchingDebtCopies) {
+    if (!Array.isArray(copy?.settlementRequestTimestamps)) continue;
+    const validReset: number[] = [];
+    for (const ts of copy.settlementRequestTimestamps) {
       const t = new Date(ts).getTime();
       if (!isNaN(t) && nowMs - t < WINDOW_MS && t <= nowMs + 60000 && t > resetMs) {
-        const matchIdx = unmatchedTxPool.findIndex((poolTs) => Math.abs(poolTs - t) < 5000);
-        if (matchIdx !== -1) {
-          unmatchedTxPool.splice(matchIdx, 1);
-        } else {
-          timestamps.push(t);
-        }
+        validReset.push(t);
       }
+    }
+    if (validReset.length > bestResetSts.length) bestResetSts = validReset;
+  }
+
+  const sinceReset = [...txTimestamps];
+  const unmatchedResetPool = [...txTimestamps];
+  for (const t of bestResetSts) {
+    const matchIdx = unmatchedResetPool.findIndex((poolTs) => Math.abs(poolTs - t) < 5000);
+    if (matchIdx !== -1) {
+      unmatchedResetPool.splice(matchIdx, 1);
+    } else {
+      sinceReset.push(t);
     }
   }
 
-  return timestamps;
+  return sinceReset;
 }
 
 /**
- * Counts settlement requests sent for a specific debt transaction within the rolling last 24 hours.
- * Enforce max 3 settlement requests per 24 hours per individual debt transaction ONLY.
+ * Counts settlement requests sent for a specific debt transaction within the rolling last 24 hours
+ * since the last accepted modification reset (max 3 per cycle; resets to 0 after each accepted modification).
  */
 export function getSettlementRequestCountInLast24Hours(
   debtTx: Partial<Transaction> | null | undefined,
@@ -1184,11 +1223,11 @@ export function getTimeUntilNextSettlementRequestSlot(
   nowMs: number = Date.now()
 ): string | null {
   const WINDOW_MS = 24 * 60 * 60 * 1000;
-  const timestamps = collectSettlementRequestTimestampsForDebt(debtTx, allTransactions, nowMs);
-  if (timestamps.length < 3) return null;
-  timestamps.sort((a, b) => a - b);
-  const oldestIdx = timestamps.length - 3;
-  const unlockAt = timestamps[oldestIdx] + WINDOW_MS;
+  const sinceReset = collectSettlementRequestTimestampsForDebt(debtTx, allTransactions, nowMs);
+  if (sinceReset.length < MAX_SETTLEMENTS_PER_CYCLE) return null;
+
+  const sorted = [...sinceReset].sort((a, b) => a - b);
+  const unlockAt = sorted[sorted.length - MAX_SETTLEMENTS_PER_CYCLE] + WINDOW_MS;
   const remainingMs = Math.max(60000, unlockAt - nowMs);
   const hours = Math.floor(remainingMs / (1000 * 60 * 60));
   const mins = Math.ceil((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
@@ -1253,15 +1292,88 @@ export function getDailyNewRequestCountForPeer(
   return count;
 }
 
+/**
+ * Counts consecutive counterparty-rejected NEW online requests sent by the current user
+ * to a specific peer within the rolling last 24 hours (excludes settlements, direct entries,
+ * and sender self-cancellations; deduplicates mirror/sender copies and resets on a newer
+ * CONFIRMED outgoing request to that peer).
+ */
+export function getDailyPeerRejectionShieldCount(
+  transactions: Partial<Transaction>[],
+  params: {
+    myUsername?: string;
+    contactId?: string;
+    contactName?: string;
+    targetUsername?: string;
+    nowMs?: number;
+  }
+): number {
+  const nowMs = params.nowMs ?? Date.now();
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  const myClean = cleanUsername(params.myUsername);
+  const contactIdentifier = String(params.contactName || '').trim().toLowerCase();
+  const targetClean = cleanUsername(params.targetUsername || params.contactName);
+
+  const deduped = new Map<string, { status: string; timeMs: number }>();
+
+  for (const t of transactions) {
+    if (!t) continue;
+    if (t.isDirectCashflow || t.isDirectDebt) continue;
+    if (isSettlementTransaction(t)) continue;
+
+    if (myClean && t.senderUsername && cleanUsername(t.senderUsername) !== myClean) continue;
+
+    const matchesContact =
+      Boolean(params.contactId && t.contactId && t.contactId === params.contactId) ||
+      Boolean(contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
+      Boolean(targetClean && t.targetUsername && cleanUsername(t.targetUsername) === targetClean) ||
+      Boolean(targetClean && t.contactName && cleanUsername(t.contactName) === targetClean);
+    if (!matchesContact) continue;
+
+    const txTime = new Date(t.date || t.createdAt || '').getTime();
+    if (isNaN(txTime) || nowMs - txTime >= WINDOW_MS || txTime > nowMs + 60000) continue;
+
+    if (t.status === 'REJECTED') {
+      const canceledByClean = cleanUsername((t as any).canceledBy);
+      const rejectedByClean = cleanUsername((t as any).rejectedBy);
+      if (myClean && (canceledByClean === myClean || rejectedByClean === myClean)) continue;
+    }
+
+    const key = String(t.originalTxId || t.id || `anon_${deduped.size}`);
+    const existing = deduped.get(key);
+    if (!existing || t.status === 'CONFIRMED' || t.status === 'REJECTED') {
+      deduped.set(key, { status: String(t.status || ''), timeMs: txTime });
+    }
+  }
+
+  const ordered = Array.from(deduped.values()).sort((a, b) => b.timeMs - a.timeMs);
+  let consecutiveRejected = 0;
+  for (const item of ordered) {
+    if (item.status === 'REJECTED') {
+      consecutiveRejected++;
+    } else if (item.status === 'CONFIRMED') {
+      break;
+    }
+  }
+  return consecutiveRejected;
+}
+
+export function isDailyPeerRejectionShieldActive(
+  transactions: Partial<Transaction>[],
+  params: {
+    myUsername?: string;
+    contactId?: string;
+    contactName?: string;
+    targetUsername?: string;
+    nowMs?: number;
+  }
+): boolean {
+  return getDailyPeerRejectionShieldCount(transactions, params) >= 3;
+}
+
 export const UNIFIED_LIMIT_REACHED_AR = 'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.';
 export const UNIFIED_LIMIT_REACHED_EN = 'Maximum limit reached. Please try again after 24 hours.';
 
 export function getUnifiedLimitReachedMessage(isArabic: boolean = true): string {
   return isArabic ? UNIFIED_LIMIT_REACHED_AR : UNIFIED_LIMIT_REACHED_EN;
 }
-
-
-
-
-
-

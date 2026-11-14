@@ -36,7 +36,7 @@ import {
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { apiService } from '../services/apiService';
 import { CooldownStorage } from '../utils/cooldown';
-import { isFriendContact, isLocalContact, cleanUsername, getDailyNewRequestCountForPeer, isSettlementTransaction, getUnifiedLimitReachedMessage } from '../utils/debtMatching';
+import { isFriendContact, isLocalContact, cleanUsername, getDailyNewRequestCountForPeer, isDailyPeerRejectionShieldActive, getUnifiedLimitReachedMessage } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
 
@@ -475,21 +475,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     });
     if (recentNewCount >= 7) return true;
 
-    const myCleanUser = cleanUsername(currentUsername);
-    const recentRejectedCount = transactions.filter((t) => {
-      if (t.isDirectCashflow || t.isDirectDebt || t.status !== 'REJECTED') return false;
-      if (isSettlementTransaction(t)) return false;
-      if (myCleanUser && t.senderUsername && cleanUsername(t.senderUsername) !== myCleanUser) return false;
-      const matchesContact =
-        (resolvedContactId && t.contactId && t.contactId === resolvedContactId) ||
-        (rawTrimmed && t.contactName && t.contactName.toLowerCase() === rawTrimmed.toLowerCase()) ||
-        (cleanInputName && t.targetUsername && t.targetUsername.toLowerCase() === cleanInputName);
-      if (!matchesContact) return false;
-      const txTime = new Date(t.date).getTime();
-      return !isNaN(txTime) && nowMs - txTime < 24 * 60 * 60 * 1000;
-    }).length;
-
-    return recentRejectedCount >= 3;
+    return isDailyPeerRejectionShieldActive(transactions, {
+      myUsername: currentUsername,
+      contactId: resolvedContactId,
+      contactName: rawTrimmed,
+      targetUsername: cleanInputName,
+      nowMs,
+    });
   }, [
     activeSyncMode,
     entryMode,
@@ -737,21 +729,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       }
 
       // Max 3 Rejections Shield: if 3 consecutive NEW requests to this person were rejected within 24h, temporarily block sender
-      const myCleanUser = cleanUsername(currentUsername);
-      const recentRejectedCount = transactions.filter((t) => {
-        if (t.isDirectCashflow || t.isDirectDebt || t.status !== 'REJECTED') return false;
-        if (isSettlementTransaction(t)) return false;
-        if (myCleanUser && t.senderUsername && cleanUsername(t.senderUsername) !== myCleanUser) return false;
-        const matchesContact =
-          (contactId && t.contactId && t.contactId === contactId) ||
-          (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
-          (finalTargetUser && t.targetUsername && t.targetUsername.toLowerCase() === finalTargetUser.toLowerCase());
-        if (!matchesContact) return false;
-        const txTime = new Date(t.date).getTime();
-        return !isNaN(txTime) && (nowMs - txTime < 24 * 60 * 60 * 1000);
-      }).length;
+      const rejectionShieldActive = isDailyPeerRejectionShieldActive(transactions, {
+        myUsername: currentUsername,
+        contactId,
+        contactName: contactIdentifier,
+        targetUsername: finalTargetUser,
+        nowMs,
+      });
 
-      if (recentRejectedCount >= 3) {
+      if (rejectionShieldActive) {
         setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
         setIsSubmitting(false);
         return;

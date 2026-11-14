@@ -251,11 +251,12 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
     }
     if (!isSingleTx && contact) {
       const contactDebts = (transactions || []).filter((t) => {
-        if (!t || t.settled || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+        if (!t || t.settled || t.isDirectDebt || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+        if (t.isDirectCashflow && !t.isRequestCashflow) return false;
         if (isSettlementTransaction(t)) return false;
         const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);
         if (!isMatch) return false;
-        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isRequestCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
         const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
         if (!isRegularDebt && !isDatedExpense) return false;
         return isDatedExpense || getNormalizedSignedAmount(t, myClean) > 0;

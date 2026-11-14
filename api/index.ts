@@ -1062,43 +1062,43 @@ function getPendingEditCountIn24h(tx: any): number {
   if (!tx) return 0;
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
   const now = Date.now();
-  const seen = new Set<string>();
 
+  let tsCount = 0;
   if (Array.isArray(tx.pendingEditTimestamps)) {
-    for (const ts of tx.pendingEditTimestamps) {
-      if (!ts) continue;
+    const validPts = Array.from(new Set(tx.pendingEditTimestamps.filter(Boolean))).filter((ts: any) => {
       const t = new Date(ts).getTime();
-      if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
-        seen.add(String(ts));
-      }
-    }
+      return !isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000;
+    });
+    tsCount = validPts.length;
   }
+
+  let histCount = 0;
   if (Array.isArray(tx.amountModificationHistory)) {
     for (const h of tx.amountModificationHistory) {
       if (!h || h.editKind !== 'PENDING_REQUEST_EDIT') continue;
       const timeStr = h.modifiedAt || h.requestedAt;
       if (timeStr) {
         const t = new Date(timeStr).getTime();
-        if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
-          seen.add(String(timeStr));
+        if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) {
+          histCount++;
         }
       }
     }
   }
-  return seen.size;
+  return Math.max(tsCount, histCount);
 }
 
 function getRemainingWaitForPendingEditAr(tx: any): string | null {
   if (!tx) return null;
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
   const now = Date.now();
-  const validTimes: number[] = [];
+  const ptsTimes: number[] = [];
+  const histTimes: number[] = [];
 
   if (Array.isArray(tx.pendingEditTimestamps)) {
-    for (const ts of tx.pendingEditTimestamps) {
-      if (!ts) continue;
-      const t = new Date(ts).getTime();
-      if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) validTimes.push(t);
+    for (const ts of Array.from(new Set(tx.pendingEditTimestamps.filter(Boolean)))) {
+      const t = new Date(ts as string).getTime();
+      if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) ptsTimes.push(t);
     }
   }
   if (Array.isArray(tx.amountModificationHistory)) {
@@ -1107,14 +1107,15 @@ function getRemainingWaitForPendingEditAr(tx: any): string | null {
       const timeStr = h.modifiedAt || h.requestedAt;
       if (timeStr) {
         const t = new Date(timeStr).getTime();
-        if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) validTimes.push(t);
+        if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) histTimes.push(t);
       }
     }
   }
+  const validTimes = ptsTimes.length >= histTimes.length ? ptsTimes : histTimes;
   if (validTimes.length < 3) return null;
   validTimes.sort((a, b) => a - b);
-  const oldest = validTimes[0];
-  const remainingMs = Math.max(0, oldest + ONE_DAY_MS - now);
+  const oldest = validTimes[validTimes.length - 3];
+  const remainingMs = Math.max(60000, oldest + ONE_DAY_MS - now);
   const hours = Math.floor(remainingMs / (60 * 60 * 1000));
   const mins = Math.ceil((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
   if (hours > 0) {
@@ -1131,6 +1132,40 @@ function isServerSettlementTx(tx: any): boolean {
     String(tx.id || '').startsWith('tx-settle-') ||
     String(tx.originalTxId || '').startsWith('tx-settle-') ||
     (tx.note && /طلب تأكيد سداد|تصفية حساب|سداد وتصفية|settlement claim/i.test(String(tx.note)))
+  );
+}
+
+function getCanonicalTxKeyServer(tx: any): string {
+  if (!tx) return '';
+  if (isServerSettlementTx(tx)) {
+    const idStr = String(tx.id || '');
+    if (idStr.startsWith('tx_mirror_') && tx.originalTxId) {
+      return String(tx.originalTxId);
+    }
+    return String(tx.id || tx.originalTxId || '');
+  }
+  return String(tx.originalTxId || tx.id || '');
+}
+
+function isSameServerTransactionEntity(a: any, b: any): boolean {
+  if (!a || !b) return false;
+  if (isServerSettlementTx(a) !== isServerSettlementTx(b)) {
+    return Boolean(a.id && b.id && a.id === b.id);
+  }
+  const aCanon = getCanonicalTxKeyServer(a);
+  const bCanon = getCanonicalTxKeyServer(b);
+  if (isServerSettlementTx(a)) {
+    return Boolean(
+      (a.id && b.id && a.id === b.id) ||
+      (aCanon && bCanon && aCanon === bCanon)
+    );
+  }
+  return Boolean(
+    (a.id && b.id && a.id === b.id) ||
+    (a.originalTxId && b.id === a.originalTxId) ||
+    (b.originalTxId && a.id === b.originalTxId) ||
+    (a.originalTxId && b.originalTxId && a.originalTxId === b.originalTxId) ||
+    (aCanon && bCanon && aCanon === bCanon)
   );
 }
 
@@ -1168,15 +1203,48 @@ function getSettlementLimitResetTimestampServer(
   return resetMs;
 }
 
-function collectSettlementRequestTimestampsServer(
+const MAX_SETTLEMENTS_PER_CYCLE_SERVER = 3;
+
+function resolveLinkedDebtIdsServer(
+  debtId: string,
+  ledgers: Record<string, ServerLedgerEntry>
+): Set<string> {
+  const debtIds = new Set<string>();
+  if (debtId) debtIds.add(String(debtId));
+  if (debtIds.size === 0) return debtIds;
+
+  let added = true;
+  while (added) {
+    added = false;
+    for (const entry of Object.values(ledgers || {})) {
+      if (!Array.isArray(entry?.transactions)) continue;
+      for (const t of entry.transactions) {
+        if (!t || isServerSettlementTx(t)) continue;
+        const tId = t.id ? String(t.id) : '';
+        const tOrig = t.originalTxId ? String(t.originalTxId) : '';
+        if ((tId && debtIds.has(tId)) || (tOrig && debtIds.has(tOrig))) {
+          if (tId && !debtIds.has(tId)) {
+            debtIds.add(tId);
+            added = true;
+          }
+          if (tOrig && !debtIds.has(tOrig)) {
+            debtIds.add(tOrig);
+            added = true;
+          }
+        }
+      }
+    }
+  }
+  return debtIds;
+}
+
+function collectSettlementRequestTimestampsWithResetServer(
   debtId: string,
   ledgers: Record<string, ServerLedgerEntry>,
   nowMs: number = Date.now()
-): number[] {
+): { sinceReset: number[]; resetMs: number } {
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-  const txTimestamps: number[] = [];
-  const debtIds = new Set<string>();
-  if (debtId) debtIds.add(String(debtId));
+  const debtIds = resolveLinkedDebtIdsServer(debtId, ledgers);
   const seenSettleKeys = new Set<string>();
   const debtStsLists: number[][] = [];
   let resetMs = 0;
@@ -1184,13 +1252,11 @@ function collectSettlementRequestTimestampsServer(
   for (const entry of Object.values(ledgers || {})) {
     if (!Array.isArray(entry?.transactions)) continue;
     for (const t of entry.transactions) {
-      if (!t) continue;
+      if (!t || isServerSettlementTx(t)) continue;
       const isMatchingDebt =
-        !isServerSettlementTx(t) &&
-        ((t.id && debtIds.has(String(t.id))) || (t.originalTxId && debtIds.has(String(t.originalTxId))));
+        (t.id && debtIds.has(String(t.id))) ||
+        (t.originalTxId && debtIds.has(String(t.originalTxId)));
       if (isMatchingDebt) {
-        if (t.id) debtIds.add(String(t.id));
-        if (t.originalTxId) debtIds.add(String(t.originalTxId));
         resetMs = Math.max(resetMs, getSettlementLimitResetTimestampServer(t, nowMs));
         if (Array.isArray(t.settlementRequestTimestamps)) {
           const validSts = t.settlementRequestTimestamps
@@ -1204,14 +1270,15 @@ function collectSettlementRequestTimestampsServer(
     }
   }
 
-  let bestDebtSts: number[] = [];
+  let bestResetSts: number[] = [];
   for (const list of debtStsLists) {
     const filtered = resetMs > 0 ? list.filter((ms) => ms > resetMs) : list;
-    if (filtered.length > bestDebtSts.length) {
-      bestDebtSts = filtered;
+    if (filtered.length > bestResetSts.length) {
+      bestResetSts = filtered;
     }
   }
 
+  const sinceResetTxTimestamps: number[] = [];
   for (const entry of Object.values(ledgers || {})) {
     if (!Array.isArray(entry?.transactions)) continue;
     for (const t of entry.transactions) {
@@ -1220,29 +1287,29 @@ function collectSettlementRequestTimestampsServer(
       const linkedOrigId = t.originalTxId && !String(t.originalTxId).startsWith('tx-settle-') ? String(t.originalTxId) : '';
       if (!debtIds.has(linkedDebtId) && !debtIds.has(linkedOrigId)) continue;
 
-      const sKey = String(t.originalTxId && String(t.originalTxId).startsWith('tx-settle-') ? t.originalTxId : t.id || '');
+      const sKey = getCanonicalTxKeyServer(t);
       if (sKey && seenSettleKeys.has(sKey)) continue;
       if (sKey) seenSettleKeys.add(sKey);
 
       const ms = new Date(t.date || t.createdAt || '').getTime();
       if (!isNaN(ms) && nowMs - ms < ONE_DAY_MS && ms <= nowMs + 60000 && ms > resetMs) {
-        txTimestamps.push(ms);
+        sinceResetTxTimestamps.push(ms);
       }
     }
   }
 
-  const timestamps = [...txTimestamps];
-  const unmatchedTxPool = [...txTimestamps];
-  for (const ms of bestDebtSts) {
-    const matchIdx = unmatchedTxPool.findIndex((poolTs) => Math.abs(poolTs - ms) < 5000);
+  const sinceReset = [...sinceResetTxTimestamps];
+  const unmatchedResetPool = [...sinceResetTxTimestamps];
+  for (const ms of bestResetSts) {
+    const matchIdx = unmatchedResetPool.findIndex((poolTs) => Math.abs(poolTs - ms) < 5000);
     if (matchIdx !== -1) {
-      unmatchedTxPool.splice(matchIdx, 1);
+      unmatchedResetPool.splice(matchIdx, 1);
     } else {
-      timestamps.push(ms);
+      sinceReset.push(ms);
     }
   }
 
-  return timestamps;
+  return { sinceReset, resetMs };
 }
 
 function getSettlementRequestCountIn24h(
@@ -1250,7 +1317,7 @@ function getSettlementRequestCountIn24h(
   ledgers: Record<string, ServerLedgerEntry>,
   nowMs: number = Date.now()
 ): number {
-  return collectSettlementRequestTimestampsServer(debtId, ledgers, nowMs).length;
+  return collectSettlementRequestTimestampsWithResetServer(debtId, ledgers, nowMs).sinceReset.length;
 }
 
 function getRemainingWaitForSettlementRequest(
@@ -1260,11 +1327,12 @@ function getRemainingWaitForSettlementRequest(
   nowMs: number = Date.now()
 ): string | null {
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-  const validTimes = collectSettlementRequestTimestampsServer(debtId, ledgers, nowMs);
-  if (validTimes.length < 3) return null;
-  validTimes.sort((a, b) => a - b);
-  const oldest = validTimes[validTimes.length - 3];
-  const remainingMs = Math.max(60000, oldest + ONE_DAY_MS - nowMs);
+  const { sinceReset } = collectSettlementRequestTimestampsWithResetServer(debtId, ledgers, nowMs);
+  if (sinceReset.length < MAX_SETTLEMENTS_PER_CYCLE_SERVER) return null;
+
+  const sorted = [...sinceReset].sort((a, b) => a - b);
+  const unlockAt = sorted[sorted.length - MAX_SETTLEMENTS_PER_CYCLE_SERVER] + ONE_DAY_MS;
+  const remainingMs = Math.max(60000, unlockAt - nowMs);
   const hours = Math.floor(remainingMs / (60 * 60 * 1000));
   const mins = Math.ceil((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
   if (hours > 0) {
@@ -1946,10 +2014,9 @@ function getNegotiationCountIn24h(tx: any): number {
 
   let tsCount = 0;
   if (Array.isArray(tx.negotiationTimestamps)) {
-    const validTs = tx.negotiationTimestamps.filter((ts: any) => {
-      if (!ts) return false;
+    const validTs = Array.from(new Set(tx.negotiationTimestamps.filter(Boolean))).filter((ts: any) => {
       const t = new Date(ts).getTime();
-      return !isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0;
+      return !isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000;
     });
     tsCount = validTs.length;
   }
@@ -1967,7 +2034,7 @@ function getNegotiationCountIn24h(tx: any): number {
       const timeStr = h?.modifiedAt || h?.requestedAt;
       if (timeStr) {
         const t = new Date(timeStr).getTime();
-        if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
+        if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) {
           histCount++;
         }
       }
@@ -1977,7 +2044,7 @@ function getNegotiationCountIn24h(tx: any): number {
   let pendingCount = 0;
   if (tx.pendingAmountModification?.requestedAt && tx.pendingAmountModification.status === 'PENDING') {
     const t = new Date(tx.pendingAmountModification.requestedAt).getTime();
-    if (!isNaN(t) && (now - t) < ONE_DAY_MS && (now - t) >= 0) {
+    if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) {
       pendingCount = 1;
     }
   }
@@ -3126,7 +3193,7 @@ function validatePasswordStrength(password: string, username?: string, email?: s
 // ============================================================================
 const deviceSubaccountCreations = new Map<string, number[]>();
 
-function canCreateSubAccount(req: express.Request): boolean {
+function canCreateSubAccount(req: express.Request, requestedCount: number = 1): boolean {
   if (req.headers['x-check-device-limit'] !== 'true' && isAuthorizedLiveTestBot(req)) return true;
   if (req.headers['x-fairshare-test'] === 'true' && req.headers['x-bypass-device-limit'] === 'true') return true;
   const threat = extractThreatContext(req);
@@ -3134,7 +3201,7 @@ function canCreateSubAccount(req: express.Request): boolean {
   const now = Date.now();
   const windowMs = 24 * 60 * 60 * 1000; // 24 hours
   const history = (deviceSubaccountCreations.get(key) || []).filter((t) => now - t < windowMs);
-  if (history.length >= 5) {
+  if (history.length + Math.max(1, requestedCount) > 5) {
     return false;
   }
   return true;
@@ -8719,7 +8786,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       const smEntry = ledgers[smKey];
       if (Array.isArray(smEntry?.transactions)) {
         for (const stx of smEntry.transactions) {
-          if (stx && stx.id && isTransactionOnlineServer(stx) && !serverExistingTxs.some((x) => x.id === stx.id || (stx.originalTxId && x.originalTxId === stx.originalTxId))) {
+          if (stx && stx.id && isTransactionOnlineServer(stx) && !serverExistingTxs.some((x) => isSameServerTransactionEntity(x, stx))) {
             serverExistingTxs.push(stx);
           }
         }
@@ -8748,14 +8815,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             (myId && stx.targetUserId === myId && stx.userId !== myId)
           );
           if (isTargetedToMe && stx.status === 'PENDING_APPROVAL') {
-            const canonicalKey = stx.originalTxId || stx.id;
-            const existsAlready = serverExistingTxs.some((x) =>
-              x.id === stx.id ||
-              x.id === stx.originalTxId ||
-              x.originalTxId === stx.id ||
-              (stx.originalTxId && x.originalTxId === stx.originalTxId) ||
-              (x.originalTxId || x.id) === canonicalKey
-            );
+            const existsAlready = serverExistingTxs.some((x) => isSameServerTransactionEntity(x, stx));
             if (!existsAlready) {
               serverExistingTxs.push(stx);
             }
@@ -8766,15 +8826,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     let mergedTransactions: any[] = [];
     for (const clientTx of sanitizedTransactions) {
-      const clientCanonicalKey = clientTx.originalTxId || clientTx.id;
-      const serverMatch = serverExistingTxs.find(
-        (stx) =>
-          stx.id === clientTx.id ||
-          (clientTx.originalTxId && stx.id === clientTx.originalTxId) ||
-          (clientTx.id && stx.originalTxId === clientTx.id) ||
-          (clientTx.originalTxId && stx.originalTxId && stx.originalTxId === clientTx.originalTxId) ||
-          ((stx.originalTxId || stx.id) === clientCanonicalKey)
-      );
+      const serverMatch = serverExistingTxs.find((stx) => isSameServerTransactionEntity(stx, clientTx));
       if (serverMatch) {
         const serverFinalized = serverMatch.status === 'CONFIRMED' || serverMatch.status === 'REJECTED';
         const clientFinalized = clientTx.status === 'CONFIRMED' || clientTx.status === 'REJECTED';
@@ -8797,6 +8849,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
           const modRec = reconcilePendingAmountModificationServer(serverMatch, clientTx);
           const mergedExtHist = mergeExtensionHistoriesServer(serverMatch.extensionHistory, clientTx.extensionHistory);
+          const mergedRemCount = Math.max(clientTx.reminderCount || 0, serverMatch.reminderCount || 0);
+          const clientRemMs = clientTx.lastReminderSentAt ? new Date(clientTx.lastReminderSentAt).getTime() : 0;
+          const serverRemMs = serverMatch.lastReminderSentAt ? new Date(serverMatch.lastReminderSentAt).getTime() : 0;
+          const mergedLastRemAt = clientRemMs >= serverRemMs
+            ? (clientTx.lastReminderSentAt || serverMatch.lastReminderSentAt)
+            : (serverMatch.lastReminderSentAt || clientTx.lastReminderSentAt);
           mergedTransactions.push({
             ...clientTx,
             status: serverMatch.status,
@@ -8818,6 +8876,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
             ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
+            ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
+            ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           });
           continue;
@@ -8826,6 +8886,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         if (clientFinalized && !serverFinalized) {
           const modRec = reconcilePendingAmountModificationServer(serverMatch, clientTx);
           const mergedExtHist = mergeExtensionHistoriesServer(serverMatch.extensionHistory, clientTx.extensionHistory);
+          const mergedRemCount = Math.max(clientTx.reminderCount || 0, serverMatch.reminderCount || 0);
+          const clientRemMs = clientTx.lastReminderSentAt ? new Date(clientTx.lastReminderSentAt).getTime() : 0;
+          const serverRemMs = serverMatch.lastReminderSentAt ? new Date(serverMatch.lastReminderSentAt).getTime() : 0;
+          const mergedLastRemAt = clientRemMs >= serverRemMs
+            ? (clientTx.lastReminderSentAt || serverMatch.lastReminderSentAt)
+            : (serverMatch.lastReminderSentAt || clientTx.lastReminderSentAt);
           mergedTransactions.push({
             ...clientTx,
             status: clientTx.status,
@@ -8837,6 +8903,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
             ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
+            ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
+            ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           });
           continue;
@@ -8849,6 +8917,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         const preferClient = clientModLen > serverModLen || (clientTime >= serverTime);
         const modRec = reconcilePendingAmountModificationServer(serverMatch, clientTx);
         const mergedExtHist = mergeExtensionHistoriesServer(serverMatch.extensionHistory, clientTx.extensionHistory);
+        const mergedRemCount = Math.max(clientTx.reminderCount || 0, serverMatch.reminderCount || 0);
+        const clientRemMs = clientTx.lastReminderSentAt ? new Date(clientTx.lastReminderSentAt).getTime() : 0;
+        const serverRemMs = serverMatch.lastReminderSentAt ? new Date(serverMatch.lastReminderSentAt).getTime() : 0;
+        const mergedLastRemAt = clientRemMs >= serverRemMs
+          ? (clientTx.lastReminderSentAt || serverMatch.lastReminderSentAt)
+          : (serverMatch.lastReminderSentAt || clientTx.lastReminderSentAt);
 
         if (serverTime > clientTime && !preferClient) {
           const serverBase = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
@@ -8864,6 +8938,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
             ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
+            ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
+            ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           });
           continue;
@@ -8878,6 +8954,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
           ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
           negotiationCount: modRec.negotiationCount,
+          ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
+          ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
           ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
         });
         continue;
@@ -8899,14 +8977,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       // 4. Rejected / Cancelled transactions that client omitted: user cleared them from history! Never resurrect!
       if (oldTx.status === 'REJECTED' || oldTx.status === 'CANCELLED') continue;
 
-      const alreadyInMerged = mergedTransactions.some(
-        (t: any) =>
-          t.id === oldTx.id ||
-          t.id === oldTx.originalTxId ||
-          t.originalTxId === oldTx.id ||
-          (oldTx.originalTxId && t.originalTxId === oldTx.originalTxId) ||
-          ((t.originalTxId || t.id) === (oldTx.originalTxId || oldTx.id))
-      );
+      const alreadyInMerged = mergedTransactions.some((t: any) => isSameServerTransactionEntity(t, oldTx));
       if (!alreadyInMerged) {
         mergedTransactions.push(oldTx);
       }
@@ -8934,8 +9005,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     for (const t of mergedTransactions) {
       if ((t.status === 'CONFIRMED' || t.status === 'REJECTED') && !t.isDirectCashflow) {
         if (t.id) confirmedBackupKeys.add(t.id);
-        if (t.originalTxId) confirmedBackupKeys.add(t.originalTxId);
-        confirmedBackupKeys.add(t.originalTxId || t.id);
+        if (!isServerSettlementTx(t) && t.originalTxId) confirmedBackupKeys.add(t.originalTxId);
+        const cKey = getCanonicalTxKeyServer(t);
+        if (cKey) confirmedBackupKeys.add(cKey);
       }
     }
 
@@ -8944,11 +9016,11 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     for (const t of mergedTransactions) {
       if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
-        const canonicalKey = t.originalTxId || t.id;
+        const canonicalKey = getCanonicalTxKeyServer(t);
         if (
           confirmedBackupKeys.has(t.id) ||
-          (t.originalTxId && confirmedBackupKeys.has(t.originalTxId)) ||
-          confirmedBackupKeys.has(canonicalKey)
+          (!isServerSettlementTx(t) && t.originalTxId && confirmedBackupKeys.has(t.originalTxId)) ||
+          (canonicalKey && confirmedBackupKeys.has(canonicalKey))
         ) {
           continue;
         }
@@ -9301,7 +9373,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                 ? { ...tx, isArchived: true, archivedAt: tx.archivedAt || new Date().toISOString() }
                 : tx;
 
-              const canonicalTxKey = effectiveTx.originalTxId || effectiveTx.id;
+              const canonicalTxKey = getCanonicalTxKeyServer(effectiveTx);
               const prev = mergedTxMap.get(canonicalTxKey);
               if (!prev) {
                 mergedTxMap.set(canonicalTxKey, effectiveTx);
@@ -9594,8 +9666,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       for (const t of returnTxs) {
         if ((t.status === 'CONFIRMED' || t.status === 'REJECTED') && !t.isDirectCashflow) {
           if (t.id) confirmedRestoreKeys.add(t.id);
-          if (t.originalTxId) confirmedRestoreKeys.add(t.originalTxId);
-          confirmedRestoreKeys.add(t.originalTxId || t.id);
+          if (!isServerSettlementTx(t) && t.originalTxId) confirmedRestoreKeys.add(t.originalTxId);
+          const cKey = getCanonicalTxKeyServer(t);
+          if (cKey) confirmedRestoreKeys.add(cKey);
         }
       }
 
@@ -9606,7 +9679,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
       for (const t of returnTxs) {
         if (!t || !t.id) continue;
-        const canonicalKey = t.originalTxId || t.id;
+        const canonicalKey = getCanonicalTxKeyServer(t);
 
         if ((t.status === 'CONFIRMED' || t.status === 'REJECTED') && !t.isDirectCashflow) {
           const prev = seenConfirmedRestoreMap.get(canonicalKey);
@@ -9660,8 +9733,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         } else if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
           if (
             confirmedRestoreKeys.has(t.id) ||
-            (t.originalTxId && confirmedRestoreKeys.has(t.originalTxId)) ||
-            confirmedRestoreKeys.has(canonicalKey)
+            (!isServerSettlementTx(t) && t.originalTxId && confirmedRestoreKeys.has(t.originalTxId)) ||
+            (canonicalKey && confirmedRestoreKeys.has(canonicalKey))
           ) {
             continue;
           }
@@ -9889,7 +9962,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
     }
 
     if (newSubCount > 0) {
-      if (!canCreateSubAccount(req)) {
+      if (!canCreateSubAccount(req, newSubCount)) {
         return res.status(429).json({
           success: false,
           error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
@@ -11382,6 +11455,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const bypass24hQuota = isTestReq && (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
 
     // Settlement Limit Rule: Max 3 settlement requests per 24 hours per individual debt transaction ONLY
+    // (Resets to 0 after each accepted debt modification; applies to online requests only, never direct entries)
     const targetSettlementDebtId = isNewSettlementReq
       ? String(
           transaction.debtTransactionId ||
@@ -11393,15 +11467,22 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       req.headers['x-check-settlement-limit'] === 'true' ||
       req.headers['x-check-quota'] === 'true';
 
-    if (isNewSettlementReq && targetSettlementDebtId && enforceSettlementLimit) {
+    if (isNewSettlementReq && targetSettlementDebtId) {
       const allLedgersForSettleCheck = getLedgers();
-      const settleCount24h = getSettlementRequestCountIn24h(targetSettlementDebtId, allLedgersForSettleCheck);
-      if (settleCount24h >= 3) {
+      const { sinceReset, resetMs } = collectSettlementRequestTimestampsWithResetServer(targetSettlementDebtId, allLedgersForSettleCheck);
+      if (enforceSettlementLimit && sinceReset.length >= MAX_SETTLEMENTS_PER_CYCLE_SERVER) {
         return res.status(429).json({
           success: false,
           settlementLimitReached: true,
           error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
         });
+      }
+      // Ensure live post-reset settlement timestamps are strictly newer than any same-ms reset timestamp
+      if (resetMs > 0 && txTimeMs <= resetMs && Math.abs(Date.now() - txTimeMs) < 2000) {
+        txTimeMs = resetMs + 1;
+        const bumpedIso = new Date(txTimeMs).toISOString();
+        transaction.date = bumpedIso;
+        transaction.utcNormalizedDate = bumpedIso;
       }
     }
 
@@ -11423,24 +11504,63 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         k.startsWith(`${senderUserId}_`) || (sender?.id && k.startsWith(`${sender.id}_`)) || (cleanSenderUser && k.startsWith(`${cleanSenderUser}_`))
       );
       const seen24hTxKeys = new Set<string>();
+      const peerTimeline = new Map<string, { status: string; timeMs: number }>();
       for (const [, lEntry] of checkEntries) {
         if (!Array.isArray(lEntry?.transactions)) continue;
         for (const t of lEntry.transactions) {
-          if (!t || t.isDirectCashflow || t.isDirectDebt || t.status === 'REJECTED') continue;
+          if (!t || t.isDirectCashflow || t.isDirectDebt) continue;
           if (isServerSettlementTx(t)) continue;
-          const txKey = t.originalTxId || t.id;
-          if (!txKey || seen24hTxKeys.has(txKey)) continue;
-          seen24hTxKeys.add(txKey);
 
           const tTarget = sanitizeUsername(t.targetUsername || t.contactName);
           const tSender = sanitizeUsername(t.senderUsername);
-          if (tTarget === cleanTargetUser && (!tSender || tSender === cleanSenderUser)) {
-            const tTime = new Date(t.date || t.createdAt || '').getTime();
-            if (!isNaN(tTime) && nowMs - tTime < oneDayMs) {
-              countIn24h++;
+          if (tTarget !== cleanTargetUser || (tSender && tSender !== cleanSenderUser)) continue;
+
+          const tTime = new Date(t.date || t.createdAt || '').getTime();
+          if (isNaN(tTime) || nowMs - tTime >= oneDayMs || tTime > nowMs + 60000) continue;
+
+          const txKey = String(t.originalTxId || t.id || '');
+
+          if (t.status === 'REJECTED') {
+            const canceledClean = sanitizeUsername(t.canceledBy);
+            const rejectedClean = sanitizeUsername(t.rejectedBy);
+            if (!cleanSenderUser || (canceledClean !== cleanSenderUser && rejectedClean !== cleanSenderUser)) {
+              const prevEntry = peerTimeline.get(txKey || `rej_${peerTimeline.size}`);
+              if (!prevEntry || prevEntry.status !== 'CONFIRMED') {
+                peerTimeline.set(txKey || `rej_${peerTimeline.size}`, { status: 'REJECTED', timeMs: tTime });
+              }
             }
+            continue;
           }
+
+          if (txKey) {
+            const prevEntry = peerTimeline.get(txKey);
+            if (!prevEntry || t.status === 'CONFIRMED') {
+              peerTimeline.set(txKey, { status: String(t.status || ''), timeMs: tTime });
+            }
+            if (seen24hTxKeys.has(txKey)) continue;
+            seen24hTxKeys.add(txKey);
+          }
+          countIn24h++;
         }
+      }
+
+      const orderedPeerRequests = Array.from(peerTimeline.values()).sort((a, b) => b.timeMs - a.timeMs);
+      let consecutiveRejectedCount = 0;
+      for (const item of orderedPeerRequests) {
+        if (item.status === 'REJECTED') {
+          consecutiveRejectedCount++;
+        } else if (item.status === 'CONFIRMED') {
+          break;
+        }
+      }
+
+      if (consecutiveRejectedCount >= 3) {
+        return res.status(429).json({
+          success: false,
+          quotaExceeded: true,
+          rejectionShieldActive: true,
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+        });
       }
 
       if (countIn24h >= 7) {
@@ -11625,21 +11745,26 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       saveLedgers(ledgers);
     }
 
-    // Record settlement request timestamp on the target debt across ledgers (for 3/24h per-transaction limit)
+    // Record settlement request timestamp on the target debt across ledgers (for 3/cycle + 9/24h per-transaction limit)
     if (isNewSettlementReq && targetSettlementDebtId) {
       const ledgers = getLedgers();
+      const linkedDebtIds = resolveLinkedDebtIdsServer(targetSettlementDebtId, ledgers);
+      const effectiveStampIso = String(transaction.date || normalizedUtcIso);
       let updatedDebtTimestamps = false;
       for (const entry of Object.values(ledgers)) {
         if (!Array.isArray(entry?.transactions)) continue;
         for (const t of entry.transactions) {
           if (!t || isServerSettlementTx(t)) continue;
-          if (t.id === targetSettlementDebtId || t.originalTxId === targetSettlementDebtId) {
+          const isLinkedDebt =
+            (t.id && linkedDebtIds.has(String(t.id))) ||
+            (t.originalTxId && linkedDebtIds.has(String(t.originalTxId)));
+          if (isLinkedDebt) {
             const reqIds = Array.isArray(t.settlementRequestTxIds) ? [...t.settlementRequestTxIds] : [];
             if (transaction.id && reqIds.includes(transaction.id)) continue;
             const sts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
-            let stampToAdd = normalizedUtcIso;
+            let stampToAdd = effectiveStampIso;
             if (sts.includes(stampToAdd)) {
-              stampToAdd = new Date(new Date(normalizedUtcIso).getTime() + sts.length + 1).toISOString();
+              stampToAdd = new Date(new Date(effectiveStampIso).getTime() + sts.length + 1).toISOString();
             }
             sts.push(stampToAdd);
             t.settlementRequestTimestamps = sts;
@@ -11766,13 +11891,24 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     // 1. Guard against modifying / deleting / rejecting an already finalized (CONFIRMED or REJECTED) transaction
     let foundTargetTx: any = null;
     const ledgers = getLedgers();
+    const targetLooksLikeSettle = cleanTxId.startsWith('tx-settle-') || cleanTxId.includes('settle');
+    const matchesInitialTx = (tx: any): boolean => {
+      if (!tx) return false;
+      if (!targetLooksLikeSettle && isServerSettlementTx(tx) && tx.id !== cleanTxId) {
+        return false;
+      }
+      if (targetLooksLikeSettle && !isServerSettlementTx(tx) && tx.id !== cleanTxId) {
+        return false;
+      }
+      return Boolean(
+        tx.id === cleanTxId ||
+        tx.originalTxId === cleanTxId ||
+        (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))
+      );
+    };
     for (const entry of Object.values(ledgers)) {
       if (Array.isArray(entry.transactions)) {
-        const found = entry.transactions.find((tx: any) =>
-          tx.id === cleanTxId ||
-          tx.originalTxId === cleanTxId ||
-          (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))
-        );
+        const found = entry.transactions.find(matchesInitialTx);
         if (found) {
           if (!foundTargetTx) foundTargetTx = found;
           const isConfirmedTx = Boolean(found.isImmutable || found.status === 'CONFIRMED');
@@ -11826,10 +11962,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       const freshLedgers = getLedgers();
       for (const entry of Object.values(freshLedgers)) {
         if (Array.isArray(entry.transactions)) {
-          const found = entry.transactions.find((tx: any) =>
-            tx.id === cleanTxId || tx.originalTxId === cleanTxId ||
-            (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))
-          );
+          const found = entry.transactions.find(matchesInitialTx);
           if (found) {
             foundTargetTx = found;
             break;
@@ -11874,11 +12007,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           if (!Array.isArray(entry.transactions)) continue;
           const isRespLedger = (responderUser && key.startsWith(`${responderUser.id}_`)) || key.toLowerCase().startsWith(`${cleanResponder}_`);
           if (isRespLedger) {
-            const foundInResp = entry.transactions.find((tx: any) =>
-              tx.id === cleanTxId || tx.originalTxId === cleanTxId ||
-              (foundTargetTx?.id && (tx.id === foundTargetTx.id || tx.originalTxId === foundTargetTx.id)) ||
-              (foundTargetTx?.originalTxId && (tx.id === foundTargetTx.originalTxId || tx.originalTxId === foundTargetTx.originalTxId))
-            );
+            const foundInResp = entry.transactions.find((tx: any) => isSameServerTransactionEntity(tx, foundTargetTx) || tx.id === cleanTxId);
             if (foundInResp) {
               responderCopy = foundInResp;
               break;
@@ -11978,12 +12107,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         if (!matchesKey || !Array.isArray(entry.transactions)) continue;
         let matched = false;
         for (const tx of entry.transactions) {
-          const isMatch =
-            tx.id === transactionId ||
-            tx.originalTxId === transactionId ||
-            (foundTargetTx?.originalTxId && (tx.id === foundTargetTx.originalTxId || tx.originalTxId === foundTargetTx.originalTxId)) ||
-            (foundTargetTx?.id && (tx.id === foundTargetTx.id || tx.originalTxId === foundTargetTx.id)) ||
-            (transactionId && tx.id && (tx.id.includes(transactionId) || transactionId.includes(tx.id)));
+          const isMatch = foundTargetTx
+            ? (
+                isSameServerTransactionEntity(tx, foundTargetTx) ||
+                (isServerSettlementTx(tx) === isServerSettlementTx(foundTargetTx) &&
+                  Boolean(transactionId && tx.id && (tx.id.includes(transactionId) || transactionId.includes(tx.id))))
+              )
+            : matchesInitialTx(tx);
 
           if (isMatch) {
             tx.status = finalStatus;
@@ -12267,11 +12397,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             // Purge any lingering pending transactions for this peer debt so revisions never accumulate
             entry.transactions = entry.transactions.filter((t: any) => {
               if (t.status !== 'PENDING_APPROVAL' || t.isDirectCashflow) return true;
-              const isMatch =
-                t.id === transactionId ||
-                t.originalTxId === transactionId ||
-                (foundTargetTx?.originalTxId && (t.id === foundTargetTx.originalTxId || t.originalTxId === foundTargetTx.originalTxId)) ||
-                (foundTargetTx?.id && (t.id === foundTargetTx.id || t.originalTxId === foundTargetTx.id));
+              const isMatch = foundTargetTx
+                ? isSameServerTransactionEntity(t, foundTargetTx)
+                : matchesInitialTx(t);
               if (isMatch) return false;
               const tSender = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '');
               const tTarget = String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '');
@@ -12305,13 +12433,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         );
         for (const t of lEntry.transactions) {
           if (!t) continue;
-          const tCanon = t.originalTxId || t.id;
-          const isMatch =
-            t.id === cleanTxId ||
-            t.originalTxId === cleanTxId ||
-            (canonTargetKey && tCanon === canonTargetKey) ||
-            (foundTargetTx?.originalTxId && (t.id === foundTargetTx.originalTxId || t.originalTxId === foundTargetTx.originalTxId)) ||
-            (foundTargetTx?.id && (t.id === foundTargetTx.id || t.originalTxId === foundTargetTx.id));
+          const isMatch = foundTargetTx
+            ? isSameServerTransactionEntity(t, foundTargetTx)
+            : matchesInitialTx(t);
           if (!isMatch) continue;
           if (!String(t.id || '').startsWith('tx_mirror_')) {
             if (!nonMirrorCopyBeforeMutation) nonMirrorCopyBeforeMutation = { ...t };
@@ -12357,15 +12481,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       for (const [, entry] of Object.entries(ledgers)) {
         if (!Array.isArray(entry.transactions)) continue;
         let matched = false;
-        const targetCanonical = foundTargetTx ? (foundTargetTx.originalTxId || foundTargetTx.id) : transactionId;
         for (const tx of entry.transactions) {
-          const txCanonical = tx.originalTxId || tx.id;
-          const isMatch =
-            tx.id === transactionId ||
-            tx.originalTxId === transactionId ||
-            (targetCanonical && txCanonical === targetCanonical) ||
-            (foundTargetTx?.originalTxId && (tx.id === foundTargetTx.originalTxId || tx.originalTxId === foundTargetTx.originalTxId)) ||
-            (foundTargetTx?.id && (tx.id === foundTargetTx.id || tx.originalTxId === foundTargetTx.id));
+          const isMatch = foundTargetTx
+            ? isSameServerTransactionEntity(tx, foundTargetTx)
+            : matchesInitialTx(tx);
           if (isMatch && (tx.status !== finalStatus || (isConfirmed && String(tx.id || '').startsWith('tx-settle-') && !tx.settled))) {
             tx.status = finalStatus;
             tx.confirmedBy = cleanResponder;
@@ -12448,13 +12567,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           if (isConfirmed) {
             entry.transactions = entry.transactions.filter((t: any) => {
               if (t.status !== 'PENDING_APPROVAL' || t.isDirectCashflow) return true;
-              const tCanonical = t.originalTxId || t.id;
-              const isMatch =
-                t.id === transactionId ||
-                t.originalTxId === transactionId ||
-                (targetCanonical && tCanonical === targetCanonical) ||
-                (foundTargetTx?.originalTxId && (t.id === foundTargetTx.originalTxId || t.originalTxId === foundTargetTx.originalTxId)) ||
-                (foundTargetTx?.id && (t.id === foundTargetTx.id || t.originalTxId === foundTargetTx.id));
+              const isMatch = foundTargetTx
+                ? isSameServerTransactionEntity(t, foundTargetTx)
+                : matchesInitialTx(t);
               if (isMatch) return false;
               const tSender = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '');
               const tTarget = String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '');
@@ -12590,6 +12705,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             for (const dTx of entry.transactions) {
               const matchesDebt =
                 dTx.id !== cleanTxId &&
+                !isServerSettlementTx(dTx) &&
                 (dTx.id === debtTargetId || dTx.originalTxId === debtTargetId);
 
               if (matchesDebt) {
@@ -13195,6 +13311,8 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     const cleanTarget = String(targetUsername).trim().toLowerCase().replace(/^@/, '');
 
     let matchedTargetTx: any = null;
+    let maxReminderCount = 0;
+    let maxLastReminderSentAt = 0;
 
     // Transaction state guards if transactionId is provided
     if (transactionId) {
@@ -13202,17 +13320,22 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       const ledgers = getLedgers();
       for (const entry of Object.values(ledgers)) {
         if (Array.isArray(entry.transactions)) {
-          const found = entry.transactions.find((tx: any) =>
-            tx.id === cleanTxId ||
-            tx.originalTxId === cleanTxId ||
-            (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)))
-          );
-          if (found) {
-            if (!matchedTargetTx || found.settled || found.status === 'REJECTED') {
-              matchedTargetTx = found;
+          for (const tx of entry.transactions) {
+            if (!tx || isServerSettlementTx(tx)) continue;
+            const isMatch =
+              tx.id === cleanTxId ||
+              tx.originalTxId === cleanTxId ||
+              (cleanTxId && tx.id && (tx.id.includes(cleanTxId) || cleanTxId.includes(tx.id)));
+            if (!isMatch) continue;
+            if (!matchedTargetTx || tx.settled || tx.status === 'REJECTED') {
+              matchedTargetTx = tx;
             }
-            if (found.settled || found.status === 'REJECTED') {
-              break;
+            if ((tx.reminderCount || 0) > maxReminderCount) {
+              maxReminderCount = tx.reminderCount || 0;
+            }
+            const txLastRemMs = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
+            if (!isNaN(txLastRemMs) && txLastRemMs > maxLastReminderSentAt) {
+              maxLastReminderSentAt = txLastRemMs;
             }
           }
         }
@@ -13234,17 +13357,16 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       }
     }
 
-    // Rate-limiting cooldown (anti-spam protection: 1 hour between reminders, 30s during tests)
+    // Rate-limiting cooldown (anti-spam protection: 24h between reminders, 30s during tests)
     const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const cooldownKey = transactionId ? String(transactionId).trim() : `${cleanSender}_to_${cleanTarget}`;
     const nowMs = Date.now();
     const cooldownMs = isAuthorizedTest ? 30000 : 24 * 60 * 60 * 1000; // Strictly once every 24 hours
     const lastSentMem = reminderCooldownMap.get(cooldownKey);
-    const lastSentLedger = matchedTargetTx?.lastReminderSentAt ? new Date(matchedTargetTx.lastReminderSentAt).getTime() : 0;
-    const lastSent = Math.max(lastSentMem || 0, lastSentLedger || 0);
+    const lastSent = Math.max(lastSentMem || 0, maxLastReminderSentAt || 0);
 
-    if (!bypassCooldown && (((matchedTargetTx?.reminderCount || 0) >= 3) || (lastSent && nowMs - lastSent < cooldownMs))) {
+    if (!bypassCooldown && (maxReminderCount >= 3 || (lastSent && nowMs - lastSent < cooldownMs))) {
       return res.status(429).json({
         success: false,
         error: SERVER_UNIFIED_LIMIT_AR,
@@ -13264,13 +13386,19 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     if (transactionId) {
       const cleanTxId = String(transactionId).trim();
       const nowIso = new Date().toISOString();
-      const nextCount = (matchedTargetTx?.reminderCount || 0) + 1;
+      const nextCount = maxReminderCount + 1;
       const ledgers = getLedgers();
       let mod = false;
       for (const entry of Object.values(ledgers)) {
         if (!Array.isArray(entry.transactions)) continue;
         for (const tx of entry.transactions) {
-          if (tx.id === cleanTxId || tx.originalTxId === cleanTxId) {
+          if (!tx || isServerSettlementTx(tx)) continue;
+          if (
+            tx.id === cleanTxId ||
+            tx.originalTxId === cleanTxId ||
+            (matchedTargetTx?.originalTxId && (tx.id === matchedTargetTx.originalTxId || tx.originalTxId === matchedTargetTx.originalTxId)) ||
+            (matchedTargetTx?.id && (tx.id === matchedTargetTx.id || tx.originalTxId === matchedTargetTx.id))
+          ) {
             tx.reminderCount = nextCount;
             tx.lastReminderSentAt = nowIso;
             mod = true;
@@ -13393,11 +13521,27 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       for (const entry of Object.values(ledgers)) {
         if (Array.isArray(entry.transactions)) {
           const found = entry.transactions.find((tx: any) =>
-            tx.id === cleanTxId || tx.originalTxId === cleanTxId
+            tx &&
+            !isServerSettlementTx(tx) &&
+            (tx.id === cleanTxId || tx.originalTxId === cleanTxId)
           );
           if (found) {
             targetTx = found;
             break;
+          }
+        }
+      }
+
+      if (!targetTx) {
+        for (const entry of Object.values(ledgers)) {
+          if (Array.isArray(entry.transactions)) {
+            const found = entry.transactions.find((tx: any) =>
+              tx && (tx.id === cleanTxId || tx.originalTxId === cleanTxId)
+            );
+            if (found) {
+              targetTx = found;
+              break;
+            }
           }
         }
       }
@@ -13424,10 +13568,34 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         });
       }
 
-      // Silent max 3 edits per 24 hours on pending transactions
+      // Silent max 3 edits per 24 hours on pending transactions (aggregated across all matching copies)
+      const isTargetSettlement = isServerSettlementTx(targetTx);
+      let maxPendingEditsIn24h = getPendingEditCountIn24h(targetTx);
+      const existingPendingEditIsoSet = new Set<string>(
+        Array.isArray(targetTx.pendingEditTimestamps) ? targetTx.pendingEditTimestamps : []
+      );
+      for (const entry of Object.values(ledgers)) {
+        if (!Array.isArray(entry?.transactions)) continue;
+        for (const tx of entry.transactions) {
+          if (!tx || isServerSettlementTx(tx) !== isTargetSettlement) continue;
+          const isMatch =
+            tx.id === cleanTxId ||
+            tx.originalTxId === cleanTxId ||
+            (targetTx?.originalTxId && (tx.id === targetTx.originalTxId || tx.originalTxId === targetTx.originalTxId)) ||
+            (targetTx?.id && (tx.id === targetTx.id || tx.originalTxId === targetTx.id));
+          if (!isMatch) continue;
+          maxPendingEditsIn24h = Math.max(maxPendingEditsIn24h, getPendingEditCountIn24h(tx));
+          if (Array.isArray(tx.pendingEditTimestamps)) {
+            for (const ts of tx.pendingEditTimestamps) {
+              if (ts) existingPendingEditIsoSet.add(String(ts));
+            }
+          }
+        }
+      }
+
       const isAuthTestEdit = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
       const enforcePendingEditLimit = !isAuthTestEdit || req.headers['x-check-pending-edit-limit'] === 'true';
-      if (enforcePendingEditLimit && getPendingEditCountIn24h(targetTx) >= 3) {
+      if (enforcePendingEditLimit && maxPendingEditsIn24h >= 3) {
         return res.status(400).json({
           success: false,
           pendingEditLimitReached: true,
@@ -13456,13 +13624,22 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       }
 
       const targetCurr = String(newCurrency || currency || targetCurrency || targetTx.originalCurrency || 'USD').toUpperCase();
-      const effModId = modId ? String(modId) : `mod_pend_${cleanTxId}_${Date.now()}`;
-      const effNowIso = modifiedAt ? String(modifiedAt) : new Date().toISOString();
+      const effModId = modId
+        ? String(modId)
+        : `mod_pend_${cleanTxId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const rawEditMs = modifiedAt ? new Date(String(modifiedAt)).getTime() : NaN;
+      const serverEditNowMs = Date.now();
+      let clampedEditMs = !isNaN(rawEditMs) && rawEditMs > 0 ? Math.min(rawEditMs, serverEditNowMs) : serverEditNowMs;
+      while (!modifiedAt && existingPendingEditIsoSet.has(new Date(clampedEditMs).toISOString())) {
+        clampedEditMs += 1;
+      }
+      const effNowIso = new Date(clampedEditMs).toISOString();
       let updatedCount = 0;
       for (const [key, entry] of Object.entries(ledgers)) {
         if (!Array.isArray(entry.transactions)) continue;
         let modified = false;
         for (const tx of entry.transactions) {
+          if (!tx || isServerSettlementTx(tx) !== isTargetSettlement) continue;
           if (tx.id === cleanTxId || tx.originalTxId === cleanTxId ||
               (targetTx?.originalTxId && (tx.id === targetTx.originalTxId || tx.originalTxId === targetTx.originalTxId)) ||
               (targetTx?.id && (tx.id === targetTx.id || tx.originalTxId === targetTx.id))) {
@@ -14206,7 +14383,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         (cleanActorNoPrefix.length > 5 && keyLower.includes(cleanActorNoPrefix));
 
       for (const tx of entry.transactions) {
-        if (!tx) continue;
+        if (!tx || isServerSettlementTx(tx)) continue;
         const isMatch =
           tx.id === cleanTxId ||
           tx.originalTxId === cleanTxId;
@@ -14283,9 +14460,15 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       }
     }
 
-    const nowIso = modifiedAt ? String(modifiedAt) : new Date().toISOString();
-    const reqIso = requestedAt ? String(requestedAt) : nowIso;
-    const effModId = modId ? String(modId) : `mod_debt_${cleanTxId}_${Date.now()}`;
+    const rawNowMs = modifiedAt ? new Date(String(modifiedAt)).getTime() : NaN;
+    const serverNowMs = Date.now();
+    const clampedNowMs = !isNaN(rawNowMs) && rawNowMs > 0 ? Math.min(rawNowMs, serverNowMs) : serverNowMs;
+    const nowIso = new Date(clampedNowMs).toISOString();
+    const rawReqMs = requestedAt ? new Date(String(requestedAt)).getTime() : NaN;
+    let clampedReqMs = !isNaN(rawReqMs) && rawReqMs > 0 ? Math.min(rawReqMs, serverNowMs) : clampedNowMs;
+    const effModId = modId
+      ? String(modId)
+      : `mod_debt_${cleanTxId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const baseCurr = String(currency || refTx.originalCurrency || 'USD').toUpperCase();
     const rawRateFromUsd = SERVER_CURRENCY_RATES_FROM_USD[baseCurr];
     const rateFromUsd = (rawRateFromUsd && rawRateFromUsd > 0) ? rawRateFromUsd : 1.0;
@@ -14293,14 +14476,68 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     activeEditingTransactions.add(cleanTxId);
     try {
       if (actionType === 'PROPOSE_OR_APPLY') {
+        const parsedNewAmt = Number(newAmount);
+        if (isNaN(parsedNewAmt) || !isFinite(parsedNewAmt) || parsedNewAmt < 0.05) {
+          return res.status(400).json({
+            success: false,
+            error: 'لا يمكن أن يكون المبلغ الجديد للدين أقل من 0.05 بأي عملة',
+          });
+        }
+
+        const isZeroDecCheck = ['LBP', 'IRR', 'JPY', 'IQD'].includes(baseCurr);
+        const normNewCheck = isZeroDecCheck ? Math.round(parsedNewAmt) : Math.round(parsedNewAmt * 100) / 100;
+        const currOrigCheck = Number(refTx.originalAmount ?? Math.abs(refTx.signedAmount || 0));
+        const deltaCheck = isZeroDecCheck
+          ? Math.round(normNewCheck - currOrigCheck)
+          : Math.round((normNewCheck - currOrigCheck) * 100) / 100;
+        const metadataOnlyCheck = Math.abs(deltaCheck) < 0.001;
+        const forceRequireApprovalEarly = Boolean(
+          req.body?.requireApproval === true ||
+          req.body?.fromNegotiation === true ||
+          req.body?.isNegotiation === true
+        );
+        const isMetadataDirectApply = Boolean(
+          !forceRequireApprovalEarly &&
+          refTx.status !== 'PENDING_APPROVAL' &&
+          !isDatedRequestCashflow &&
+          metadataOnlyCheck &&
+          actorRole === 'CREDITOR'
+        );
+        const skipNegotiationCap = Boolean(refTx.isDirectDebt || isMetadataDirectApply);
+
         const isAuthTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
-        const roundsIn24h = getNegotiationCountIn24h(refTx);
-        if (!isAuthTest && roundsIn24h >= 3) {
+        let roundsIn24h = getNegotiationCountIn24h(refTx);
+        const existingNegIsoSet = new Set<string>(
+          Array.isArray(refTx.negotiationTimestamps) ? refTx.negotiationTimestamps : []
+        );
+        for (const [, entry] of Object.entries(ledgers)) {
+          if (!Array.isArray(entry?.transactions)) continue;
+          for (const tx of entry.transactions) {
+            if (!tx || isServerSettlementTx(tx)) continue;
+            const isMatch =
+              tx.id === cleanTxId ||
+              tx.originalTxId === cleanTxId ||
+              (refTx?.originalTxId && (tx.id === refTx.originalTxId || tx.originalTxId === refTx.originalTxId)) ||
+              (refTx?.id && (tx.id === refTx.id || tx.originalTxId === refTx.id));
+            if (!isMatch) continue;
+            roundsIn24h = Math.max(roundsIn24h, getNegotiationCountIn24h(tx));
+            if (Array.isArray(tx.negotiationTimestamps)) {
+              for (const ts of tx.negotiationTimestamps) {
+                if (ts) existingNegIsoSet.add(String(ts));
+              }
+            }
+          }
+        }
+        if (!isAuthTest && !skipNegotiationCap && roundsIn24h >= 3) {
           return res.status(400).json({
             success: false,
             error: SERVER_UNIFIED_LIMIT_AR,
           });
         }
+        while (!requestedAt && existingNegIsoSet.has(new Date(clampedReqMs).toISOString())) {
+          clampedReqMs += 1;
+        }
+        const reqIso = new Date(clampedReqMs).toISOString();
 
         if (refTx.pendingAmountModification?.status === 'PENDING') {
           const prevRequester = String(refTx.pendingAmountModification?.requestedBy || '').trim().toLowerCase().replace(/^@+/, '');
@@ -14332,13 +14569,12 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             for (const [, entry] of Object.entries(ledgers)) {
               if (!Array.isArray(entry?.transactions)) continue;
               for (const tx of entry.transactions) {
+                if (!tx || isServerSettlementTx(tx)) continue;
                 const isMatch =
-                  tx && (
-                    tx.id === cleanTxId ||
-                    tx.originalTxId === cleanTxId ||
-                    (refTx?.originalTxId && (tx.id === refTx.originalTxId || tx.originalTxId === refTx.originalTxId)) ||
-                    (refTx?.id && (tx.id === refTx.id || tx.originalTxId === refTx.id))
-                  );
+                  tx.id === cleanTxId ||
+                  tx.originalTxId === cleanTxId ||
+                  (refTx?.originalTxId && (tx.id === refTx.originalTxId || tx.originalTxId === refTx.originalTxId)) ||
+                  (refTx?.id && (tx.id === refTx.id || tx.originalTxId === refTx.id));
                 if (!isMatch) continue;
                 if (!Array.isArray(tx.amountModificationHistory)) tx.amountModificationHistory = [];
                 if (!tx.amountModificationHistory.some((h: any) => h && h.modId === supersededEntry.modId)) {
@@ -14347,14 +14583,6 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               }
             }
           }
-        }
-
-        const parsedNewAmt = Number(newAmount);
-        if (isNaN(parsedNewAmt) || !isFinite(parsedNewAmt) || parsedNewAmt < 0.05) {
-          return res.status(400).json({
-            success: false,
-            error: 'لا يمكن أن يكون المبلغ الجديد للدين أقل من 0.05 بأي عملة',
-          });
         }
 
         const actualRepaid = Array.isArray(refTx.repaymentHistory)
@@ -14420,6 +14648,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             let modified = false;
 
             for (const tx of entry.transactions) {
+              if (!tx || isServerSettlementTx(tx)) continue;
               const isMatch =
                 tx.id === cleanTxId ||
                 tx.originalTxId === cleanTxId ||
@@ -14448,8 +14677,6 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
                 tx.originalCurrency = baseCurr;
                 const newBaseUsd = Math.round((normalizedNew / rateFromUsd) * 100) / 100;
                 tx.signedAmount = isEntryCreditor ? -Math.abs(newBaseUsd) : Math.abs(newBaseUsd);
-
-                tx.negotiationCount = (tx.negotiationCount || 0) + 1;
 
                 // Adjust contact netBalanceUSD on this ledger:
                 // Creditor had negative netBalanceUSD (e.g. -100), reducing debt by 30 makes it -70 (+deltaBaseUsd)
@@ -14510,6 +14737,9 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               }
 
               delete tx.pendingAmountModification;
+              if (isDecrease) {
+                tx.negotiationCount = getNegotiationCountIn24h(tx);
+              }
               tx.updatedAt = nowIso;
               modified = true;
               updatedCount++;
@@ -14594,7 +14824,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         };
 
         const updatedTimestamps = Array.from(new Set([
-          ...(Array.isArray(refTx.negotiationTimestamps) ? refTx.negotiationTimestamps : []),
+          ...Array.from(existingNegIsoSet),
           reqIso,
         ]));
         const newRoundsIn24h = getNegotiationCountIn24h({ ...refTx, negotiationTimestamps: updatedTimestamps });
@@ -14604,6 +14834,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           if (!Array.isArray(entry?.transactions)) continue;
           let modified = false;
           for (const tx of entry.transactions) {
+            if (!tx || isServerSettlementTx(tx)) continue;
             const isMatch =
               tx.id === cleanTxId ||
               tx.originalTxId === cleanTxId ||
@@ -14667,12 +14898,12 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         for (const [, entry] of Object.entries(ledgers)) {
           if (!Array.isArray(entry?.transactions)) continue;
           for (const tx of entry.transactions) {
-            const isMatch = tx && (
+            if (!tx || isServerSettlementTx(tx)) continue;
+            const isMatch =
               tx.id === cleanTxId ||
               tx.originalTxId === cleanTxId ||
               (refTx?.originalTxId && (tx.id === refTx.originalTxId || tx.originalTxId === refTx.originalTxId)) ||
-              (refTx?.id && (tx.id === refTx.id || tx.originalTxId === refTx.id))
-            );
+              (refTx?.id && (tx.id === refTx.id || tx.originalTxId === refTx.id));
             if (isMatch && tx.pendingAmountModification?.status === 'PENDING') {
               pendingMod = tx.pendingAmountModification;
               break;
@@ -14752,6 +14983,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           let modified = false;
 
           for (const tx of entry.transactions) {
+            if (!tx || isServerSettlementTx(tx)) continue;
             const isMatch =
               tx.id === cleanTxId ||
               tx.originalTxId === cleanTxId ||
@@ -14997,6 +15229,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           let modified = false;
 
           for (const tx of entry.transactions) {
+            if (!tx || isServerSettlementTx(tx)) continue;
             const isMatch =
               tx.id === cleanTxId ||
               tx.originalTxId === cleanTxId ||
@@ -16178,11 +16411,8 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
       if (!Array.isArray(userLedger.transactions)) userLedger.transactions = [];
       for (const incTx of transactions) {
         if (!incTx || (!incTx.id && !incTx.originalTxId)) continue;
-        const incId = incTx.id || incTx.originalTxId;
         const existingIdx = userLedger.transactions.findIndex((t: any) =>
-          (t.id && t.id === incId) ||
-          (t.originalTxId && t.originalTxId === incId) ||
-          (incTx.originalTxId && t.id === incTx.originalTxId)
+          isSameServerTransactionEntity(t, incTx)
         );
 
         if (existingIdx !== -1) {
@@ -16208,6 +16438,12 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
 
           const modRec = reconcilePendingAmountModificationServer(existing, incTx);
           const mergedExtHist = mergeExtensionHistoriesServer(existing.extensionHistory, incTx.extensionHistory);
+          const mergedRemCount = Math.max(incTx.reminderCount || 0, existing.reminderCount || 0);
+          const incRemMs = incTx.lastReminderSentAt ? new Date(incTx.lastReminderSentAt).getTime() : 0;
+          const existRemMs = existing.lastReminderSentAt ? new Date(existing.lastReminderSentAt).getTime() : 0;
+          const mergedLastRemAt = incRemMs >= existRemMs
+            ? (incTx.lastReminderSentAt || existing.lastReminderSentAt)
+            : (existing.lastReminderSentAt || incTx.lastReminderSentAt);
 
           userLedger.transactions[existingIdx] = {
             ...existing,
@@ -16222,6 +16458,8 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
             ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
             ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
+            ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
+            ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           };
           conflictsResolved++;

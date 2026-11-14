@@ -4,6 +4,9 @@ import {
   getSettlementRequestCountInLast24Hours,
   getTimeUntilNextSettlementRequestSlot,
   getDailyNewRequestCountForPeer,
+  isDailyPeerRejectionShieldActive,
+  getPendingEditCountInLast24Hours,
+  getNegotiationCountInLast24Hours,
 } from '../src/utils/debtMatching.ts';
 import { Transaction } from '../src/types/index.ts';
 
@@ -238,6 +241,133 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         settlementLimitResetAt: new Date(accMod2Time).toISOString(),
       };
       expect(getSettlementRequestCountInLast24Hours(debtAfterAcc2, allSettleRecords, now)).toBe(0);
+    });
+
+    test('resets to 0 cleanly across mirror IDs and every accepted modification (while ignoring extension/pending/unilateral edits)', () => {
+      const now = Date.now();
+      const baseTime = now - 10 * 3600 * 1000;
+
+      const timestamps: string[] = [];
+      const settleRecords: Transaction[] = [];
+      for (let i = 0; i < 3; i++) {
+        const ts1 = new Date(baseTime + i * 10 * 60 * 1000).toISOString();
+        timestamps.push(ts1);
+        settleRecords.push({
+          id: `tx-settle-c1-${i}`,
+          debtTransactionId: 'tx_debt_multi',
+          originalTxId: 'tx_debt_multi',
+          subType: 'SETTLEMENT',
+          contactName: '@peerMulti',
+          signedAmount: -10,
+          originalAmount: 10,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          date: ts1,
+          status: 'REJECTED',
+        });
+      }
+
+      const mod1At = new Date(baseTime + 1 * 3600 * 1000).toISOString();
+      const mod2At = new Date(baseTime + 3 * 3600 * 1000).toISOString();
+      const mod3At = new Date(baseTime + 5 * 3600 * 1000).toISOString();
+      const extAt = new Date(baseTime + 6 * 3600 * 1000).toISOString();
+
+      for (let i = 0; i < 3; i++) {
+        const ts2 = new Date(baseTime + 1 * 3600 * 1000 + (i + 1) * 10 * 60 * 1000).toISOString();
+        timestamps.push(ts2);
+        settleRecords.push({
+          id: `tx-settle-c2-${i}`,
+          debtTransactionId: 'tx_debt_multi',
+          originalTxId: 'tx_debt_multi',
+          subType: 'SETTLEMENT',
+          contactName: '@peerMulti',
+          signedAmount: -10,
+          originalAmount: 10,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          date: ts2,
+          status: 'REJECTED',
+        });
+      }
+
+      for (let i = 0; i < 3; i++) {
+        const ts3 = new Date(baseTime + 3 * 3600 * 1000 + (i + 1) * 10 * 60 * 1000).toISOString();
+        timestamps.push(ts3);
+        settleRecords.push({
+          id: `tx-settle-c3-${i}`,
+          debtTransactionId: 'tx_debt_multi',
+          originalTxId: 'tx_debt_multi',
+          subType: 'SETTLEMENT',
+          contactName: '@peerMulti',
+          signedAmount: -10,
+          originalAmount: 10,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          date: ts3,
+          status: 'REJECTED',
+        });
+      }
+
+      // Mirror debt referencing originalTxId: 'tx_debt_multi' with ACCEPTED mod3
+      const mirrorDebtAfterMod3: Transaction = {
+        id: 'tx_mirror_multi',
+        originalTxId: 'tx_debt_multi',
+        contactName: '@peerMulti',
+        signedAmount: 200,
+        originalAmount: 200,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        date: new Date(now - 48 * 3600 * 1000).toISOString(),
+        settlementRequestTimestamps: timestamps,
+        settlementLimitResetAt: mod3At,
+        amountModificationHistory: [
+          {
+            modId: 'mod_m_1',
+            modifiedBy: 'me',
+            previousAmount: 200,
+            newAmount: 190,
+            deltaAmount: -10,
+            currency: 'USD',
+            modifiedAt: mod1At,
+            status: 'ACCEPTED',
+          },
+          {
+            modId: 'mod_m_2',
+            modifiedBy: 'me',
+            previousAmount: 190,
+            newAmount: 180,
+            deltaAmount: -10,
+            currency: 'USD',
+            modifiedAt: mod2At,
+            status: 'ACCEPTED',
+          },
+          {
+            modId: 'mod_m_3',
+            modifiedBy: 'me',
+            previousAmount: 180,
+            newAmount: 170,
+            deltaAmount: -10,
+            currency: 'USD',
+            modifiedAt: mod3At,
+            status: 'ACCEPTED',
+          },
+          // Extension and pending edit after mod3 do NOT interfere with mod3 reset
+          {
+            modId: 'ext_1',
+            modifiedBy: 'me',
+            previousAmount: 170,
+            newAmount: 170,
+            deltaAmount: 0,
+            currency: 'USD',
+            editKind: 'EXTENSION',
+            modifiedAt: extAt,
+            status: 'ACCEPTED',
+          },
+        ],
+      };
+
+      expect(getSettlementRequestCountInLast24Hours(mirrorDebtAfterMod3, settleRecords, now)).toBe(0);
+      expect(getTimeUntilNextSettlementRequestSlot(mirrorDebtAfterMod3, settleRecords, true, now)).toBeNull();
     });
 
     test('getDailyNewRequestCountForPeer counts ONLY outgoing non-direct, non-settlement, non-rejected requests per person', () => {
@@ -865,6 +995,488 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         });
       expect(srPostAcc4.status).toBe(429);
       expect(srPostAcc4.body.settlementLimitReached).toBe(true);
+    });
+
+    test('resets cleanly on server after every ACCEPTED modification (even without waiting, across 3 cycles)', async () => {
+      // Create a fresh debt between PeerA and Sender: $500
+      const multiDebtId = `tx_debt_multi_${ts}`;
+      const cr = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: peerAObj.id,
+          senderUsername: uPeerA,
+          senderName: peerAObj.name,
+          targetUsername: uSender,
+          transaction: {
+            id: multiDebtId,
+            contactName: `@${uSender}`,
+            signedAmount: -500,
+            originalAmount: 500,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(cr.status).toBe(200);
+
+      const cf = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: uSender,
+        senderUsername: uPeerA,
+        actionType: 'CONFIRM',
+        transactionId: multiDebtId,
+        amount: 500,
+        currency: 'USD',
+      });
+      expect(cf.status).toBe(200);
+
+      // Cycle 1, Cycle 2, Cycle 3: each allows 3 settlements, then blocked (429), then ACCEPTED mod resets to 0 immediately
+      let currentAmt = 500;
+      for (let cycle = 1; cycle <= 3; cycle++) {
+        for (let i = 1; i <= 3; i++) {
+          const sId = `tx-settle-m-c${cycle}-${i}-${ts}`;
+          const sr = await request(app)
+            .post('/api/transactions/create-online')
+            .set('x-check-settlement-limit', 'true')
+            .send({
+              senderUserId: senderObj.id,
+              senderUsername: uSender,
+              senderName: senderObj.name,
+              targetUsername: uPeerA,
+              transaction: {
+                id: sId,
+                originalTxId: multiDebtId,
+                debtTransactionId: multiDebtId,
+                subType: 'SETTLEMENT',
+                contactName: `@${uPeerA}`,
+                signedAmount: -10,
+                originalAmount: 10,
+                originalCurrency: 'USD',
+                category: 'Loan & Repayment',
+                flowType: 'YOU_PAID_THEM',
+                isDirectCashflow: false,
+                date: new Date().toISOString(),
+                mode: 'ONLINE',
+                status: 'PENDING_APPROVAL',
+              },
+            });
+          expect(sr.status).toBe(200);
+
+          const rej = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: uPeerA,
+            senderUsername: uSender,
+            actionType: 'REJECT',
+            transactionId: sId,
+            amount: 10,
+            currency: 'USD',
+          });
+          expect(rej.status).toBe(200);
+        }
+
+        // 4th attempt in the same cycle is blocked (429)
+        const blocked = await request(app)
+          .post('/api/transactions/create-online')
+          .set('x-check-settlement-limit', 'true')
+          .send({
+            senderUserId: senderObj.id,
+            senderUsername: uSender,
+            senderName: senderObj.name,
+            targetUsername: uPeerA,
+            transaction: {
+              id: `tx-settle-m-c${cycle}-4-${ts}`,
+              originalTxId: multiDebtId,
+              debtTransactionId: multiDebtId,
+              subType: 'SETTLEMENT',
+              contactName: `@${uPeerA}`,
+              signedAmount: -10,
+              originalAmount: 10,
+              originalCurrency: 'USD',
+              category: 'Loan & Repayment',
+              flowType: 'YOU_PAID_THEM',
+              isDirectCashflow: false,
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+        expect(blocked.status).toBe(429);
+        expect(blocked.body.settlementLimitReached).toBe(true);
+
+        // Propose and accept a modification -> immediately resets cycle limit to 0 (same-ms safe)
+        currentAmt -= 20;
+        const prop = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: multiDebtId,
+          actorUsername: uSender,
+          counterpartyUsername: uPeerA,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: currentAmt,
+          currency: 'USD',
+        });
+        expect(prop.status).toBe(200);
+        expect(prop.body.requiresApproval).toBe(true);
+
+        const acc = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: multiDebtId,
+          actorUsername: uPeerA,
+          counterpartyUsername: uSender,
+          actionType: 'ACCEPT',
+        });
+        expect(acc.status).toBe(200);
+        expect(acc.body.status).toBe('ACCEPTED');
+      }
+
+      // Immediately after Accepted Modification #3, settlement limit is reset to 0 so a new settlement succeeds
+      const srAfterMod3 = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-check-settlement-limit', 'true')
+        .send({
+          senderUserId: senderObj.id,
+          senderUsername: uSender,
+          senderName: senderObj.name,
+          targetUsername: uPeerA,
+          transaction: {
+            id: `tx-settle-m-post3-${ts}`,
+            originalTxId: multiDebtId,
+            debtTransactionId: multiDebtId,
+            subType: 'SETTLEMENT',
+            contactName: `@${uPeerA}`,
+            signedAmount: -10,
+            originalAmount: 10,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(srAfterMod3.status).toBe(200);
+
+      // Clean up pending settlement
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: uPeerA,
+        senderUsername: uSender,
+        actionType: 'REJECT',
+        transactionId: `tx-settle-m-post3-${ts}`,
+        amount: 10,
+        currency: 'USD',
+      });
+    });
+
+    test('isDailyPeerRejectionShieldActive deduplicates mirrors, ignores self-cancellations/direct txs, and resets after intervening CONFIRMED request', () => {
+      const now = Date.now();
+      // Single rejected tx + mirror copy + self-canceled tx + direct tx => MUST NOT trigger shield (only 1 counterparty rejection)
+      const partialTxs: Transaction[] = [
+        {
+          id: 'tx_r1',
+          contactName: '@peerR',
+          senderUsername: 'me',
+          targetUsername: 'peerR',
+          signedAmount: -10,
+          category: 'General',
+          date: new Date(now - 3 * 3600 * 1000).toISOString(),
+          status: 'REJECTED',
+          rejectedBy: 'peerR',
+        },
+        {
+          id: 'tx_mirror_r1',
+          originalTxId: 'tx_r1',
+          contactName: '@peerR',
+          senderUsername: 'me',
+          targetUsername: 'peerR',
+          signedAmount: -10,
+          category: 'General',
+          date: new Date(now - 3 * 3600 * 1000).toISOString(),
+          status: 'REJECTED',
+          rejectedBy: 'peerR',
+        },
+        {
+          id: 'tx_self_cancel',
+          contactName: '@peerR',
+          senderUsername: 'me',
+          targetUsername: 'peerR',
+          signedAmount: -15,
+          category: 'General',
+          date: new Date(now - 2 * 3600 * 1000).toISOString(),
+          status: 'REJECTED',
+          canceledBy: 'me',
+          rejectedBy: 'me',
+        },
+        {
+          id: 'tx_direct_ignored',
+          contactName: '@peerR',
+          isDirectDebt: true,
+          signedAmount: -20,
+          category: 'Loan & Repayment',
+          date: new Date(now - 1 * 3600 * 1000).toISOString(),
+          status: 'REJECTED',
+        },
+      ];
+      expect(
+        isDailyPeerRejectionShieldActive(partialTxs, { myUsername: 'me', targetUsername: 'peerR', nowMs: now })
+      ).toBe(false);
+
+      // 3 rejections interrupted by a newer CONFIRMED request -> resets consecutive count
+      const resetTxs: Transaction[] = [
+        ...partialTxs,
+        {
+          id: 'tx_r2',
+          contactName: '@peerR',
+          senderUsername: 'me',
+          targetUsername: 'peerR',
+          signedAmount: -10,
+          category: 'General',
+          date: new Date(now - 120 * 60 * 1000).toISOString(),
+          status: 'REJECTED',
+          rejectedBy: 'peerR',
+        },
+        {
+          id: 'tx_r3',
+          contactName: '@peerR',
+          senderUsername: 'me',
+          targetUsername: 'peerR',
+          signedAmount: -10,
+          category: 'General',
+          date: new Date(now - 90 * 60 * 1000).toISOString(),
+          status: 'REJECTED',
+          rejectedBy: 'peerR',
+        },
+        {
+          id: 'tx_ok',
+          contactName: '@peerR',
+          senderUsername: 'me',
+          targetUsername: 'peerR',
+          signedAmount: -10,
+          category: 'General',
+          date: new Date(now - 30 * 60 * 1000).toISOString(),
+          status: 'CONFIRMED',
+        },
+      ];
+      expect(
+        isDailyPeerRejectionShieldActive(resetTxs, { myUsername: 'me', targetUsername: 'peerR', nowMs: now })
+      ).toBe(false);
+
+      // Remove intervening confirmed -> 3 consecutive rejections -> active
+      const blockedTxs = resetTxs.filter((t) => t.id !== 'tx_ok');
+      expect(
+        isDailyPeerRejectionShieldActive(blockedTxs, { myUsername: 'me', targetUsername: 'peerR', nowMs: now })
+      ).toBe(true);
+    });
+
+    test('getPendingEditCountInLast24Hours & getNegotiationCountInLast24Hours handle sub-second bursts, clock skew, and non-double-counting', () => {
+      const now = Date.now();
+      const burstPending: Transaction = {
+        id: 'tx_burst_pend',
+        contactName: '@peerB',
+        signedAmount: -50,
+        category: 'General',
+        date: new Date(now - 3600 * 1000).toISOString(),
+        status: 'PENDING_APPROVAL',
+        pendingEditTimestamps: [
+          new Date(now - 20).toISOString(),
+          new Date(now - 10).toISOString(),
+          new Date(now + 5000).toISOString(), // slight clock skew (+5s)
+        ],
+        amountModificationHistory: [
+          { modId: 'm1', modifiedBy: 'me', previousAmount: 50, newAmount: 55, deltaAmount: 5, currency: 'USD', editKind: 'PENDING_REQUEST_EDIT', modifiedAt: new Date(now - 20).toISOString(), status: 'APPLIED_DIRECTLY' },
+          { modId: 'm2', modifiedBy: 'me', previousAmount: 55, newAmount: 60, deltaAmount: 5, currency: 'USD', editKind: 'PENDING_REQUEST_EDIT', modifiedAt: new Date(now - 10).toISOString(), status: 'APPLIED_DIRECTLY' },
+          { modId: 'm3', modifiedBy: 'me', previousAmount: 60, newAmount: 65, deltaAmount: 5, currency: 'USD', editKind: 'PENDING_REQUEST_EDIT', modifiedAt: new Date(now + 5000).toISOString(), status: 'APPLIED_DIRECTLY' },
+        ],
+      };
+      expect(getPendingEditCountInLast24Hours(burstPending, now)).toBe(3);
+
+      const negTx: Transaction = {
+        id: 'tx_neg_meta',
+        contactName: '@peerB',
+        signedAmount: -100,
+        category: 'Loan & Repayment',
+        date: new Date(now - 7200 * 1000).toISOString(),
+        negotiationTimestamps: [
+          new Date(now - 30).toISOString(),
+          new Date(now - 30).toISOString(), // duplicate stamp ignored
+          new Date(now + 4000).toISOString(), // clock skew tolerated
+        ],
+        amountModificationHistory: [
+          { modId: 'meta1', modifiedBy: 'me', previousAmount: 100, newAmount: 100, deltaAmount: 0, currency: 'USD', editKind: 'METADATA', modifiedAt: new Date(now - 5).toISOString(), status: 'APPLIED_DIRECTLY' },
+          { modId: 'neg1', modifiedBy: 'me', previousAmount: 100, newAmount: 120, deltaAmount: 20, currency: 'USD', editKind: 'AMOUNT', modifiedAt: new Date(now - 30).toISOString(), status: 'ACCEPTED' },
+          { modId: 'neg2', modifiedBy: 'me', previousAmount: 120, newAmount: 130, deltaAmount: 10, currency: 'USD', editKind: 'AMOUNT', modifiedAt: new Date(now + 4000).toISOString(), status: 'ACCEPTED' },
+        ],
+      };
+      expect(getNegotiationCountInLast24Hours(negTx, now)).toBe(2);
+    });
+
+    test('server enforces 3-rejection shield on create-online, sub-account batch limit on sync-profile, and cross-ledger reminder cooldown', async () => {
+      const shieldSuffix = `${ts}_sh`;
+      const uShield = `peer_sh_${shieldSuffix}`;
+      const rSh = await request(app).post('/api/auth/register-init').send({
+        name: 'Shield Peer',
+        username: uShield,
+        email: `${uShield}@fairshare-test.org`,
+        password: 'Password123!',
+      });
+      const shieldPeerObj = rSh.body.user;
+
+      await request(app).post('/api/friends/send-request').send({
+        senderUsername: uSender,
+        targetIdentifier: uShield,
+      });
+      const shReqList = await request(app).get(`/api/friends/requests?username=${uShield}`);
+      await request(app).post('/api/friends/respond').send({
+        requestId: shReqList.body.incoming[0]?.id,
+        username: uShield,
+        action: 'ACCEPT',
+      });
+
+      // 3 consecutive counterparty rejections
+      for (let i = 1; i <= 3; i++) {
+        const txId = `tx_sh_${i}_${shieldSuffix}`;
+        const cr = await request(app)
+          .post('/api/transactions/create-online')
+          .set('x-check-quota', 'true')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: senderObj.id,
+            senderUsername: uSender,
+            senderName: senderObj.name,
+            targetUsername: uShield,
+            transaction: {
+              id: txId,
+              contactName: `@${uShield}`,
+              signedAmount: -15,
+              originalAmount: 15,
+              originalCurrency: 'USD',
+              category: 'General',
+              flowType: 'YOU_PAID_THEM',
+              isDirectCashflow: false,
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+        expect(cr.status).toBe(200);
+
+        const rj = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: uShield,
+          senderUsername: uSender,
+          actionType: 'REJECT',
+          transactionId: txId,
+          amount: 15,
+          currency: 'USD',
+        });
+        expect(rj.status).toBe(200);
+      }
+
+      // 4th attempt MUST be blocked by 3-rejection shield
+      const blockedByShield = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-check-quota', 'true')
+        .send({
+          senderUserId: senderObj.id,
+          senderUsername: uSender,
+          senderName: senderObj.name,
+          targetUsername: uShield,
+          transaction: {
+            id: `tx_sh_4_${shieldSuffix}`,
+            contactName: `@${uShield}`,
+            signedAmount: -15,
+            originalAmount: 15,
+            originalCurrency: 'USD',
+            category: 'General',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(blockedByShield.status).toBe(429);
+      expect(blockedByShield.body.rejectionShieldActive).toBe(true);
+
+      // Sub-account batch device limit (4 allowed, then +2 rejected cleanly so total never exceeds 5)
+      const devHeaders = {
+        'x-check-device-limit': 'true',
+        'x-device-id': `dev_batch_${shieldSuffix}`,
+        'x-forwarded-for': '203.0.113.55',
+      };
+      const batch4 = Array.from({ length: 4 }, (_, idx) => ({
+        id: `sub_b_${idx}_${shieldSuffix}`,
+        name: `Sub ${idx}`,
+        username: `sub_b_${idx}_${shieldSuffix}`,
+        email: `sub_b_${idx}_${shieldSuffix}@fairshare-test.org`,
+      }));
+      const syncOk = await request(app)
+        .post('/api/sync/accounts')
+        .set(devHeaders)
+        .send({ accounts: batch4, userId: senderObj.id });
+      expect(syncOk.status).toBe(200);
+
+      const batchOverflow = [0, 1].map((idx) => ({
+        id: `sub_ov_${idx}_${shieldSuffix}`,
+        name: `Sub Ov ${idx}`,
+        username: `sub_ov_${idx}_${shieldSuffix}`,
+        email: `sub_ov_${idx}_${shieldSuffix}@fairshare-test.org`,
+      }));
+      const syncBlocked = await request(app)
+        .post('/api/sync/accounts')
+        .set(devHeaders)
+        .send({ accounts: batchOverflow, userId: senderObj.id });
+      expect(syncBlocked.status).toBe(429);
+
+      // Reminder cooldown enforcement
+      const remDebtId = `tx_rem_${shieldSuffix}`;
+      await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: shieldPeerObj.id,
+          senderUsername: uShield,
+          senderName: shieldPeerObj.name,
+          targetUsername: uSender,
+          transaction: {
+            id: remDebtId,
+            contactName: `@${uSender}`,
+            signedAmount: -40,
+            originalAmount: 40,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: uSender,
+        senderUsername: uShield,
+        actionType: 'CONFIRM',
+        transactionId: remDebtId,
+        amount: 40,
+        currency: 'USD',
+      });
+
+      const rem1 = await request(app).post('/api/transactions/send-debt-reminder').send({
+        transactionId: remDebtId,
+        senderUsername: uShield,
+        targetUsername: uSender,
+        amount: 40,
+        currency: 'USD',
+      });
+      expect(rem1.status).toBe(200);
+
+      const rem2 = await request(app).post('/api/transactions/send-debt-reminder').send({
+        transactionId: remDebtId,
+        senderUsername: uShield,
+        targetUsername: uSender,
+        amount: 40,
+        currency: 'USD',
+      });
+      expect(rem2.status).toBe(429);
     });
   });
 });

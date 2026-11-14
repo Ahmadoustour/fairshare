@@ -2311,7 +2311,7 @@ export const apiService = {
     amount: number;
     currency: string;
     customMessage?: string;
-  }): Promise<{ success: boolean; message?: string; emailSent?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; emailSent?: boolean }> {
     try {
       const res = await fetch('/api/transactions/send-debt-reminder', {
         method: 'POST',

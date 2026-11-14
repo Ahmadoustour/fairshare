@@ -56,6 +56,7 @@ import {
   getPendingEditCountInLast24Hours,
   getSettlementRequestCountInLast24Hours,
   getDailyNewRequestCountForPeer,
+  isDailyPeerRejectionShieldActive,
   getUnifiedLimitReachedMessage,
   isSettlementTransaction,
   reconcilePendingAmountModification,
@@ -270,6 +271,15 @@ export default function App() {
       const txSenderClean = String(tx.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
 
       const matchIndex = result.findIndex((existing) => {
+        if (isSettlementTransaction(existing) !== isSettlementTransaction(tx)) {
+          return existing.id === tx.id;
+        }
+        if (isSettlementTransaction(tx)) {
+          const exKey = existing.id.startsWith('tx_mirror_') && existing.originalTxId ? existing.originalTxId : existing.id;
+          const txKey = tx.id.startsWith('tx_mirror_') && tx.originalTxId ? tx.originalTxId : tx.id;
+          return existing.id === tx.id || (Boolean(exKey) && exKey === txKey);
+        }
+
         // Direct ID or OriginalTxId equivalence
         if (
           existing.id === tx.id ||
@@ -314,13 +324,22 @@ export default function App() {
         return false;
       });
 
-      const clientExisting = transactionsRef.current?.find(
-        (t) =>
+      const clientExisting = transactionsRef.current?.find((t) => {
+        if (isSettlementTransaction(t) !== isSettlementTransaction(tx)) {
+          return t.id === tx.id;
+        }
+        if (isSettlementTransaction(tx)) {
+          const tKey = t.id.startsWith('tx_mirror_') && t.originalTxId ? t.originalTxId : t.id;
+          const txKey = tx.id.startsWith('tx_mirror_') && tx.originalTxId ? tx.originalTxId : tx.id;
+          return t.id === tx.id || (Boolean(tKey) && tKey === txKey);
+        }
+        return (
           t.id === tx.id ||
           (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
           (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId)) ||
           ((t.originalTxId || t.id) === (tx.originalTxId || tx.id))
-      );
+        );
+      });
 
       if (matchIndex === -1) {
         // Even when tx is the first entry matching this ID in result,
@@ -486,25 +505,39 @@ export default function App() {
     }
 
     // Post-pass: If any debt is CONFIRMED or REJECTED, purge any leftover PENDING_APPROVAL draft for that debt
-    const finalizedTxKeySet = new Set<string>();
+    const finalizedDebtKeySet = new Set<string>();
+    const finalizedSettleKeySet = new Set<string>();
 
     for (const t of result) {
       if ((t.status === 'CONFIRMED' || t.status === 'REJECTED') && !t.isDirectCashflow) {
-        if (t.id) finalizedTxKeySet.add(t.id);
-        if (t.originalTxId) finalizedTxKeySet.add(t.originalTxId);
-        if (t.parentDebtId) finalizedTxKeySet.add(t.parentDebtId);
-        finalizedTxKeySet.add(t.originalTxId || t.id);
+        if (isSettlementTransaction(t)) {
+          if (t.id) finalizedSettleKeySet.add(t.id);
+          const settleCanon = t.id.startsWith('tx_mirror_') && t.originalTxId ? t.originalTxId : t.id;
+          if (settleCanon) finalizedSettleKeySet.add(settleCanon);
+        } else {
+          if (t.id) finalizedDebtKeySet.add(t.id);
+          if (t.originalTxId) finalizedDebtKeySet.add(t.originalTxId);
+          if (t.parentDebtId) finalizedDebtKeySet.add(t.parentDebtId);
+          finalizedDebtKeySet.add(t.originalTxId || t.id);
+        }
       }
     }
 
     const filteredResult = result.filter((t) => {
       if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
+        if (isSettlementTransaction(t)) {
+          const settleCanon = t.id.startsWith('tx_mirror_') && t.originalTxId ? t.originalTxId : t.id;
+          if (finalizedSettleKeySet.has(t.id) || (settleCanon && finalizedSettleKeySet.has(settleCanon))) {
+            return false;
+          }
+          return true;
+        }
         const canonicalKey = t.originalTxId || t.id;
         if (
-          finalizedTxKeySet.has(t.id) ||
-          (t.originalTxId && finalizedTxKeySet.has(t.originalTxId)) ||
-          (t.parentDebtId && finalizedTxKeySet.has(t.parentDebtId)) ||
-          finalizedTxKeySet.has(canonicalKey)
+          finalizedDebtKeySet.has(t.id) ||
+          (t.originalTxId && finalizedDebtKeySet.has(t.originalTxId)) ||
+          (t.parentDebtId && finalizedDebtKeySet.has(t.parentDebtId)) ||
+          finalizedDebtKeySet.has(canonicalKey)
         ) {
           return false;
         }
@@ -1368,6 +1401,15 @@ export default function App() {
                     const mergedExt = Array.from(extMap.values()).sort(
                       (a, b) => new Date(a.extendedAt || 0).getTime() - new Date(b.extendedAt || 0).getTime()
                     );
+                    const localRemCount = local.reminderCount || 0;
+                    const serverRemCount = st.reminderCount || 0;
+                    const mergedReminderCount = Math.max(localRemCount, serverRemCount);
+                    const localRemAt = local.lastReminderSentAt ? new Date(local.lastReminderSentAt).getTime() : 0;
+                    const serverRemAt = st.lastReminderSentAt ? new Date(st.lastReminderSentAt).getTime() : 0;
+                    const mergedLastReminderSentAt =
+                      localRemAt >= serverRemAt
+                        ? (local.lastReminderSentAt || st.lastReminderSentAt)
+                        : (st.lastReminderSentAt || local.lastReminderSentAt);
                     return {
                       ...st,
                       ...local,
@@ -1387,6 +1429,8 @@ export default function App() {
                       settlementRequestTimestamps: modRec.settlementRequestTimestamps,
                       ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
                       negotiationCount: modRec.negotiationCount,
+                      ...(mergedReminderCount > 0 ? { reminderCount: mergedReminderCount } : {}),
+                      ...(mergedLastReminderSentAt ? { lastReminderSentAt: mergedLastReminderSentAt } : {}),
                       ...(mergedExt.length > 0 ? { extensionHistory: mergedExt } : {}),
                     };
                   }
@@ -1694,18 +1738,39 @@ export default function App() {
                                 deletedTxIdsRef.current.has(ctx.id) ||
                                 (ctx.originalTxId && (storageService.isTransactionDeleted(ctx.originalTxId, activeAccount.id, activeAccount.mode) || deletedTxIdsRef.current.has(ctx.originalTxId)));
               if (!isDeleted) {
-                if (!newTxs.some((t) => t.id === ctx.id || (ctx.originalTxId && t.originalTxId === ctx.originalTxId))) {
+                const isAlreadyInNew = newTxs.some((t) => {
+                  if (isSettlementTransaction(t) !== isSettlementTransaction(ctx)) {
+                    return t.id === ctx.id;
+                  }
+                  if (isSettlementTransaction(ctx)) {
+                    const tKey = t.id.startsWith('tx_mirror_') && t.originalTxId ? t.originalTxId : t.id;
+                    const cKey = ctx.id.startsWith('tx_mirror_') && ctx.originalTxId ? ctx.originalTxId : ctx.id;
+                    return t.id === ctx.id || (Boolean(tKey) && tKey === cKey);
+                  }
+                  return t.id === ctx.id || (ctx.originalTxId && t.originalTxId === ctx.originalTxId);
+                });
+                if (!isAlreadyInNew) {
                   newTxs.push(ctx);
                 }
               }
             }
             const findMatch = (target: Transaction) =>
-              currentTxs.find((otx) =>
-                otx.id === target.id ||
-                (target.originalTxId && (otx.id === target.originalTxId || otx.originalTxId === target.originalTxId)) ||
-                (otx.originalTxId && (otx.originalTxId === target.id || otx.originalTxId === target.originalTxId)) ||
-                ((otx.originalTxId || otx.id) === (target.originalTxId || target.id))
-              );
+              currentTxs.find((otx) => {
+                if (isSettlementTransaction(otx) !== isSettlementTransaction(target)) {
+                  return otx.id === target.id;
+                }
+                if (isSettlementTransaction(target)) {
+                  const oKey = otx.id.startsWith('tx_mirror_') && otx.originalTxId ? otx.originalTxId : otx.id;
+                  const tKey = target.id.startsWith('tx_mirror_') && target.originalTxId ? target.originalTxId : target.id;
+                  return otx.id === target.id || (Boolean(oKey) && oKey === tKey);
+                }
+                return (
+                  otx.id === target.id ||
+                  (target.originalTxId && (otx.id === target.originalTxId || otx.originalTxId === target.originalTxId)) ||
+                  (otx.originalTxId && (otx.originalTxId === target.id || otx.originalTxId === target.originalTxId)) ||
+                  ((otx.originalTxId || otx.id) === (target.originalTxId || target.id))
+                );
+              });
 
             const lengthChanged = newTxs.length !== currentTxs.length;
             const statusChanged = newTxs.some((ntx) => {
@@ -1734,6 +1799,10 @@ export default function App() {
                   ntx.contactName !== match.contactName ||
                   ntx.flowType !== match.flowType ||
                   ntx.note !== match.note ||
+                  ntx.settlementLimitResetAt !== match.settlementLimitResetAt ||
+                  (ntx.settlementRequestTimestamps?.length || 0) !== (match.settlementRequestTimestamps?.length || 0) ||
+                  (ntx.reminderCount || 0) !== (match.reminderCount || 0) ||
+                  ntx.lastReminderSentAt !== match.lastReminderSentAt ||
                   JSON.stringify(ntx.pendingAmountModification) !== JSON.stringify(match.pendingAmountModification) ||
                   (ntx.amountModificationHistory?.length || 0) !== (match.amountModificationHistory?.length || 0) ||
                   JSON.stringify(ntx.reasons || []) !== JSON.stringify(match.reasons || []))
@@ -2475,21 +2544,15 @@ export default function App() {
       }
 
       // Max 3 Rejections Shield: if 3 consecutive NEW requests to this person were rejected within 24h, temporarily block sender
-      const myCleanForReject = cleanUsername(authUser?.username || activeAccount.name);
-      const recentRejectedCount = transactions.filter((t) => {
-        if (t.isDirectCashflow || t.isDirectDebt || t.status !== 'REJECTED') return false;
-        if (isSettlementTransaction(t)) return false;
-        if (myCleanForReject && t.senderUsername && cleanUsername(t.senderUsername) !== myCleanForReject) return false;
-        const matchesContact =
-          (txData.contactId && t.contactId && t.contactId === txData.contactId) ||
-          (contactIdentifier && t.contactName && t.contactName.toLowerCase() === contactIdentifier) ||
-          (targetUserClean && t.targetUsername && t.targetUsername.toLowerCase() === targetUserClean);
-        if (!matchesContact) return false;
-        const txTime = new Date(t.date).getTime();
-        return !isNaN(txTime) && (nowMs - txTime < 24 * 60 * 60 * 1000);
-      }).length;
+      const rejectionShieldActive = isDailyPeerRejectionShieldActive(transactions, {
+        myUsername: authUser?.username || activeAccount.name,
+        contactId: txData.contactId,
+        contactName: contactIdentifier,
+        targetUsername: targetUserClean,
+        nowMs,
+      });
 
-      if (recentRejectedCount >= 3) {
+      if (rejectionShieldActive) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
         return;
       }
@@ -2675,13 +2738,20 @@ export default function App() {
           })
           .then((res) => {
             if (res && res.success === false) {
-              // Server rejected transaction (e.g. notFriends / selfTransaction / invalidDueDate): revert optimistic entry
+              // Server rejected transaction (e.g. quotaExceeded / notFriends / selfTransaction / invalidDueDate): revert optimistic entry + wallet cash
               const revertedTxs = transactionsRef.current.filter((t) => t.id !== newTx.id);
               const revertedContacts = recalculateContactBalances(currentContacts, revertedTxs);
               setTransactions(revertedTxs);
               storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
               setContacts(revertedContacts);
               storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
+              if (cashDelta !== 0) {
+                const revertedSettings = { ...settings, currentWalletCashUSD: currentCash };
+                currentWalletCashRef.current = currentCash;
+                setSettings(revertedSettings);
+                storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
+                storageService.saveWalletCash(currentCash, activeAccount.id, activeAccount.mode);
+              }
               showToast(res.error || (isArabic ? '⚠️ تعذر إرسال المعاملة' : '⚠️ Failed to send transaction'));
               return;
             }
@@ -3397,9 +3467,10 @@ export default function App() {
 
       const matchingDebts = transactions
         .filter((t) => {
-          if (t.settled) return false;
-          const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
-          const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+          if (t.settled || t.isDirectDebt || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+          if (t.isDirectCashflow && !t.isRequestCashflow) return false;
+          const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isRequestCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+          const isDatedIncome = (t.flowType === 'INCOME' || (t.isRequestCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
           const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
           if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return false;
 
@@ -3425,7 +3496,14 @@ export default function App() {
         return;
       }
       const candidateDebt = eligibleCandidateDebt || candidatePool[0];
-      const settleNowIso = new Date().toISOString();
+      const candidateResetMs = candidateDebt?.settlementLimitResetAt
+        ? new Date(candidateDebt.settlementLimitResetAt).getTime()
+        : 0;
+      const settleNowMs =
+        !isNaN(candidateResetMs) && candidateResetMs >= Date.now() && candidateResetMs <= Date.now() + 5000
+          ? candidateResetMs + 1
+          : Date.now();
+      const settleNowIso = new Date(settleNowMs).toISOString();
 
       const settlementTx: Transaction = {
         id: `tx-settle-${Date.now()}`,
@@ -3847,7 +3925,7 @@ export default function App() {
     // ==========================================
     // The debtor CANNOT settle unilaterally with friend! A formal settlement request MUST be sent to the creditor for confirmation.
     // Direct debts (!tx.isDirectDebt === false) settle immediately.
-    if (isOnline && isDebtor && authUser && !tx.isDirectCashflow && !tx.isDirectDebt && tx.targetUsername) {
+    if (isOnline && isDebtor && authUser && !tx.isDirectCashflow && !tx.isDirectDebt && (tx.targetUsername || tx.senderUsername) && !tx.contactId?.startsWith('c-local-') && !tx.contactId?.startsWith('c-online-local-')) {
       const claimWalletCurr = settings.walletCurrency || 'USD';
       const requiredCashForClaim = Math.abs(convertBetweenCurrencies(payAmt, txCurr, claimWalletCurr));
       const currentCashForClaim = typeof currentWalletCashRef.current === 'number'
@@ -3906,7 +3984,12 @@ export default function App() {
         return;
       }
 
-      const settleNowIso = new Date().toISOString();
+      const txResetMs = tx.settlementLimitResetAt ? new Date(tx.settlementLimitResetAt).getTime() : 0;
+      const settleNowMs =
+        !isNaN(txResetMs) && txResetMs >= Date.now() && txResetMs <= Date.now() + 5000
+          ? txResetMs + 1
+          : Date.now();
+      const settleNowIso = new Date(settleNowMs).toISOString();
       const repaymentRecord = {
         repaymentId: `rep_${Date.now()}`,
         payerUsername: authUser.username,
@@ -5117,6 +5200,17 @@ export default function App() {
       // 2. Online mode AND Regular debt Creditor is DECREASING the debt (or updating note/tags on same amount) -> No debtor approval needed!
       // Confirmed dated request cashflows ALWAYS require bilateral negotiation!
       if (!isDatedRequestCashflow && (isSinglePartyDirect || (isCreditor && (isDecrease || metadataOnly)))) {
+        if (!isSinglePartyDirect && !tx.isDirectDebt && (tx.targetUsername || tx.senderUsername) && !metadataOnly && activeAccount.mode === 'ONLINE') {
+          if (getNegotiationCountInLast24Hours(tx) >= 3) {
+            showToast(getUnifiedLimitReachedMessage(isArabic));
+            return;
+          }
+        }
+
+        const prevTxsSnap = transactions;
+        const prevContactsSnap = contacts;
+        const prevSettingsSnap = settings;
+
         const walletCurr = settings.walletCurrency || 'USD';
         const currentCash = typeof currentWalletCashRef.current === 'number'
           ? currentWalletCashRef.current
@@ -5269,24 +5363,45 @@ export default function App() {
             });
           }).catch(() => {});
 
-          if (!tx.isDirectDebt && tx.targetUsername) {
-            const counterparty = (tx.targetUsername || tx.senderUsername || tx.contactName || '').replace(/^@/, '');
-            runTrackedMutation(
-              apiService.modifyConfirmedDebt({
-                transactionId: tx.id,
-                actorUsername: authUser.username,
-                counterpartyUsername: counterparty,
-                actionType: 'PROPOSE_OR_APPLY',
-                newAmount: normalizedNew,
-                currency: txCurr,
-                newNote: updates.newNote,
-                newReasons: updates.newReasons,
-                newDueDate: updates.newDueDate,
-                reason: updates.newNote,
-                modId: case2ModId,
-                modifiedAt: nowIso,
-              })
-            ).catch(() => {});
+          if (!isSinglePartyDirect && !tx.isDirectDebt && (tx.targetUsername || tx.senderUsername)) {
+            const myCleanCaseA = (authUser.username || '').toLowerCase();
+            const counterparty =
+              tx.senderUsername && tx.senderUsername.toLowerCase() !== myCleanCaseA
+                ? tx.senderUsername.replace(/^@/, '')
+                : (tx.targetUsername || tx.contactName || '').replace(/^@/, '');
+            try {
+              const res = await runTrackedMutation(
+                apiService.modifyConfirmedDebt({
+                  transactionId: tx.id,
+                  actorUsername: authUser.username,
+                  counterpartyUsername: counterparty,
+                  actionType: 'PROPOSE_OR_APPLY',
+                  newAmount: normalizedNew,
+                  currency: txCurr,
+                  newNote: updates.newNote,
+                  newReasons: updates.newReasons,
+                  newDueDate: updates.newDueDate,
+                  reason: updates.newNote,
+                  modId: case2ModId,
+                  modifiedAt: nowIso,
+                })
+              );
+              if (res && res.success === false) {
+                currentWalletCashRef.current = currentCash;
+                setTransactions(prevTxsSnap);
+                setContacts(prevContactsSnap);
+                setSettings(prevSettingsSnap);
+                storageService.saveTransactions(prevTxsSnap, activeAccount.id, activeAccount.mode);
+                storageService.saveContacts(prevContactsSnap, activeAccount.id, activeAccount.mode);
+                storageService.saveSettings(prevSettingsSnap, activeAccount.id, activeAccount.mode);
+                storageService.saveWalletCash(currentCash, activeAccount.id, activeAccount.mode);
+                apiService.updateSessionUser({ walletCash: currentCash });
+                saveRegisteredUser({ ...authUser, walletCash: currentCash });
+                syncCurrentLedger(prevContactsSnap, prevTxsSnap, currentCash, prevSettingsSnap);
+                showToast(res.error || getUnifiedLimitReachedMessage(isArabic));
+                return;
+              }
+            } catch {}
           }
         }
 
@@ -5304,6 +5419,11 @@ export default function App() {
 
       // ONLINE BILATERAL REQUEST:
       // Triggered when Debt is INCREASED (newAmount > previous) OR when DEBTOR proposes a decrease!
+      if (activeAccount.mode === 'ONLINE' && !tx.isDirectDebt && (!tx.isDirectCashflow || isDatedRequestCashflow) && getNegotiationCountInLast24Hours(tx) >= 3) {
+        showToast(getUnifiedLimitReachedMessage(isArabic));
+        return;
+      }
+
       const onlineWalletCurr = settings.walletCurrency || 'USD';
       const onlineCash = typeof currentWalletCashRef.current === 'number'
         ? currentWalletCashRef.current
@@ -5366,6 +5486,7 @@ export default function App() {
         requestedAt: nowIso,
       };
 
+      const prevTxsCaseB = transactions;
       const updatedTxs = transactions.map((t) =>
         t.id === tx.id ? { ...t, pendingAmountModification: pendingModObj, updatedAt: nowIso } : t
       );
@@ -5397,6 +5518,13 @@ export default function App() {
               modifiedAt: nowIso,
             })
           );
+          if (res && res.success === false) {
+            setTransactions(prevTxsCaseB);
+            storageService.saveTransactions(prevTxsCaseB, activeAccount.id, activeAccount.mode);
+            syncCurrentLedger(contacts, prevTxsCaseB);
+            showToast(res.error || getUnifiedLimitReachedMessage(isArabic));
+            return;
+          }
           if (res.success && res.message) {
             showToast(res.message);
             return;
@@ -5733,6 +5861,7 @@ export default function App() {
       const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
 
       const updatedTxs = transactions.map((t) => {
+        if (isSettlementTransaction(t) && t.id !== tx.id) return t;
         const isMatch =
           t.id === tx.id ||
           (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
@@ -5838,6 +5967,7 @@ export default function App() {
 
     // REJECT or CANCEL
     const updatedTxs = transactions.map((t) => {
+      if (isSettlementTransaction(t) && t.id !== tx.id) return t;
       const isMatch =
         t.id === tx.id ||
         (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
@@ -6179,6 +6309,7 @@ export default function App() {
           const authTx = (res as any).transaction;
           const serverPendingMod = (res as any).pendingAmountModification || pendingMod;
           const mergedTxs = transactions.map((t) => {
+            if (isSettlementTransaction(t) && t.id !== tx.id) return t;
             const isMatch = authTx
               ? (t.id === authTx.id || (authTx.originalTxId && t.id === authTx.originalTxId) || (t.originalTxId && t.originalTxId === authTx.id))
               : (t.id === tx.id || (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) || (t.originalTxId && t.originalTxId === tx.id));
@@ -6248,6 +6379,7 @@ export default function App() {
 
     // Fallback flow
     const updatedTxs = transactions.map((t) => {
+      if (isSettlementTransaction(t) && t.id !== tx.id) return t;
       const isTarget =
         t.id === tx.id ||
         (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
@@ -7117,18 +7249,24 @@ export default function App() {
             currency: activeCurrency,
             customMessage: unifiedReminderMessage,
           });
+          if (res && res.success === false && res.error) {
+            showToast(res.error);
+            return;
+          }
           if (res?.message) {
             showToast(res.message);
           }
         } catch {
-          // Fall through to update local state
+          // Fall through to update local state when offline/unreachable
         }
       }
 
-      // Update transaction reminder timestamp and count locally
+      // Update transaction reminder timestamp and count locally across matching debt copies
       const nowIso = new Date().toISOString();
       const updatedTxs = transactions.map((t) =>
-        t.id === tx.id || (t.originalTxId && t.originalTxId === tx.id)
+        t.id === tx.id ||
+        (t.originalTxId && t.originalTxId === tx.id) ||
+        (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId))
           ? {
               ...t,
               dueDateReminderSent: true,
