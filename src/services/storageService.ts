@@ -5,6 +5,7 @@
  */
 
 import { Contact, Transaction, Group, CurrencyCode, Language, UserAccount, AppSyncMode } from '../types';
+import { isFriendContact } from '../utils/debtMatching';
 
 const STORAGE_KEYS = {
   TRANSACTIONS: 'fairshare_clean_txs_v1',
@@ -557,6 +558,8 @@ export const storageService = {
     // Ensure avatarImage and custom styling are enriched from profile cache if missing
     contacts = contacts.map((c) => {
       if (!c) return c;
+      const isFriend = isFriendContact(c);
+      if (!isFriend && c.customColorSet) return c;
       const prof = c.username || c.name ? this.getUserProfile(c.username || c.name) : null;
       if (prof) {
         return {
@@ -587,9 +590,9 @@ export const storageService = {
       return !deletedSet.has(cId) && !deletedSet.has(cName);
     });
 
-    // Record contacts avatar and styling in user profile cache for instant retrieval without flickering
+    // Record friend contacts avatar and styling in user profile cache for instant retrieval without flickering
     for (const c of filtered) {
-      if (c && (c.avatarImage || c.avatarColor)) {
+      if (c && (isFriendContact(c) || Boolean(c.username)) && (c.avatarImage || c.avatarColor)) {
         const u = c.username || c.name;
         if (u) {
           this.saveUserProfile({

@@ -37,7 +37,8 @@ import { Language, TRANSLATIONS } from '../utils/translations';
 import { apiService } from '../services/apiService';
 import { CooldownStorage } from '../utils/cooldown';
 import { isFriendContact, isLocalContact, cleanUsername } from '../utils/debtMatching';
-import { DEFAULT_AVATAR_COLOR, getAvatarBgClass } from '../utils/avatarColors';
+import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
+import { storageService } from '../services/storageService';
 
 interface QuickInputModalProps {
   isOpen: boolean;
@@ -564,6 +565,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       if (!contactId) {
         const cleanInputName = name.trim().toLowerCase().replace(/^@+/, '');
         const match = contacts.find((c) => {
+          if (isPeerRequest && !isFriendContact(c)) return false;
+          if (!isPeerRequest && !isLocalContact(c)) return false;
           const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
           const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
           return cNameClean === cleanInputName || (cUserClean && cUserClean === cleanInputName);
@@ -1159,7 +1162,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       ) : (
                         filteredFriends.map((friend) => {
                           const matchedContact = contacts.find(
-                            (c) => c.name.toLowerCase().replace(/^@+/, '') === friend.toLowerCase().replace(/^@+/, '')
+                            (c) =>
+                              isFriendContact(c) &&
+                              (cleanUsername(c.username) === cleanUsername(friend) ||
+                                cleanUsername(c.name) === cleanUsername(friend))
                           );
                           return (
                             <button
@@ -1230,13 +1236,18 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                               className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
                             >
                               <div className="flex items-center gap-2">
-                                <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] text-white font-bold overflow-hidden ${getAvatarBgClass(contact.avatarColor, DEFAULT_AVATAR_COLOR)}`}>
-                                  {contact.avatarImage ? (
-                                    <img src={contact.avatarImage} alt={contact.name} className="w-full h-full object-cover" />
-                                  ) : (
-                                    contact.name.charAt(0).toUpperCase()
-                                  )}
-                                </div>
+                                {(() => {
+                                  const resAvatar = resolveContactAvatar(contact, (u) => storageService.getUserProfile(u));
+                                  return (
+                                    <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] text-white font-bold overflow-hidden ${getAvatarBgClass(resAvatar.avatarColor, DEFAULT_AVATAR_COLOR)}`}>
+                                      {resAvatar.avatarImage ? (
+                                        <img src={resAvatar.avatarImage} alt={contact.name} className="w-full h-full object-cover" />
+                                      ) : (
+                                        resAvatar.initial
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                                 <span className="text-xs font-bold text-slate-900 dark:text-zinc-100">
                                   {contact.name}
                                 </span>

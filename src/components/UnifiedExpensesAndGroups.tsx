@@ -27,8 +27,9 @@ import {
   Plus,
   AlertCircle,
 } from 'lucide-react';
-import { Transaction, CurrencyCode, AppSyncMode } from '../types';
+import { Contact, Transaction, CurrencyCode, AppSyncMode } from '../types';
 import { getRemainingTimeText } from '../services/notificationService';
+import { storageService } from '../services/storageService';
 import { interpretTransaction, generateTransactionWhatsAppUrl } from '../utils/smartParser';
 import {
   formatCurrencyValue,
@@ -43,6 +44,7 @@ import {
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime, toLocalDatetimeInputString } from '../utils/dateUtils';
 import { getNegotiationCountInLast24Hours, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency } from '../utils/debtMatching';
+import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 
@@ -61,6 +63,7 @@ const STANDARD_CATEGORIES: { key: string; nameAr: string; nameEn: string; icon: 
 
 interface UnifiedExpensesAndGroupsProps {
   transactions: Transaction[];
+  contacts?: Contact[];
   currencyCode: CurrencyCode;
   lang: Language;
   onDeleteTransaction: (id: string) => void;
@@ -101,6 +104,7 @@ interface UnifiedExpensesAndGroupsProps {
 
 export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> = ({
   transactions,
+  contacts = [],
   currencyCode,
   lang,
   onDeleteTransaction,
@@ -1471,23 +1475,50 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         {/* Top Row: User Avatar, Name & Direction on start, Amount & Expand on end */}
                         <div className="flex items-start justify-between gap-2.5">
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            <div
-                              className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border ${
-                                isIncome
-                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-600 dark:bg-emerald-500/10 dark:border-emerald-500/20 dark:text-emerald-400'
-                                  : isExpense
-                                  ? 'bg-rose-50 border-rose-200 text-rose-600 dark:bg-rose-500/10 dark:border-rose-500/20 dark:text-rose-400'
-                                  : 'bg-slate-100 border-slate-200 text-slate-700 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
-                              }`}
-                            >
-                              {isIncome ? (
-                                <Coins className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                              ) : isExpense ? (
-                                <Receipt className="w-4 h-4 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
-                              ) : (
-                                tx.contactName.charAt(0).toUpperCase()
-                              )}
-                            </div>
+                            {(() => {
+                              const resolvedAvatar = resolveTransactionAvatar(
+                                tx,
+                                contacts,
+                                currentUsername,
+                                (u) => storageService.getUserProfile(u)
+                              );
+                              if (resolvedAvatar.isGenericCashflow) {
+                                return (
+                                  <div
+                                    className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border ${
+                                      isIncome
+                                        ? 'bg-emerald-50 border-emerald-200 text-emerald-600 dark:bg-emerald-500/10 dark:border-emerald-500/20 dark:text-emerald-400'
+                                        : 'bg-rose-50 border-rose-200 text-rose-600 dark:bg-rose-500/10 dark:border-rose-500/20 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {isIncome ? (
+                                      <Coins className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                                    ) : (
+                                      <Receipt className="w-4 h-4 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
+                                    )}
+                                  </div>
+                                );
+                              }
+                              const effColor = resolvedAvatar.avatarColor;
+                              return (
+                                <div
+                                  className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 border border-slate-200/50 dark:border-slate-700/60 overflow-hidden ${getAvatarBgClass(
+                                    effColor,
+                                    DEFAULT_AVATAR_COLOR
+                                  )} ${effColor && effColor.includes('text-') ? '' : 'text-white'}`}
+                                >
+                                  {resolvedAvatar.avatarImage ? (
+                                    <img
+                                      src={resolvedAvatar.avatarImage}
+                                      alt={tx.contactName}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    resolvedAvatar.initial
+                                  )}
+                                </div>
+                              );
+                            })()}
 
                             <div className="min-w-0 flex-1">
                               <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
@@ -2281,13 +2312,25 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               tx.contactId?.startsWith('c-online-local-')
                             );
 
+                            const isUndatedDirectCashflow = Boolean(
+                              isOnlineDirectTx(tx) &&
+                              !tx.isRequestCashflow &&
+                              !tx.isDirectDebt &&
+                              (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || Boolean(tx.isDirectCashflow)) &&
+                              !hasDueDate(tx)
+                            );
+
                             return (
                               <div className="p-3 rounded-xl bg-emerald-50/40 dark:bg-emerald-950/15 border border-emerald-200/70 dark:border-emerald-800/30 space-y-2">
                                 <div className="flex items-center justify-between text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
                                   <div className="flex items-center gap-1.5">
                                     <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                                     <span>
-                                      {isArabic
+                                      {isUndatedDirectCashflow
+                                        ? isArabic
+                                          ? `سجل التعديلات(${unifiedLogItems.length})`
+                                          : `Modifications Log (${unifiedLogItems.length})`
+                                        : isArabic
                                         ? `سجل التعديلات وتمديد المهلة والدفع (${unifiedLogItems.length})`
                                         : `Modifications, Extensions & Payments Log (${unifiedLogItems.length})`}
                                     </span>

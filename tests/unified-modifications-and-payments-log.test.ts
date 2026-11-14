@@ -450,6 +450,9 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     expect(uiCode).toContain('سجل التعديلات وتمديد المهلة والدفع');
     expect(uiCode).toContain('Modifications, Extensions & Payments Log');
+    expect(uiCode).toContain('isUndatedDirectCashflow');
+    expect(uiCode).toContain('سجل التعديلات(${unifiedLogItems.length})');
+    expect(uiCode).toContain('Modifications Log (${unifiedLogItems.length})');
     expect(uiCode).toContain('تم زيادة المبلغ من');
     expect(uiCode).toContain('تم تخفيض المبلغ من');
     expect(uiCode).toContain('مقبولة');

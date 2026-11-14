@@ -601,9 +601,10 @@ export default function App() {
               }
               const nextContacts = [...onlineOnly];
 
-              // Update existing contacts with newest avatarImage and avatarColor (respecting custom chosen colors)
+              // Update existing friend contacts with newest avatarImage and avatarColor (respecting custom chosen colors)
               for (let i = 0; i < nextContacts.length; i++) {
                 const c = nextContacts[i];
+                if (!isFriendContact(c)) continue;
                 const u = String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
                 const prof = profilesMap.get(u);
                 if (prof) {
@@ -1528,14 +1529,21 @@ export default function App() {
                 const localMatch = (c.id && localContactsMap.get(c.id)) ||
                   localContactsMap.get(`name:${(c.name || '').toLowerCase().trim()}`) ||
                   (c.username && localContactsMap.get(`user:${c.username.toLowerCase().trim()}`));
-                const userProf = c.username || c.name ? storageService.getUserProfile(c.username || c.name) : null;
+                const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
+                const shouldUseProf = isFriendContact(c) || !effectiveCustomColorSet;
+                const userProf = shouldUseProf && (c.username || c.name) ? storageService.getUserProfile(c.username || c.name) : null;
                 const avatarImg = c.avatarImage || localMatch?.avatarImage || userProf?.avatarImage;
-                const avatarCol = c.avatarColor || localMatch?.avatarColor || userProf?.avatarColor || 'from-emerald-500 to-teal-600';
+                const avatarCol =
+                  (c.customColorSet ? c.avatarColor : undefined) ||
+                  localMatch?.avatarColor ||
+                  c.avatarColor ||
+                  userProf?.avatarColor ||
+                  'from-emerald-500 to-teal-600';
                 return {
                   ...c,
                   avatarImage: avatarImg,
                   avatarColor: avatarCol,
-                  customColorSet: c.customColorSet || localMatch?.customColorSet,
+                  customColorSet: effectiveCustomColorSet,
                   phone: c.phone || localMatch?.phone,
                   notes: c.notes || localMatch?.notes,
                   note: c.note || localMatch?.note,
@@ -2364,9 +2372,20 @@ export default function App() {
     }
 
     const matchedContact = currentContacts.find(
-      (c) => (newContactName ? c.name.toLowerCase() === newContactName.toLowerCase() : false) ||
-             Boolean(txData.contactId && c.id === txData.contactId) ||
-             Boolean(targetUserClean && isFriendContact(c) && (cleanUsername(c.username) === targetUserClean || cleanUsername(c.name) === targetUserClean))
+      (c) =>
+        Boolean(txData.contactId && c.id === txData.contactId) ||
+        Boolean(
+          isDirect &&
+            isLocalContact(c) &&
+            newContactName &&
+            c.name.toLowerCase() === newContactName.toLowerCase()
+        ) ||
+        Boolean(
+          !isDirect &&
+            targetUserClean &&
+            isFriendContact(c) &&
+            (cleanUsername(c.username) === targetUserClean || cleanUsername(c.name) === targetUserClean)
+        )
     );
 
     const newTx: Transaction = {
@@ -4150,8 +4169,8 @@ export default function App() {
     contactsRef.current = recalculatedContacts;
     storageService.saveContacts(recalculatedContacts, activeAccount.id, activeAccount.mode);
 
-    // Save profile cache immediately so contact card and avatar rendering never drops or flickers
-    if (updatedContact.avatarImage || updatedContact.avatarColor) {
+    // Save profile cache for friend contacts immediately so contact card and avatar rendering never drops or flickers
+    if ((isFriendContact(updatedContact) || Boolean(updatedContact.username)) && (updatedContact.avatarImage || updatedContact.avatarColor)) {
       const uName = updatedContact.username || updatedContact.name;
       if (uName) {
         storageService.saveUserProfile({
@@ -7490,14 +7509,21 @@ export default function App() {
             const localMatch = (c.id && localContactsMap.get(c.id)) ||
               localContactsMap.get(`name:${(c.name || '').toLowerCase().trim()}`) ||
               (c.username && localContactsMap.get(`user:${c.username.toLowerCase().trim()}`));
-            const userProf = c.username || c.name ? storageService.getUserProfile(c.username || c.name) : null;
+            const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
+            const shouldUseProf = isFriendContact(c) || !effectiveCustomColorSet;
+            const userProf = shouldUseProf && (c.username || c.name) ? storageService.getUserProfile(c.username || c.name) : null;
             const avatarImg = c.avatarImage || localMatch?.avatarImage || userProf?.avatarImage;
-            const avatarCol = c.avatarColor || localMatch?.avatarColor || userProf?.avatarColor || 'from-emerald-500 to-teal-600';
+            const avatarCol =
+              (c.customColorSet ? c.avatarColor : undefined) ||
+              localMatch?.avatarColor ||
+              c.avatarColor ||
+              userProf?.avatarColor ||
+              'from-emerald-500 to-teal-600';
             return {
               ...c,
               avatarImage: avatarImg,
               avatarColor: avatarCol,
-              customColorSet: c.customColorSet || localMatch?.customColorSet,
+              customColorSet: effectiveCustomColorSet,
               phone: c.phone || localMatch?.phone,
               notes: c.notes || localMatch?.notes,
               note: c.note || localMatch?.note,
@@ -7912,6 +7938,7 @@ export default function App() {
         {activeTab === 'FEED' && (
           <PendingOnlineBanner
             transactions={transactions}
+            contacts={contacts}
             authUser={authUser}
             activeAccount={activeAccount}
             currencyCode={currencyCode}
@@ -7971,6 +7998,7 @@ export default function App() {
           {activeTab === 'FEED' && (
             <UnifiedExpensesAndGroups
               transactions={transactions}
+              contacts={contacts}
               currencyCode={currencyCode}
               lang={lang}
               onDeleteTransaction={handleDeleteTransaction}
@@ -8005,6 +8033,7 @@ export default function App() {
               lang={lang}
               onRestoreContact={handleRestoreContact}
               activeSyncMode={activeAccount.mode}
+              currentUsername={authUser?.username}
             />
           )}
 

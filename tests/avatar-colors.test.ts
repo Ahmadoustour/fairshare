@@ -6,7 +6,10 @@ import {
   isAvatarColorSelected,
   getAvatarBgClass,
   normalizeAvatarColorToken,
+  resolveContactAvatar,
+  resolveTransactionAvatar,
 } from '../src/utils/avatarColors';
+import { Contact, Transaction } from '../src/types';
 
 describe('Unified Avatar Color Palette & Rendering Consistency', () => {
   it('contains zero duplicate IDs, names, labels, bg values, or aliases', () => {
@@ -95,5 +98,171 @@ describe('Unified Avatar Color Palette & Rendering Consistency', () => {
       expect(source).toContain('UNIFIED_AVATAR_COLORS');
       expect(source).not.toMatch(/const\s+AVATAR_COLORS\s*=/);
     }
+  });
+
+  it('resolves direct, request, mirrored request, cashflow, and archived contact avatars consistently', () => {
+    const nowIso = new Date().toISOString();
+    const localContactWithColor: Contact = {
+      id: 'c-online-local-1',
+      name: 'أحمد المحلي',
+      avatarColor: 'from-rose-500 to-pink-600',
+      customColorSet: true,
+      createdAt: nowIso,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+    };
+    const localContactWithImage: Contact = {
+      id: 'c-online-local-2',
+      name: 'خالد',
+      avatarColor: 'from-blue-500 to-indigo-600',
+      avatarImage: 'data:image/png;base64,KHALID_IMG',
+      customColorSet: true,
+      createdAt: nowIso,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+    };
+    const archivedFriendWithoutInlineAvatar: Contact = {
+      id: 'c-online-sara',
+      name: '@sara',
+      username: 'sara',
+      isFriend: true,
+      isArchived: true,
+      avatarColor: '',
+      createdAt: nowIso,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+    };
+
+    const getProfile = (u: string) => {
+      const clean = u.replace(/^@+/, '').toLowerCase();
+      if (clean === 'sara') {
+        return { avatarColor: 'from-violet-500 to-purple-600', avatarImage: 'data:image/png;base64,SARA_IMG' };
+      }
+      if (clean === 'أحمد المحلي') {
+        return { avatarColor: 'from-amber-500 to-orange-600', avatarImage: 'data:image/png;base64,COLLIDING_IMG' };
+      }
+      return null;
+    };
+
+    // 1. Local contact with customColorSet must NOT leak colliding profile image/color
+    const resolvedLocal = resolveContactAvatar(localContactWithColor, getProfile);
+    expect(resolvedLocal.avatarColor).toBe('from-rose-500 to-pink-600');
+    expect(resolvedLocal.avatarImage).toBeUndefined();
+    expect(resolvedLocal.initial).toBe('أ');
+
+    // 2. Archived friend without inline avatar fields falls back to user profile cache
+    const resolvedFriend = resolveContactAvatar(archivedFriendWithoutInlineAvatar, getProfile);
+    expect(resolvedFriend.avatarColor).toBe('from-violet-500 to-purple-600');
+    expect(resolvedFriend.avatarImage).toBe('data:image/png;base64,SARA_IMG');
+    expect(resolvedFriend.initial).toBe('S');
+
+    const contacts = [localContactWithColor, localContactWithImage, archivedFriendWithoutInlineAvatar];
+
+    // 3. Direct Debt linked by contactId resolves contact color & image
+    const directDebtTx: Transaction = {
+      id: 'tx-direct-debt-1',
+      contactId: 'c-online-local-1',
+      contactName: 'أحمد المحلي',
+      note: 'دين مباشر',
+      signedAmount: -50,
+      category: 'دين',
+      date: nowIso,
+      isDirectDebt: true,
+    };
+    const resDirectDebt = resolveTransactionAvatar(directDebtTx, contacts, 'me', getProfile);
+    expect(resDirectDebt.isRequest).toBe(false);
+    expect(resDirectDebt.isGenericCashflow).toBe(false);
+    expect(resDirectDebt.avatarColor).toBe('from-rose-500 to-pink-600');
+    expect(resDirectDebt.avatarImage).toBeUndefined();
+
+    // 4. Direct Cashflow linked to a contact resolves contact image/color and is NOT generic
+    const directContactCashflowTx: Transaction = {
+      id: 'tx-direct-cf-contact',
+      contactId: 'c-online-local-2',
+      contactName: 'خالد',
+      note: 'مصروف مباشر',
+      signedAmount: -25,
+      category: 'أخرى',
+      date: nowIso,
+      isDirectCashflow: true,
+      flowType: 'EXPENSE',
+    };
+    const resDirectContactCf = resolveTransactionAvatar(directContactCashflowTx, contacts, 'me', getProfile);
+    expect(resDirectContactCf.isRequest).toBe(false);
+    expect(resDirectContactCf.isGenericCashflow).toBe(false);
+    expect(resDirectContactCf.avatarImage).toBe('data:image/png;base64,KHALID_IMG');
+    expect(resDirectContactCf.avatarColor).toBe('from-blue-500 to-indigo-600');
+
+    // 5. Generic unlinked Direct Cashflow keeps generic icon mode
+    const genericDirectCfTx: Transaction = {
+      id: 'tx-direct-cf-generic',
+      contactId: 'c-cash-1',
+      contactName: 'عوائد نقدية',
+      note: 'عائد',
+      signedAmount: 100,
+      category: 'عائد',
+      date: nowIso,
+      isDirectCashflow: true,
+      flowType: 'INCOME',
+    };
+    const resGenericCf = resolveTransactionAvatar(genericDirectCfTx, contacts, 'me', getProfile);
+    expect(resGenericCf.isRequest).toBe(false);
+    expect(resGenericCf.isGenericCashflow).toBe(true);
+
+    // 6. Mirrored Request transaction (where tx.contactId carries sender's c-online-<me>) resolves true peer (@sara)
+    const mirroredRequestTx: Transaction = {
+      id: 'tx_mirror_12345',
+      contactId: 'c-online-me',
+      contactName: '@sara',
+      senderUsername: 'sara',
+      targetUsername: 'me',
+      note: 'طلب دين',
+      signedAmount: 40,
+      category: 'دين',
+      date: nowIso,
+    };
+    const resMirror = resolveTransactionAvatar(mirroredRequestTx, contacts, 'me', getProfile);
+    expect(resMirror.isRequest).toBe(true);
+    expect(resMirror.isGenericCashflow).toBe(false);
+    expect(resMirror.avatarColor).toBe('from-violet-500 to-purple-600');
+    expect(resMirror.avatarImage).toBe('data:image/png;base64,SARA_IMG');
+
+    // 7. Request Cashflow transaction resolves peer avatar (not generic cashflow icon)
+    const requestCashflowTx: Transaction = {
+      id: 'tx-req-cf-1',
+      contactId: 'c-online-sara',
+      contactName: '@sara',
+      senderUsername: 'me',
+      targetUsername: 'sara',
+      note: 'مصروف بأجل',
+      signedAmount: -30,
+      category: 'فواتير',
+      date: nowIso,
+      isRequestCashflow: true,
+      flowType: 'EXPENSE',
+    };
+    const resReqCf = resolveTransactionAvatar(requestCashflowTx, contacts, 'me', getProfile);
+    expect(resReqCf.isRequest).toBe(true);
+    expect(resReqCf.isGenericCashflow).toBe(false);
+    expect(resReqCf.avatarColor).toBe('from-violet-500 to-purple-600');
+    expect(resReqCf.avatarImage).toBe('data:image/png;base64,SARA_IMG');
+  });
+
+  it('wires avatar resolution into Transaction Log, Requests Banner, ArchiveView, and App', () => {
+    const unifiedSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/UnifiedExpensesAndGroups.tsx'), 'utf8');
+    const archiveSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ArchiveView.tsx'), 'utf8');
+    const bannerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PendingOnlineBanner.tsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+
+    expect(unifiedSrc).toContain('resolveTransactionAvatar');
+    expect(archiveSrc).toContain('resolveContactAvatar');
+    expect(archiveSrc).toContain('storageService.getUserProfile');
+    expect(bannerSrc).toContain('resolveTransactionAvatar');
+    expect(bannerSrc).toContain('renderPeerAvatar');
+    expect(appSrc).toContain('contacts={contacts}');
+    expect(appSrc).toContain('currentUsername={authUser?.username}');
   });
 });

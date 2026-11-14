@@ -13,14 +13,17 @@ import {
   Layers,
   AlertCircle,
 } from 'lucide-react';
-import { Transaction, CurrencyCode } from '../types';
+import { Contact, Transaction, CurrencyCode } from '../types';
 import { formatTransactionInCurrency, formatRawInCurrency } from '../utils/currencyRates';
 import { Language, translateCategory } from '../utils/translations';
 import { AuthUser } from '../services/apiService';
+import { storageService } from '../services/storageService';
 import { getNegotiationCountInLast24Hours, evaluateIncomingDebtModificationWalletSufficiency } from '../utils/debtMatching';
+import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 
 interface PendingOnlineBannerProps {
   transactions: Transaction[];
+  contacts?: Contact[];
   authUser: AuthUser | null;
   activeAccount?: any;
   currencyCode: CurrencyCode;
@@ -62,6 +65,7 @@ function formatRelativeTime(ts: number, isArabic: boolean): string {
 
 export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
   transactions,
+  contacts = [],
   authUser,
   activeAccount,
   currencyCode,
@@ -92,6 +96,37 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
     if (!name) return false;
     const clean = name.toLowerCase().trim().replace(/^@+/, '');
     return myNames.has(clean);
+  };
+
+  const myHandle = authUser?.username || activeAccount?.username || '';
+  const renderPeerAvatar = (tx: Transaction, fallbackName?: string) => {
+    const resolved = resolveTransactionAvatar(
+      tx,
+      contacts,
+      myHandle,
+      (u) => storageService.getUserProfile(u)
+    );
+    const cleanFallback = (fallbackName || '').replace(/^@+/, '').trim();
+    const fallbackProf = !resolved.avatarImage && cleanFallback ? storageService.getUserProfile(cleanFallback) : null;
+    const effImg = resolved.avatarImage || fallbackProf?.avatarImage;
+    const effColor = resolved.avatarColor || fallbackProf?.avatarColor || DEFAULT_AVATAR_COLOR;
+    const initial =
+      (cleanFallback ? cleanFallback.charAt(0).toUpperCase() : '') || resolved.initial || '?';
+
+    return (
+      <div
+        className={`w-6 h-6 rounded-lg flex items-center justify-center text-[10px] font-bold shadow-xs flex-shrink-0 overflow-hidden ${getAvatarBgClass(
+          effColor,
+          DEFAULT_AVATAR_COLOR
+        )} text-white`}
+      >
+        {effImg ? (
+          <img src={effImg} alt={cleanFallback || tx.contactName} className="w-full h-full object-cover" />
+        ) : (
+          initial
+        )}
+      </div>
+    );
   };
 
   // Track claimed canonical transaction keys across all groups so no transaction ever renders twice
@@ -316,6 +351,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 <div className="p-3 rounded-xl bg-white/95 dark:bg-[#121622]/95 border border-slate-200/80 dark:border-slate-800 flex flex-col gap-2.5 mb-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                      {renderPeerAvatar(tx, requester)}
                       <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'من المستخدم:' : 'From:'}</span>
                       <bdi className="font-mono dir-ltr font-bold text-blue-600 dark:text-blue-400 break-all">@{requester}</bdi>
                     </div>
@@ -458,6 +494,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 <div className="p-3 rounded-xl bg-white/95 dark:bg-[#121622]/95 border border-slate-200/80 dark:border-slate-800 flex flex-col gap-2 mb-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
                     <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
+                      {renderPeerAvatar(tx, requester)}
                       <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'من المدين:' : 'From Debtor:'}</span>
                       <bdi className="font-mono dir-ltr font-bold text-violet-600 dark:text-violet-400 break-all">@{requester}</bdi>
                     </div>
@@ -570,6 +607,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 <div className="p-3 rounded-xl bg-white/95 dark:bg-[#121622]/95 border border-slate-200/80 dark:border-slate-800 flex flex-col gap-2.5 mb-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                      {renderPeerAvatar(tx, sender)}
                       <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'من المستخدم:' : 'From:'}</span>
                       <bdi className="font-mono dir-ltr font-bold text-blue-600 dark:text-blue-400 break-all">@{sender}</bdi>
                     </div>
@@ -727,6 +765,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 <div className="p-3 rounded-xl bg-white/95 dark:bg-[#121622]/95 border border-slate-200/80 dark:border-slate-800 flex flex-col gap-2.5 mb-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                      {renderPeerAvatar(tx, counterName)}
                       <span className="text-slate-500 dark:text-slate-400">
                         {isSettlementClaim
                           ? (isArabic ? 'أرسلت طلب السداد إلى الدائن:' : 'Sent repayment claim to creditor:')
@@ -824,6 +863,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 <div className="p-3 rounded-xl bg-white/95 dark:bg-[#121622]/95 border border-slate-200/80 dark:border-slate-800 flex flex-col gap-2.5 mb-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                      {renderPeerAvatar(tx, counterName)}
                       <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'المرسل إليه:' : 'Sent to:'}</span>
                       <bdi className="font-mono dir-ltr font-bold text-blue-600 dark:text-blue-400 break-all">@{counterName}</bdi>
                     </div>
@@ -898,6 +938,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 <div className="p-3 rounded-xl bg-white/95 dark:bg-[#121622]/95 border border-slate-200/80 dark:border-slate-800 flex flex-col gap-2.5">
                   <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
                     <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
+                      {renderPeerAvatar(tx, counterName)}
                       <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'المرسل إليه (الدائن):' : 'Sent to:'}</span>
                       <bdi className="font-mono dir-ltr font-bold text-violet-600 dark:text-violet-400 break-all">@{counterName}</bdi>
                     </div>

@@ -30,7 +30,7 @@ import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
 import { isTransactionForContact, isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, getNormalizedSignedAmount } from '../utils/debtMatching';
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
-import { DEFAULT_AVATAR_COLOR, getAvatarBgClass } from '../utils/avatarColors';
+import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 
 interface ContactCardListProps {
   contacts: Contact[];
@@ -518,9 +518,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                   {/* Left: Avatar & Names (Strict min-w-0 flex-1 so right side never overflows) */}
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     {(() => {
-                      const prof = contact.username || contact.name ? storageService.getUserProfile(contact.username || contact.name) : null;
-                      const effImg = contact.avatarImage || prof?.avatarImage;
-                      const effColor = contact.avatarColor || prof?.avatarColor;
+                      const resolvedAvatar = resolveContactAvatar(contact, (u) => storageService.getUserProfile(u));
+                      const effImg = resolvedAvatar.avatarImage;
+                      const effColor = resolvedAvatar.avatarColor;
 
                       return (
                         <div
@@ -533,7 +533,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           {effImg ? (
                             <img src={effImg} alt={contact.name} className="w-full h-full object-cover" />
                           ) : (
-                            contact.name.charAt(0).toUpperCase()
+                            resolvedAvatar.initial
                           )}
                         </div>
                       );

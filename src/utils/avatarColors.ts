@@ -1,3 +1,6 @@
+import { Contact, Transaction } from '../types';
+import { cleanUsername, isFriendContact, isLocalContact } from './debtMatching';
+
 export interface AvatarColorOption {
   id: string;
   name: string;
@@ -141,3 +144,186 @@ export function getAvatarBgClass(
   }
   return candidate;
 }
+
+export type ProfileLookupFn = (
+  username: string
+) => { avatarColor?: string; avatarImage?: string } | null;
+
+export interface ResolvedAvatar {
+  avatarImage?: string;
+  avatarColor?: string;
+  initial: string;
+  contact?: Contact | null;
+}
+
+export interface ResolvedTransactionAvatar extends ResolvedAvatar {
+  isRequest: boolean;
+  isGenericCashflow: boolean;
+}
+
+const GENERIC_CASHFLOW_CONTACT_NAMES = new Set([
+  'عوائد نقدية',
+  'مصاريف نقدية',
+  'cash income',
+  'direct expense',
+]);
+
+export function resolveContactAvatar(
+  contact: Contact | null | undefined,
+  getProfile?: ProfileLookupFn
+): ResolvedAvatar {
+  if (!contact) {
+    return { initial: '?' };
+  }
+  const isFriend = isFriendContact(contact);
+  const profKey = contact.username || contact.name;
+  const shouldLookupProfile = Boolean(profKey && getProfile && (isFriend || !contact.customColorSet));
+  const prof = shouldLookupProfile && profKey ? getProfile!(profKey) : null;
+
+  const avatarImage = contact.avatarImage || prof?.avatarImage;
+  const avatarColor =
+    (contact.customColorSet ? contact.avatarColor : undefined) ||
+    contact.avatarColor ||
+    prof?.avatarColor;
+
+  const displayName = String(contact.name || contact.username || '').trim();
+  const initial = (displayName.replace(/^@+/, '').charAt(0) || displayName.charAt(0) || '?').toUpperCase();
+
+  return {
+    avatarImage: avatarImage || undefined,
+    avatarColor: avatarColor || undefined,
+    initial,
+    contact,
+  };
+}
+
+export function resolveTransactionAvatar(
+  tx: Transaction,
+  contacts: Contact[] = [],
+  currentUsername?: string | null,
+  getProfile?: ProfileLookupFn
+): ResolvedTransactionAvatar {
+  const isRequest = Boolean(
+    tx.isRequestCashflow ||
+      (!tx.isDirectDebt &&
+        !tx.isDirectCashflow &&
+        (tx.targetUsername || tx.senderUsername || tx.status === 'PENDING_APPROVAL'))
+  );
+
+  const list = Array.isArray(contacts) ? contacts : [];
+  const rawContactName = String(tx.contactName || '').trim();
+  const cleanTxContactName = cleanUsername(rawContactName);
+  const isMirror = Boolean(tx.id && tx.id.startsWith('tx_mirror_'));
+
+  if (isRequest) {
+    const myClean = cleanUsername(currentUsername);
+    const senderClean = cleanUsername(tx.senderUsername);
+    const targetClean = cleanUsername(tx.targetUsername);
+
+    let peerClean = '';
+    if (myClean) {
+      if (senderClean === myClean && targetClean && targetClean !== myClean) {
+        peerClean = targetClean;
+      } else if (targetClean === myClean && senderClean && senderClean !== myClean) {
+        peerClean = senderClean;
+      } else if (isMirror && senderClean && senderClean !== myClean) {
+        peerClean = senderClean;
+      } else {
+        peerClean =
+          (targetClean && targetClean !== myClean ? targetClean : '') ||
+          (senderClean && senderClean !== myClean ? senderClean : '') ||
+          cleanTxContactName;
+      }
+    } else {
+      peerClean = (isMirror && senderClean ? senderClean : '') || targetClean || senderClean || cleanTxContactName;
+    }
+
+    const txCId = String(tx.contactId || '').trim().toLowerCase();
+    const matchedContact =
+      list.find(
+        (c) =>
+          c &&
+          isFriendContact(c) &&
+          ((peerClean &&
+            (cleanUsername(c.username) === peerClean ||
+              cleanUsername(c.name) === peerClean ||
+              String(c.id || '').trim().toLowerCase() === `c-online-${peerClean}`)) ||
+            (!isMirror && txCId && String(c.id || '').trim().toLowerCase() === txCId))
+      ) ||
+      list.find(
+        (c) =>
+          c &&
+          ((peerClean &&
+            (cleanUsername(c.username) === peerClean ||
+              String(c.id || '').trim().toLowerCase() === `c-online-${peerClean}`)) ||
+            (!isMirror && txCId && String(c.id || '').trim().toLowerCase() === txCId))
+      ) ||
+      null;
+
+    if (matchedContact) {
+      const res = resolveContactAvatar(matchedContact, getProfile);
+      return {
+        ...res,
+        avatarColor: res.avatarColor || DEFAULT_AVATAR_COLOR,
+        isRequest: true,
+        isGenericCashflow: false,
+      };
+    }
+
+    const prof = (peerClean && getProfile ? getProfile(peerClean) : null) ||
+      (rawContactName && getProfile ? getProfile(rawContactName) : null);
+    const displayFallback = rawContactName || peerClean || '?';
+    const initial = (displayFallback.replace(/^@+/, '').charAt(0) || displayFallback.charAt(0) || '?').toUpperCase();
+
+    return {
+      avatarImage: prof?.avatarImage || undefined,
+      avatarColor: prof?.avatarColor || DEFAULT_AVATAR_COLOR,
+      initial,
+      contact: null,
+      isRequest: true,
+      isGenericCashflow: false,
+    };
+  }
+
+  // Direct transaction (Direct Debt or Direct Cashflow)
+  const txCId = String(tx.contactId || '').trim().toLowerCase();
+  const matchedContact =
+    (txCId
+      ? list.find((c) => c && String(c.id || '').trim().toLowerCase() === txCId)
+      : undefined) ||
+    (cleanTxContactName
+      ? list.find((c) => c && isLocalContact(c) && cleanUsername(c.name) === cleanTxContactName)
+      : undefined) ||
+    null;
+
+  const isCashflowTx = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
+  const isGenericName = GENERIC_CASHFLOW_CONTACT_NAMES.has(rawContactName.toLowerCase());
+
+  if (matchedContact) {
+    const res = resolveContactAvatar(matchedContact, getProfile);
+    const isGenericCashflow = Boolean(
+      isCashflowTx && isGenericName && !res.avatarImage && !matchedContact.customColorSet
+    );
+    return {
+      ...res,
+      avatarColor: res.avatarColor || DEFAULT_AVATAR_COLOR,
+      isRequest: false,
+      isGenericCashflow,
+    };
+  }
+
+  const shouldTryProfile = Boolean(!isGenericName && rawContactName && getProfile);
+  const prof = shouldTryProfile ? getProfile!(rawContactName) : null;
+  const initial = (rawContactName.replace(/^@+/, '').charAt(0) || rawContactName.charAt(0) || '?').toUpperCase();
+  const isGenericCashflow = Boolean(isCashflowTx && isGenericName && !prof?.avatarImage);
+
+  return {
+    avatarImage: prof?.avatarImage || undefined,
+    avatarColor: prof?.avatarColor || DEFAULT_AVATAR_COLOR,
+    initial,
+    contact: null,
+    isRequest: false,
+    isGenericCashflow,
+  };
+}
+

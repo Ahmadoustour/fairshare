@@ -9423,9 +9423,15 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     }
 
     let finalContacts = (entry.contacts || []).filter((c: any) => isContactOnlineServer(c));
-    // Enrich contacts with latest avatarImage and avatarColor from usersList
+    // Enrich verified friend contacts with latest avatarImage and avatarColor from usersList (never overwrite local contacts)
     for (const c of finalContacts) {
       if (!c) continue;
+      const isLocalServerContact =
+        c.isFriend === false ||
+        c.isOnlineLocal === true ||
+        String(c.id || '').startsWith('c-online-local-') ||
+        String(c.id || '').startsWith('c-local-');
+      if (isLocalServerContact) continue;
       const uClean = String(c.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '') || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
       const friendU = usersList.find((u) => {
         const targetU = String(u.username || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');

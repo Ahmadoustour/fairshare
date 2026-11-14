@@ -15,8 +15,9 @@ import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates
 import { formatLocalDate } from '../utils/dateUtils';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { matchesContact } from '../utils/searchUtils';
-import { isTransactionOnline, isFriendContact, isLocalContact, isTransactionAssociatedWithContact } from '../utils/debtMatching';
-import { getAvatarBgClass } from '../utils/avatarColors';
+import { isTransactionOnline, isFriendContact, isLocalContact, isTransactionAssociatedWithContact, cleanUsername } from '../utils/debtMatching';
+import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
+import { storageService } from '../services/storageService';
 
 interface ArchiveViewProps {
   archivedContacts: Contact[];
@@ -25,6 +26,7 @@ interface ArchiveViewProps {
   lang: Language;
   onRestoreContact: (contactId: string) => void;
   activeSyncMode?: 'ONLINE';
+  currentUsername?: string;
 }
 
 export const ArchiveView: React.FC<ArchiveViewProps> = ({
@@ -34,6 +36,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   lang,
   onRestoreContact,
   activeSyncMode = 'ONLINE',
+  currentUsername,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -250,11 +253,21 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         ) : (
           filteredContacts.map((contact) => {
             const isExpanded = expandedContactId === contact.id;
+            const friendPeerClean = isFriendContact(contact)
+              ? cleanUsername(contact.username || contact.name)
+              : '';
             const contactTxs = effectiveTransactions.filter(
-              (tx) => isTransactionAssociatedWithContact(tx, contact)
+              (tx) =>
+                isTransactionAssociatedWithContact(tx, contact, currentUsername) ||
+                Boolean(
+                  friendPeerClean &&
+                    (cleanUsername(tx.senderUsername) === friendPeerClean ||
+                      cleanUsername(tx.targetUsername) === friendPeerClean)
+                )
             );
             const netBalance = contact.netBalanceUSD || 0;
             const formattedNet = formatCurrencyValue(Math.abs(netBalance), currencyCode, isArabic);
+            const resolvedAvatar = resolveContactAvatar(contact, (u) => storageService.getUserProfile(u));
 
             return (
               <div
@@ -265,14 +278,14 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   <div className="flex items-center gap-3 min-w-0">
                     <div
                       className={`w-11 h-11 rounded-2xl flex items-center justify-center text-white font-black text-base shadow-xs flex-shrink-0 overflow-hidden ${getAvatarBgClass(
-                        contact.avatarColor,
-                        'bg-slate-500'
+                        resolvedAvatar.avatarColor,
+                        DEFAULT_AVATAR_COLOR
                       )}`}
                     >
-                      {contact.avatarImage ? (
-                        <img src={contact.avatarImage} alt={contact.name} className="w-full h-full object-cover rounded-2xl" />
+                      {resolvedAvatar.avatarImage ? (
+                        <img src={resolvedAvatar.avatarImage} alt={contact.name} className="w-full h-full object-cover rounded-2xl" />
                       ) : (
-                        contact.name.charAt(0).toUpperCase()
+                        resolvedAvatar.initial
                       )}
                     </div>
                     <div className="min-w-0">
