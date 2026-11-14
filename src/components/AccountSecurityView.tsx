@@ -1110,16 +1110,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         type: 'SECURITY_PASSWORD_CHANGED',
         title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
         message: isArabic
-          ? 'تم تغيير كلمة مرور حسابك بنجاح. إذا لم تكن أنت من قام بهذا الإجراء، يرجى مراجعة إعدادات الأمان فوراً.'
-          : 'Your account password was updated successfully. If this was not you, review security settings immediately.',
+          ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
+          : 'Your account password was updated successfully. 24-hour security cool-down is active to protect your account.',
       }, targetUserId);
       if (activeAccount?.id && activeAccount.id !== targetUserId) {
         notificationService.addNotification({
           type: 'SECURITY_PASSWORD_CHANGED',
           title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
-            ? 'تم تغيير كلمة مرور حسابك بنجاح. إذا لم تكن أنت من قام بهذا الإجراء، يرجى مراجعة إعدادات الأمان فوراً.'
-            : 'Your account password was updated successfully. If this was not you, review security settings immediately.',
+            ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
+            : 'Your account password was updated successfully. 24-hour security cool-down is active to protect your account.',
         }, activeAccount.id);
       }
       setIsEditingPassword(false);
@@ -1231,20 +1231,23 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         if (targetUserId) creds[targetUserId] = newPasswordInput;
         localStorage.setItem('fairshare_user_credentials_v1', JSON.stringify(creds));
       } catch {}
-      notificationService.addNotification({
-        type: 'SECURITY_PASSWORD_CHANGED',
-        title: isArabic ? '🔐 تم تعيين كلمة مرور جديدة' : '🔐 Password Reset Successfully',
-        message: isArabic
-          ? 'تمت إعادة تعيين كلمة مرور حسابك بنجاح عبر رمز التحقق.'
-          : 'Your account password was successfully reset via OTP verification.',
-      }, authUser.id);
-      if (activeAccount?.id && activeAccount.id !== authUser.id) {
+      const resolvedResetAccountId = authUser?.id || targetUserId;
+      if (resolvedResetAccountId) {
         notificationService.addNotification({
           type: 'SECURITY_PASSWORD_CHANGED',
-          title: isArabic ? '🔐 تم تعيين كلمة مرور جديدة' : '🔐 Password Reset Successfully',
+          title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
-            ? 'تمت إعادة تعيين كلمة مرور حسابك بنجاح عبر رمز التحقق.'
-            : 'Your account password was successfully reset via OTP verification.',
+            ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
+            : 'Your account password was updated successfully. 24-hour security cool-down is active to protect your account.',
+        }, resolvedResetAccountId);
+      }
+      if (activeAccount?.id && activeAccount.id !== resolvedResetAccountId) {
+        notificationService.addNotification({
+          type: 'SECURITY_PASSWORD_CHANGED',
+          title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
+          message: isArabic
+            ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
+            : 'Your account password was updated successfully. 24-hour security cool-down is active to protect your account.',
         }, activeAccount.id);
       }
       setIsEditingPassword(false);

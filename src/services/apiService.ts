@@ -2081,6 +2081,8 @@ export const apiService = {
     modId?: string;
     modifiedAt?: string;
     requestedAt?: string;
+    requireApproval?: boolean;
+    fromNegotiation?: boolean;
   }): Promise<{
     success: boolean;
     appliedImmediately?: boolean;
@@ -2118,6 +2120,9 @@ export const apiService = {
     paymentCurrency?: string;
     exchangeRate?: number;
     note?: string;
+    isCreditorWaiver?: boolean;
+    actorUsername?: string;
+    counterpartyUsername?: string;
   }): Promise<{
     success: boolean;
     originalAmount?: number;

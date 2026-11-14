@@ -396,7 +396,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     }`}
                   >
                     <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span>{isArabic ? 'موافقة واعتماد' : 'Approve'}</span>
+                    <span>{isArabic ? 'قبول' : 'Accept'}</span>
                   </button>
 
                   <button
@@ -418,8 +418,8 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     <span>
                       {canNegotiate
                         ? isArabic
-                          ? `مفاوضة (${maxRounds - rounds})`
-                          : `Negotiate (${maxRounds - rounds})`
+                          ? 'مفاوضة'
+                          : 'Negotiate'
                         : isArabic
                         ? 'المفاوضة مكتملة'
                         : 'Max Negotiated'}
@@ -665,7 +665,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       className="py-2 px-1.5 sm:px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer whitespace-nowrap"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span>{isArabic ? 'قبول واعتماد' : 'Accept'}</span>
+                      <span>{isArabic ? 'قبول' : 'Accept'}</span>
                     </button>
 
                     <button
@@ -687,8 +687,8 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       <span>
                         {canNegotiate
                           ? isArabic
-                            ? `مفاوضة (${maxRounds - rounds})`
-                            : `Negotiate (${maxRounds - rounds})`
+                            ? 'مفاوضة'
+                            : 'Negotiate'
                           : isArabic
                           ? 'المفاوضة مكتملة'
                           : 'Max Negotiated'}

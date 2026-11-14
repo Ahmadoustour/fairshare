@@ -999,6 +999,43 @@ function buildServerUnifiedNotification(params: {
   };
 }
 
+function formatServerExtDateTime(dateInput?: string | null): string {
+  const raw = String(dateInput || '').trim();
+  if (!raw) return 'غير محدد';
+  const d = new Date(raw);
+  if (isNaN(d.getTime())) return raw;
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hours = String(d.getHours()).padStart(2, '0');
+  const minutes = String(d.getMinutes()).padStart(2, '0');
+  return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
+
+function buildServerExtensionAppliedNotification(params: {
+  actorUsername?: string;
+  previousDueDate?: string | null;
+  newDueDate?: string | null;
+  amount?: number | string;
+  currency?: string;
+}): { title: string; message: string } {
+  const cleanActor = String(params.actorUsername || '').trim().replace(/^@+/, '');
+  const handle = cleanActor ? `@${cleanActor}` : 'الطرف الآخر';
+  const oldStr = formatServerExtDateTime(params.previousDueDate);
+  const newStr = formatServerExtDateTime(params.newDueDate);
+  const curr = params.currency || 'USD';
+  const hasAmt =
+    params.amount !== undefined &&
+    params.amount !== null &&
+    params.amount !== '' &&
+    !isNaN(Number(params.amount));
+  const amtPart = hasAmt ? ` (${params.amount} ${curr})` : '';
+  return {
+    title: 'تم تمديد مهلة المعاملة',
+    message: `قام ${handle} بتمديد مهلة المعاملة من ${oldStr} الى ${newStr} بمبلغ${amtPart}`,
+  };
+}
+
 function inferServerRequestKind(tx: any): ServerRequestKind {
   if (!tx) return 'NEW_TRANSACTION';
   const isSettlement = Boolean(
@@ -10304,7 +10341,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
         id: `freq_acc_${reversePending.id}`,
         type: 'FRIEND_REQUEST_ACCEPTED',
         title: '✓ تم قبول طلب الصداقة',
-        message: `وافق @${cleanSender} على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.`,
+        message: `وافق @${cleanSender} على طلب صداقتك`,
         meta: {
           counterUsername: cleanSender,
           contactName: `@${cleanSender}`,
@@ -10347,7 +10384,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       id: `freq_${newRequest.id}`,
       type: 'FRIEND_REQUEST_RECEIVED',
       title: 'قام أحد بطلب صداقتك',
-      message: `قام أحد بطلب صداقتك (@${cleanSender})`,
+      message: cleanSender ? `قام @${cleanSender} بطلب صداقتك` : 'قام أحد بطلب صداقتك',
       createdAt: createdAtIso,
       meta: {
         counterUsername: cleanSender,
@@ -10574,11 +10611,12 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       );
 
       // Push persistent online notification to sender that their friend request was accepted
+      const accepterClean = String(reqItem.targetUsername || '').trim().replace(/^@+/, '');
       pushServerNotification(reqItem.senderUsername, {
         id: `freq_acc_${reqItem.id}`,
         type: 'FRIEND_REQUEST_ACCEPTED',
         title: '✓ تم قبول طلب الصداقة',
-        message: `وافق @${reqItem.targetUsername} على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.`,
+        message: accepterClean ? `وافق @${accepterClean} على طلب صداقتك` : 'تم قبول طلب الصداقة',
         meta: {
           counterUsername: reqItem.targetUsername,
           contactName: `@${reqItem.targetUsername}`,
@@ -12697,6 +12735,8 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       }
     }
 
+    const prevDueDateSnapshot = matchedTargetTx?.dueDate || '';
+    let capturedEffectiveNewDueDate = newDueDate || '';
     let updatedCount = 0;
     const nowIso = new Date().toISOString();
 
@@ -12732,6 +12772,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           if (actionType === 'DIRECT_EXTEND') {
             const prevDue = tx.dueDate;
             tx.dueDate = newDueDate;
+            capturedEffectiveNewDueDate = newDueDate || capturedEffectiveNewDueDate;
             pushUniqueExt({
               extendedBy: cleanActor,
               previousDueDate: prevDue,
@@ -12760,6 +12801,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
             const effectiveNewDue = tx.pendingExtension?.newDueDate || sharedPendingExt?.newDueDate || newDueDate;
             const prevDue = tx.dueDate;
             tx.dueDate = effectiveNewDue;
+            capturedEffectiveNewDueDate = effectiveNewDue || capturedEffectiveNewDueDate;
             pushUniqueExt({
               extendedBy: cleanActor,
               previousDueDate: prevDue,
@@ -12804,7 +12846,18 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       matchedTargetTx?.isDirectDebt ||
       (matchedTargetTx?.isDirectCashflow && !matchedTargetTx?.isRequestCashflow)
     );
-    if (!isDirectTxExt && cleanCounter && cleanCounter !== cleanActor) {
+    const fallbackCounter = [
+      matchedTargetTx?.pendingExtension?.requestedBy,
+      sharedPendingExt?.requestedBy,
+      matchedTargetTx?.senderUsername,
+      matchedTargetTx?.targetUsername,
+      matchedTargetTx?.contactName,
+    ]
+      .map((v) => String(v || '').trim().toLowerCase().replace(/^@+/, ''))
+      .find((u) => u && u !== cleanActor) || '';
+    const resolvedCounter = (cleanCounter && cleanCounter !== cleanActor) ? cleanCounter : fallbackCounter;
+    const effectiveExtNewDue = capturedEffectiveNewDueDate || matchedTargetTx?.dueDate;
+    if (!isDirectTxExt && resolvedCounter && resolvedCounter !== cleanActor) {
       const extAmt = Math.abs(Number(matchedTargetTx?.remainingAmount ?? matchedTargetTx?.originalAmount ?? matchedTargetTx?.signedAmount ?? 0));
       const extCurr = matchedTargetTx?.originalCurrency || 'USD';
       const extType =
@@ -12815,16 +12868,28 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           : actionType === 'ACCEPT'
           ? 'DEBT_EXTENSION_ACCEPTED'
           : 'DEBT_EXTENSION_REJECTED';
-      const extPhase: 'INCOMING' | 'ACCEPTED' | 'REJECTED' =
-        actionType === 'REQUEST' ? 'INCOMING' : actionType === 'REJECT' ? 'REJECTED' : 'ACCEPTED';
-      const { title: extTitle, message: extMsg } = buildServerUnifiedNotification({
-        kind: 'EXTENSION',
-        phase: extPhase,
-        actorUsername: cleanActor,
-        amount: extAmt,
-        currency: extCurr,
-      });
-      pushServerNotification(cleanCounter, {
+      const { title: extTitle, message: extMsg } =
+        actionType === 'DIRECT_EXTEND'
+          ? buildServerExtensionAppliedNotification({
+              actorUsername: cleanActor,
+              previousDueDate: prevDueDateSnapshot,
+              newDueDate: effectiveExtNewDue,
+              amount: extAmt,
+              currency: extCurr,
+            })
+          : buildServerUnifiedNotification({
+              kind: 'EXTENSION',
+              phase:
+                actionType === 'REQUEST'
+                  ? 'INCOMING'
+                  : actionType === 'ACCEPT'
+                  ? 'ACCEPTED'
+                  : 'REJECTED',
+              actorUsername: cleanActor,
+              amount: extAmt,
+              currency: extCurr,
+            });
+      pushServerNotification(resolvedCounter, {
         id: `ext_${cleanTxId}_${actionType}_${Date.now()}`,
         type: extType,
         title: extTitle,
@@ -12836,7 +12901,8 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           contactName: `@${cleanActor}`,
           counterUsername: cleanActor,
           requestKind: 'EXTENSION',
-          dueDate: newDueDate || matchedTargetTx?.dueDate,
+          previousDueDate: prevDueDateSnapshot || undefined,
+          dueDate: effectiveExtNewDue,
           reason,
         },
       });
@@ -12844,7 +12910,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
 
     const updatedTx = {
       ...matchedTargetTx,
-      dueDate: (actionType === 'DIRECT_EXTEND' || actionType === 'ACCEPT') ? newDueDate : matchedTargetTx.dueDate,
+      dueDate: (actionType === 'DIRECT_EXTEND' || actionType === 'ACCEPT') ? effectiveExtNewDue : matchedTargetTx.dueDate,
     };
 
     return res.json({
@@ -12976,10 +13042,8 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       pushServerNotification(cleanTarget, {
         id: `rem_${transactionId || cleanSender}_${Date.now()}`,
         type: 'DEBT_REMINDER_RECEIVED',
-        title: '🔔 تذكير ودي بموعد سداد دين',
-        message: customMessage
-          ? `تذكير من @${cleanSender}: ${customMessage}`
-          : `أرسل لك @${cleanSender} تذكيراً ودياً بسداد مبلغ (${remAmt} ${remCurr}).`,
+        title: '🔔 تذكير بموعد سداد الدين',
+        message: `أذكركم لسداد المبلغ بقيمة ${remAmt} ${remCurr} ل@${cleanSender} في أسرع وقت ،وشكرا`,
         transactionId: transactionId ? String(transactionId) : undefined,
         meta: {
           amount: remAmt,
@@ -14095,8 +14159,13 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         const isDecrease = deltaAmt < -0.001;
 
         // CASE A: CREDITOR DECREASES DEBT (or updates note/tags with same amount as creditor) -> IMMEDIATE UNILATERAL APPLICATION!
-        // Confirmed dated request cashflows ("مصاريف/عوائد بأجل") ALWAYS require counterparty negotiation/approval!
-        if (!isDatedRequestCashflow && ((isDecrease && actorRole === 'CREDITOR') || (metadataOnly && actorRole === 'CREDITOR'))) {
+        // Confirmed dated request cashflows ("مصاريف/عوائد بأجل") and explicit Negotiation button requests (requireApproval / fromNegotiation) ALWAYS require counterparty approval!
+        const forceRequireApproval = Boolean(
+          req.body?.requireApproval === true ||
+          req.body?.fromNegotiation === true ||
+          req.body?.isNegotiation === true
+        );
+        if (!forceRequireApproval && refTx.status !== 'PENDING_APPROVAL' && !isDatedRequestCashflow && ((isDecrease && actorRole === 'CREDITOR') || (metadataOnly && actorRole === 'CREDITOR'))) {
           const absReduction = Math.abs(deltaAmt);
           const deltaBaseUsd = Math.round((absReduction / rateFromUsd) * 100) / 100;
           let updatedCount = 0;
@@ -14831,8 +14900,22 @@ function convertCrossCurrencyToDebt(
 // 11. PARTIAL REPAYMENT & STRICT OVERPAYMENT PROHIBITION (Retains Due Date on remaining, strictly blocks overpayment with HTTP 400)
 app.post(['/api/transactions/partial-repayment', '/transactions/partial-repayment'], async (req, res) => {
   try {
-    const { debtTransactionId: rawDebtId, transactionId: rawTxId, payerUsername, recipientUsername, paymentAmount, currency, note, paymentCurrency, exchangeRate } = req.body || {};
+    const {
+      debtTransactionId: rawDebtId,
+      transactionId: rawTxId,
+      payerUsername,
+      recipientUsername,
+      paymentAmount,
+      currency,
+      note,
+      paymentCurrency,
+      exchangeRate,
+      isCreditorWaiver: rawIsWaiver,
+      actorUsername: rawActorUsername,
+      counterpartyUsername: rawCounterpartyUsername,
+    } = req.body || {};
     const debtTransactionId = rawDebtId || rawTxId;
+    const isCreditorWaiver = Boolean(rawIsWaiver === true);
     if (!debtTransactionId || paymentAmount === undefined) {
       return res.status(400).json({ success: false, error: 'معرف الدين ومبلغ السداد مطلوبان' });
     }
@@ -14841,7 +14924,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
     if (isNaN(payAmt) || payAmt <= 0) {
       return res.status(400).json({ success: false, error: 'مبلغ السداد يجب أن يكون رقماً موجباً' });
     }
-    if (payAmt < 0.05) {
+    if (!isCreditorWaiver && payAmt < 0.05) {
       return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
     }
 
@@ -14904,13 +14987,26 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       ? 0
       : Math.max(0, Math.round((currentRemaining - settledInDebt) * 100) / 100);
 
-    if (newRemaining > 0 && newRemaining < 0.05) {
+    if (isCreditorWaiver) {
+      if (newRemaining > 0) {
+        const baseUsdRate = SERVER_CURRENCY_RATES_FROM_USD[baseDebtCurrency] || 1.0;
+        const settledUsd = settledInDebt / baseUsdRate;
+        const remainingUsd = newRemaining / baseUsdRate;
+        if (settledInDebt < 0.05 || settledUsd <= 0.05 || newRemaining < 0.05 || remainingUsd <= 0.05) {
+          return res.status(400).json({
+            success: false,
+            error: 'يجب أن يكون مبلغ التخفيض والمبلغ المتبقي أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة',
+          });
+        }
+      }
+    } else if (newRemaining > 0 && newRemaining < 0.05) {
       return res.status(400).json({
         success: false,
         error: 'لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من 0.05 بأي عملة (يرجى سداد كامل المبلغ لتصفية الدين)',
       });
     }
 
+    const nowIso = new Date().toISOString();
     const repaymentRecord = {
       repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       payerUsername: cleanPayer,
@@ -14919,10 +15015,12 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       paymentCurrency: activePaymentCurrency,
       debtCurrency: baseDebtCurrency,
       exchangeRate: isCrossCurrency ? appliedRate : 1.0,
-      date: new Date().toISOString(),
-      note: note || (newRemaining === 0
-        ? `سداد وتصفية كامل الدين بقيمة ${payAmt} ${activePaymentCurrency}`
-        : `سداد جزئي بقيمة ${payAmt} ${activePaymentCurrency}`),
+      date: nowIso,
+      note: note || (isCreditorWaiver
+        ? (newRemaining === 0 ? 'تنازل وإبراء ذمة كامل من الدائن' : `تخفيض من الدائن بقيمة ${payAmt} ${activePaymentCurrency}`)
+        : (newRemaining === 0
+          ? `سداد وتصفية كامل الدين بقيمة ${payAmt} ${activePaymentCurrency}`
+          : `سداد جزئي بقيمة ${payAmt} ${activePaymentCurrency}`)),
     };
 
     let latestHistory: any[] = [];
@@ -14945,21 +15043,99 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
           }
           latestHistory = tx.repaymentHistory;
 
+          if (isCreditorWaiver && note && !String(tx.note || '').includes(String(note))) {
+            tx.note = tx.note ? `${tx.note} • ${note}` : String(note);
+          }
+
           // Original dueDate remains active automatically on remaining balance!
           if (newRemaining <= 0) {
             tx.settled = true;
+            if (!tx.settledAt) tx.settledAt = nowIso;
           }
-          tx.updatedAt = new Date().toISOString();
+          tx.updatedAt = nowIso;
           modified = true;
+
+          if (isCreditorWaiver && Array.isArray(entry.contacts)) {
+            for (const targetContact of entry.contacts) {
+              if (!targetContact) continue;
+              const contactClean = String(targetContact.name || '').toLowerCase().replace(/^@+/, '');
+              const txClean = String(tx.contactName || tx.targetUsername || tx.senderUsername || '').toLowerCase().replace(/^@+/, '');
+              const matchesContact =
+                (tx.contactId && tx.contactId === targetContact.id) ||
+                (contactClean && txClean && (txClean === contactClean || txClean.includes(contactClean) || contactClean.includes(txClean)));
+              if (!matchesContact) continue;
+
+              const seenKeys = new Set<string>();
+              let recalculatedNet = 0;
+              let recalculatedGiven = 0;
+              let recalculatedPaid = 0;
+              for (const t of entry.transactions) {
+                if (t.status !== 'CONFIRMED' || t.settled) continue;
+                const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && Number(t.signedAmount || 0) < 0)) && Boolean(t.dueDate);
+                const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && Number(t.signedAmount || 0) > 0)) && Boolean(t.dueDate);
+                const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+                if (!isRegularDebt && !isDatedExpense && !isDatedIncome) continue;
+                const cKey = t.originalTxId || t.id;
+                if (!cKey || seenKeys.has(cKey)) continue;
+                const tClean = String(t.contactName || t.targetUsername || t.senderUsername || '').toLowerCase().replace(/^@+/, '');
+                const tMatch =
+                  (t.contactId && t.contactId === targetContact.id) ||
+                  tClean === contactClean ||
+                  tClean.includes(contactClean) ||
+                  contactClean.includes(tClean);
+                if (!tMatch) continue;
+                seenKeys.add(cKey);
+                const remAmt = t.remainingAmount !== undefined ? Number(t.remainingAmount) : Number(t.originalAmount ?? Math.abs(t.signedAmount || 0));
+                const remRate = SERVER_CURRENCY_RATES_FROM_USD[String(t.originalCurrency || 'USD').toUpperCase()] || 1.0;
+                const remUsd = Math.round((remAmt / remRate) * 100) / 100;
+                const effectiveSigned = isDatedExpense ? remUsd : isDatedIncome ? -remUsd : (Number(t.signedAmount || 0) >= 0 ? remUsd : -remUsd);
+                recalculatedNet += effectiveSigned;
+                if (effectiveSigned > 0) recalculatedGiven += effectiveSigned;
+                else if (effectiveSigned < 0) recalculatedPaid += Math.abs(effectiveSigned);
+              }
+              targetContact.netBalanceUSD = Math.round(recalculatedNet * 100) / 100;
+              targetContact.totalGivenUSD = Math.round(recalculatedGiven * 100) / 100;
+              targetContact.totalPaidUSD = Math.round(recalculatedPaid * 100) / 100;
+            }
+          }
         }
       }
 
       if (modified) {
-        entry.updatedAt = new Date().toISOString();
+        entry.updatedAt = nowIso;
       }
     }
 
     saveLedgers(ledgers);
+
+    if (isCreditorWaiver) {
+      const cleanWaiverActor = String(rawActorUsername || cleanPayer || '').trim().toLowerCase().replace(/^@+/, '');
+      const explicitCounter = String(rawCounterpartyUsername || recipientUsername || '').trim().toLowerCase().replace(/^@+/, '');
+      let resolvedCounter = explicitCounter;
+      if (!resolvedCounter || resolvedCounter === cleanWaiverActor) {
+        const s = String(debtTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+        const t = String(debtTx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+        resolvedCounter = (s && s !== cleanWaiverActor) ? s : ((t && t !== cleanWaiverActor) ? t : '');
+      }
+      const isDirectTxWaiver = Boolean(debtTx?.isDirectDebt || (debtTx?.isDirectCashflow && !debtTx?.isRequestCashflow));
+      if (!isDirectTxWaiver && cleanWaiverActor && resolvedCounter && resolvedCounter !== cleanWaiverActor) {
+        pushServerNotification(resolvedCounter, {
+          id: `red_${debtTransactionId}_${Date.now()}`,
+          type: 'DEBT_REDUCED',
+          title: 'تم تخفيض مبلغ المعاملة',
+          message: `قام @${cleanWaiverActor} بتخفيض مبلغ المعاملة من ${currentRemaining} ${baseDebtCurrency} الى ${newRemaining} ${baseDebtCurrency}`,
+          transactionId: String(debtTransactionId),
+          meta: {
+            previousAmount: currentRemaining,
+            amount: newRemaining,
+            currency: baseDebtCurrency,
+            contactName: `@${cleanWaiverActor}`,
+            counterUsername: cleanWaiverActor,
+            isWaiverReduction: true,
+          },
+        });
+      }
+    }
 
     return res.json({
       success: true,

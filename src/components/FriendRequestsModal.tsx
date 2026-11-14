@@ -469,7 +469,9 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                     </div>
 
                     <p className="text-xs font-semibold text-slate-700 dark:text-zinc-300 leading-tight">
-                      {isArabic ? 'قام أحد بطلب صداقتك' : 'Someone sent you a friend request'}
+                      {isArabic
+                        ? (req.senderUsername ? `قام @${req.senderUsername.replace(/^@+/, '')} بطلب صداقتك` : 'قام أحد بطلب صداقتك')
+                        : (req.senderUsername ? `@${req.senderUsername.replace(/^@+/, '')} sent you a friend request` : 'Someone sent you a friend request')}
                     </p>
 
                     {/* Action Buttons */}

@@ -1970,7 +1970,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   }`}
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? 'موافقة واعتماد' : 'Approve'}</span>
+                                  <span>{isArabic ? 'قبول' : 'Accept'}</span>
                                 </button>
                                 <button
                                   type="button"
@@ -2199,14 +2199,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           <span>
                                             {isUnderCooldown
                                               ? (isArabic ? `تذكير (بعد ${hoursLeft} س) ⏳` : `Reminder in ${hoursLeft}h ⏳`)
-                                              : (isArabic ? 'تذكير بالسداد 🔔' : 'Reminder 🔔')}
+                                              : (isArabic ? 'تذكير' : 'Remind')}
                                           </span>
                                         </button>
                                       );
                                     })() : null}
 
-                                    {/* Creditor Unilateral Action: Forgive / Reduce Debt (Regular Bilateral Friend Debts only) */}
-                                    {!tx.isRequestCashflow && tx.signedAmount < 0 && (
+                                    {/* Creditor Unilateral Action: Forgive / Reduce (Regular Bilateral Friend Debts & Dated Deferred Income) */}
+                                    {isCreditorSide && (
                                       <button
                                         type="button"
                                         onClick={(e) => {
@@ -2216,7 +2216,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         className="col-span-2 py-2.5 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
                                       >
                                         <HeartHandshake className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                                        <span>{isArabic ? 'إجراءات الدائن: التنازل أو التخفيض 🤝' : 'Creditor: Forgive / Reduce Debt 🤝'}</span>
+                                        <span>
+                                          {isArabic ? 'تنازل' : 'Waive'}
+                                        </span>
                                       </button>
                                     )}
 
@@ -2250,7 +2252,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                             <span>
                                               {isMaxNegotiations
                                                 ? (isArabic ? 'تم استنفاد جولات التفاوض (3/3 خلال 24 ساعة)' : 'Max negotiations reached (3/3 in 24h)')
-                                                : (isArabic ? `تعديل / مفاوضة على المبلغ (${negRounds}/3)` : `Modify / Negotiate Amount (${negRounds}/3)`)}
+                                                : (isArabic ? `طلب تعديل المعاملة (${negRounds}/3)` : `Request Transaction Edit (${negRounds}/3)`)}
                                             </span>
                                           </button>
                                         </div>
@@ -2662,6 +2664,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const isUnsettledDatedRequest = Boolean(
                               tx.isRequestCashflow &&
                               tx.dueDate &&
+                              tx.status === 'CONFIRMED' &&
+                              tx.pendingAmountModification?.status !== 'PENDING' &&
                               !isFullySettled
                             );
 
@@ -2685,7 +2689,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   className="w-full py-2 px-3 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95"
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? 'تعديل المعاملة' : 'Edit Entry'}</span>
+                                  <span>
+                                    {isUnsettledDatedRequest
+                                      ? (isArabic ? 'طلب تعديل المعاملة' : 'Request Transaction Edit')
+                                      : (isArabic ? 'تعديل المعاملة' : 'Edit Entry')}
+                                  </span>
                                 </button>
                               </div>
                             );

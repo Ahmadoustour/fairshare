@@ -16,6 +16,7 @@ import {
   XCircle,
   AlertCircle,
   Filter,
+  HeartHandshake,
 } from 'lucide-react';
 import { AppNotification, NotificationType } from '../types';
 import {
@@ -23,6 +24,7 @@ import {
   isSettlementNotification,
   buildUnifiedRequestNotification,
   buildUnifiedDeadlineNotification,
+  buildExtensionAppliedNotification,
   RequestKind,
   DeadlineStage,
 } from '../services/notificationService';
@@ -103,6 +105,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         n.type === 'DEBT_EXTENSION_ACCEPTED' ||
         n.type === 'DEBT_EXTENSION_REJECTED' ||
         n.type === 'DEBT_EXTENDED' ||
+        n.type === 'DEBT_REDUCED' ||
         n.type === 'DEBT_MODIFICATION_REQUESTED' ||
         n.type === 'DEBT_MODIFICATION_ACCEPTED' ||
         n.type === 'DEBT_MODIFICATION_REJECTED'
@@ -113,8 +116,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         n.type === 'SECURITY_EMAIL_CHANGED' ||
         n.type === 'SECURITY_PASSWORD_CHANGED' ||
         n.type === 'SECURITY_LOGIN_DETECTED' ||
-        n.type === 'ACCOUNT_CREATED' ||
-        n.type === 'ACCOUNT_SWITCHED'
+        n.type === 'ACCOUNT_CREATED'
       );
     }
     if (filter === 'TRANSACTIONS') {
@@ -150,6 +152,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
       case 'DEBT_EXTENSION_ACCEPTED':
       case 'DEBT_MODIFICATION_ACCEPTED':
         return <CheckCircle2 className="w-4 h-4 text-emerald-500" />;
+      case 'DEBT_REDUCED':
+        return <HeartHandshake className="w-4 h-4 text-emerald-500" />;
       case 'DEBT_EXTENSION_REJECTED':
       case 'DEBT_MODIFICATION_REJECTED':
         return <XCircle className="w-4 h-4 text-rose-500" />;
@@ -160,7 +164,6 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         return <ShieldAlert className="w-4 h-4 text-amber-500" />;
       case 'SECURITY_LOGIN_DETECTED':
       case 'ACCOUNT_CREATED':
-      case 'ACCOUNT_SWITCHED':
         return <UserCheck className="w-4 h-4 text-emerald-500" />;
       case 'FRIEND_REQUEST_RECEIVED':
       case 'FRIEND_REQUEST_ACCEPTED':
@@ -217,8 +220,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         return {
           title: arabicMode ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: arabicMode
-            ? 'تم تغيير كلمة مرور حسابك بنجاح. فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
-            : 'Your account password was updated successfully. 24-hour security cool-down is active.',
+            ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
+            : 'Your account password was updated successfully. 24-hour security cool-down is active to protect your account.',
         };
       }
       case 'SECURITY_EMAIL_CHANGED': {
@@ -232,16 +235,6 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
             : (email
                 ? `Your account email address was successfully updated to (${email}).`
                 : 'Your account email was successfully updated.'),
-        };
-      }
-      case 'ACCOUNT_SWITCHED': {
-        const nameMatch = item.message?.match(/profile "([^"]+)"/i) || item.message?.match(/بروفايل "([^"]+)"/i);
-        const name = nameMatch ? nameMatch[1] : '';
-        return {
-          title: arabicMode ? '🔄 تم تبديل الحساب النشط' : '🔄 Account Switched',
-          message: arabicMode
-            ? `تم التبديل إلى بروفايل${name ? ` "${name}"` : ''}.`
-            : `Switched active profile${name ? ` to "${name}"` : ''}.`,
         };
       }
       case 'TRANSACTION_CONFIRMED': {
@@ -337,8 +330,25 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           message: item.message || (arabicMode ? 'تم تسجيل المعاملة بنجاح.' : 'Payment recorded successfully.'),
         };
       }
-      case 'DEBT_EXTENSION_ACCEPTED':
       case 'DEBT_EXTENDED': {
+        const actor = item.meta?.counterUsername || item.meta?.contactName;
+        const newDue = item.meta?.dueDate || item.meta?.requestedDueDate;
+        if (newDue || item.meta?.previousDueDate) {
+          return buildExtensionAppliedNotification({
+            actorUsername: actor,
+            previousDueDate: item.meta?.previousDueDate,
+            newDueDate: newDue,
+            amount: item.meta?.amount,
+            currency: item.meta?.currency,
+            isArabic: arabicMode,
+          });
+        }
+        return {
+          title: arabicMode ? 'تم تمديد مهلة المعاملة' : 'Transaction Deadline Extended',
+          message: item.message,
+        };
+      }
+      case 'DEBT_EXTENSION_ACCEPTED': {
         const actor = item.meta?.counterUsername || item.meta?.contactName;
         if (actor || item.meta?.amount !== undefined) {
           return buildUnifiedRequestNotification({
@@ -352,6 +362,25 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         }
         return {
           title: item.title || (arabicMode ? '✅ تم قبول طلب تمديد مهلة' : '✅ Accepted: extension request'),
+          message: item.message,
+        };
+      }
+      case 'DEBT_REDUCED': {
+        const actor = String(item.meta?.counterUsername || item.meta?.contactName || '').trim().replace(/^@+/, '');
+        const handle = actor ? `@${actor}` : (arabicMode ? 'الطرف الآخر' : 'counterparty');
+        const curr = item.meta?.currency || 'USD';
+        const oldAmt = item.meta?.previousAmount;
+        const newAmt = item.meta?.amount;
+        if (oldAmt !== undefined && newAmt !== undefined) {
+          return {
+            title: arabicMode ? 'تم تخفيض مبلغ المعاملة' : 'Transaction Amount Reduced',
+            message: arabicMode
+              ? `قام ${handle} بتخفيض مبلغ المعاملة من ${oldAmt} ${curr} الى ${newAmt} ${curr}`
+              : `${handle} reduced the transaction amount from ${oldAmt} ${curr} to ${newAmt} ${curr}`,
+          };
+        }
+        return {
+          title: item.title || (arabicMode ? 'تم تخفيض مبلغ المعاملة' : 'Transaction Amount Reduced'),
           message: item.message,
         };
       }
@@ -390,16 +419,16 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         };
       }
       case 'DEBT_REMINDER_RECEIVED': {
-        const contact = item.meta?.contactName;
+        const sender = String(item.meta?.counterUsername || item.meta?.contactName || '').trim().replace(/^@+/, '');
         const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
         let msg = item.message;
-        if (contact && amt) {
+        if (sender && amt) {
           msg = arabicMode
-            ? `أرسل لك ${contact} تذكيراً لطيفاً بموعد سداد الدين (${amt}).`
-            : `${contact} sent you a polite reminder for payment of (${amt}).`;
+            ? `أذكركم لسداد المبلغ بقيمة ${amt} ل@${sender} في أسرع وقت ،وشكرا`
+            : `Reminder to pay the amount of ${amt} to @${sender} as soon as possible, thank you`;
         }
         return {
-          title: arabicMode ? '🔔 تذكير لطيف بموعد سداد الدين' : '🔔 Debt Payment Reminder',
+          title: arabicMode ? '🔔 تذكير بموعد سداد الدين' : '🔔 Debt Payment Reminder',
           message: msg,
         };
       }
@@ -436,8 +465,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         return {
           title: arabicMode ? 'قام أحد بطلب صداقتك' : 'Someone sent you a friend request',
           message: arabicMode
-            ? (sender ? `قام أحد بطلب صداقتك (@${sender})` : 'قام أحد بطلب صداقتك')
-            : (sender ? `Someone sent you a friend request (@${sender})` : 'Someone sent you a friend request'),
+            ? (sender ? `قام @${sender} بطلب صداقتك` : 'قام أحد بطلب صداقتك')
+            : (sender ? `@${sender} sent you a friend request` : 'Someone sent you a friend request'),
         };
       }
       case 'FRIEND_REQUEST_ACCEPTED': {
@@ -445,12 +474,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         return {
           title: arabicMode ? '✓ تم قبول طلب الصداقة' : '✓ Friend Request Accepted',
           message: arabicMode
-            ? (sender
-                ? `وافق @${sender} على طلب صداقتك وأصبح بإمكانكما تسجيل الديون المشتركة.`
-                : 'تم قبول طلب الصداقة بنجاح.')
-            : (sender
-                ? `@${sender} accepted your friend request. You can now record shared debts.`
-                : 'Friend request accepted.'),
+            ? (sender ? `وافق @${sender} على طلب صداقتك` : 'تم قبول طلب الصداقة')
+            : (sender ? `@${sender} accepted your friend request` : 'Friend request accepted'),
         };
       }
       case 'DEBT_MODIFICATION_REQUESTED': {
@@ -758,7 +783,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 )}
 
                 {item.type === 'DEBT_EXPIRED' && item.transactionId && (() => {
-                  const isCreditorAlert = item.meta?.role === 'CREDITOR' || item.message?.includes('استحقاق الدين');
+                  const isCreditorAlert = item.meta?.role === 'CREDITOR' || item.message?.includes('استحقاق الدين') || item.message?.includes('استلام العائد');
                   return (
                   <div className="mt-3 pt-2.5 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center gap-2">
                     {isCreditorAlert && !item.meta?.isDirect && onOpenReminderModal ? (
@@ -771,7 +796,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                         className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
                       >
                         <Send className="w-3 h-3" />
-                        <span>{isArabic ? 'إرسال تذكير بالسداد 🔔' : 'Send Payment Reminder 🔔'}</span>
+                        <span>{isArabic ? 'تذكير' : 'Remind'}</span>
                       </button>
                     ) : onOpenTransactionDetails ? (
                       <button

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { HeartHandshake, ShieldCheck, CheckCircle2, X, Sparkles, ArrowDown } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatCurrencyValue, formatRawInCurrency, CURRENCY_CONFIG } from '../utils/currencyRates';
+import { formatCurrencyValue, formatRawInCurrency, convertBetweenCurrencies, CURRENCY_CONFIG } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { parseSignedAmount } from '../utils/smartParser';
 
@@ -65,23 +65,29 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
     if (isSubmitting) return;
 
     if (actionType === 'PARTIAL_REDUCTION') {
-      if (validReduction < 0.05) {
-        setError(isArabic ? 'لا يمكن أن يكون مبلغ التخفيض أقل من 0.05 بأي عملة' : 'Reduction amount cannot be less than 0.05 in any currency');
+      const reductionUSD = convertBetweenCurrencies(validReduction, activeCurrency, 'USD');
+      if (validReduction < 0.05 || reductionUSD <= 0.05) {
+        setError(
+          isArabic
+            ? 'يجب أن يكون مبلغ التخفيض أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة'
+            : 'Reduction amount must be strictly greater than $0.05 USD, or choose Full Waiver to zero out'
+        );
         return;
       }
       if (validReduction >= rawOriginalAmount) {
         setError(
           isArabic
-            ? 'مبلغ التخفيض يغطي كامل الدين أو يزيد عنه، يرجى اختيار التنازل الكامل بدلاً من ذلك'
-            : 'Reduction covers the whole debt, please choose Full Waiver instead'
+            ? 'مبلغ التخفيض يغطي كامل المبلغ أو يزيد عنه، يرجى اختيار التنازل الكامل لتصفير المعاملة'
+            : 'Reduction covers the whole amount, please choose Full Waiver to zero out'
         );
         return;
       }
-      if (remainingAfter > 0 && remainingAfter < 0.05) {
+      const remainingUSD = convertBetweenCurrencies(remainingAfter, activeCurrency, 'USD');
+      if (remainingAfter > 0 && (remainingAfter < 0.05 || remainingUSD <= 0.05)) {
         setError(
           isArabic
-            ? 'المبلغ المتبقي بعد التخفيض لا يمكن أن يكون أقل من 0.05 (يرجى اختيار التنازل الكامل بدلاً من ذلك)'
-            : 'Remaining debt after reduction cannot be less than 0.05 (please choose Full Waiver instead)'
+            ? 'يجب أن يكون المبلغ المتبقي بعد التخفيض أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة'
+            : 'Remaining balance after reduction must be strictly greater than $0.05 USD, or choose Full Waiver to zero out'
         );
         return;
       }
@@ -129,11 +135,11 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
         {/* Current Debt Card */}
         <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-1">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
-            <span>{isArabic ? 'الطرف المدين:' : 'Debtor:'}</span>
+            <span>{transaction.isRequestCashflow ? (isArabic ? 'الطرف الآخر:' : 'Counterparty:') : (isArabic ? 'الطرف المدين:' : 'Debtor:')}</span>
             <span className="font-bold text-slate-800 dark:text-zinc-200">{transaction.contactName}</span>
           </div>
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
-            <span>{isArabic ? 'قيمة الدين الحالية:' : 'Current Debt Amount:'}</span>
+            <span>{transaction.isRequestCashflow ? (isArabic ? 'القيمة الحالية:' : 'Current Amount:') : (isArabic ? 'قيمة الدين الحالية:' : 'Current Debt Amount:')}</span>
             <span className="font-mono font-bold text-sm text-rose-600 dark:text-rose-400">
               {formatRawInCurrency(rawOriginalAmount, activeCurrency, isArabic)}
             </span>

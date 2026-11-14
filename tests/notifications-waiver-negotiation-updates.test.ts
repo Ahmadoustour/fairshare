@@ -1,0 +1,718 @@
+import request from 'supertest';
+import { app } from '../api/index.ts';
+import {
+  notificationService,
+  isSettlementNotification,
+  buildExtensionAppliedNotification,
+  formatNotificationDateTime,
+} from '../src/services/notificationService.ts';
+
+if (typeof (global as any).localStorage === 'undefined') {
+  const store: Record<string, string> = {};
+  (global as any).localStorage = {
+    getItem: (key: string) => (key in store ? store[key] : null),
+    setItem: (key: string, value: string) => {
+      store[key] = String(value);
+    },
+    removeItem: (key: string) => {
+      delete store[key];
+    },
+    clear: () => {
+      Object.keys(store).forEach((k) => delete store[k]);
+    },
+    key: (i: number) => Object.keys(store)[i] ?? null,
+    get length() {
+      return Object.keys(store).length;
+    },
+  };
+}
+
+describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Approval & System Notifications', () => {
+  const ts = Date.now();
+  const uCreditor = `cred_nwn_${ts}`;
+  const uDebtor = `debt_nwn_${ts}`;
+  let credUser: any;
+  let debtUser: any;
+
+  beforeAll(async () => {
+    const r1 = await request(app).post('/api/auth/register-init').send({
+      username: uCreditor,
+      email: `${uCreditor}@example.com`,
+      password: 'Password123!',
+      name: 'Creditor User',
+    });
+    const r2 = await request(app).post('/api/auth/register-init').send({
+      username: uDebtor,
+      email: `${uDebtor}@example.com`,
+      password: 'Password123!',
+      name: 'Debtor User',
+    });
+    credUser = r1.body.user || { id: uCreditor, username: uCreditor, name: 'Creditor User' };
+    debtUser = r2.body.user || { id: uDebtor, username: uDebtor, name: 'Debtor User' };
+
+    await request(app).post('/api/friends/send-request').send({
+      senderUsername: uCreditor,
+      targetUsername: uDebtor,
+    });
+    const reqs = await request(app).get(`/api/friends/requests?username=${uDebtor}`);
+    const pending = (reqs.body.incoming || []).find((r: any) => r.senderUsername === uCreditor);
+    if (pending) {
+      await request(app).post('/api/friends/respond').send({
+        requestId: pending.id,
+        action: 'ACCEPT',
+        username: uDebtor,
+        userId: debtUser.id,
+      });
+    }
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  test('1. Friend request & accept notifications use exact user copy and go only to target recipient', async () => {
+    const uA = `fr_a_${ts}`;
+    const uB = `fr_b_${ts}`;
+    await request(app).post('/api/auth/register-init').send({
+      username: uA,
+      email: `${uA}@example.com`,
+      password: 'Password123!',
+      name: 'User A',
+    });
+    await request(app).post('/api/auth/register-init').send({
+      username: uB,
+      email: `${uB}@example.com`,
+      password: 'Password123!',
+      name: 'User B',
+    });
+
+    await request(app).post('/api/friends/send-request').send({
+      senderUsername: uA,
+      targetUsername: uB,
+    });
+
+    const bNotifs = await request(app).get(`/api/notifications?username=${uB}`);
+    const aNotifsBefore = await request(app).get(`/api/notifications?username=${uA}`);
+    const recvNotif = bNotifs.body.notifications.find((n: any) => n.type === 'FRIEND_REQUEST_RECEIVED');
+    expect(recvNotif).toBeDefined();
+    expect(recvNotif.message).toBe(`قام @${uA} بطلب صداقتك`);
+    expect(aNotifsBefore.body.notifications.some((n: any) => n.type === 'FRIEND_REQUEST_RECEIVED')).toBe(false);
+
+    const reqs = await request(app).get(`/api/friends/requests?username=${uB}`);
+    const reqItem = reqs.body.incoming.find((r: any) => r.senderUsername === uA);
+    expect(reqItem).toBeDefined();
+
+    await request(app).post('/api/friends/respond').send({
+      requestId: reqItem.id,
+      action: 'ACCEPT',
+      username: uB,
+    });
+
+    const aNotifsAfter = await request(app).get(`/api/notifications?username=${uA}`);
+    const bNotifsAfter = await request(app).get(`/api/notifications?username=${uB}`);
+    const accNotif = aNotifsAfter.body.notifications.find((n: any) => n.type === 'FRIEND_REQUEST_ACCEPTED');
+    expect(accNotif).toBeDefined();
+    expect(accNotif.message).toBe(`وافق @${uB} على طلب صداقتك`);
+    expect(bNotifsAfter.body.notifications.some((n: any) => n.type === 'FRIEND_REQUEST_ACCEPTED')).toBe(false);
+  });
+
+  test('2. Direct creditor extension & accepted debtor extension include old/new dates in notification copy', async () => {
+    const txId = `tx_ext_dates_${ts}`;
+    const due1 = new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString();
+    const due2 = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+    const due3 = new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString();
+
+    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      senderUserId: credUser.id,
+      senderUsername: uCreditor,
+      senderName: credUser.name,
+      targetUsername: uDebtor,
+      transaction: {
+        id: txId,
+        contactName: `@${uDebtor}`,
+        signedAmount: -120,
+        originalAmount: 120,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        date: new Date().toISOString(),
+        dueDate: due1,
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    const conf1 = await request(app).post('/api/transactions/respond-online').send({
+      transactionId: txId,
+      responderUsername: uDebtor,
+      senderUsername: uCreditor,
+      actionType: 'CONFIRM',
+    });
+    expect(conf1.status).toBe(200);
+
+    // Direct extension by creditor
+    const extDirect = await request(app).post('/api/transactions/extend-debt').send({
+      transactionId: txId,
+      requestedBy: uCreditor,
+      counterpartyUsername: uDebtor,
+      actionType: 'DIRECT_EXTEND',
+      newDueDate: due2,
+      reason: 'Creditor extended directly',
+    });
+    expect(extDirect.status).toBe(200);
+
+    const debtPoll1 = await request(app).get(`/api/notifications?username=${uDebtor}`);
+    const extDirNotif = debtPoll1.body.notifications.find(
+      (n: any) => n.transactionId === txId && n.type === 'DEBT_EXTENDED'
+    );
+    expect(extDirNotif).toBeDefined();
+    expect(extDirNotif.title).toBe('تم تمديد مهلة المعاملة');
+    expect(extDirNotif.message).toBe(
+      `قام @${uCreditor} بتمديد مهلة المعاملة من ${formatNotificationDateTime(due1, true)} الى ${formatNotificationDateTime(due2, true)} بمبلغ (120 USD)`
+    );
+
+    // Debtor requests extension -> Creditor accepts
+    await request(app).post('/api/transactions/extend-debt').send({
+      transactionId: txId,
+      requestedBy: uDebtor,
+      counterpartyUsername: uCreditor,
+      actionType: 'REQUEST',
+      newDueDate: due3,
+      reason: 'Need one more week',
+    });
+    const extAccept = await request(app).post('/api/transactions/extend-debt').send({
+      transactionId: txId,
+      requestedBy: uCreditor,
+      counterpartyUsername: uDebtor,
+      actionType: 'ACCEPT',
+    });
+    expect(extAccept.status).toBe(200);
+
+    const debtPoll2 = await request(app).get(`/api/notifications?username=${uDebtor}`);
+    const extAccNotif = debtPoll2.body.notifications.find(
+      (n: any) => n.transactionId === txId && n.type === 'DEBT_EXTENSION_ACCEPTED'
+    );
+    expect(extAccNotif).toBeDefined();
+    expect(extAccNotif.title).toBe('✅ تم قبول طلب تمديد مهلة');
+    expect(extAccNotif.message).toBe(`وافق @${uCreditor} على طلب تمديد مهلة بمبلغ (120 USD).`);
+
+    // Client helper parity check
+    const helper = buildExtensionAppliedNotification({
+      actorUsername: uCreditor,
+      previousDueDate: due1,
+      newDueDate: due2,
+      amount: 120,
+      currency: 'USD',
+      isArabic: true,
+    });
+    expect(helper.title).toBe('تم تمديد مهلة المعاملة');
+    expect(helper.message).toBe(extDirNotif.message);
+  });
+
+  test('3. Waiver/Reduction on debt & dated income: enforces >$0.05 USD or Full Zero-Out and notifies debtor/payer with DEBT_REDUCED', async () => {
+    const txId = `tx_waiver_rules_${ts}`;
+    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      senderUserId: credUser.id,
+      senderUsername: uCreditor,
+      senderName: credUser.name,
+      targetUsername: uDebtor,
+      transaction: {
+        id: txId,
+        contactName: `@${uDebtor}`,
+        signedAmount: -10,
+        originalAmount: 10,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    const conf2 = await request(app).post('/api/transactions/respond-online').send({
+      transactionId: txId,
+      responderUsername: uDebtor,
+      senderUsername: uCreditor,
+      actionType: 'CONFIRM',
+    });
+    expect(conf2.status).toBe(200);
+
+    // Reject partial reduction that reduces by exactly $0.05 USD (must be strictly > $0.05)
+    const badReduceExact = await request(app).post('/api/transactions/partial-repayment').send({
+      debtTransactionId: txId,
+      payerUsername: uCreditor,
+      recipientUsername: uDebtor,
+      paymentAmount: 0.05,
+      currency: 'USD',
+      isCreditorWaiver: true,
+      actorUsername: uCreditor,
+      counterpartyUsername: uDebtor,
+    });
+    expect(badReduceExact.status).toBe(400);
+
+    // Reject partial reduction leaving exactly $0.05 USD remaining
+    const badRemExact = await request(app).post('/api/transactions/partial-repayment').send({
+      debtTransactionId: txId,
+      payerUsername: uCreditor,
+      recipientUsername: uDebtor,
+      paymentAmount: 9.95,
+      currency: 'USD',
+      isCreditorWaiver: true,
+      actorUsername: uCreditor,
+      counterpartyUsername: uDebtor,
+    });
+    expect(badRemExact.status).toBe(400);
+
+    // Valid partial reduction: 10 USD -> 4 USD (waive 6 USD)
+    const okPartial = await request(app).post('/api/transactions/partial-repayment').send({
+      debtTransactionId: txId,
+      payerUsername: uCreditor,
+      recipientUsername: uDebtor,
+      paymentAmount: 6,
+      currency: 'USD',
+      isCreditorWaiver: true,
+      actorUsername: uCreditor,
+      counterpartyUsername: uDebtor,
+    });
+    expect(okPartial.status).toBe(200);
+    expect(okPartial.body.remainingAmount).toBe(4);
+
+    // Debtor receives DEBT_REDUCED notification; Creditor does NOT; and isSettlementNotification does NOT strip it
+    const debtNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`);
+    const credNotifs = await request(app).get(`/api/notifications?username=${uCreditor}`);
+    const redNotif = debtNotifs.body.notifications.find(
+      (n: any) => n.transactionId === txId && n.type === 'DEBT_REDUCED'
+    );
+    expect(redNotif).toBeDefined();
+    expect(redNotif.title).toBe('تم تخفيض مبلغ المعاملة');
+    expect(redNotif.message).toBe(`قام @${uCreditor} بتخفيض مبلغ المعاملة من 10 USD الى 4 USD`);
+    expect(isSettlementNotification(redNotif)).toBe(false);
+    expect(credNotifs.body.notifications.some((n: any) => n.transactionId === txId && n.type === 'DEBT_REDUCED')).toBe(false);
+
+    // Dated income ("عائد بأجل") zero-out waiver
+    const incTxId = `tx_dated_inc_waiver_${ts}`;
+    const dueInc = new Date(Date.now() + 5 * 24 * 3600 * 1000).toISOString();
+    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      senderUserId: credUser.id,
+      senderUsername: uCreditor,
+      senderName: credUser.name,
+      targetUsername: uDebtor,
+      transaction: {
+        id: incTxId,
+        contactName: `@${uDebtor}`,
+        signedAmount: 50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        category: 'Other',
+        flowType: 'INCOME',
+        requestCashflowKind: 'INCOME',
+        isRequestCashflow: true,
+        isDirectCashflow: false,
+        dueDate: dueInc,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    const conf3 = await request(app).post('/api/transactions/respond-online').send({
+      transactionId: incTxId,
+      responderUsername: uDebtor,
+      senderUsername: uCreditor,
+      actionType: 'CONFIRM',
+    });
+    expect(conf3.status).toBe(200);
+
+    const fullWaiveInc = await request(app).post('/api/transactions/partial-repayment').send({
+      debtTransactionId: incTxId,
+      payerUsername: uCreditor,
+      recipientUsername: uDebtor,
+      paymentAmount: 50,
+      currency: 'USD',
+      isCreditorWaiver: true,
+      actorUsername: uCreditor,
+      counterpartyUsername: uDebtor,
+    });
+    expect(fullWaiveInc.status).toBe(200);
+    expect(fullWaiveInc.body.remainingAmount).toBe(0);
+    expect(fullWaiveInc.body.isSettled).toBe(true);
+
+    const debtIncNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`);
+    const incRedNotif = debtIncNotifs.body.notifications.find(
+      (n: any) => n.transactionId === incTxId && n.type === 'DEBT_REDUCED'
+    );
+    expect(incRedNotif).toBeDefined();
+    expect(incRedNotif.title).toBe('تم تخفيض مبلغ المعاملة');
+    expect(incRedNotif.message).toBe(`قام @${uCreditor} بتخفيض مبلغ المعاملة من 50 USD الى 0 USD`);
+  });
+
+  test('4. Negotiate decrease with requireApproval=true sends PENDING request + unified notification instead of applying immediately', async () => {
+    const txId = `tx_neg_req_${ts}`;
+    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      senderUserId: credUser.id,
+      senderUsername: uCreditor,
+      senderName: credUser.name,
+      targetUsername: uDebtor,
+      transaction: {
+        id: txId,
+        contactName: `@${uDebtor}`,
+        signedAmount: -200,
+        originalAmount: 200,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    const conf4 = await request(app).post('/api/transactions/respond-online').send({
+      transactionId: txId,
+      responderUsername: uDebtor,
+      senderUsername: uCreditor,
+      actionType: 'CONFIRM',
+    });
+    expect(conf4.status).toBe(200);
+
+    const negRes = await request(app).post('/api/transactions/modify-debt').send({
+      transactionId: txId,
+      actorUsername: uCreditor,
+      counterpartyUsername: uDebtor,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 150,
+      currency: 'USD',
+      reason: 'Negotiate decrease via Negotiate button',
+      requireApproval: true,
+      fromNegotiation: true,
+    });
+    expect(negRes.status).toBe(200);
+    expect(negRes.body.appliedImmediately).toBe(false);
+    expect(negRes.body.requiresApproval).toBe(true);
+
+    const debtNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`);
+    const modNotif = debtNotifs.body.notifications.find(
+      (n: any) => n.transactionId === txId && n.type === 'DEBT_MODIFICATION_REQUESTED'
+    );
+    expect(modNotif).toBeDefined();
+    expect(modNotif.title).toBe('📩 لديك طلب تعديل جديد');
+    expect(modNotif.message).toBe(`أرسل لك @${uCreditor} طلب تعديل بمبلغ (150 USD) بانتظار موافقتك.`);
+  });
+
+  test('5. Manual Reminder notification uses exact requested Arabic copy and goes only to debtor', async () => {
+    const txId = `tx_rem_copy_${ts}`;
+    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      senderUserId: credUser.id,
+      senderUsername: uCreditor,
+      senderName: credUser.name,
+      targetUsername: uDebtor,
+      transaction: {
+        id: txId,
+        contactName: `@${uDebtor}`,
+        signedAmount: -85,
+        originalAmount: 85,
+        originalCurrency: 'SAR',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    const conf5 = await request(app).post('/api/transactions/respond-online').send({
+      transactionId: txId,
+      responderUsername: uDebtor,
+      senderUsername: uCreditor,
+      actionType: 'CONFIRM',
+    });
+    expect(conf5.status).toBe(200);
+
+    const remRes = await request(app)
+      .post('/api/transactions/send-debt-reminder')
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        transactionId: txId,
+        senderUsername: uCreditor,
+        targetUsername: uDebtor,
+        amount: 85,
+        currency: 'SAR',
+      });
+    expect(remRes.status).toBe(200);
+
+    const debtNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`);
+    const credNotifs = await request(app).get(`/api/notifications?username=${uCreditor}`);
+    const remNotif = debtNotifs.body.notifications.find(
+      (n: any) => n.transactionId === txId && n.type === 'DEBT_REMINDER_RECEIVED'
+    );
+    expect(remNotif).toBeDefined();
+    expect(remNotif.title).toBe('🔔 تذكير بموعد سداد الدين');
+    expect(remNotif.message).toBe(
+      `أذكركم لسداد المبلغ بقيمة 85 SAR ل@${uCreditor} في أسرع وقت ،وشكرا`
+    );
+    expect(credNotifs.body.notifications.some((n: any) => n.type === 'DEBT_REMINDER_RECEIVED' && n.transactionId === txId)).toBe(false);
+  });
+
+  test('6. ACCOUNT_SWITCHED is eliminated and notifications remain strictly isolated per account', () => {
+    const accA = `acc_iso_a_${ts}`;
+    const accB = `acc_iso_b_${ts}`;
+
+    notificationService.addNotification(
+      {
+        type: 'ACCOUNT_SWITCHED' as any,
+        title: '🔄 تم تبديل الحساب النشط',
+        message: 'تم التبديل',
+      },
+      accA
+    );
+    notificationService.addNotification(
+      {
+        type: 'DEBT_REDUCED',
+        title: 'تم تخفيض مبلغ المعاملة',
+        message: `قام @${uCreditor} بتخفيض مبلغ المعاملة من 100 USD الى 60 USD`,
+        meta: { previousAmount: 100, amount: 60, currency: 'USD', counterUsername: uCreditor },
+      },
+      accA
+    );
+    notificationService.addNotification(
+      {
+        type: 'SECURITY_PASSWORD_CHANGED',
+        title: '🔐 تم تغيير كلمة المرور',
+        message: 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.',
+      },
+      accB
+    );
+
+    const listA = notificationService.getNotifications(accA);
+    const listB = notificationService.getNotifications(accB);
+    expect(listA.some((n: any) => n.type === 'ACCOUNT_SWITCHED')).toBe(false);
+    expect(listA.length).toBe(1);
+    expect(listA[0].type).toBe('DEBT_REDUCED');
+    expect(listB.length).toBe(1);
+    expect(listB[0].type).toBe('SECURITY_PASSWORD_CHANGED');
+
+    notificationService.clearAccountNotifications(accA);
+    expect(notificationService.getNotifications(accA).length).toBe(0);
+    expect(notificationService.getNotifications(accB).length).toBe(1);
+  });
+
+  test('7. Extension notifications (DIRECT_EXTEND, REQUEST, ACCEPT, REJECT) go strictly to recipient and never actor', async () => {
+    const txId = `tx_ext_recip_only_${ts}`;
+    const due1 = new Date(Date.now() + 4 * 24 * 3600 * 1000).toISOString();
+    const due2 = new Date(Date.now() + 8 * 24 * 3600 * 1000).toISOString();
+    const due3 = new Date(Date.now() + 12 * 24 * 3600 * 1000).toISOString();
+    const due4 = new Date(Date.now() + 16 * 24 * 3600 * 1000).toISOString();
+
+    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      senderUserId: credUser.id,
+      senderUsername: uCreditor,
+      senderName: credUser.name,
+      targetUsername: uDebtor,
+      transaction: {
+        id: txId,
+        contactName: `@${uDebtor}`,
+        signedAmount: -90,
+        originalAmount: 90,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        date: new Date().toISOString(),
+        dueDate: due1,
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    const conf7 = await request(app).post('/api/transactions/respond-online').send({
+      transactionId: txId,
+      responderUsername: uDebtor,
+      senderUsername: uCreditor,
+      actionType: 'CONFIRM',
+    });
+    expect(conf7.status).toBe(200);
+
+    // 1) DIRECT_EXTEND by creditor (even if counterpartyUsername is erroneously set to uCreditor, fallback sends only to uDebtor)
+    const dirRes = await request(app).post('/api/transactions/extend-debt').send({
+      transactionId: txId,
+      requestedBy: uCreditor,
+      counterpartyUsername: uCreditor,
+      actionType: 'DIRECT_EXTEND',
+      newDueDate: due2,
+    });
+    expect(dirRes.status).toBe(200);
+
+    let credN = (await request(app).get(`/api/notifications?username=${uCreditor}`)).body.notifications.filter(
+      (n: any) => n.transactionId === txId
+    );
+    let debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`)).body.notifications.filter(
+      (n: any) => n.transactionId === txId
+    );
+    expect(credN.some((n: any) => n.type === 'DEBT_EXTENDED')).toBe(false);
+    expect(debtN.some((n: any) => n.type === 'DEBT_EXTENDED')).toBe(true);
+
+    // 2) REQUEST by debtor -> goes ONLY to creditor
+    const reqRes = await request(app).post('/api/transactions/extend-debt').send({
+      transactionId: txId,
+      requestedBy: uDebtor,
+      actionType: 'REQUEST',
+      newDueDate: due3,
+    });
+    expect(reqRes.status).toBe(200);
+
+    credN = (await request(app).get(`/api/notifications?username=${uCreditor}`)).body.notifications.filter(
+      (n: any) => n.transactionId === txId
+    );
+    debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`)).body.notifications.filter(
+      (n: any) => n.transactionId === txId
+    );
+    expect(credN.some((n: any) => n.type === 'DEBT_EXTENSION_REQUESTED')).toBe(true);
+    expect(debtN.some((n: any) => n.type === 'DEBT_EXTENSION_REQUESTED')).toBe(false);
+
+    // 3) REJECT by creditor -> goes ONLY to debtor
+    const rejRes = await request(app).post('/api/transactions/extend-debt').send({
+      transactionId: txId,
+      requestedBy: uCreditor,
+      actionType: 'REJECT',
+    });
+    expect(rejRes.status).toBe(200);
+
+    credN = (await request(app).get(`/api/notifications?username=${uCreditor}`)).body.notifications.filter(
+      (n: any) => n.transactionId === txId
+    );
+    debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`)).body.notifications.filter(
+      (n: any) => n.transactionId === txId
+    );
+    expect(credN.some((n: any) => n.type === 'DEBT_EXTENSION_REJECTED')).toBe(false);
+    expect(debtN.some((n: any) => n.type === 'DEBT_EXTENSION_REJECTED')).toBe(true);
+
+    // 4) REQUEST + ACCEPT by creditor -> ACCEPT goes ONLY to debtor
+    await request(app).post('/api/transactions/extend-debt').send({
+      transactionId: txId,
+      requestedBy: uDebtor,
+      actionType: 'REQUEST',
+      newDueDate: due4,
+    });
+    const accRes = await request(app).post('/api/transactions/extend-debt').send({
+      transactionId: txId,
+      requestedBy: uCreditor,
+      actionType: 'ACCEPT',
+    });
+    expect(accRes.status).toBe(200);
+
+    credN = (await request(app).get(`/api/notifications?username=${uCreditor}`)).body.notifications.filter(
+      (n: any) => n.transactionId === txId
+    );
+    debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`)).body.notifications.filter(
+      (n: any) => n.transactionId === txId
+    );
+    expect(credN.some((n: any) => n.type === 'DEBT_EXTENSION_ACCEPTED')).toBe(false);
+    expect(debtN.some((n: any) => n.type === 'DEBT_EXTENSION_ACCEPTED')).toBe(true);
+  });
+
+  test('8. Negotiate/Modify never changes PENDING_APPROVAL or REJECTED amounts directly and updates both parties only upon ACCEPT', async () => {
+    // Part A: REJECTED transaction cannot be modified at all
+    const rejTxId = `tx_rej_mod_block_${ts}`;
+    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      senderUserId: credUser.id,
+      senderUsername: uCreditor,
+      senderName: credUser.name,
+      targetUsername: uDebtor,
+      transaction: {
+        id: rejTxId,
+        contactName: `@${uDebtor}`,
+        signedAmount: -100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    const rejSetup = await request(app).post('/api/transactions/respond-online').send({
+      transactionId: rejTxId,
+      responderUsername: uDebtor,
+      senderUsername: uCreditor,
+      actionType: 'REJECT',
+      reason: 'Rejected in test',
+    });
+    expect(rejSetup.status).toBe(200);
+    const modRejTx = await request(app).post('/api/transactions/modify-debt').send({
+      transactionId: rejTxId,
+      actorUsername: uCreditor,
+      counterpartyUsername: uDebtor,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 80,
+      currency: 'USD',
+    });
+    expect(modRejTx.status).toBe(400);
+
+    // Part B: PENDING_APPROVAL transaction never modifies amount immediately (even creditor decrease without requireApproval flag)
+    const pendTxId = `tx_pend_bilateral_${ts}`;
+    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      senderUserId: credUser.id,
+      senderUsername: uCreditor,
+      senderName: credUser.name,
+      targetUsername: uDebtor,
+      transaction: {
+        id: pendTxId,
+        contactName: `@${uDebtor}`,
+        signedAmount: -150,
+        originalAmount: 150,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+
+    const propPend = await request(app).post('/api/transactions/modify-debt').send({
+      transactionId: pendTxId,
+      actorUsername: uCreditor,
+      counterpartyUsername: uDebtor,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 120,
+      currency: 'USD',
+    });
+    expect(propPend.status).toBe(200);
+    expect(propPend.body.appliedImmediately).toBe(false);
+    expect(propPend.body.requiresApproval).toBe(true);
+
+    // Before approval: BOTH parties still see 150 USD
+    const credBefore = (await request(app).get(`/api/sync/pull?userId=${credUser.id}&mode=ONLINE`)).body.transactions.find(
+      (t: any) => t.id === pendTxId || t.originalTxId === pendTxId
+    );
+    const debtBefore = (await request(app).get(`/api/sync/pull?userId=${debtUser.id}&mode=ONLINE`)).body.transactions.find(
+      (t: any) => t.id === pendTxId || t.originalTxId === pendTxId
+    );
+    expect(credBefore.originalAmount).toBe(150);
+    expect(debtBefore.originalAmount).toBe(150);
+
+    // Upon ACCEPT: BOTH parties update to 120 USD and CONFIRMED
+    const accPend = await request(app).post('/api/transactions/modify-debt').send({
+      transactionId: pendTxId,
+      actorUsername: uDebtor,
+      counterpartyUsername: uCreditor,
+      actionType: 'ACCEPT',
+    });
+    expect(accPend.status).toBe(200);
+
+    const credAfter = (await request(app).get(`/api/sync/pull?userId=${credUser.id}&mode=ONLINE`)).body.transactions.find(
+      (t: any) => t.id === pendTxId || t.originalTxId === pendTxId
+    );
+    const debtAfter = (await request(app).get(`/api/sync/pull?userId=${debtUser.id}&mode=ONLINE`)).body.transactions.find(
+      (t: any) => t.id === pendTxId || t.originalTxId === pendTxId
+    );
+    expect(credAfter.status).toBe('CONFIRMED');
+    expect(debtAfter.status).toBe('CONFIRMED');
+    expect(credAfter.originalAmount).toBe(120);
+    expect(debtAfter.originalAmount).toBe(120);
+    expect(credAfter.remainingAmount).toBe(120);
+    expect(debtAfter.remainingAmount).toBe(120);
+  });
+});

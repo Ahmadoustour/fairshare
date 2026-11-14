@@ -155,6 +155,52 @@ export function buildUnifiedRequestNotification(params: {
   return { title, message };
 }
 
+export function formatNotificationDateTime(dateInput?: string | null, isArabic: boolean = true): string {
+  const raw = String(dateInput || '').trim();
+  if (!raw) return isArabic ? 'غير محدد' : 'N/A';
+  const d = new Date(raw);
+  if (isNaN(d.getTime())) return raw;
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hours = String(d.getHours()).padStart(2, '0');
+  const minutes = String(d.getMinutes()).padStart(2, '0');
+  return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
+
+export function buildExtensionAppliedNotification(params: {
+  actorUsername?: string;
+  previousDueDate?: string | null;
+  newDueDate?: string | null;
+  amount?: number | string;
+  currency?: string;
+  isArabic?: boolean;
+}): { title: string; message: string } {
+  const isArabic = params.isArabic ?? true;
+  const cleanActor = String(params.actorUsername || '').trim().replace(/^@+/, '');
+  const handle = cleanActor ? `@${cleanActor}` : (isArabic ? 'الطرف الآخر' : 'counterparty');
+  const oldStr = formatNotificationDateTime(params.previousDueDate, isArabic);
+  const newStr = formatNotificationDateTime(params.newDueDate, isArabic);
+  const curr = params.currency || 'USD';
+  const hasAmt =
+    params.amount !== undefined &&
+    params.amount !== null &&
+    params.amount !== '' &&
+    !isNaN(Number(params.amount));
+  const amtPart = hasAmt ? ` (${params.amount} ${curr})` : '';
+
+  if (isArabic) {
+    return {
+      title: 'تم تمديد مهلة المعاملة',
+      message: `قام ${handle} بتمديد مهلة المعاملة من ${oldStr} الى ${newStr} بمبلغ${amtPart}`,
+    };
+  }
+  return {
+    title: 'Transaction Deadline Extended',
+    message: `${handle} extended the transaction deadline from ${oldStr} to ${newStr} for amount${amtPart}`,
+  };
+}
+
 export function buildUnifiedDeadlineNotification(params: {
   stage: DeadlineStage;
   txKindLabelAr: string;
@@ -234,6 +280,7 @@ export function isDirectOnlyTransaction(tx?: Partial<Transaction> | null): boole
 
 export function isSettlementNotification(n?: { type?: string; title?: string; message?: string; meta?: any } | null): boolean {
   if (!n) return false;
+  if (n.type === 'DEBT_REDUCED') return false;
   if (n.type === 'TRANSACTION_SETTLED') return true;
   const rk = n.meta?.requestKind;
   if (rk === 'PARTIAL_SETTLEMENT' || rk === 'FULL_SETTLEMENT') {
@@ -350,6 +397,7 @@ class NotificationService {
       const deletedMap = this.getDeletedIdsMap(accountId);
       const valid = list.filter((n) => {
         if (!n || !n.id) return false;
+        if ((n.type as string) === 'ACCOUNT_SWITCHED') return false;
         if (deletedMap[n.id]) return false;
         if (isSettlementNotification(n)) return false;
         const time = new Date(n.createdAt).getTime();
@@ -387,8 +435,8 @@ class NotificationService {
       accountId: accountId || notification.accountId,
     };
 
-    // Strict Guard: Permanently eliminate any settlement notifications on full or partial repayment
-    if (isSettlementNotification(newNotif)) {
+    // Strict Guard: Permanently eliminate settlement & deprecated account switch notifications
+    if ((newNotif.type as string) === 'ACCOUNT_SWITCHED' || isSettlementNotification(newNotif)) {
       return newNotif;
     }
 
@@ -488,6 +536,7 @@ class NotificationService {
     let changed = false;
     for (const sItem of serverItems) {
       if (!sItem || !sItem.id) continue;
+      if (sItem.type === 'ACCOUNT_SWITCHED') continue;
       if (deletedMap[sItem.id]) continue;
       if (isSettlementNotification(sItem)) continue;
       const createdMs = new Date(sItem.createdAt).getTime();
@@ -506,7 +555,8 @@ class NotificationService {
         sItem.type === 'DEBT_EXTENSION_REQUESTED' ||
         sItem.type === 'DEBT_EXTENSION_ACCEPTED' ||
         sItem.type === 'DEBT_EXTENSION_REJECTED' ||
-        sItem.type === 'DEBT_EXTENDED';
+        sItem.type === 'DEBT_EXTENDED' ||
+        sItem.type === 'DEBT_REDUCED';
 
       if (sItem.transactionId && isServerDeadline) {
         for (const [k, existingItem] of byId.entries()) {
@@ -600,7 +650,7 @@ class NotificationService {
       }
     } catch {}
     const sessionUser = apiService.getCurrentSession()?.user;
-    if (sessionUser?.username) {
+    if (sessionUser?.username && (!accountId || !sessionUser.id || accountId === sessionUser.id)) {
       apiService.markServerNotificationRead({
         username: sessionUser.username,
         userId: sessionUser.id,
@@ -620,7 +670,7 @@ class NotificationService {
       }
     } catch {}
     const sessionUser = apiService.getCurrentSession()?.user;
-    if (sessionUser?.username) {
+    if (sessionUser?.username && (!accountId || !sessionUser.id || accountId === sessionUser.id)) {
       apiService.markServerNotificationRead({
         username: sessionUser.username,
         userId: sessionUser.id,
@@ -641,7 +691,7 @@ class NotificationService {
       }
     } catch {}
     const sessionUser = apiService.getCurrentSession()?.user;
-    if (sessionUser?.username) {
+    if (sessionUser?.username && (!accountId || !sessionUser.id || accountId === sessionUser.id)) {
       apiService.deleteServerNotification({
         username: sessionUser.username,
         userId: sessionUser.id,
@@ -672,13 +722,25 @@ class NotificationService {
       }
     } catch {}
     const sessionUser = apiService.getCurrentSession()?.user;
-    if (sessionUser?.username) {
+    if (sessionUser?.username && (!accountId || !sessionUser.id || accountId === sessionUser.id)) {
       apiService.deleteServerNotification({
         username: sessionUser.username,
         userId: sessionUser.id,
         clearAll: true,
       }).catch(() => {});
     }
+    this.dispatchUpdateEvent();
+  }
+
+  clearAccountNotifications(accountId: string): void {
+    if (!accountId) return;
+    try {
+      const storage = this.getStorage();
+      if (storage) {
+        storage.removeItem(this.getStorageKey(accountId));
+        storage.removeItem(this.getDeletedStorageKey(accountId));
+      }
+    } catch {}
     this.dispatchUpdateEvent();
   }
 
@@ -899,7 +961,7 @@ class NotificationService {
             deadlineStage: stage,
             txKindLabel: isArabic ? txKindLabelAr : txKindLabelEn,
             isDirect: isDirectTx,
-            role: isCreditor ? 'CREDITOR' : 'DEBTOR',
+            role: (isDatedIncome || isCreditor) ? 'CREDITOR' : 'DEBTOR',
           },
         },
         accountId

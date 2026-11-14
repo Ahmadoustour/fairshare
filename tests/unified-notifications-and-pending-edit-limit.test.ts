@@ -565,6 +565,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
         (n: any) => n.transactionId === txId && n.type === 'DEBT_EXTENSION_ACCEPTED'
       );
       expect(extAccNotif).toBeDefined();
+      expect(extAccNotif.title).toBe('✅ تم قبول طلب تمديد مهلة');
       expect(extAccNotif.message).toBe(`وافق @${uSender} على طلب تمديد مهلة بمبلغ (100 USD).`);
       expect(extAccNotif.message).not.toContain('وتم تطبيقه بنجاح');
     });
@@ -684,12 +685,20 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
 
     test('mergeServerNotifications deduplicates client & server request notifications across differing IDs', () => {
       const accId = `acc_merge_dedup_${Date.now()}`;
+      const extCopy = buildUnifiedRequestNotification({
+        kind: 'EXTENSION',
+        phase: 'ACCEPTED',
+        actorUsername: 'sami',
+        amount: 100,
+        currency: 'USD',
+        isArabic: true,
+      });
       notificationService.addNotification(
         {
           id: 'local_ext_acc_1',
           type: 'DEBT_EXTENSION_ACCEPTED',
-          title: '✅ تم قبول طلب تمديد مهلة',
-          message: 'وافق @sami على طلب تمديد مهلة بمبلغ (100 USD).',
+          title: extCopy.title,
+          message: extCopy.message,
           transactionId: 'tx_shared_ext_1',
           meta: { amount: 100, currency: 'USD', requestKind: 'EXTENSION' },
         },
@@ -701,8 +710,8 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
           {
             id: 'ext_tx_shared_ext_1_ACCEPT_999',
             type: 'DEBT_EXTENSION_ACCEPTED',
-            title: '✅ تم قبول طلب تمديد مهلة',
-            message: 'وافق @sami على طلب تمديد مهلة بمبلغ (100 USD).',
+            title: extCopy.title,
+            message: extCopy.message,
             transactionId: 'tx_shared_ext_1',
             createdAt: new Date().toISOString(),
             read: false,

@@ -171,6 +171,7 @@ export type NotificationType =
   | 'DEBT_EXTENSION_ACCEPTED'
   | 'DEBT_EXTENSION_REJECTED'
   | 'DEBT_EXTENDED'
+  | 'DEBT_REDUCED'
   | 'DEBT_SETTLEMENT_REQUESTED'
   | 'DEBT_SETTLEMENT_ACCEPTED'
   | 'DEBT_SETTLEMENT_REJECTED'
@@ -181,7 +182,6 @@ export type NotificationType =
   | 'SECURITY_PASSWORD_CHANGED'
   | 'SECURITY_LOGIN_DETECTED'
   | 'ACCOUNT_CREATED'
-  | 'ACCOUNT_SWITCHED'
   | 'TRANSACTION_PENDING'
   | 'TRANSACTION_CONFIRMED'
   | 'TRANSACTION_REJECTED'
@@ -217,9 +217,11 @@ export interface AppNotification {
   meta?: {
     amount?: number;
     currency?: string;
+    previousAmount?: number;
     contactName?: string;
     counterUsername?: string;
     dueDate?: string;
+    previousDueDate?: string;
     requestedDueDate?: string;
     extensionReason?: string;
     reason?: string;
@@ -231,6 +233,7 @@ export interface AppNotification {
     deadlineStage?: 'WEEK' | 'DAY' | 'HOUR' | 'EXPIRED';
     txKindLabel?: string;
     isDirect?: boolean;
+    isWaiverReduction?: boolean;
     role?: 'CREDITOR' | 'DEBTOR';
   };
 }
