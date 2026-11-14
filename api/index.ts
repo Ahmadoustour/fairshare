@@ -15130,7 +15130,7 @@ function convertCrossCurrencyToDebt(
     const distPayToDebt = Math.abs(Math.log(numRate / refPayToDebt));
     const distDebtToPay = Math.abs(Math.log(numRate / refDebtToPay));
     const dirSeparation = Math.abs(Math.log(refPayToDebt / refDebtToPay));
-    const shouldInvert = distDebtToPay < distPayToDebt && (dirSeparation > 0.25 || distPayToDebt - distDebtToPay > 0.25);
+    const shouldInvert = distDebtToPay < distPayToDebt && (dirSeparation > 0.10 || distPayToDebt - distDebtToPay > 0.10);
     if (!shouldInvert) {
       return {
         settledInDebt: roundTargetServerCurrency(payAmount * numRate, to),
