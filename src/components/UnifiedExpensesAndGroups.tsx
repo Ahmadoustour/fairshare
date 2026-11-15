@@ -2090,54 +2090,21 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 );
 
                                 if (isDirectTx) {
-                                  return (
-                                    <div className="pt-1">
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onOpenExtendModal?.(tx);
-                                        }}
-                                        className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
-                                      >
-                                        <Calendar className="w-3.5 h-3.5" />
-                                        <span>{isArabic ? 'تمديد المهلة' : 'Extend Deadline'}</span>
-                                      </button>
-                                    </div>
-                                  );
+                                  return null;
                                 }
 
                                 const isCreditorSide = tx.isRequestCashflow
                                   ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
                                   : tx.signedAmount < 0;
 
+                                if (!isCreditorSide) {
+                                  return null;
+                                }
+
                                 return (
                                   <div className="grid grid-cols-2 gap-2">
-                                    {tx.pendingExtension?.status === 'PENDING' && !isCreditorSide ? (
-                                      <div className="py-2 px-3 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-bold text-[11px] flex items-center justify-center gap-1.5 opacity-80 cursor-not-allowed select-none">
-                                        <Clock className="w-3.5 h-3.5" />
-                                        <span>{isArabic ? 'طلب تمديد قيد الانتظار ⏳' : 'Extension Pending ⏳'}</span>
-                                      </div>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onOpenExtendModal?.(tx);
-                                        }}
-                                        className="py-2 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
-                                      >
-                                        <Calendar className="w-3.5 h-3.5" />
-                                        <span>
-                                          {isCreditorSide
-                                            ? (isArabic ? 'تمديد المهلة' : 'Extend Deadline')
-                                            : (isArabic ? 'طلب تمديد المهلة' : 'Request Extension')}
-                                        </span>
-                                      </button>
-                                    )}
-
                                     {/* Professional Repayment Reminder for Bilateral Friend Debts & Dated Income Requests */}
-                                    {isCreditorSide ? (() => {
+                                    {(() => {
                                       const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
                                       const cooldownMs = 24 * 60 * 60 * 1000;
                                       const isUnderCooldown = lastSent > 0 && Date.now() - lastSent < cooldownMs;
@@ -2172,65 +2139,22 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           <span>{isArabic ? 'تذكير' : 'Remind'}</span>
                                         </button>
                                       );
-                                    })() : null}
+                                    })()}
 
                                     {/* Creditor Unilateral Action: Forgive / Reduce (Regular Bilateral Friend Debts & Dated Deferred Income) */}
-                                    {isCreditorSide && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onOpenDebtReductionModal?.(tx);
-                                        }}
-                                        className="col-span-2 py-2.5 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
-                                      >
-                                        <HeartHandshake className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                                        <span>
-                                          {isArabic ? 'تنازل' : 'Waive'}
-                                        </span>
-                                      </button>
-                                    )}
-
-                                    {/* Debt Amount Edit / Negotiation Button for Bilateral Friend Debts */}
-                                    {tx.status !== 'PENDING_APPROVAL' && tx.pendingAmountModification?.status !== 'PENDING' && (() => {
-                                      const negRounds = getNegotiationCountInLast24Hours(tx);
-                                      const isMaxNegotiations = negRounds >= 3;
-
-                                      return (
-                                        <div className="col-span-2 pt-1 space-y-1.5">
-                                          <button
-                                            type="button"
-                                            disabled={isMaxNegotiations}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              if (isMaxNegotiations) return;
-                                              if (onOpenNegotiateModal) {
-                                                onOpenNegotiateModal(tx);
-                                              } else {
-                                                handleStartEditPending(tx);
-                                              }
-                                            }}
-                                            title={isMaxNegotiations ? getUnifiedLimitReachedMessage(isArabic) : undefined}
-                                            className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
-                                              isMaxNegotiations
-                                                ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
-                                                : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
-                                            }`}
-                                          >
-                                            <Scale className="w-3.5 h-3.5" />
-                                            <span>
-                                              {isArabic ? 'طلب تعديل المعاملة' : 'Request Transaction Edit'}
-                                            </span>
-                                          </button>
-                                          {isMaxNegotiations && (
-                                            <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
-                                              <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
-                                              <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    })()}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onOpenDebtReductionModal?.(tx);
+                                      }}
+                                      className="py-2 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                    >
+                                      <HeartHandshake className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                                      <span>
+                                        {isArabic ? 'تنازل' : 'Waive'}
+                                      </span>
+                                    </button>
                                   </div>
                                 );
                               })()}
@@ -2617,7 +2541,59 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
 
 
-                          {/* Edit Button for Transactions (Hidden permanently after full settlement, or if confirmed undated request) */}
+                          {/* Extend Deadline Button for ALL Transactions (placed between Confirm Settlement and Edit Transaction) */}
+                          {(!tx.isDirectCashflow || hasDueDate(tx)) && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
+                            const isBilateralDatedRequest = Boolean(
+                              tx.isRequestCashflow &&
+                              tx.dueDate &&
+                              !tx.isDirectCashflow &&
+                              (Boolean(tx.targetUsername) || Boolean(tx.senderUsername))
+                            );
+                            const isDirectTx = Boolean(
+                              tx.isDirectDebt ||
+                              tx.isDirectCashflow ||
+                              ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isBilateralDatedRequest) ||
+                              (!tx.targetUsername && !tx.senderUsername) ||
+                              tx.contactId?.startsWith('c-local-') ||
+                              tx.contactId?.startsWith('c-online-local-')
+                            );
+                            const isCreditorSide = tx.isRequestCashflow
+                              ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
+                              : tx.signedAmount < 0;
+
+                            if (!isDirectTx && tx.pendingExtension?.status === 'PENDING' && !isCreditorSide) {
+                              return (
+                                <div className="pt-1">
+                                  <div className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-bold text-xs flex items-center justify-center gap-1.5 opacity-80 cursor-not-allowed select-none">
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>{isArabic ? 'طلب تمديد قيد الانتظار ⏳' : 'Extension Pending ⏳'}</span>
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            return (
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenExtendModal?.(tx);
+                                  }}
+                                  className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                >
+                                  <Calendar className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isDirectTx || isCreditorSide
+                                      ? (isArabic ? 'تمديد المهلة' : 'Extend Deadline')
+                                      : (isArabic ? 'طلب تمديد المهلة' : 'Request Extension')}
+                                  </span>
+                                </button>
+                              </div>
+                            );
+                          })()}
+
+                          {/* Edit / Request Edit Button for ALL Transactions (Hidden permanently after full settlement, or if confirmed undated request) */}
                           {(() => {
                             const isFullySettled = Boolean(
                               tx.settled === true || (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0)
@@ -2630,6 +2606,21 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               (tx.status === 'CONFIRMED' || tx.isImmutable)
                             );
                             if (isConfirmedUndatedRequest) return null;
+
+                            const isBilateralDatedRequest = Boolean(
+                              tx.isRequestCashflow &&
+                              tx.dueDate &&
+                              !tx.isDirectCashflow &&
+                              (Boolean(tx.targetUsername) || Boolean(tx.senderUsername))
+                            );
+                            const isDirectTx = Boolean(
+                              tx.isDirectDebt ||
+                              tx.isDirectCashflow ||
+                              ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isBilateralDatedRequest) ||
+                              (!tx.targetUsername && !tx.senderUsername) ||
+                              tx.contactId?.startsWith('c-local-') ||
+                              tx.contactId?.startsWith('c-online-local-')
+                            );
 
                             const isPendingRequestCashflow = Boolean(tx.isRequestCashflow && tx.status === 'PENDING_APPROVAL');
                             const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
@@ -2647,41 +2638,91 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow) ||
                               Boolean(tx.isDirectDebt) ||
                               isSenderOfPending ||
-                              isUnsettledDatedRequest
+                              (isUnsettledDatedRequest && isDirectTx)
                             );
-                            if (!canEditDirect) return null;
 
-                            const isCardEditLimitReached = Boolean(
-                              (isSenderOfPending && getPendingEditCountInLast24Hours(tx) >= 3) ||
-                              (isUnsettledDatedRequest && getNegotiationCountInLast24Hours(tx) >= 3)
+                            if (canEditDirect) {
+                              const isCardEditLimitReached = Boolean(
+                                (isSenderOfPending && getPendingEditCountInLast24Hours(tx) >= 3) ||
+                                (isUnsettledDatedRequest && getNegotiationCountInLast24Hours(tx) >= 3)
+                              );
+
+                              return (
+                                <div className="pt-1 space-y-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isCardEditLimitReached}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (!isCardEditLimitReached) handleStartEditPending(tx);
+                                    }}
+                                    title={isCardEditLimitReached ? getUnifiedLimitReachedMessage(isArabic) : undefined}
+                                    className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
+                                      isCardEditLimitReached
+                                        ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
+                                        : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
+                                    }`}
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                    <span>
+                                      {isUnsettledDatedRequest
+                                        ? (isArabic ? 'طلب تعديل المعاملة' : 'Request Transaction Edit')
+                                        : isSenderOfPending
+                                        ? (isArabic ? 'تعديل' : 'Edit')
+                                        : (isArabic ? 'تعديل المعاملة' : 'Edit Entry')}
+                                    </span>
+                                  </button>
+                                  {isCardEditLimitReached && (
+                                    <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
+                                      <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
+                                      <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            }
+
+                            const canNegotiateBilateral = Boolean(
+                              !isDirectTx &&
+                              tx.signedAmount !== 0 &&
+                              tx.status !== 'REJECTED' &&
+                              tx.status !== 'PENDING_APPROVAL' &&
+                              !isTxPending(tx) &&
+                              tx.pendingAmountModification?.status !== 'PENDING'
                             );
+
+                            if (!canNegotiateBilateral) return null;
+
+                            const negRounds = getNegotiationCountInLast24Hours(tx);
+                            const isMaxNegotiations = negRounds >= 3;
 
                             return (
                               <div className="pt-1 space-y-1.5">
                                 <button
                                   type="button"
-                                  disabled={isCardEditLimitReached}
+                                  disabled={isMaxNegotiations}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    if (!isCardEditLimitReached) handleStartEditPending(tx);
+                                    if (isMaxNegotiations) return;
+                                    if (onOpenNegotiateModal) {
+                                      onOpenNegotiateModal(tx);
+                                    } else {
+                                      handleStartEditPending(tx);
+                                    }
                                   }}
-                                  title={isCardEditLimitReached ? getUnifiedLimitReachedMessage(isArabic) : undefined}
-                                  className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
-                                    isCardEditLimitReached
+                                  title={isMaxNegotiations ? getUnifiedLimitReachedMessage(isArabic) : undefined}
+                                  className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                                    isMaxNegotiations
                                       ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
                                       : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
                                   }`}
                                 >
-                                  <Edit2 className="w-3.5 h-3.5" />
+                                  <Scale className="w-3.5 h-3.5" />
                                   <span>
-                                    {isUnsettledDatedRequest
-                                      ? (isArabic ? 'طلب تعديل المعاملة' : 'Request Transaction Edit')
-                                      : isSenderOfPending
-                                      ? (isArabic ? 'تعديل' : 'Edit')
-                                      : (isArabic ? 'تعديل المعاملة' : 'Edit Entry')}
+                                    {isArabic ? 'طلب تعديل المعاملة' : 'Request Transaction Edit'}
                                   </span>
                                 </button>
-                                {isCardEditLimitReached && (
+                                {isMaxNegotiations && (
                                   <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
                                     <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
                                     <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
