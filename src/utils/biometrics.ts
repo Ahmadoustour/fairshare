@@ -39,12 +39,11 @@ export async function promptBiometricAuth(reason = 'Verify your identity to unlo
       if (credential) {
         return true;
       }
-    } catch (err: any) {
-      // If WebAuthn fails or has no registered credentials, fallback to simulated touch authorization
-      console.log('WebAuthn prompt fallback or cancelled:', err?.message);
+      return false;
+    } catch {
+      return false;
     }
   }
 
-  // Graceful biometric confirmation fallback for mobile/PWAs
-  return true;
+  return false;
 }

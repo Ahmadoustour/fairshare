@@ -528,3 +528,13 @@ export function isAmountBelowMinimum(amount: number | string | undefined | null)
   return isNaN(num) || !isFinite(num) || num < MIN_TRANSACTION_AMOUNT;
 }
 
+export function isZeroDecimalCurrency(currency?: string | null): boolean {
+  return ['LBP', 'IQD', 'JPY', 'IRR'].includes(String(currency || '').toUpperCase());
+}
+
+export function roundCurrencyAmount(amount: number, currency?: string | null): number {
+  if (!isFinite(amount) || isNaN(amount)) return 0;
+  return isZeroDecimalCurrency(currency)
+    ? Math.round(amount)
+    : Math.round(amount * 100) / 100;
+}

@@ -27,7 +27,7 @@ import { AddContactModal } from './AddContactModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
-import { isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, getNormalizedSignedAmount } from '../utils/debtMatching';
+import { isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, getNormalizedSignedAmount, getRepaymentCreditInDebtCurrency } from '../utils/debtMatching';
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
@@ -276,7 +276,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
         return { contact, net, contactTxs };
       });
-  }, [filteredContacts, transactions, currencyCode, isArabic, t]);
+  }, [filteredContacts, transactions, currencyCode, isArabic, t, currentUsername]);
 
   return (
     <div className="space-y-3.5">
@@ -614,7 +614,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         if (isDated) {
                           if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
                             for (const rep of tx.repaymentHistory) {
-                              const repBase = convertToBase(rep.amount, curr);
+                              const repAmt = getRepaymentCreditInDebtCurrency(rep, curr as CurrencyCode);
+                              const repBase = convertToBase(repAmt, curr as CurrencyCode);
                               if (tx.flowType === 'EXPENSE' || normSigned < 0) {
                                 cashflowOut += repBase;
                               } else {
@@ -778,7 +779,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                     (t.id && t.id.startsWith('tx-settle-')) ||
                                     (t.originalTxId && t.originalTxId.startsWith('tx-settle-')) ||
                                     t.subType === 'SETTLEMENT' ||
-                                    (t.category === 'Loan & Repayment' && t.note && (t.note.includes('سداد') || t.note.includes('settle')))
+                                    (t.category === 'Loan & Repayment' && t.note && /سداد|تصفية|settle|repay/i.test(t.note))
                                   ))
                               );
 

@@ -1321,6 +1321,70 @@ function recalculateServerContactBalance(
   contact.totalPaidUSD = Math.round(paidUSD * 100) / 100;
 }
 
+function isZeroDecServer(currency?: string | null): boolean {
+  return ['LBP', 'IRR', 'JPY', 'IQD'].includes(String(currency || '').toUpperCase());
+}
+
+function roundServerCurrency(amount: number, currency?: string | null): number {
+  if (!isFinite(amount) || isNaN(amount)) return 0;
+  return isZeroDecServer(currency) ? Math.round(amount) : Math.round(amount * 100) / 100;
+}
+
+function getRepaymentCreditServer(rep: any, debtCurrency: string = 'USD'): number {
+  if (!rep) return 0;
+  const targetCurr = String(debtCurrency || rep.debtCurrency || 'USD').toUpperCase();
+  if (rep.amount !== undefined && rep.amount !== null && !Number.isNaN(Number(rep.amount))) {
+    return roundServerCurrency(Number(rep.amount), targetCurr);
+  }
+  if (rep.paidAmount !== undefined && rep.paidAmount !== null && !Number.isNaN(Number(rep.paidAmount))) {
+    const paid = Number(rep.paidAmount);
+    const payCurr = String(rep.paymentCurrency || targetCurr).toUpperCase();
+    if (payCurr !== targetCurr) {
+      return roundServerCurrency(serverConvertBetweenCurrencies(paid, payCurr, targetCurr), targetCurr);
+    }
+    return roundServerCurrency(paid, targetCurr);
+  }
+  return 0;
+}
+
+function getTotalRepaidServer(tx: any, fallbackCurrency: string = 'USD'): number {
+  if (!tx) return 0;
+  const debtCurr = String(tx.originalCurrency || fallbackCurrency || 'USD').toUpperCase();
+  let actualRepaid = 0;
+  if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
+    actualRepaid = tx.repaymentHistory.reduce((s: number, r: any) => s + getRepaymentCreditServer(r, debtCurr), 0);
+  } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
+    actualRepaid = tx.repayments.reduce((s: number, r: any) => s + getRepaymentCreditServer(r, debtCurr), 0);
+  }
+  const orig = Number(tx.originalAmount);
+  const rem = Number(tx.remainingAmount);
+  if (!Number.isNaN(orig) && !Number.isNaN(rem) && orig > rem && rem >= 0) {
+    actualRepaid = Math.max(actualRepaid, roundServerCurrency(orig - rem, debtCurr));
+  }
+  return roundServerCurrency(actualRepaid, debtCurr);
+}
+
+function recalculateLedgerEntryContactsServer(
+  entry: any,
+  usersList: any[],
+  filterContactCheck?: (contact: any) => boolean
+): void {
+  if (!entry || !Array.isArray(entry.contacts) || !Array.isArray(entry.transactions)) return;
+  const entryOwnerClean = String(
+    entry.username ||
+      usersList.find((u) => u && u.id && entry.userId && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())?.username ||
+      ''
+  )
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '');
+  for (const contact of entry.contacts) {
+    if (!contact) continue;
+    if (filterContactCheck && !filterContactCheck(contact)) continue;
+    recalculateServerContactBalance(contact, entry.transactions, entryOwnerClean);
+  }
+}
+
 function getSettlementLimitResetTimestampServer(
   debtTx: any,
   nowMs: number = Date.now()
@@ -4788,12 +4852,25 @@ app.get(['/api/auth/me', '/auth/me', '/api/auth/user', '/auth/user'], (req, res)
     if (!userId && !token) {
       return res.status(400).json({ success: false, error: 'User identifier or token required' });
     }
+    let tokenUid = '';
+    if (token) {
+      const lowerTok = token.toLowerCase();
+      const parts = lowerTok.split('_');
+      if (parts[0] === 'fb' || (parts[0] === 'tok' && parts[1] === 'loc')) {
+        tokenUid = parts.length > 3 ? parts.slice(2, -1).join('_') : (parts[2] || '');
+      } else if (parts[0] === 'tok') {
+        const last = parts[parts.length - 1];
+        const hasTsSuffix = parts.length > 2 && /^\d{10,}$/.test(last);
+        tokenUid = hasTsSuffix ? parts.slice(1, -1).join('_') : parts.slice(1).join('_');
+      }
+    }
     const users = getUsers();
     const matched = users.find((u) => {
       if (!u) return false;
       const uId = String(u.id || '').trim().toLowerCase();
       if (userId && uId === userId) return true;
-      if (token && (token.includes(uId) || uId.includes(token))) return true;
+      if (tokenUid && uId === tokenUid) return true;
+      if (token && uId && uId === token.toLowerCase()) return true;
       return false;
     });
 
@@ -11494,7 +11571,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     }
 
     // Protection 2: Scale and Sub-Cent Precision Rounding
-    const isZeroDecimal = ['LBP', 'IRR', 'JPY'].includes(transaction.originalCurrency);
+    const isZeroDecimal = ['LBP', 'IRR', 'JPY', 'IQD'].includes(transaction.originalCurrency);
     const normalizedOrig = isZeroDecimal ? Math.round(origAmt) : Math.round(origAmt * 100) / 100;
     const normalizedSigned = isZeroDecimal ? Math.round(signedAmt) : Math.round(signedAmt * 100) / 100;
     transaction.originalAmount = normalizedOrig;
@@ -12383,6 +12460,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       });
     }
 
+    const settledDebtKeys = new Set<string>();
     const updateLedgerTransaction = (userObj: ServerUser | undefined, isSender: boolean, targetUsername?: string) => {
       const matchPrefixes = new Set<string>();
       if (userObj?.id) matchPrefixes.add(userObj.id.toLowerCase());
@@ -12456,7 +12534,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               const isFullSettlementClaim = Boolean(
                 (foundTargetTx?.note && /تصفية كامل|سداد وتصفية كامل|full debt settlement/i.test(foundTargetTx.note)) ||
                 (tx.note && /تصفية كامل|سداد وتصفية كامل|full debt settlement/i.test(tx.note)) ||
-                (!targetDebtId && !foundTargetTx?.note?.includes('جزئي'))
+                (!targetDebtId &&
+                  !/جزئي|partial/i.test(String(foundTargetTx?.note || '')) &&
+                  !/جزئي|partial/i.test(String(tx?.note || '')) &&
+                  foundTargetTx?.subType !== 'PARTIAL_SETTLEMENT' &&
+                  tx?.subType !== 'PARTIAL_SETTLEMENT')
               );
 
               if (isFullSettlementClaim) {
@@ -12470,6 +12552,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                     (debtCleanSender === cleanResponder && debtCleanTarget === cleanSender)
                   );
                   if (isPeerDebtMatch) {
+                    settledDebtKeys.add(`${key}::${debtTx.id}`);
                     const origDebtAmt = debtTx.originalAmount || Math.abs(debtTx.signedAmount || 0);
                     debtTx.remainingAmount = 0;
                     debtTx.settled = true;
@@ -12485,17 +12568,21 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                     delete debtTx.pendingExtension;
                     delete debtTx.pendingSettlement;
                     if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
-                    debtTx.repaymentHistory.push({
-                      repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                      payerUsername: cleanSender,
-                      amount: origDebtAmt,
-                      paidAmount: paidAmt,
-                      paymentCurrency: payCurrency,
-                      debtCurrency: debtCurrency,
-                      exchangeRate: isCross && paidAmt > 0 ? (origDebtAmt / paidAmt) : 1,
-                      date: new Date().toISOString(),
-                      note: `تم تأكيد استلام سداد وتصفية كامل الدين بموجب تصفية الحساب المعتمدة (${origDebtAmt} ${debtCurrency}) بواسطة @${cleanResponder} ✓`,
-                    });
+                    const fullRepId = `rep_settle_${cleanTxId}_${debtTx.id}`;
+                    if (!debtTx.repaymentHistory.some((r: any) => r && (r.repaymentId === fullRepId || r.settlementTxId === cleanTxId))) {
+                      debtTx.repaymentHistory.push({
+                        repaymentId: fullRepId,
+                        settlementTxId: cleanTxId,
+                        payerUsername: cleanSender,
+                        amount: origDebtAmt,
+                        paidAmount: paidAmt,
+                        paymentCurrency: payCurrency,
+                        debtCurrency: debtCurrency,
+                        exchangeRate: isCross && paidAmt > 0 ? (origDebtAmt / paidAmt) : 1,
+                        date: new Date().toISOString(),
+                        note: `تم تأكيد استلام سداد وتصفية كامل الدين بموجب تصفية الحساب المعتمدة (${origDebtAmt} ${debtCurrency}) بواسطة @${cleanResponder} ✓`,
+                      });
+                    }
                     debtTx.updatedAt = new Date().toISOString();
                   }
                 }
@@ -12515,37 +12602,55 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
                   if (isDirectDebtMatch || (isPeerDebtMatch && !settledDebtFound)) {
                     settledDebtFound = true;
+                    const debtKey = `${key}::${debtTx.id}`;
+                    if (settledDebtKeys.has(debtKey)) {
+                      if (isDirectDebtMatch) break;
+                      continue;
+                    }
+                    settledDebtKeys.add(debtKey);
                     const origDebtAmt = debtTx.originalAmount || Math.abs(debtTx.signedAmount || 0);
                     const curDebtRem = typeof debtTx.remainingAmount === 'number' ? debtTx.remainingAmount : origDebtAmt;
-                    const newDebtRem = Math.max(0, Math.round((curDebtRem - settleAmt) * 100) / 100);
+                    const payCurrency = String(foundTargetTx?.originalCurrency || tx.originalCurrency || tx.paymentCurrency || debtTx.pendingSettlement?.paymentCurrency || debtTx.originalCurrency || 'USD').toUpperCase();
+                    const debtCurrency = String(debtTx.originalCurrency || 'USD').toUpperCase();
+                    const isCross = payCurrency !== debtCurrency;
+                    const isZeroDecDebt = ['LBP', 'IRR', 'JPY', 'IQD'].includes(debtCurrency);
+                    const paidAmt = (tx.originalAmount !== undefined && tx.originalAmount > 0)
+                      ? tx.originalAmount
+                      : (debtTx.pendingSettlement?.paidAmount !== undefined && debtTx.pendingSettlement?.paidAmount > 0
+                          ? debtTx.pendingSettlement.paidAmount
+                          : (tx.paidAmount !== undefined && tx.paidAmount > 0 ? tx.paidAmount : settleAmt));
+                    const rawSettleInDebt = isCross
+                      ? (typeof debtTx.pendingSettlement?.requestedAmount === 'number' && debtTx.pendingSettlement.requestedAmount > 0
+                          ? debtTx.pendingSettlement.requestedAmount
+                          : (typeof foundTargetTx?.pendingSettlement?.requestedAmount === 'number' && foundTargetTx.pendingSettlement.requestedAmount > 0
+                              ? foundTargetTx.pendingSettlement.requestedAmount
+                              : serverConvertBetweenCurrencies(paidAmt, payCurrency, debtCurrency)))
+                      : paidAmt;
+                    const settleInDebtCurr = isZeroDecDebt ? Math.round(rawSettleInDebt) : Math.round(rawSettleInDebt * 100) / 100;
+                    const newDebtRem = Math.max(0, isZeroDecDebt ? Math.round(curDebtRem - settleInDebtCurr) : Math.round((curDebtRem - settleInDebtCurr) * 100) / 100);
                     debtTx.remainingAmount = newDebtRem;
                     if (newDebtRem <= 0) {
                       debtTx.settled = true;
                       delete debtTx.pendingExtension;
                     }
 
-                    const payCurrency = (tx.originalCurrency || tx.paymentCurrency || debtTx.pendingSettlement?.paymentCurrency || debtTx.originalCurrency || 'USD') as string;
-                    const debtCurrency = (debtTx.originalCurrency || 'USD') as string;
-                    const isCross = payCurrency !== debtCurrency;
-                    const paidAmt = (tx.originalAmount !== undefined && tx.originalAmount > 0)
-                      ? tx.originalAmount
-                      : (debtTx.pendingSettlement?.paidAmount !== undefined && debtTx.pendingSettlement?.paidAmount > 0
-                          ? debtTx.pendingSettlement.paidAmount
-                          : (tx.paidAmount !== undefined && tx.paidAmount > 0 ? tx.paidAmount : settleAmt));
-
                     delete debtTx.pendingSettlement;
                     if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
-                    debtTx.repaymentHistory.push({
-                      repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                      payerUsername: cleanSender,
-                      amount: settleAmt,
-                      paidAmount: paidAmt,
-                      paymentCurrency: payCurrency,
-                      debtCurrency: debtCurrency,
-                      exchangeRate: isCross && paidAmt > 0 ? (settleAmt / paidAmt) : 1,
-                      date: new Date().toISOString(),
-                      note: `تم تأكيد استلام سداد بقيمة ${paidAmt} ${payCurrency}${isCross ? ` (يعادل ${settleAmt} ${debtCurrency})` : ''} بواسطة @${cleanResponder} ✓`,
-                    });
+                    const repId = `rep_settle_${cleanTxId}_${debtTx.id}`;
+                    if (!debtTx.repaymentHistory.some((r: any) => r && (r.repaymentId === repId || r.settlementTxId === cleanTxId))) {
+                      debtTx.repaymentHistory.push({
+                        repaymentId: repId,
+                        settlementTxId: cleanTxId,
+                        payerUsername: cleanSender,
+                        amount: settleInDebtCurr,
+                        paidAmount: paidAmt,
+                        paymentCurrency: payCurrency,
+                        debtCurrency: debtCurrency,
+                        exchangeRate: isCross && paidAmt > 0 ? (settleInDebtCurr / paidAmt) : 1,
+                        date: new Date().toISOString(),
+                        note: `تم تأكيد استلام سداد بقيمة ${paidAmt} ${payCurrency}${isCross ? ` (يعادل ${settleInDebtCurr} ${debtCurrency})` : ''} بواسطة @${cleanResponder} ✓`,
+                      });
+                    }
                     debtTx.updatedAt = new Date().toISOString();
                     if (isDirectDebtMatch) break;
                   }
@@ -12562,13 +12667,16 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               (tx.dueDate || foundTargetTx?.dueDate)
             );
             if (isConfirmed && !isSettlement && !isTxDatedRequest && (originalTargetStatus === 'PENDING_APPROVAL' || foundTargetTx?.status === 'PENDING_APPROVAL')) {
+              const entryWalletCurr = String(entry.walletCurrency || entry.currency || 'USD').toUpperCase();
+              const isZeroDecEntryWallet = ['LBP', 'IRR', 'JPY', 'IQD'].includes(entryWalletCurr);
               const deltaAmt = serverConvertBetweenCurrencies(
                 tx.originalAmount || Math.abs(tx.signedAmount || 0),
                 tx.originalCurrency || 'USD',
-                entry.walletCurrency || entry.currency || 'USD'
+                entryWalletCurr
               );
               if (tx.signedAmount > 0) {
-                entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + deltaAmt) * 100) / 100;
+                const rawNext = (typeof entry.walletCash === 'number' ? entry.walletCash : 0) + deltaAmt;
+                entry.walletCash = isZeroDecEntryWallet ? Math.round(rawNext) : Math.round(rawNext * 100) / 100;
                 const targetUserObj = userObj || (isSender ? senderUser : responderUser);
                 if (targetUserObj) {
                   targetUserObj.walletCash = entry.walletCash;
@@ -12578,7 +12686,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 // Do not deduct cash a second time from the sender upon confirmation!
                 // Only deduct cash when the responder is the one paying out (i.e. !isSender or confirming an inbound request).
                 if (!isSender || (tx.flowType !== 'YOU_PAID_THEM' && tx.type !== 'GIVE_ONLINE')) {
-                  entry.walletCash = Math.max(0, Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) - deltaAmt) * 100) / 100);
+                  const rawNext = (typeof entry.walletCash === 'number' ? entry.walletCash : 0) - deltaAmt;
+                  entry.walletCash = Math.max(0, isZeroDecEntryWallet ? Math.round(rawNext) : Math.round(rawNext * 100) / 100);
                   const targetUserObj = userObj || (!isSender ? responderUser : senderUser);
                   if (targetUserObj) {
                     targetUserObj.walletCash = entry.walletCash;
@@ -12675,8 +12784,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               if (isMatch) return false;
               const tSender = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '');
               const tTarget = String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '');
-              if ((tSender === cleanSender && (tTarget === cleanResponder || cleanResponder.includes(tTarget))) ||
-                  (tSender === cleanResponder && (tTarget === cleanSender || cleanSender.includes(tTarget)))) {
+              if ((tSender && tTarget && tSender === cleanSender && tTarget === cleanResponder) ||
+                  (tSender && tTarget && tSender === cleanResponder && tTarget === cleanSender)) {
                 return false;
               }
               return true;
@@ -12749,7 +12858,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         cleanResponder === txSenderClean ||
         (reason && /ملغاة|cancel/i.test(String(reason)));
 
-      for (const [, entry] of Object.entries(ledgers)) {
+      for (const [entryKey, entry] of Object.entries(ledgers)) {
         if (!Array.isArray(entry.transactions)) continue;
         let matched = false;
         for (const tx of entry.transactions) {
@@ -12798,9 +12907,27 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
                 if (isDirectDebtMatch || (isPeerDebtMatch && !settledDebtFound)) {
                   settledDebtFound = true;
+                  const debtKey = `${entryKey}::${debtTx.id}`;
+                  if (settledDebtKeys.has(debtKey)) {
+                    if (isDirectDebtMatch) break;
+                    continue;
+                  }
+                  settledDebtKeys.add(debtKey);
                   const origDebtAmt = debtTx.originalAmount || Math.abs(debtTx.signedAmount || 0);
                   const curDebtRem = typeof debtTx.remainingAmount === 'number' ? debtTx.remainingAmount : origDebtAmt;
-                  const newDebtRem = Math.max(0, Math.round((curDebtRem - settleAmt) * 100) / 100);
+                  const payCurrency = String(foundTargetTx?.originalCurrency || tx.originalCurrency || tx.paymentCurrency || debtTx.pendingSettlement?.paymentCurrency || debtTx.originalCurrency || 'USD').toUpperCase();
+                  const debtCurrency = String(debtTx.originalCurrency || 'USD').toUpperCase();
+                  const isCross = payCurrency !== debtCurrency;
+                  const isZeroDecDebt = ['LBP', 'IRR', 'JPY', 'IQD'].includes(debtCurrency);
+                  const rawSettleInDebt = isCross
+                    ? (typeof debtTx.pendingSettlement?.requestedAmount === 'number' && debtTx.pendingSettlement.requestedAmount > 0
+                        ? debtTx.pendingSettlement.requestedAmount
+                        : (typeof foundTargetTx?.pendingSettlement?.requestedAmount === 'number' && foundTargetTx.pendingSettlement.requestedAmount > 0
+                            ? foundTargetTx.pendingSettlement.requestedAmount
+                            : serverConvertBetweenCurrencies(settleAmt, payCurrency, debtCurrency)))
+                    : settleAmt;
+                  const settleInDebtCurr = isZeroDecDebt ? Math.round(rawSettleInDebt) : Math.round(rawSettleInDebt * 100) / 100;
+                  const newDebtRem = Math.max(0, isZeroDecDebt ? Math.round(curDebtRem - settleInDebtCurr) : Math.round((curDebtRem - settleInDebtCurr) * 100) / 100);
                   debtTx.remainingAmount = newDebtRem;
                   if (newDebtRem <= 0) {
                     debtTx.settled = true;
@@ -12808,13 +12935,21 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   }
                   delete debtTx.pendingSettlement;
                   if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
-                  debtTx.repaymentHistory.push({
-                    repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                    payerUsername: cleanSender,
-                    amount: settleAmt,
-                    date: new Date().toISOString(),
-                    note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة @${cleanResponder} ✓`,
-                  });
+                  const repId = `rep_settle_${cleanTxId}_${debtTx.id}`;
+                  if (!debtTx.repaymentHistory.some((r: any) => r && (r.repaymentId === repId || r.settlementTxId === cleanTxId))) {
+                    debtTx.repaymentHistory.push({
+                      repaymentId: repId,
+                      settlementTxId: cleanTxId,
+                      payerUsername: cleanSender,
+                      amount: settleInDebtCurr,
+                      paidAmount: settleAmt,
+                      paymentCurrency: payCurrency,
+                      debtCurrency: debtCurrency,
+                      exchangeRate: isCross && settleAmt > 0 ? (settleInDebtCurr / settleAmt) : 1,
+                      date: new Date().toISOString(),
+                      note: `تم تأكيد استلام سداد بقيمة ${settleAmt} ${payCurrency}${isCross ? ` (يعادل ${settleInDebtCurr} ${debtCurrency})` : ''} بواسطة @${cleanResponder} ✓`,
+                    });
+                  }
                   debtTx.updatedAt = new Date().toISOString();
                   if (isDirectDebtMatch) break;
                 }
@@ -12844,8 +12979,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               if (isMatch) return false;
               const tSender = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '');
               const tTarget = String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '');
-              if ((tSender === cleanSender && (tTarget === cleanResponder || cleanResponder.includes(tTarget))) ||
-                  (tSender === cleanResponder && (tTarget === cleanSender || cleanSender.includes(tTarget)))) {
+              if ((tSender && tTarget && tSender === cleanSender && tTarget === cleanResponder) ||
+                  (tSender && tTarget && tSender === cleanResponder && tTarget === cleanSender)) {
                 return false;
               }
               return true;
@@ -12895,6 +13030,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
       if (isSettlementConfirmation) {
         const settleAmt = Math.abs(Number(amount || foundTargetTx.originalAmount || foundTargetTx.signedAmount || 0));
+        const settlePayCurr = String(foundTargetTx.originalCurrency || foundTargetTx.currency || 'USD').toUpperCase();
         const debtTargetId = foundTargetTx.debtTransactionId || (cleanTxId.includes('settle') ? foundTargetTx.originalTxId : null) || foundTargetTx.originalTxId;
         const payerUser = cleanSender;
         const recipientUser = cleanResponder;
@@ -12912,30 +13048,53 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         if (isConfirmed) {
           if (recipientObj) {
             let curRecCash = typeof recipientObj.walletCash === 'number' ? recipientObj.walletCash : undefined;
-            if (curRecCash === undefined) {
-              for (const [k, e] of Object.entries(ledgers)) {
-                const kLow = k.toLowerCase();
-                if ((kLow.startsWith(`${recipientId}_`) || kLow.startsWith(`${recipientUser}_`)) && typeof e.walletCash === 'number') {
+            let recWalletCurr = String((recipientObj as any).walletCurrency || recipientObj.preferredCurrency || '').toUpperCase();
+            for (const [k, e] of Object.entries(ledgers)) {
+              const kLow = k.toLowerCase();
+              const eUid = String(e?.userId || '').toLowerCase();
+              if (kLow.startsWith(`${recipientId}_`) || kLow.startsWith(`${recipientUser}_`) || eUid === recipientId || eUid === recipientUser) {
+                if (curRecCash === undefined && typeof e.walletCash === 'number') {
                   curRecCash = e.walletCash;
-                  break;
                 }
+                if (!recWalletCurr && (e.walletCurrency || e.currency)) {
+                  recWalletCurr = String(e.walletCurrency || e.currency).toUpperCase();
+                }
+                if (curRecCash !== undefined && recWalletCurr) break;
               }
             }
-            recipientObj.walletCash = Math.round(((curRecCash || 0) + settleAmt) * 100) / 100;
+            const effRecCurr = recWalletCurr || 'USD';
+            const deltaRec = serverConvertBetweenCurrencies(settleAmt, settlePayCurr, effRecCurr);
+            const isZeroRec = ['LBP', 'IRR', 'JPY', 'IQD'].includes(effRecCurr);
+            recipientObj.walletCash = isZeroRec
+              ? Math.round((curRecCash || 0) + deltaRec)
+              : Math.round(((curRecCash || 0) + deltaRec) * 100) / 100;
           }
 
           if (payerObj) {
             let curPayCash = typeof payerObj.walletCash === 'number' ? payerObj.walletCash : undefined;
-            if (curPayCash === undefined) {
-              for (const [k, e] of Object.entries(ledgers)) {
-                const kLow = k.toLowerCase();
-                if ((kLow.startsWith(`${payerId}_`) || kLow.startsWith(`${payerUser}_`)) && typeof e.walletCash === 'number') {
+            let payWalletCurr = String((payerObj as any).walletCurrency || payerObj.preferredCurrency || '').toUpperCase();
+            for (const [k, e] of Object.entries(ledgers)) {
+              const kLow = k.toLowerCase();
+              const eUid = String(e?.userId || '').toLowerCase();
+              if (kLow.startsWith(`${payerId}_`) || kLow.startsWith(`${payerUser}_`) || eUid === payerId || eUid === payerUser) {
+                if (curPayCash === undefined && typeof e.walletCash === 'number') {
                   curPayCash = e.walletCash;
-                  break;
                 }
+                if (!payWalletCurr && (e.walletCurrency || e.currency)) {
+                  payWalletCurr = String(e.walletCurrency || e.currency).toUpperCase();
+                }
+                if (curPayCash !== undefined && payWalletCurr) break;
               }
             }
-            payerObj.walletCash = Math.max(0, Math.round(((curPayCash || 0) - settleAmt) * 100) / 100);
+            const effPayCurr = payWalletCurr || 'USD';
+            const deltaPay = serverConvertBetweenCurrencies(settleAmt, settlePayCurr, effPayCurr);
+            const isZeroPay = ['LBP', 'IRR', 'JPY', 'IQD'].includes(effPayCurr);
+            payerObj.walletCash = Math.max(
+              0,
+              isZeroPay
+                ? Math.round((curPayCash || 0) - deltaPay)
+                : Math.round(((curPayCash || 0) - deltaPay) * 100) / 100
+            );
           }
         }
 
@@ -12951,9 +13110,23 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 (dTx.id === debtTargetId || dTx.originalTxId === debtTargetId);
 
               if (matchesDebt) {
+                const debtKey = `${lKey}::${dTx.id}`;
                 if (isConfirmed) {
+                  if (settledDebtKeys.has(debtKey)) continue;
+                  settledDebtKeys.add(debtKey);
                   const origRem = dTx.remainingAmount !== undefined ? dTx.remainingAmount : (dTx.originalAmount || Math.abs(dTx.signedAmount || 0));
-                  const newRem = Math.max(0, Math.round((origRem - settleAmt) * 100) / 100);
+                  const debtCurrency = String(dTx.originalCurrency || 'USD').toUpperCase();
+                  const isCross = settlePayCurr !== debtCurrency;
+                  const isZeroDecDebt = ['LBP', 'IRR', 'JPY', 'IQD'].includes(debtCurrency);
+                  const rawSettleInDebt = isCross
+                    ? (typeof dTx.pendingSettlement?.requestedAmount === 'number' && dTx.pendingSettlement.requestedAmount > 0
+                        ? dTx.pendingSettlement.requestedAmount
+                        : (typeof foundTargetTx?.pendingSettlement?.requestedAmount === 'number' && foundTargetTx.pendingSettlement.requestedAmount > 0
+                            ? foundTargetTx.pendingSettlement.requestedAmount
+                            : serverConvertBetweenCurrencies(settleAmt, settlePayCurr, debtCurrency)))
+                    : settleAmt;
+                  const settleInDebtCurr = isZeroDecDebt ? Math.round(rawSettleInDebt) : Math.round(rawSettleInDebt * 100) / 100;
+                  const newRem = Math.max(0, isZeroDecDebt ? Math.round(origRem - settleInDebtCurr) : Math.round((origRem - settleInDebtCurr) * 100) / 100);
                   dTx.remainingAmount = newRem;
                   if (newRem <= 0) {
                     dTx.settled = true;
@@ -12961,13 +13134,21 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   }
                   delete dTx.pendingSettlement;
                   if (!Array.isArray(dTx.repaymentHistory)) dTx.repaymentHistory = [];
-                  dTx.repaymentHistory.push({
-                    repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                    payerUsername: payerUser,
-                    amount: settleAmt,
-                    date: new Date().toISOString(),
-                    note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة @${recipientUser} ✓`,
-                  });
+                  const repId = `rep_settle_${cleanTxId}_${dTx.id}`;
+                  if (!dTx.repaymentHistory.some((r: any) => r && (r.repaymentId === repId || r.settlementTxId === cleanTxId))) {
+                    dTx.repaymentHistory.push({
+                      repaymentId: repId,
+                      settlementTxId: cleanTxId,
+                      payerUsername: payerUser,
+                      amount: settleInDebtCurr,
+                      paidAmount: settleAmt,
+                      paymentCurrency: settlePayCurr,
+                      debtCurrency: debtCurrency,
+                      exchangeRate: isCross && settleAmt > 0 ? (settleInDebtCurr / settleAmt) : 1,
+                      date: new Date().toISOString(),
+                      note: `تم تأكيد استلام سداد بقيمة ${settleAmt} ${settlePayCurr}${isCross ? ` (يعادل ${settleInDebtCurr} ${debtCurrency})` : ''} بواسطة @${recipientUser} ✓`,
+                    });
+                  }
                   dTx.updatedAt = new Date().toISOString();
                 } else {
                   delete dTx.pendingSettlement;
@@ -14391,21 +14572,20 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
             tx.isDirectCashflow = true;
           }
         }
+        if (updates.originalCurrency) tx.originalCurrency = String(updates.originalCurrency).toUpperCase();
         if (updates.originalAmount !== undefined) {
           const numAmt = Number(updates.originalAmount);
+          const effCurr = String(tx.originalCurrency || prevCurr).toUpperCase();
           tx.originalAmount = numAmt;
           if (tx.dueDate) {
-            const actualRepaid = Array.isArray(tx.repaymentHistory)
-              ? tx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
-              : 0;
-            tx.remainingAmount = Math.max(0, Math.round((numAmt - actualRepaid) * 100) / 100);
+            const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined }, effCurr);
+            tx.remainingAmount = Math.max(0, roundServerCurrency(numAmt - actualRepaid, effCurr));
             tx.settled = tx.remainingAmount <= 0;
           }
         }
         if (updates.dueDate !== undefined) tx.dueDate = updates.dueDate;
         if (updates.signedAmount !== undefined) tx.signedAmount = Number(updates.signedAmount);
-        if (updates.originalCurrency) tx.originalCurrency = String(updates.originalCurrency).toUpperCase();
-        if (updates.note !== undefined) tx.note = updates.note ? String(updates.note) : undefined;
+        if (updates.note !== undefined) tx.note = updates.note ? sanitizeSafeText(String(updates.note)) : undefined;
         if (Array.isArray(updates.reasons) && updates.reasons.length > 0) {
           tx.reasons = updates.reasons;
           tx.category = updates.category || updates.reasons[0];
@@ -14469,6 +14649,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
       }
 
       if (modified) {
+        recalculateLedgerEntryContactsServer(entry, users);
         entry.updatedAt = nowIso;
       }
       if (typeof walletCash === 'number' && !isNaN(walletCash) && !key.endsWith('_accounts_list')) {
@@ -14483,10 +14664,22 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
     if (locatedTx && locatedTx.isRequestCashflow) {
       const cleanTargetUser = String(locatedTx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
       const cleanSenderUser = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+      const targetUserObj = cleanTargetUser
+        ? users.find((u) => u.username?.toLowerCase() === cleanTargetUser || u.id?.toLowerCase() === cleanTargetUser)
+        : undefined;
+      const counterpartyPrefixes = Array.from(new Set([
+        cleanTargetUser,
+        targetUserObj?.id?.toLowerCase(),
+        targetUserObj?.username?.toLowerCase(),
+        locatedTx.targetUserId ? String(locatedTx.targetUserId).toLowerCase() : '',
+      ].filter(Boolean)));
       for (const [key, entry] of Object.entries(ledgers)) {
         if (!entry || !Array.isArray(entry.transactions)) continue;
         const keyLower = key.toLowerCase();
-        const isCounterparty = cleanTargetUser && (keyLower.startsWith(`${cleanTargetUser}_`) || keyLower === cleanTargetUser);
+        const entryUid = String(entry.userId || '').toLowerCase();
+        const isCounterparty = counterpartyPrefixes.some(
+          (p) => keyLower.startsWith(`${p}_`) || keyLower === p || entryUid === p
+        );
         if (!isCounterparty) continue;
 
         let peerModified = false;
@@ -14498,25 +14691,25 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
           const prevDueDate = tx.dueDate;
           const prevReasons = Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined);
 
+          if (updates.originalCurrency) tx.originalCurrency = String(updates.originalCurrency).toUpperCase();
           if (updates.originalAmount !== undefined) {
             const numAmt = Number(updates.originalAmount);
+            const effCurr = String(tx.originalCurrency || prevCurr).toUpperCase();
             tx.originalAmount = numAmt;
             if (tx.dueDate) {
-              const actualRepaid = Array.isArray(tx.repaymentHistory)
-                ? tx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
-                : 0;
-              tx.remainingAmount = Math.max(0, Math.round((numAmt - actualRepaid) * 100) / 100);
+              const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined }, effCurr);
+              tx.remainingAmount = Math.max(0, roundServerCurrency(numAmt - actualRepaid, effCurr));
               tx.settled = tx.remainingAmount <= 0;
             }
           }
           if (updates.dueDate !== undefined) tx.dueDate = updates.dueDate;
           if (updates.signedAmount !== undefined) tx.signedAmount = -Number(updates.signedAmount);
-          if (updates.originalCurrency) tx.originalCurrency = String(updates.originalCurrency).toUpperCase();
           if (updates.flowType === 'INCOME' || updates.flowType === 'EXPENSE') {
             tx.flowType = updates.flowType === 'INCOME' ? 'EXPENSE' : 'INCOME';
           }
           if (updates.note !== undefined) {
-            tx.note = updates.note ? `[من @${cleanSenderUser}] ${String(updates.note)}` : `[معاملة من @${cleanSenderUser}]`;
+            const cleanPeerNote = updates.note ? sanitizeSafeText(String(updates.note)) : '';
+            tx.note = cleanPeerNote ? `[من @${cleanSenderUser}] ${cleanPeerNote}` : `[معاملة من @${cleanSenderUser}]`;
           }
           if (Array.isArray(updates.reasons) && updates.reasons.length > 0) {
             tx.reasons = updates.reasons;
@@ -14574,6 +14767,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
           peerModified = true;
         }
         if (peerModified) {
+          recalculateLedgerEntryContactsServer(entry, users);
           entry.updatedAt = nowIso;
         }
       }
@@ -14870,9 +15064,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           }
         }
 
-        const actualRepaid = Array.isArray(refTx.repaymentHistory)
-          ? refTx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
-          : 0;
+        const actualRepaid = getTotalRepaidServer(refTx, baseCurr);
 
         if (actualRepaid > 0) {
           if (parsedNewAmt < actualRepaid - 0.0001) {
@@ -14882,7 +15074,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               error: `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${baseCurr})`,
             });
           }
-          const remainingAfter = Math.round((parsedNewAmt - actualRepaid) * 100) / 100;
+          const remainingAfter = roundServerCurrency(parsedNewAmt - actualRepaid, baseCurr);
           if (remainingAfter > 0.0001 && remainingAfter < 0.0499) {
             return res.status(400).json({
               success: false,
@@ -14952,33 +15144,29 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               const prevReasons = Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined);
 
               if (isDecrease) {
-                const actualRepaid = Array.isArray(tx.repaymentHistory)
-                  ? tx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
-                  : 0;
+                const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined }, prevCurr);
                 tx.originalAmount = normalizedNew;
-                tx.remainingAmount = Math.max(0, Math.round((normalizedNew - actualRepaid) * 100) / 100);
+                tx.remainingAmount = Math.max(0, roundServerCurrency(normalizedNew - actualRepaid, baseCurr));
                 tx.settled = tx.remainingAmount <= 0;
                 if (tx.settled && !tx.settledAt) tx.settledAt = nowIso;
                 tx.originalCurrency = baseCurr;
                 const newBaseUsd = Math.round((normalizedNew / rateFromUsd) * 100) / 100;
                 tx.signedAmount = isEntryCreditor ? -Math.abs(newBaseUsd) : Math.abs(newBaseUsd);
 
-                // Adjust contact netBalanceUSD on this ledger:
-                // Creditor had negative netBalanceUSD (e.g. -100), reducing debt by 30 makes it -70 (+deltaBaseUsd)
-                // Debtor had positive netBalanceUSD (e.g. +100), reducing debt by 30 makes it +70 (-deltaBaseUsd)
-                if (Array.isArray(entry.contacts) && deltaBaseUsd > 0) {
-                  const targetContact = entry.contacts.find(
-                    (c: any) =>
+                // Deterministically recalculate contact balance on this ledger
+                if (Array.isArray(entry.contacts)) {
+                  const txNameClean = String(tx.contactName || '').toLowerCase().replace(/^@+/, '');
+                  const sCleanTx = String(tx.senderUsername || '').toLowerCase().replace(/^@+/, '');
+                  const tCleanTx = String(tx.targetUsername || '').toLowerCase().replace(/^@+/, '');
+                  recalculateLedgerEntryContactsServer(entry, users, (c: any) => {
+                    const cClean = String(c.name || '').toLowerCase().replace(/^@+/, '');
+                    const cUser = String(c.username || '').toLowerCase().replace(/^@+/, '');
+                    return Boolean(
                       (tx.contactId && c.id === tx.contactId) ||
-                      (c.name && tx.contactName && c.name.toLowerCase().replace(/^@+/, '') === String(tx.contactName).toLowerCase().replace(/^@+/, ''))
-                  );
-                  if (targetContact) {
-                    if (isEntryCreditor) {
-                      targetContact.netBalanceUSD = Math.round(((targetContact.netBalanceUSD || 0) + deltaBaseUsd) * 100) / 100;
-                    } else {
-                      targetContact.netBalanceUSD = Math.round(((targetContact.netBalanceUSD || 0) - deltaBaseUsd) * 100) / 100;
-                    }
-                  }
+                      (cClean && txNameClean && cClean === txNameClean) ||
+                      (cUser && (cUser === sCleanTx || cUser === tCleanTx || cUser === txNameClean))
+                    );
+                  });
                 }
               }
 
@@ -15217,14 +15405,13 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         }
 
         const approvedNewAmt = Number(pendingMod.newAmount);
-        const actualRepaid = Array.isArray(refTx.repaymentHistory)
-          ? refTx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
-          : 0;
+        const modCurrForCheck = String(pendingMod.currency || baseCurr).toUpperCase();
+        const actualRepaid = getTotalRepaidServer(refTx, modCurrForCheck);
         if (actualRepaid > 0 && approvedNewAmt < actualRepaid - 0.0001) {
           return res.status(400).json({
             success: false,
             belowRepaidAmount: true,
-            error: `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid})`,
+            error: `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${modCurrForCheck})`,
           });
         }
         const prevAmt = Number(pendingMod.previousAmount);
@@ -15293,11 +15480,9 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             const isNegativeSigned = isTxDatedRequest
               ? (tx.flowType === 'EXPENSE' || tx.requestCashflowKind === 'EXPENSE' || (tx.signedAmount || 0) < 0)
               : isEntryCreditor;
-            const actualRepaid = Array.isArray(tx.repaymentHistory)
-              ? tx.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0)
-              : 0;
+            const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined }, modCurr);
             tx.originalAmount = approvedNewAmt;
-            tx.remainingAmount = Math.max(0, Math.round((approvedNewAmt - actualRepaid) * 100) / 100);
+            tx.remainingAmount = Math.max(0, roundServerCurrency(approvedNewAmt - actualRepaid, modCurr));
             tx.settled = tx.remainingAmount <= 0;
             tx.originalCurrency = modCurr;
             const totalBaseUsd = Math.round((approvedNewAmt / modRate) * 100) / 100;
@@ -15307,21 +15492,19 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             if (!isTxDatedRequest && !alreadyAppliedAcceptedByClientSync) {
               const entryWalletCurr = String(entry.walletCurrency || entry.currency || 'USD').toUpperCase();
               const entryRate = SERVER_CURRENCY_RATES_FROM_USD[entryWalletCurr] || 1.0;
-              const deltaInEntryCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(entryWalletCurr)
-                ? Math.round((Math.abs(modDelta) / modRate) * entryRate)
-                : Math.round(((Math.abs(modDelta) / modRate) * entryRate) * 100) / 100;
+              const deltaInEntryCash = roundServerCurrency((Math.abs(modDelta) / modRate) * entryRate, entryWalletCurr);
 
               if (modDelta > 0.001) {
                 if (isEntryCreditor) {
-                  entry.walletCash = Math.max(0, Math.round(((entry.walletCash || 0) - deltaInEntryCash) * 100) / 100);
+                  entry.walletCash = Math.max(0, roundServerCurrency((entry.walletCash || 0) - deltaInEntryCash, entryWalletCurr));
                 } else {
-                  entry.walletCash = Math.round(((entry.walletCash || 0) + deltaInEntryCash) * 100) / 100;
+                  entry.walletCash = roundServerCurrency((entry.walletCash || 0) + deltaInEntryCash, entryWalletCurr);
                 }
               } else if (modDelta < -0.001) {
                 if (!isEntryCreditor) {
-                  entry.walletCash = Math.max(0, Math.round(((entry.walletCash || 0) - deltaInEntryCash) * 100) / 100);
+                  entry.walletCash = Math.max(0, roundServerCurrency((entry.walletCash || 0) - deltaInEntryCash, entryWalletCurr));
                 } else {
-                  entry.walletCash = Math.round(((entry.walletCash || 0) + deltaInEntryCash) * 100) / 100;
+                  entry.walletCash = roundServerCurrency((entry.walletCash || 0) + deltaInEntryCash, entryWalletCurr);
                 }
               }
 
@@ -15957,13 +16140,16 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     const settleAmt = typeof amount === 'number' && amount > 0 ? amount : (targetTx.remainingAmount ?? origAmount);
 
     const settleRepaymentRecord = {
-      repaymentId: `settle_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      repaymentId: `settle_${cleanTxId}`,
+      settlementTxId: cleanTxId,
       payerUsername: payerUsername || targetTx.targetUsername || 'payer',
       amount: settleAmt,
       date: new Date().toISOString(),
       note: 'تصفية ذرية نهائية مكتملة',
     };
     const creditedEntries = new Set<any>();
+    const users = getUsers();
+    let usersUpdated = false;
 
     // Apply settlement across all ledgers where this transaction exists
     for (const entry of Object.values(ledgers)) {
@@ -15979,7 +16165,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
           tx.remainingAmount = 0;
           tx.status = 'CONFIRMED';
           if (!Array.isArray(tx.repaymentHistory)) tx.repaymentHistory = [];
-          if (!tx.repaymentHistory.some((r: any) => r.repaymentId === settleRepaymentRecord.repaymentId)) {
+          if (!tx.repaymentHistory.some((r: any) => r.repaymentId === settleRepaymentRecord.repaymentId || r.settlementTxId === cleanTxId)) {
             tx.repaymentHistory.push(settleRepaymentRecord);
           }
           tx.updatedAt = new Date().toISOString();
@@ -15988,16 +16174,29 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
           // Credit cash to the creditor's wallet once per distinct ledger object
           if (tx.signedAmount < 0 && !creditedEntries.has(entry)) {
             creditedEntries.add(entry);
-            entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + settleAmt) * 100) / 100;
+            const entryWalletCurr = String(entry.walletCurrency || entry.currency || 'USD').toUpperCase();
+            const txCurr = String(tx.originalCurrency || targetTx?.originalCurrency || 'USD').toUpperCase();
+            const creditAmt = serverConvertBetweenCurrencies(settleAmt, txCurr, entryWalletCurr);
+            const rawNext = (typeof entry.walletCash === 'number' ? entry.walletCash : 0) + creditAmt;
+            entry.walletCash = roundServerCurrency(rawNext, entryWalletCurr);
+            if (entry.userId) {
+              const ownerUser = users.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase());
+              if (ownerUser) {
+                ownerUser.walletCash = entry.walletCash;
+                usersUpdated = true;
+              }
+            }
           }
         }
       }
 
       if (modified) {
+        recalculateLedgerEntryContactsServer(entry, users);
         entry.updatedAt = new Date().toISOString();
       }
     }
 
+    if (usersUpdated) saveUsers(users);
     saveLedgers(ledgers);
 
     return res.status(200).json({
@@ -16037,7 +16236,7 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
   await prevLock.catch(() => {});
 
   try {
-    const { payerUsername, recipientUsername, paymentAmount, debtTransactionIds } = req.body || {};
+    const { payerUsername, recipientUsername, paymentAmount, debtTransactionIds, paymentCurrency, currency } = req.body || {};
     const payAmt = Number(paymentAmount);
     if (isNaN(payAmt) || payAmt <= 0) {
       return res.status(400).json({ success: false, error: 'مبلغ السداد يجب أن يكون رقماً موجباً' });
@@ -16050,7 +16249,7 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
     const cleanRecipient = String(recipientUsername || '').trim().toLowerCase().replace(/^@/, '');
 
     const ledgers = getLedgers();
-    let remainingPool = payAmt;
+    const users = getUsers();
     const settledTxIds: string[] = [];
     const partiallySettledTxIds: string[] = [];
 
@@ -16060,11 +16259,16 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
       if (!Array.isArray(entry.transactions)) continue;
       for (const tx of entry.transactions) {
         if (tx.settled || tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED') continue;
+        const txTarget = String(tx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+        const txSender = String(tx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+        const txContact = String(tx.contactName || '').trim().toLowerCase().replace(/^@+/, '');
         const matchesTarget = Array.isArray(debtTransactionIds) && debtTransactionIds.length > 0
           ? debtTransactionIds.includes(tx.id) || (tx.originalTxId && debtTransactionIds.includes(tx.originalTxId))
           : (cleanPayer && cleanRecipient && (
-              (tx.targetUsername?.toLowerCase() === cleanPayer && tx.senderUsername?.toLowerCase() === cleanRecipient) ||
-              (tx.contactName?.toLowerCase().includes(cleanPayer))
+              (txTarget === cleanPayer && txSender === cleanRecipient) ||
+              (txSender === cleanPayer && txTarget === cleanRecipient) ||
+              (!txTarget && txSender === cleanRecipient && txContact === cleanPayer) ||
+              (!txSender && txTarget === cleanRecipient && txContact === cleanPayer)
             ));
         if (matchesTarget) {
           const existingIdx = candidates.findIndex((c) => isSameDebt(c, tx));
@@ -16082,21 +16286,37 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
     // Sort by date ascending (FIFO: Oldest debt settled first)
     candidates.sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
 
+    const explicitPayCurr = (paymentCurrency || currency) ? String(paymentCurrency || currency).toUpperCase() : '';
+    const poolCurrency = explicitPayCurr || String(candidates[0]?.originalCurrency || 'USD').toUpperCase();
+    let remainingPool = roundServerCurrency(payAmt, poolCurrency);
+    let usersUpdated = false;
+    const modifiedLedgers = new Set<any>();
+
     for (const debt of candidates) {
       if (remainingPool <= 0) break;
+      const debtCurr = String(debt.originalCurrency || 'USD').toUpperCase();
       const currentRemaining = debt.remainingAmount !== undefined ? debt.remainingAmount : (debt.originalAmount || Math.abs(debt.signedAmount));
       if (currentRemaining <= 0) continue;
 
-      let appliedAmt = 0;
+      const poolInDebtCurr = poolCurrency === debtCurr
+        ? remainingPool
+        : roundServerCurrency(serverConvertBetweenCurrencies(remainingPool, poolCurrency, debtCurr), debtCurr);
+      if (poolInDebtCurr <= 0) break;
+
+      let appliedInDebtCurr = 0;
+      let appliedInPoolCurr = 0;
       let isFullSettlement = false;
       let newRemaining = 0;
 
-      if (remainingPool >= currentRemaining) {
+      if (poolInDebtCurr >= currentRemaining) {
         // Full settlement of this transaction
-        appliedAmt = currentRemaining;
+        appliedInDebtCurr = currentRemaining;
+        appliedInPoolCurr = poolCurrency === debtCurr
+          ? currentRemaining
+          : roundServerCurrency(serverConvertBetweenCurrencies(currentRemaining, debtCurr, poolCurrency), poolCurrency);
         isFullSettlement = true;
         newRemaining = 0;
-        remainingPool = Math.round((remainingPool - currentRemaining) * 100) / 100;
+        remainingPool = Math.max(0, roundServerCurrency(remainingPool - appliedInPoolCurr, poolCurrency));
 
         if (debt.id && !settledTxIds.includes(debt.id)) settledTxIds.push(debt.id);
         if (debt.originalTxId && !settledTxIds.includes(debt.originalTxId)) settledTxIds.push(debt.originalTxId);
@@ -16109,9 +16329,10 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
         }
       } else {
         // Partial settlement of this transaction
-        appliedAmt = remainingPool;
+        appliedInDebtCurr = poolInDebtCurr;
+        appliedInPoolCurr = remainingPool;
         isFullSettlement = false;
-        newRemaining = Math.round((currentRemaining - remainingPool) * 100) / 100;
+        newRemaining = Math.max(0, roundServerCurrency(currentRemaining - appliedInDebtCurr, debtCurr));
 
         if (debt.id && !partiallySettledTxIds.includes(debt.id)) partiallySettledTxIds.push(debt.id);
         if (debt.originalTxId && !partiallySettledTxIds.includes(debt.originalTxId)) partiallySettledTxIds.push(debt.originalTxId);
@@ -16128,12 +16349,17 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
       const repaymentRecord = {
         repaymentId: `rep_${Date.now()}_${debt.id}`,
         payerUsername: cleanPayer,
-        amount: appliedAmt,
+        amount: appliedInDebtCurr,
+        paidAmount: appliedInPoolCurr,
+        paymentCurrency: poolCurrency,
+        debtCurrency: debtCurr,
+        exchangeRate: poolCurrency !== debtCurr && appliedInPoolCurr > 0 ? (appliedInDebtCurr / appliedInPoolCurr) : 1,
         date: new Date().toISOString(),
-        note: isFullSettlement ? `سداد متعدد (FIFO): تصفية كاملة` : `سداد متعدد (FIFO): دفعة جزئية بقيمة ${appliedAmt}`,
+        note: isFullSettlement ? `سداد متعدد (FIFO): تصفية كاملة` : `سداد متعدد (FIFO): دفعة جزئية بقيمة ${appliedInDebtCurr} ${debtCurr}`,
       };
 
       // Synchronize across ALL ledgers containing this debt
+      const creditedForThisDebt = new Set<any>();
       for (const entry of Object.values(ledgers)) {
         if (!Array.isArray(entry.transactions)) continue;
         let modified = false;
@@ -16146,21 +16372,40 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
             if (!tx.repaymentHistory.some((r: any) => r.repaymentId === repaymentRecord.repaymentId)) {
               tx.repaymentHistory.push(repaymentRecord);
             }
+            tx.updatedAt = new Date().toISOString();
             modified = true;
 
             // Credit cash to the creditor's wallet (the one with negative signedAmount)
-            if (tx.signedAmount < 0) {
-              entry.walletCash = Math.round(((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + appliedAmt) * 100) / 100;
+            if (tx.signedAmount < 0 && !creditedForThisDebt.has(entry)) {
+              creditedForThisDebt.add(entry);
+              const entryWalletCurr = String(entry.walletCurrency || entry.currency || 'USD').toUpperCase();
+              const walletCredit = entryWalletCurr === debtCurr
+                ? appliedInDebtCurr
+                : serverConvertBetweenCurrencies(appliedInDebtCurr, debtCurr, entryWalletCurr);
+              entry.walletCash = roundServerCurrency((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + walletCredit, entryWalletCurr);
+              if (entry.userId) {
+                const ownerUser = users.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase());
+                if (ownerUser) {
+                  ownerUser.walletCash = entry.walletCash;
+                  usersUpdated = true;
+                }
+              }
             }
           }
         }
 
         if (modified) {
+          modifiedLedgers.add(entry);
           entry.updatedAt = new Date().toISOString();
         }
       }
     }
 
+    for (const entry of modifiedLedgers) {
+      recalculateLedgerEntryContactsServer(entry, users);
+    }
+
+    if (usersUpdated) saveUsers(users);
     saveLedgers(ledgers);
 
     return res.json({
@@ -16168,7 +16413,7 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
       settledTxIds,
       partiallySettledTxIds,
       remainingPool,
-      totalApplied: Math.round((payAmt - remainingPool) * 100) / 100,
+      totalApplied: roundServerCurrency(payAmt - remainingPool, poolCurrency),
       message: `تم سداد ${settledTxIds.length} معاملة بالكامل و ${partiallySettledTxIds.length} معاملة جزئياً بنظام FIFO ✓`,
     });
   } catch (err: any) {
@@ -16221,16 +16466,20 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
         const txCurrency = String(tx.originalCurrency || 'USD').toUpperCase();
         if (activeCurrency && txCurrency !== activeCurrency) continue;
 
-        const sUser = tx.senderUsername?.toLowerCase() || '';
-        const tUser = tx.targetUsername?.toLowerCase() || '';
-        const cName = tx.contactName?.toLowerCase() || '';
+        const sUser = String(tx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+        const tUser = String(tx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+        const cName = String(tx.contactName || '').trim().toLowerCase().replace(/^@+/, '');
+        const ownerUser = String(entry.username || entry.accountId || entry.userId || '').trim().toLowerCase().replace(/^@+/, '');
 
         const involvesBoth = (
           (sUser === cleanA && tUser === cleanB) ||
           (sUser === cleanB && tUser === cleanA) ||
-          (sUser === cleanA && cName.includes(cleanB)) ||
-          (sUser === cleanB && cName.includes(cleanA)) ||
-          (cName.includes(cleanA) && cName.includes(cleanB))
+          (sUser === cleanA && cName === cleanB) ||
+          (sUser === cleanB && cName === cleanA) ||
+          (tUser === cleanA && cName === cleanB) ||
+          (tUser === cleanB && cName === cleanA) ||
+          (ownerUser === cleanA && cName === cleanB && (!sUser || sUser === cleanA || sUser === cleanB)) ||
+          (ownerUser === cleanB && cName === cleanA && (!sUser || sUser === cleanA || sUser === cleanB))
         );
 
         if (!involvesBoth) continue;
@@ -16278,8 +16527,8 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
       }
     }
 
-    const sumAowesB = Math.round(debtsAowesB.reduce((acc, d) => acc + (d.remainingAmount !== undefined ? d.remainingAmount : (d.originalAmount || Math.abs(d.signedAmount))), 0) * 100) / 100;
-    const sumBowesA = Math.round(debtsBowesA.reduce((acc, d) => acc + (d.remainingAmount !== undefined ? d.remainingAmount : (d.originalAmount || Math.abs(d.signedAmount))), 0) * 100) / 100;
+    const sumAowesB = roundServerCurrency(debtsAowesB.reduce((acc, d) => acc + (d.remainingAmount !== undefined ? d.remainingAmount : (d.originalAmount || Math.abs(d.signedAmount))), 0), activeCurrency);
+    const sumBowesA = roundServerCurrency(debtsBowesA.reduce((acc, d) => acc + (d.remainingAmount !== undefined ? d.remainingAmount : (d.originalAmount || Math.abs(d.signedAmount))), 0), activeCurrency);
 
     if (sumAowesB <= 0 || sumBowesA <= 0) {
       return res.status(400).json({
@@ -16291,8 +16540,10 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
       });
     }
 
+    const users = getUsers();
+    const touchedLedgers = new Set<any>();
     const offsetAmount = Math.min(sumAowesB, sumBowesA);
-    const netBalance = Math.round(Math.abs(sumAowesB - sumBowesA) * 100) / 100;
+    const netBalance = roundServerCurrency(Math.abs(sumAowesB - sumBowesA), activeCurrency);
     const netDebtor = sumAowesB > sumBowesA ? cleanA : cleanB;
     const netCreditor = sumAowesB > sumBowesA ? cleanB : cleanA;
 
@@ -16303,8 +16554,8 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
       if (poolA <= 0) break;
       const rem = d.remainingAmount !== undefined ? d.remainingAmount : (d.originalAmount || Math.abs(d.signedAmount));
       const applyAmt = Math.min(poolA, rem);
-      const updatedRem = Math.round((rem - applyAmt) * 100) / 100;
-      poolA = Math.round((poolA - applyAmt) * 100) / 100;
+      const updatedRem = Math.max(0, roundServerCurrency(rem - applyAmt, activeCurrency));
+      poolA = Math.max(0, roundServerCurrency(poolA - applyAmt, activeCurrency));
 
       const netRecordA = {
         repaymentId: `net_${Date.now()}_${d.id}_a`,
@@ -16323,6 +16574,7 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
             if (!tx.repaymentHistory.some((r: any) => r.repaymentId === netRecordA.repaymentId)) {
               tx.repaymentHistory.push(netRecordA);
             }
+            touchedLedgers.add(entry);
             entry.updatedAt = new Date().toISOString();
           }
         }
@@ -16336,8 +16588,8 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
       if (poolB <= 0) break;
       const rem = d.remainingAmount !== undefined ? d.remainingAmount : (d.originalAmount || Math.abs(d.signedAmount));
       const applyAmt = Math.min(poolB, rem);
-      const updatedRem = Math.round((rem - applyAmt) * 100) / 100;
-      poolB = Math.round((poolB - applyAmt) * 100) / 100;
+      const updatedRem = Math.max(0, roundServerCurrency(rem - applyAmt, activeCurrency));
+      poolB = Math.max(0, roundServerCurrency(poolB - applyAmt, activeCurrency));
 
       const netRecordB = {
         repaymentId: `net_${Date.now()}_${d.id}_b`,
@@ -16356,10 +16608,15 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
             if (!tx.repaymentHistory.some((r: any) => r.repaymentId === netRecordB.repaymentId)) {
               tx.repaymentHistory.push(netRecordB);
             }
+            touchedLedgers.add(entry);
             entry.updatedAt = new Date().toISOString();
           }
         }
       }
+    }
+
+    for (const entry of touchedLedgers) {
+      recalculateLedgerEntryContactsServer(entry, users);
     }
 
     // Create bilateral netting record

@@ -38,11 +38,12 @@ import {
   convertToBase,
   convertFromBase,
   convertBetweenCurrencies,
+  roundCurrencyAmount,
   CURRENCY_CONFIG,
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
-import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency, getTotalRepaidInDebtCurrency } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
@@ -235,14 +236,28 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const isDirect = Boolean(
       txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE'
     );
-    const unrepaidAmt = txToDelete.remainingAmount !== undefined ? txToDelete.remainingAmount : (txToDelete.originalAmount || Math.abs(txToDelete.signedAmount));
-    const txCashAmt = isDirect
-      ? (txToDelete.originalCurrency === effectiveWalletCurr && txToDelete.originalAmount !== undefined
-          ? Math.abs(txToDelete.originalAmount)
-          : convertFromBase(Math.abs(txToDelete.signedAmount), effectiveWalletCurr))
-      : (txToDelete.originalCurrency && unrepaidAmt !== undefined
-          ? convertBetweenCurrencies(unrepaidAmt, txToDelete.originalCurrency, effectiveWalletCurr)
-          : convertFromBase(unrepaidAmt, effectiveWalletCurr));
+    let txCashAmt = 0;
+    if (isDirect) {
+      let actualPaidOrCollected = 0;
+      if (!txToDelete.dueDate || txToDelete.settled) {
+        actualPaidOrCollected = txToDelete.originalAmount !== undefined ? txToDelete.originalAmount : Math.abs(txToDelete.signedAmount);
+      } else {
+        const orig = txToDelete.originalAmount !== undefined ? txToDelete.originalAmount : Math.abs(txToDelete.signedAmount);
+        if (Array.isArray(txToDelete.repaymentHistory) && txToDelete.repaymentHistory.length > 0) {
+          actualPaidOrCollected = txToDelete.repaymentHistory.reduce((s, r) => s + (r.amount || 0), 0);
+        } else if (Array.isArray(txToDelete.repayments) && txToDelete.repayments.length > 0) {
+          actualPaidOrCollected = txToDelete.repayments.reduce((s, r) => s + (r.amount || 0), 0);
+        } else if (txToDelete.remainingAmount !== undefined) {
+          actualPaidOrCollected = Math.max(0, orig - txToDelete.remainingAmount);
+        }
+      }
+      txCashAmt = convertBetweenCurrencies(actualPaidOrCollected, txToDelete.originalCurrency || 'USD', effectiveWalletCurr);
+    } else {
+      const unrepaidAmt = txToDelete.remainingAmount !== undefined ? txToDelete.remainingAmount : (txToDelete.originalAmount || Math.abs(txToDelete.signedAmount));
+      txCashAmt = txToDelete.originalCurrency && unrepaidAmt !== undefined
+        ? convertBetweenCurrencies(unrepaidAmt, txToDelete.originalCurrency, effectiveWalletCurr)
+        : convertFromBase(unrepaidAmt, effectiveWalletCurr);
+    }
     const potentialRemaining = walletCash - txCashAmt;
     const formattedCurrent = formatRawInCurrency(walletCash, effectiveWalletCurr, isArabic);
     const formattedTxAmt = formatRawInCurrency(txCashAmt, effectiveWalletCurr, isArabic);
@@ -755,11 +770,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         : (editingPendingTx.remainingAmount !== undefined
             ? editingPendingTx.remainingAmount
             : Math.abs(editingPendingTx.signedAmount));
-    const parsedCheckAmt = Number(
-      editAmount
+    const normalizeDigits = (val: string) =>
+      val
         .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-        .replace(/[،,]/g, '.')
-    );
+        .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+        .replace(/[،,]/g, '.');
+    const parsedCheckAmt = Number(normalizeDigits(editAmount));
     const isAmountChange = !isNaN(parsedCheckAmt) && Math.abs(parsedCheckAmt - baseAmtForLimit) >= 0.001;
     const isConfirmedDatedReq = Boolean(editingPendingTx.isRequestCashflow && editingPendingTx.dueDate && editingPendingTx.status !== 'PENDING_APPROVAL');
     const isDatedNegLimit = isConfirmedOnlinePeer && (isConfirmedDatedReq || isAmountChange) && getNegotiationCountInLast24Hours(editingPendingTx) >= 3;
@@ -767,9 +783,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       setEditError(getUnifiedLimitReachedMessage(isArabic));
       return;
     }
-    const cleanAmt = editAmount
-      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-      .replace(/[،,]/g, '.');
+    const cleanAmt = normalizeDigits(editAmount);
     const numAmt = Number(cleanAmt);
     if (isNaN(numAmt) || numAmt < 0.05) {
       setEditError(
@@ -780,18 +794,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       return;
     }
 
-    let actualRepaid = 0;
-    if (Array.isArray(editingPendingTx.repaymentHistory) && editingPendingTx.repaymentHistory.length > 0) {
-      actualRepaid = editingPendingTx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
-    } else if (Array.isArray(editingPendingTx.repayments) && editingPendingTx.repayments.length > 0) {
-      actualRepaid = editingPendingTx.repayments.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
-    }
-    const orig = Number(editingPendingTx.originalAmount);
-    const rem = Number(editingPendingTx.remainingAmount);
-    if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
-      actualRepaid = Math.max(actualRepaid, Math.round((orig - rem) * 100) / 100);
-    }
-    actualRepaid = Math.round(actualRepaid * 100) / 100;
+    const actualRepaid = getTotalRepaidInDebtCurrency(editingPendingTx, editCurrency);
 
     if (actualRepaid > 0) {
       if (numAmt < actualRepaid - 0.0001) {
@@ -802,7 +805,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         );
         return;
       }
-      const remAfter = Math.round((numAmt - actualRepaid) * 100) / 100;
+      const remAfter = roundCurrencyAmount(numAmt - actualRepaid, editCurrency);
       if (remAfter > 0.0001 && remAfter < 0.0499) {
         setEditError(
           isArabic
@@ -834,9 +837,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     }
 
     const isDirectEdit = Boolean(
-      editingPendingTx.isDirectCashflow ||
-      editingPendingTx.flowType === 'INCOME' ||
-      editingPendingTx.flowType === 'EXPENSE'
+      !editingPendingTx.isRequestCashflow &&
+      (editingPendingTx.isDirectCashflow ||
+        editingPendingTx.flowType === 'INCOME' ||
+        editingPendingTx.flowType === 'EXPENSE')
     );
 
     onEditPendingTransaction?.(editingPendingTx, {
@@ -2902,6 +2906,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         const parsedPreviewAmt = Number(
           editAmount
             .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+            .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
             .replace(/[،,]/g, '.')
         );
         const previewDelta = !isNaN(parsedPreviewAmt) ? parsedPreviewAmt - baseEffectiveAmt : 0;
@@ -2912,18 +2917,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           Boolean(editingPendingTx.targetUsername || editingPendingTx.senderUsername) &&
           (isConfirmedDatedRequest || previewDelta > 0.001 || (!isCreditorOnEdit && previewDelta < -0.001));
 
-        let actualRepaid = 0;
-        if (Array.isArray(editingPendingTx.repaymentHistory) && editingPendingTx.repaymentHistory.length > 0) {
-          actualRepaid = editingPendingTx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
-        } else if (Array.isArray(editingPendingTx.repayments) && editingPendingTx.repayments.length > 0) {
-          actualRepaid = editingPendingTx.repayments.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
-        }
-        const orig = Number(editingPendingTx.originalAmount);
-        const rem = Number(editingPendingTx.remainingAmount);
-        if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
-          actualRepaid = Math.max(actualRepaid, Math.round((orig - rem) * 100) / 100);
-        }
-        actualRepaid = Math.round(actualRepaid * 100) / 100;
+        const actualRepaid = getTotalRepaidInDebtCurrency(editingPendingTx, editCurrency);
 
         const isAmountBelowSettled = actualRepaid > 0 && !isNaN(parsedPreviewAmt) && parsedPreviewAmt < actualRepaid - 0.0001;
         const walletCheck = evaluateEditAmountWalletSufficiency(

@@ -60,8 +60,11 @@ export function parseSignedAmount(rawInput: string | number): {
   // Strip RTL directional overrides and hidden control characters
   cleanStr = cleanStr.replace(/[\u200E\u200F\u202A-\u202E]/g, '');
 
-  // Remove currency symbols, spaces, letters
-  cleanStr = cleanStr.replace(/[$€£₹₺دإرسجمLLBPUSD\s]/gi, '').trim();
+  // Remove multi-char dotted Arabic currency tokens & ISO currency codes before single-char cleanup
+  cleanStr = cleanStr.replace(/ر\.س|د\.إ|ل\.ل|د\.ع|ج\.م|د\.ك|ر\.ق|د\.أ|USD|EUR|GBP|SAR|AED|QAR|KWD|CAD|AUD|TRY|EGP|INR|IQD|JOD|LBP/gi, '');
+
+  // Remove remaining currency symbols, spaces, letters
+  cleanStr = cleanStr.replace(/[$€£₹₺دإرسجم\s]/gi, '').trim();
 
   // Support leading dot or comma (.75 or ,75 -> 0.75)
   if (cleanStr.startsWith('.') || cleanStr.startsWith(',') || cleanStr.startsWith('،')) {

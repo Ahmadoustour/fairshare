@@ -152,14 +152,14 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
     
     // Check if the previous entered amount was equal to the full debt in the previous currency
     const fullDebtInPrev = convertBetweenCurrencies(rawAmount, debtCurrency, prevCurrency);
-    const epsilonPrev = ['LBP', 'IQD'].includes(prevCurrency) ? 2 : 0.01;
+    const epsilonPrev = ['LBP', 'IQD', 'JPY', 'IRR'].includes(prevCurrency) ? 2 : 0.01;
     const wasFullDebt = Math.abs(prevAmt - fullDebtInPrev) <= epsilonPrev;
 
     const converted = wasFullDebt
       ? convertBetweenCurrencies(rawAmount, debtCurrency, newCurrency)
       : convertBetweenCurrencies(prevAmt, prevCurrency, newCurrency);
 
-    const formatted = ['LBP', 'IQD'].includes(newCurrency)
+    const formatted = ['LBP', 'IQD', 'JPY', 'IRR'].includes(newCurrency)
       ? String(Math.round(converted))
       : String(Math.round(converted * 100) / 100);
 
@@ -176,11 +176,14 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
         ? validPayAmt
         : convertBetweenCurrencies(validPayAmt, paymentCurrency, debtCurrency));
 
-  const enteredInDebtCurrency = ['LBP', 'IQD'].includes(debtCurrency)
+  const isZeroDecDebt = ['LBP', 'IQD', 'JPY', 'IRR'].includes(debtCurrency);
+  const isZeroDecPay = ['LBP', 'IQD', 'JPY', 'IRR'].includes(paymentCurrency);
+
+  const enteredInDebtCurrency = isZeroDecDebt
     ? Math.round(rawConvertedInDebt)
     : Math.round(rawConvertedInDebt * 100) / 100;
 
-  const EPSILON = ['LBP', 'IQD'].includes(debtCurrency) ? 1 : 0.005;
+  const EPSILON = isZeroDecDebt ? 1 : 0.005;
   const isExact = !hasOpposingDebts && validPayAmt > 0 && Math.abs(rawConvertedInDebt - rawAmount) <= EPSILON;
   const isOver = !hasOpposingDebts && (rawConvertedInDebt - rawAmount > EPSILON);
   const isPartial = !hasOpposingDebts && validPayAmt > 0 && !isExact && !isOver && rawConvertedInDebt > 0;
@@ -188,11 +191,16 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   // Strict minimum amount guard: Both payment currency and debt currency equivalent must be >= 0.05
   const isBelowMin = !hasOpposingDebts && validPayAmt > 0 && (validPayAmt < 0.05 || rawConvertedInDebt < 0.05);
 
-  const remainingInDebt = isPartial ? Math.max(0, Math.round((rawAmount - rawConvertedInDebt) * 100) / 100) : 0;
+  const remainingInDebt = isPartial
+    ? Math.max(0, isZeroDecDebt ? Math.round(rawAmount - rawConvertedInDebt) : Math.round((rawAmount - rawConvertedInDebt) * 100) / 100)
+    : 0;
   const isRemainingBelowMin = isPartial && remainingInDebt > 0 && remainingInDebt < 0.05;
-  const excessInDebt = isOver ? Math.round((rawConvertedInDebt - rawAmount) * 100) / 100 : 0;
+  const excessInDebt = isOver
+    ? (isZeroDecDebt ? Math.round(rawConvertedInDebt - rawAmount) : Math.round((rawConvertedInDebt - rawAmount) * 100) / 100)
+    : 0;
+  const rawExcessInPay = isOver ? convertBetweenCurrencies(excessInDebt, debtCurrency, paymentCurrency) : 0;
   const excessInPay = isOver
-    ? Math.round(convertBetweenCurrencies(excessInDebt, debtCurrency, paymentCurrency) * 100) / 100
+    ? (isZeroDecPay ? Math.round(rawExcessInPay) : Math.round(rawExcessInPay * 100) / 100)
     : 0;
 
   const effWalletCurr = walletCurrency || 'USD';

@@ -128,7 +128,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   }, [isOpen, activeSyncMode, currentUsername]);
 
   // Entry Mode: 'DEBT' (person debt) vs 'DIRECT' (direct expenses & income without debt!)
-  const [entryMode, setEntryMode] = useState<'DEBT' | 'DIRECT'>(initialContactName ? 'DEBT' : 'DEBT');
+  const [entryMode, setEntryMode] = useState<'DEBT' | 'DIRECT'>('DEBT');
   // Online Mode Cashflow Type: 'REQUEST' (Bilateral request to friend) vs 'LOCAL' (Local entry in online ledger)
   const [onlineCashflowType, setOnlineCashflowType] = useState<'REQUEST' | 'LOCAL'>('REQUEST');
   // Online Mode Debt Type: 'DIRECT' (Direct local contact debt) vs 'REQUEST' (Bilateral request to friend)
@@ -157,7 +157,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   const lastSubmitTimeRef = useRef<number>(0);
 
   // Standard category options including "Other" (أخرى)
-  const categories: { key: string; name: string; icon: string }[] = [
+  const categories = useMemo<{ key: string; name: string; icon: string }[]>(() => [
     { key: 'General', name: t.catGeneral, icon: '⚡' },
     { key: 'Food & Dining', name: t.catFood, icon: '🍕' },
     { key: 'Rent & Utilities', name: t.catRent, icon: '🏠' },
@@ -168,7 +168,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     { key: 'Travel', name: t.catTravel, icon: '✈️' },
     { key: 'Loan & Repayment', name: t.catLoan, icon: '🤝' },
     { key: 'Other', name: t.catOther, icon: '🏷️' },
-  ];
+  ], [t.catGeneral, t.catFood, t.catRent, t.catGroceries, t.catTransport, t.catEntertainment, t.catShopping, t.catTravel, t.catLoan, t.catOther]);
 
   const [hasDraftLoaded, setHasDraftLoaded] = useState(false);
 
@@ -1520,6 +1520,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             <div className="flex items-center gap-2 mt-2 overflow-x-auto pb-1">
               {(txCurrency === 'LBP'
                 ? [250000, 500000, 1000000, 2000000, 5000000]
+                : txCurrency === 'IQD'
+                ? [5000, 10000, 25000, 50000, 100000]
                 : [10, 20, 50, 100, 500]
               ).map((val) => (
                 <button

@@ -26,7 +26,7 @@ import { CooldownStorage } from '../utils/cooldown';
 import { AntiBotChallenge } from './AntiBotChallenge';
 import { UserAccount } from '../types';
 import { getAvatarBgClass } from '../utils/avatarColors';
-import { isValidEmailFormat, validateUsernameFormat as validateUsernameFmt, validatePasswordClient } from '../utils/authValidation';
+import { isValidEmailFormat, isDisposableEmailClient, validateUsernameFormat as validateUsernameFmt, validatePasswordClient } from '../utils/authValidation';
 
 interface AuthScreenProps {
   onSuccess: (user: AuthUser, isNewRegistration?: boolean) => void;
@@ -531,13 +531,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       return;
     }
 
-    const disposableDomainPatterns = [
-      'tempmail', 'temp-mail', 'yopmail', 'mailinator', '10minutemail', 'guerrillamail',
-      'sharklasers', 'trashmail', 'dispostable', 'getairmail', 'mytemp.email', 'fakemail',
-      'mohmal', 'throwawaymail', 'crazymailing', 'nada.ltd', 'inboxkitten', 'burnermail'
-    ];
-    const emailDomain = cleanEmail.split('@')[1] || '';
-    if (disposableDomainPatterns.some((pattern) => emailDomain.includes(pattern))) {
+    if (isDisposableEmailClient(cleanEmail)) {
       const msg = isArabic
         ? 'عذراً، لا يُسمح باستخدام خدمات البريد المؤقت أو الوهمي (مثل tempmail و yopmail و mailinator). يرجى استخدام بريد إلكتروني دائم (مثل Gmail أو Outlook أو بريد مؤسسي).'
         : 'Disposable or temporary email services are not permitted. Please use a permanent email address.';
@@ -1142,7 +1136,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <input
                         type={showForgotNewPassword ? 'text' : 'password'}
                         required
-                        minLength={6}
+                        minLength={8}
                         value={forgotNewPassword}
                         dir="ltr"
                         onChange={(e) => setForgotNewPassword(e.target.value)}
@@ -1169,7 +1163,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <input
                         type={showForgotConfirmPassword ? 'text' : 'password'}
                         required
-                        minLength={6}
+                        minLength={8}
                         value={forgotConfirmPassword}
                         dir="ltr"
                         onChange={(e) => setForgotConfirmPassword(e.target.value)}

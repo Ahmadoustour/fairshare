@@ -14,6 +14,7 @@ import {
   convertFromBase,
   convertToBase,
   convertBetweenCurrencies,
+  roundCurrencyAmount,
 } from './utils/currencyRates';
 import { TRANSLATIONS, translateServerMessage } from './utils/translations';
 
@@ -71,6 +72,8 @@ import {
   isSettlementTransaction,
   isSameDebt,
   reconcilePendingAmountModification,
+  getTotalRepaidInDebtCurrency,
+  getRepaymentCreditInDebtCurrency,
   isContactOnline,
   isTransactionOnline,
   isFriendContact,
@@ -574,11 +577,19 @@ export default function App() {
       settleTx.remainingAmount = 0;
 
       const debtId = settleTx.debtTransactionId || (settleTx.originalTxId && !settleTx.originalTxId.startsWith('tx-settle-') ? settleTx.originalTxId : undefined);
-      const settleAmt = Math.abs(settleTx.originalAmount || settleTx.signedAmount || 0);
+      const settleRawAmt = Math.abs(settleTx.originalAmount || settleTx.signedAmount || 0);
+      const settlePayCurr = (settleTx.originalCurrency || 'USD') as CurrencyCode;
+      const settleCanonId = settleTx.originalTxId || settleTx.id;
+      const settleTimeMs = new Date(settleTx.updatedAt || settleTx.date || 0).getTime();
+      const isFullClaim = Boolean(
+        settleTx.note && /تصفية كامل|سداد وتصفية كامل|full debt settlement/i.test(settleTx.note)
+      );
 
       const sClean = cleanUsername(settleTx.senderUsername);
       const tClean = cleanUsername(settleTx.targetUsername);
       const cClean = cleanUsername(settleTx.contactName);
+
+      let remainingPoolUSD = convertToBase(settleRawAmt, settlePayCurr);
 
       for (const debt of filteredResult) {
         if (debt.id === settleTx.id || debt.originalTxId === settleTx.id) continue;
@@ -604,16 +615,93 @@ export default function App() {
         );
 
         if (isDirect || isPeer) {
-          const origAmt = debt.originalAmount || Math.abs(debt.signedAmount || 0);
+          delete debt.pendingSettlement;
+          if (debt.settled || (typeof debt.remainingAmount === 'number' && debt.remainingAmount <= 0)) {
+            debt.settled = true;
+            debt.remainingAmount = 0;
+            delete debt.pendingExtension;
+            if (isDirect) break;
+            continue;
+          }
+
+          const debtCurr = (debt.originalCurrency || 'USD') as CurrencyCode;
+          const origAmt = debt.originalAmount ?? Math.abs(debt.signedAmount || 0);
           const curRem = typeof debt.remainingAmount === 'number' ? debt.remainingAmount : origAmt;
-          const newRem = Math.max(0, Math.round((curRem - settleAmt) * 100) / 100);
+
+          const settleInDebtCurr = roundCurrencyAmount(
+            settlePayCurr === debtCurr
+              ? settleRawAmt
+              : convertBetweenCurrencies(settleRawAmt, settlePayCurr, debtCurr),
+            debtCurr
+          );
+
+          const hist = Array.isArray(debt.repaymentHistory) ? debt.repaymentHistory : [];
+          const alreadyApplied = hist.some((r: any) => {
+            if (!r) return false;
+            if (r.settlementTxId && (r.settlementTxId === settleCanonId || r.settlementTxId === settleTx.id)) {
+              return true;
+            }
+            const repAmt = getRepaymentCreditInDebtCurrency(r, debtCurr);
+            const repTimeMs = new Date(r.date || 0).getTime();
+            const closeTime = !Number.isNaN(settleTimeMs) && !Number.isNaN(repTimeMs) && Math.abs(repTimeMs - settleTimeMs) < 180000;
+            const tol = Math.max(0.05, settleInDebtCurr * 0.02);
+            return closeTime && (isFullClaim || Math.abs(repAmt - settleInDebtCurr) <= tol || repAmt >= origAmt - 0.01);
+          });
+
+          if (alreadyApplied) {
+            if (isDirect) break;
+            continue;
+          }
+
+          if (isFullClaim && !hasExplicitDebtTarget) {
+            debt.remainingAmount = 0;
+            debt.settled = true;
+            delete debt.pendingExtension;
+            if (!Array.isArray(debt.repaymentHistory)) debt.repaymentHistory = [];
+            debt.repaymentHistory.push({
+              repaymentId: `rep_dedup_${settleCanonId}_${debt.id}`,
+              settlementTxId: settleCanonId,
+              payerUsername: sClean || 'payer',
+              amount: curRem,
+              paidAmount: curRem,
+              paymentCurrency: debtCurr,
+              debtCurrency: debtCurr,
+              date: settleTx.updatedAt || settleTx.date || new Date().toISOString(),
+              note: settleTx.note || 'تصفية دين مؤكدة',
+            });
+            continue;
+          }
+
+          let applyInDebt = settleInDebtCurr;
+          if (!isDirect) {
+            if (remainingPoolUSD <= 0.001) break;
+            const maxFromPool = roundCurrencyAmount(convertFromBase(remainingPoolUSD, debtCurr), debtCurr);
+            applyInDebt = Math.min(curRem, maxFromPool);
+            remainingPoolUSD = Math.max(0, remainingPoolUSD - convertToBase(applyInDebt, debtCurr));
+          } else {
+            applyInDebt = Math.min(curRem, settleInDebtCurr);
+          }
+
+          const newRem = Math.max(0, roundCurrencyAmount(curRem - applyInDebt, debtCurr));
           debt.remainingAmount = newRem;
+          if (!Array.isArray(debt.repaymentHistory)) debt.repaymentHistory = [];
+          debt.repaymentHistory.push({
+            repaymentId: `rep_dedup_${settleCanonId}_${debt.id}`,
+            settlementTxId: settleCanonId,
+            payerUsername: sClean || 'payer',
+            amount: applyInDebt,
+            paidAmount: isDirect ? settleRawAmt : applyInDebt,
+            paymentCurrency: isDirect ? settlePayCurr : debtCurr,
+            debtCurrency: debtCurr,
+            date: settleTx.updatedAt || settleTx.date || new Date().toISOString(),
+            note: settleTx.note || 'سداد مؤكد',
+          });
           if (newRem <= 0) {
             debt.settled = true;
             delete debt.pendingExtension;
           }
-          delete debt.pendingSettlement;
           if (isDirect) break;
+          if (remainingPoolUSD <= 0.001) break;
         }
       }
     }
@@ -1286,7 +1374,7 @@ export default function App() {
               walletCurrency: fresh.walletCurrency || prev.walletCurrency || fresh.preferredCurrency,
               secondaryCurrency: fresh.secondaryCurrency || prev.secondaryCurrency,
             };
-            storageService.saveSettings(next);
+            storageService.saveSettings(next, currentAcc.id, currentAcc.mode);
             return next;
           });
         }
@@ -1649,9 +1737,15 @@ export default function App() {
                   ...(isArchived ? { isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() } : {}),
                 };
               });
-            setContacts(filteredContacts);
-            contactsRef.current = filteredContacts;
-            storageService.saveContacts(filteredContacts, acc.id, acc.mode);
+            const recalculatedContacts = recalculateContactBalances(filteredContacts, transactionsRef.current);
+            setContacts(recalculatedContacts);
+            contactsRef.current = recalculatedContacts;
+            storageService.saveContacts(recalculatedContacts, acc.id, acc.mode);
+          } else if (res.transactions && res.transactions.length > 0 && contactsRef.current.length > 0) {
+            const recalculatedContacts = recalculateContactBalances(contactsRef.current, transactionsRef.current);
+            setContacts(recalculatedContacts);
+            contactsRef.current = recalculatedContacts;
+            storageService.saveContacts(recalculatedContacts, acc.id, acc.mode);
           }
           if (typeof res.walletCash === 'number') {
             const freshCash = res.walletCash;
@@ -1670,7 +1764,7 @@ export default function App() {
                 walletCurrency: res.walletCurrency || prev.walletCurrency,
                 secondaryCurrency: res.secondaryCurrency || prev.secondaryCurrency,
               };
-              storageService.saveSettings(next);
+              storageService.saveSettings(next, acc.id, acc.mode);
               return next;
             });
           }
@@ -1827,14 +1921,18 @@ export default function App() {
                   const isDatedRequest = Boolean(ntx.isRequestCashflow && ntx.dueDate);
                   if (!isDatedRequest && (ntx.signedAmount > 0 || ntx.flowType === 'THEY_GAVE_YOU')) {
                     // Borrower's loan confirmed by lender -> credit wallet cash!
-                    const walletCurr = settings.walletCurrency || 'USD';
-                    const borrowedAmt = convertBetweenCurrencies(
-                      ntx.originalAmount || Math.abs(ntx.signedAmount),
-                      ntx.originalCurrency || 'USD',
-                      walletCurr
-                    );
                     setSettings((prev) => {
-                      const newCash = Math.round(((prev.currentWalletCashUSD ?? 0) + borrowedAmt) * 100) / 100;
+                      const walletCurr = prev.walletCurrency || 'USD';
+                      const borrowedAmt = convertBetweenCurrencies(
+                        ntx.originalAmount || Math.abs(ntx.signedAmount),
+                        ntx.originalCurrency || 'USD',
+                        walletCurr
+                      );
+                      const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
+                      const rawCash = (prev.currentWalletCashUSD ?? 0) + borrowedAmt;
+                      const newCash = isZeroDecWallet ? Math.round(rawCash) : Math.round(rawCash * 100) / 100;
+                      currentWalletCashRef.current = newCash;
+                      lastLocalWalletCashMutationRef.current = Date.now();
                       storageService.saveWalletCash(newCash, activeAccount.id, activeAccount.mode);
                       return { ...prev, currentWalletCashUSD: newCash };
                     });
@@ -3746,7 +3844,13 @@ export default function App() {
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
-    const updatedWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + deltaInWallet) * 100) / 100;
+    const baseWalletCashQuick = typeof currentWalletCashRef.current === 'number'
+      ? currentWalletCashRef.current
+      : (settings.currentWalletCashUSD ?? 0);
+    const activeWalletCurrQuick = settings.walletCurrency || 'USD';
+    const isZeroDecWalletQuick = ['LBP', 'IQD', 'JPY', 'IRR'].includes(activeWalletCurrQuick);
+    const rawUpdatedQuick = baseWalletCashQuick + deltaInWallet;
+    const updatedWalletCash = isZeroDecWalletQuick ? Math.round(rawUpdatedQuick) : Math.round(rawUpdatedQuick * 100) / 100;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     currentWalletCashRef.current = updatedWalletCash;
     if (deltaInWallet !== 0) {
@@ -3754,7 +3858,7 @@ export default function App() {
       mutationCooldownUntilRef.current = Date.now() + 4000;
     }
     setSettings(updatedSettings);
-    storageService.saveSettings(updatedSettings);
+    storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
 
     const nowIso = new Date().toISOString();
@@ -4243,7 +4347,13 @@ export default function App() {
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
     }
 
-    const updatedWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + repayDeltaInWallet) * 100) / 100;
+    const baseWalletCashSingle = typeof currentWalletCashRef.current === 'number'
+      ? currentWalletCashRef.current
+      : (settings.currentWalletCashUSD ?? 0);
+    const activeWalletCurrSingle = settings.walletCurrency || 'USD';
+    const isZeroDecWalletSingle = ['LBP', 'IQD', 'JPY', 'IRR'].includes(activeWalletCurrSingle);
+    const rawUpdatedSingle = baseWalletCashSingle + repayDeltaInWallet;
+    const updatedWalletCash = isZeroDecWalletSingle ? Math.round(rawUpdatedSingle) : Math.round(rawUpdatedSingle * 100) / 100;
     const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
     currentWalletCashRef.current = updatedWalletCash;
     if (repayDeltaInWallet !== 0) {
@@ -4251,7 +4361,7 @@ export default function App() {
       mutationCooldownUntilRef.current = Date.now() + 4000;
     }
     setSettings(updatedSettings);
-    storageService.saveSettings(updatedSettings);
+    storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
 
     const repaymentRecord = {
@@ -4360,7 +4470,9 @@ export default function App() {
   const handleCurrencyChange = (code: CurrencyCode) => {
     const oldCurr = settings.currency || 'USD';
     const oldWalletCurr = settings.walletCurrency || 'USD';
-    const currentCash = settings.currentWalletCashUSD ?? 0;
+    const currentCash = typeof currentWalletCashRef.current === 'number'
+      ? currentWalletCashRef.current
+      : (settings.currentWalletCashUSD ?? 0);
     const convertedCash = convertBetweenCurrencies(currentCash, oldWalletCurr, code);
     const roundedCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(code) ? Math.round(convertedCash) : Math.round(convertedCash * 100) / 100;
 
@@ -4376,7 +4488,7 @@ export default function App() {
     lastLocalWalletCashMutationRef.current = Date.now();
     mutationCooldownUntilRef.current = Date.now() + 4000;
     setSettings(newSettings);
-    storageService.saveSettings(newSettings);
+    storageService.saveSettings(newSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(roundedCash, activeAccount.id, activeAccount.mode);
     if (authUser && activeAccount.mode === 'ONLINE') {
       apiService.updateSessionUser({ walletCash: roundedCash });
@@ -4442,7 +4554,9 @@ export default function App() {
     const oldCurr = settings.walletCurrency || 'USD';
     if (oldCurr === newCurr) return;
 
-    const currentCash = settings.currentWalletCashUSD ?? 0;
+    const currentCash = typeof currentWalletCashRef.current === 'number'
+      ? currentWalletCashRef.current
+      : (settings.currentWalletCashUSD ?? 0);
     const convertedCash = convertBetweenCurrencies(currentCash, oldCurr, newCurr);
     const roundedCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(newCurr) ? Math.round(convertedCash) : Math.round(convertedCash * 100) / 100;
 
@@ -4486,8 +4600,8 @@ export default function App() {
   const handleSecondaryCurrencyChange = (newSec: CurrencyCode) => {
     const newSettings = { ...settings, secondaryCurrency: newSec };
     setSettings(newSettings);
-    storageService.saveSettings(newSettings);
-    syncCurrentLedger(contacts, transactions, settings.currentWalletCashUSD ?? 0, newSettings);
+    storageService.saveSettings(newSettings, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contacts, transactions, currentWalletCashRef.current ?? settings.currentWalletCashUSD ?? 0, newSettings);
   };
 
   const handleUpdateContact = (updatedContact: Contact) => {
@@ -4997,18 +5111,7 @@ export default function App() {
         return;
       }
 
-      let actualRepaid = 0;
-      if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
-        actualRepaid = tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
-      } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
-        actualRepaid = tx.repayments.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
-      }
-      const orig = Number(tx.originalAmount);
-      const rem = Number(tx.remainingAmount);
-      if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
-        actualRepaid = Math.max(actualRepaid, Math.round((orig - rem) * 100) / 100);
-      }
-      actualRepaid = Math.round(actualRepaid * 100) / 100;
+      const actualRepaid = getTotalRepaidInDebtCurrency(tx, targetCurrency);
 
       if (actualRepaid > 0 && newAmt < actualRepaid - 0.0001) {
         showToast(
@@ -5074,7 +5177,7 @@ export default function App() {
           const prevDueDate = t.dueDate;
           const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
           const nextRemaining = tx.dueDate
-            ? Math.max(0, Math.round((newAmt - actualRepaid) * 100) / 100)
+            ? Math.max(0, roundCurrencyAmount(newAmt - actualRepaid, targetCurrency))
             : t.remainingAmount;
           const nextSettled = tx.dueDate
             ? (nextRemaining !== undefined && nextRemaining <= 0)
@@ -5233,18 +5336,7 @@ export default function App() {
       const normalizedNew = isZeroDec ? Math.round(rawTargetAmt) : Math.round(rawTargetAmt * 100) / 100;
 
       // Invariant: Zero-Overpayment Debt Modification Invariant
-      let actualRepaid = 0;
-      if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
-        actualRepaid = tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
-      } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
-        actualRepaid = tx.repayments.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0);
-      }
-      const orig = Number(tx.originalAmount);
-      const rem = Number(tx.remainingAmount);
-      if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
-        actualRepaid = Math.max(actualRepaid, Math.round((orig - rem) * 100) / 100);
-      }
-      actualRepaid = Math.round(actualRepaid * 100) / 100;
+      const actualRepaid = getTotalRepaidInDebtCurrency(tx, txCurr);
 
       if (actualRepaid > 0) {
         if (normalizedNew < actualRepaid - 0.0001) {
@@ -5255,7 +5347,7 @@ export default function App() {
           );
           return;
         }
-        const remAfter = Math.round((normalizedNew - actualRepaid) * 100) / 100;
+        const remAfter = roundCurrencyAmount(normalizedNew - actualRepaid, txCurr);
         if (remAfter > 0.0001 && remAfter < 0.0499) {
           showToast(
             isArabic
@@ -5358,11 +5450,8 @@ export default function App() {
         mutationCooldownUntilRef.current = Date.now() + 4000;
 
         // Accurate remaining amount calculation strictly based on actual recorded repayments (never fake partial settlement)
-        const actualRepaid = Array.isArray(tx.repaymentHistory)
-          ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
-          : 0;
         const nextTotalOrig = normalizedNew;
-        const nextRemaining = Math.max(0, Math.round((normalizedNew - actualRepaid) * 100) / 100);
+        const nextRemaining = Math.max(0, roundCurrencyAmount(normalizedNew - actualRepaid, txCurr));
         const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
 
         const updatedReasons =
@@ -5910,9 +5999,7 @@ export default function App() {
 
     if (action === 'ACCEPT') {
       const approvedNewAmt = Number(pendingMod.newAmount);
-      const actualRepaid = Array.isArray(tx.repaymentHistory)
-        ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
-        : 0;
+      const actualRepaid = getTotalRepaidInDebtCurrency(tx, txCurr);
       if (actualRepaid > 0 && approvedNewAmt < actualRepaid - 0.0001) {
         showToast(
           isArabic
@@ -5990,7 +6077,7 @@ export default function App() {
       }
 
       const nextTotalOrig = approvedNewAmt;
-      const nextRemaining = Math.max(0, Math.round((approvedNewAmt - actualRepaid) * 100) / 100);
+      const nextRemaining = Math.max(0, roundCurrencyAmount(approvedNewAmt - actualRepaid, txCurr));
       const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
 
       const updatedTxs = transactions.map((t) => {
@@ -6187,7 +6274,7 @@ export default function App() {
       security: updatedSecurity,
     };
     setSettings(updatedSettings);
-    storageService.saveSettings(updatedSettings);
+    storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     showToast(
       isArabic ? 'تم حفظ إعدادات حماية وقفل التطبيق' : 'App security settings updated'
     );
@@ -6208,7 +6295,7 @@ export default function App() {
     };
     const updatedSettings: AppSettings = { ...settings, security: updatedSecurity };
     setSettings(updatedSettings);
-    storageService.saveSettings(updatedSettings);
+    storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     showToast(
       !currentHide
         ? (isArabic ? 'تم إخفاء الأرصدة لوضع السرية' : 'Balances hidden for privacy')
@@ -6234,7 +6321,7 @@ export default function App() {
     };
     const updated: AppSettings = { ...settings, security: updatedSecurity };
     setSettings(updated);
-    storageService.saveSettings(updated);
+    storageService.saveSettings(updated, activeAccount.id, activeAccount.mode);
     setIsLocked(false);
 
     // Full logout and immediate redirect to login modal
@@ -6294,9 +6381,7 @@ export default function App() {
       return;
     }
 
-    const actualRepaid = Array.isArray(tx.repaymentHistory)
-      ? tx.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || r.amount || 0), 0)
-      : 0;
+    const actualRepaid = getTotalRepaidInDebtCurrency(tx, currency);
     if (actualRepaid > 0) {
       if (proposedAmount < actualRepaid - 0.0001) {
         showToast(
@@ -6306,7 +6391,7 @@ export default function App() {
         );
         return;
       }
-      const remAfter = Math.round((proposedAmount - actualRepaid) * 100) / 100;
+      const remAfter = roundCurrencyAmount(proposedAmount - actualRepaid, currency);
       if (remAfter > 0.0001 && remAfter < 0.0499) {
         showToast(
           isArabic
@@ -6661,14 +6746,32 @@ export default function App() {
           originalDebtFound = true;
           if (actionType === 'CONFIRM') {
             const currentRemaining = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
-            const newRemaining = Math.max(0, Math.round((currentRemaining - settleAmt) * 100) / 100);
+            const payCurr = (targetTx?.originalCurrency || 'USD') as CurrencyCode;
+            const debtCurr = (tx.originalCurrency || 'USD') as CurrencyCode;
+            const isZeroDecDebt = ['LBP', 'IQD', 'JPY', 'IRR'].includes(debtCurr);
+            const rawSettleInDebt =
+              payCurr === debtCurr
+                ? settleAmt
+                : (typeof targetTx?.pendingSettlement?.requestedAmount === 'number' && targetTx.pendingSettlement.requestedAmount > 0
+                    ? targetTx.pendingSettlement.requestedAmount
+                    : convertBetweenCurrencies(settleAmt, payCurr, debtCurr));
+            const settleInDebt = isZeroDecDebt ? Math.round(rawSettleInDebt) : Math.round(rawSettleInDebt * 100) / 100;
+            const isCross = payCurr !== debtCurr;
+            const newRemaining = Math.max(
+              0,
+              isZeroDecDebt ? Math.round(currentRemaining - settleInDebt) : Math.round((currentRemaining - settleInDebt) * 100) / 100
+            );
             const history = Array.isArray(tx.repaymentHistory) ? [...tx.repaymentHistory] : [];
             history.push({
               repaymentId: `rep_${Date.now()}`,
               payerUsername: payerUserClean,
-              amount: settleAmt,
+              amount: settleInDebt,
+              paidAmount: settleAmt,
+              paymentCurrency: payCurr,
+              debtCurrency: debtCurr,
+              exchangeRate: isCross && settleAmt > 0 ? settleInDebt / settleAmt : 1,
               date: new Date().toISOString(),
-              note: `تم تأكيد استلام سداد بقيمة ${settleAmt} بواسطة ${activeAccount.name} ✓`,
+              note: `تم تأكيد استلام سداد بقيمة ${settleAmt} ${payCurr}${isCross ? ` (يعادل ${settleInDebt} ${debtCurr})` : ''} بواسطة ${activeAccount.name} ✓`,
             });
             const updatedDebt: Transaction = {
               ...tx,
@@ -6702,37 +6805,47 @@ export default function App() {
     const isDatedRequestCashflow = Boolean(targetTx?.isRequestCashflow && targetTx?.dueDate);
     if (actionType === 'CONFIRM') {
       const walletCurr = settings.walletCurrency || 'USD';
+      const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
+      const roundWallet = (val: number) => (isZeroDecWallet ? Math.round(val) : Math.round(val * 100) / 100);
       if (isSettlementTx) {
         const cashReceived = convertBetweenCurrencies(settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
-        nextWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + cashReceived) * 100) / 100;
+        nextWalletCash = roundWallet(nextWalletCash + cashReceived);
         const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
         nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
         setSettings(updatedSettings);
-        storageService.saveSettings(updatedSettings);
+        storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+        if (activeAccount.mode === 'ONLINE' && authUser) {
+          apiService.updateSessionUser({ walletCash: nextWalletCash });
+          saveRegisteredUser({ ...authUser, walletCash: nextWalletCash });
+        }
       } else if (!isDatedRequestCashflow && targetTx && targetTx.signedAmount > 0) {
         // User confirmed receiving borrowed funds (استدانة من شخص)!
         const borrowedAmt = targetTx.originalCurrency && targetTx.originalAmount
           ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
           : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
-        nextWalletCash = Math.round(((settings.currentWalletCashUSD ?? 0) + borrowedAmt) * 100) / 100;
+        nextWalletCash = roundWallet(nextWalletCash + borrowedAmt);
         const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
         nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
         setSettings(updatedSettings);
-        storageService.saveSettings(updatedSettings);
+        storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+        if (activeAccount.mode === 'ONLINE' && authUser) {
+          apiService.updateSessionUser({ walletCash: nextWalletCash });
+          saveRegisteredUser({ ...authUser, walletCash: nextWalletCash });
+        }
       } else if (!isDatedRequestCashflow && targetTx && targetTx.signedAmount < 0) {
         // User confirmed an outflow request (paying revenue to someone, or lending to someone who requested a loan)!
         const outflowAmt = targetTx.originalCurrency && targetTx.originalAmount
           ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
           : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
-        const currentCash = settings.currentWalletCashUSD ?? 0;
+        const currentCash = nextWalletCash;
         if (currentCash < outflowAmt) {
           showToast(
             isArabic
@@ -6741,15 +6854,19 @@ export default function App() {
           );
           return;
         }
-        nextWalletCash = Math.max(0, Math.round((currentCash - outflowAmt) * 100) / 100);
+        nextWalletCash = Math.max(0, roundWallet(currentCash - outflowAmt));
         const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
         nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
         setSettings(updatedSettings);
-        storageService.saveSettings(updatedSettings);
+        storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+        if (activeAccount.mode === 'ONLINE' && authUser) {
+          apiService.updateSessionUser({ walletCash: nextWalletCash });
+          saveRegisteredUser({ ...authUser, walletCash: nextWalletCash });
+        }
       }
     } else if (
       actionType === 'REJECT' &&
@@ -6769,10 +6886,13 @@ export default function App() {
       )
     ) {
       const walletCurr = settings.walletCurrency || 'USD';
+      const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
       const refundAmt = targetTx.originalCurrency && targetTx.originalAmount
         ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
         : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
-      nextWalletCash = Math.round((nextWalletCash + refundAmt) * 100) / 100;
+      nextWalletCash = isZeroDecWallet
+        ? Math.round(nextWalletCash + refundAmt)
+        : Math.round((nextWalletCash + refundAmt) * 100) / 100;
       const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
       nextSettingsForSync = updatedSettings;
       currentWalletCashRef.current = nextWalletCash;
@@ -8154,7 +8274,7 @@ export default function App() {
             secondaryCurrency: chosenSec,
             currentWalletCashUSD: typeof restored.walletCash === 'number' ? restored.walletCash : (user.walletCash ?? prev.currentWalletCashUSD),
           };
-          storageService.saveSettings(next);
+          storageService.saveSettings(next, targetAcc.id, targetAcc.mode);
           return next;
         });
       }
@@ -8167,13 +8287,13 @@ export default function App() {
             currency: chosenCurrency,
             walletCurrency: (user.walletCurrency || chosenCurrency) as CurrencyCode,
           };
-          storageService.saveSettings(next);
+          storageService.saveSettings(next, targetAcc.id, targetAcc.mode);
           return next;
         });
       }
     }
 
-    const currentSettings = storageService.getSettings();
+    const currentSettings = storageService.getSettings(targetAcc.id, targetAcc.mode);
     const effectiveLang = currentSettings.language || settings.language || 'ar';
     const isActivelyArabic = effectiveLang === 'ar';
 

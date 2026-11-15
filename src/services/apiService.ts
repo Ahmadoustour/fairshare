@@ -1592,13 +1592,20 @@ export const apiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      const data = await res.json();
-      if (data && data.success && data.user) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data && data.success && data.user) {
         this.updateSessionUser(data.user);
         return {
           success: true,
           user: data.user,
           message: data.message ? safeString(data.message) : 'تم حفظ البيانات بنجاح ✓',
+        };
+      }
+
+      if (!res.ok || data?.success === false) {
+        return {
+          success: false,
+          error: data?.error || (params.avatarImage !== undefined ? 'تعذر حفظ صورة البروفايل في السيرفر' : 'تعذر حفظ وتحديث بيانات الملف الشخصي في السيرفر'),
         };
       }
 
@@ -1609,7 +1616,7 @@ export const apiService = {
         };
       }
 
-      // For standard profile text updates, update session
+      // Fallback only when server responded OK without full user object
       const updatedFields: Partial<AuthUser> = {
         name: params.name.trim(),
         phone: params.phone?.trim() || undefined,
@@ -1624,16 +1631,9 @@ export const apiService = {
         message: 'تم حفظ البيانات بنجاح ✓',
       };
     } catch {
-      if (params.avatarImage !== undefined) {
-        return {
-          success: false,
-          error: 'فشل الاتصال بالسيرفر. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.',
-        };
-      }
       return {
-        success: true,
-        user: current?.user,
-        message: 'تم حفظ البيانات بنجاح ✓',
+        success: false,
+        error: 'فشل الاتصال بالسيرفر. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.',
       };
     }
   },

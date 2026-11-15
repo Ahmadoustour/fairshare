@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { HeartHandshake, CheckCircle2, X, Sparkles, ArrowDown } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatRawInCurrency, convertBetweenCurrencies } from '../utils/currencyRates';
+import { formatRawInCurrency, convertBetweenCurrencies, roundCurrencyAmount } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { parseSignedAmount } from '../utils/smartParser';
 
@@ -58,7 +58,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
   // Strict Numeric Parsing
   const parsedRed = parseSignedAmount(reductionInput);
   const validReduction = parsedRed.isValid && parsedRed.amount > 0 ? parsedRed.amount : 0;
-  const remainingAfter = Math.max(0, Math.round((rawOriginalAmount - validReduction) * 100) / 100);
+  const remainingAfter = Math.max(0, roundCurrencyAmount(rawOriginalAmount - validReduction, activeCurrency));
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

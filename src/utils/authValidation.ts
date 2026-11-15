@@ -18,6 +18,18 @@ export function isValidEmailFormat(val: string): boolean {
   return Boolean(tld && tld.length >= 2 && /^[a-zA-Z]{2,}$/.test(tld));
 }
 
+export const DISPOSABLE_EMAIL_DOMAIN_PATTERNS = [
+  'tempmail', 'temp-mail', 'yopmail', 'mailinator', '10minutemail', 'guerrillamail',
+  'sharklasers', 'trashmail', 'dispostable', 'getairmail', 'mytemp.email', 'fakemail',
+  'mohmal', 'throwawaymail', 'crazymailing', 'nada.ltd', 'inboxkitten', 'burnermail',
+];
+
+export function isDisposableEmailClient(email: string): boolean {
+  const clean = String(email || '').trim().toLowerCase();
+  const domain = clean.split('@')[1] || '';
+  return DISPOSABLE_EMAIL_DOMAIN_PATTERNS.some((pattern) => domain.includes(pattern));
+}
+
 export function validateUsernameFormat(
   val: string,
   isArabic: boolean = true

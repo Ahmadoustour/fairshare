@@ -1,9 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { X, Scale, ArrowRightLeft, AlertCircle } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatRawInCurrency } from '../utils/currencyRates';
+import { formatRawInCurrency, roundCurrencyAmount } from '../utils/currencyRates';
 import { Language } from '../utils/translations';
-import { getNegotiationCountInLast24Hours, evaluateEditAmountWalletSufficiency, getUnifiedLimitReachedMessage } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, evaluateEditAmountWalletSufficiency, getUnifiedLimitReachedMessage, getTotalRepaidInDebtCurrency } from '../utils/debtMatching';
 
 interface NegotiateDebtModalProps {
   isOpen: boolean;
@@ -49,25 +49,22 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
   const [negotiationNote, setNegotiationNote] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
 
+  useEffect(() => {
+    if (isOpen) {
+      setProposedAmount(String(currentAmt || ''));
+      setNegotiationNote('');
+      setErrorMessage('');
+    }
+  }, [isOpen, transaction?.id, currentAmt]);
+
   const actualRepaid = useMemo(() => {
-    if (!transaction) return 0;
-    let repaid = 0;
-    if (Array.isArray(transaction.repaymentHistory) && transaction.repaymentHistory.length > 0) {
-      repaid = transaction.repaymentHistory.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0);
-    } else if (Array.isArray(transaction.repayments) && transaction.repayments.length > 0) {
-      repaid = transaction.repayments.reduce((s: number, r: any) => s + Number(r.paidAmount || r.amount || 0), 0);
-    }
-    const orig = Number(transaction.originalAmount);
-    const rem = Number(transaction.remainingAmount);
-    if (!isNaN(orig) && !isNaN(rem) && orig > rem && rem >= 0) {
-      repaid = Math.max(repaid, Math.round((orig - rem) * 100) / 100);
-    }
-    return Math.round(repaid * 100) / 100;
-  }, [transaction]);
+    return getTotalRepaidInDebtCurrency(transaction, currentCurr);
+  }, [transaction, currentCurr]);
 
   const parsedProposedAmt = useMemo(() => {
     const cleanAmt = proposedAmount
       .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
       .replace(/[،,]/g, '.');
     return Number(cleanAmt);
   }, [proposedAmount]);
@@ -131,7 +128,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
         );
         return;
       }
-      const remAfter = Math.round((val - actualRepaid) * 100) / 100;
+      const remAfter = roundCurrencyAmount(val - actualRepaid, selectedCurrency);
       if (remAfter > 0.0001 && remAfter < 0.0499) {
         setErrorMessage(
           isArabic

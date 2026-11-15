@@ -1,5 +1,5 @@
 import { Contact, Transaction, CurrencyCode } from '../types';
-import { convertToBase, convertFromBase, convertBetweenCurrencies } from './currencyRates';
+import { convertToBase, convertFromBase, convertBetweenCurrencies, roundCurrencyAmount } from './currencyRates';
 
 export function cleanUsername(val?: string | null): string {
   return String(val || '')
@@ -371,7 +371,9 @@ export function calculateContactDebtMetrics(
       : getNormalizedSignedAmount(t, myUser);
 
     const curr = t.originalCurrency || 'USD';
-    const baseAmt = Math.abs(t.originalAmount !== undefined ? t.originalAmount : (normSigned !== 0 ? normSigned : t.signedAmount));
+    const baseAmt = Math.abs(
+      t.originalAmount !== undefined ? t.originalAmount : convertFromBase(Math.abs(t.signedAmount || 0), curr)
+    );
     const effAmt = t.remainingAmount !== undefined ? convertToBase(Math.max(0, t.remainingAmount), curr) : convertToBase(baseAmt, curr);
 
     if (normSigned > 0) {
@@ -403,6 +405,66 @@ export function isSameDebt(a: any, b: any): boolean {
   if (b.originalTxId && a.id && b.originalTxId === a.id) return true;
   if (a.originalTxId && b.originalTxId && a.originalTxId === b.originalTxId) return true;
   return false;
+}
+
+export function getRepaymentCreditInDebtCurrency(
+  rep: {
+    amount?: number;
+    paidAmount?: number;
+    paymentCurrency?: CurrencyCode | string;
+    debtCurrency?: CurrencyCode | string;
+  } | null | undefined,
+  debtCurrency: CurrencyCode = 'USD'
+): number {
+  if (!rep) return 0;
+  const targetCurr = (debtCurrency || rep.debtCurrency || 'USD') as CurrencyCode;
+  if (rep.amount !== undefined && rep.amount !== null && !Number.isNaN(Number(rep.amount))) {
+    return roundCurrencyAmount(Number(rep.amount), targetCurr);
+  }
+  if (rep.paidAmount !== undefined && rep.paidAmount !== null && !Number.isNaN(Number(rep.paidAmount))) {
+    const paid = Number(rep.paidAmount);
+    const payCurr = String(rep.paymentCurrency || targetCurr).toUpperCase();
+    if (payCurr !== String(targetCurr).toUpperCase()) {
+      return roundCurrencyAmount(
+        convertBetweenCurrencies(paid, payCurr as CurrencyCode, targetCurr),
+        targetCurr
+      );
+    }
+    return roundCurrencyAmount(paid, targetCurr);
+  }
+  return 0;
+}
+
+export function getTotalRepaidInDebtCurrency(
+  tx: {
+    originalCurrency?: CurrencyCode | string;
+    originalAmount?: number;
+    remainingAmount?: number;
+    repaymentHistory?: Array<any>;
+    repayments?: Array<any>;
+  } | null | undefined,
+  fallbackCurrency: CurrencyCode = 'USD'
+): number {
+  if (!tx) return 0;
+  const debtCurr = (tx.originalCurrency || fallbackCurrency || 'USD') as CurrencyCode;
+  let actualRepaid = 0;
+  if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
+    actualRepaid = tx.repaymentHistory.reduce(
+      (sum, r) => sum + getRepaymentCreditInDebtCurrency(r, debtCurr),
+      0
+    );
+  } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
+    actualRepaid = tx.repayments.reduce(
+      (sum, r) => sum + getRepaymentCreditInDebtCurrency(r, debtCurr),
+      0
+    );
+  }
+  const orig = Number(tx.originalAmount);
+  const rem = Number(tx.remainingAmount);
+  if (!Number.isNaN(orig) && !Number.isNaN(rem) && orig > rem && rem >= 0) {
+    actualRepaid = Math.max(actualRepaid, roundCurrencyAmount(orig - rem, debtCurr));
+  }
+  return roundCurrencyAmount(actualRepaid, debtCurr);
 }
 
 /**

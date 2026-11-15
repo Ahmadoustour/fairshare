@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Bell, Share2, Copy, Send, CheckCircle2, AlertCircle } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatRawInCurrency } from '../utils/currencyRates';
@@ -32,6 +32,15 @@ export const ProfessionalReminderModal: React.FC<ProfessionalReminderModalProps>
   const [copied, setCopied] = useState(false);
   const [sentOnline, setSentOnline] = useState(false);
   const [isConfirmingSend, setIsConfirmingSend] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setReminderTone('FORMAL');
+      setCopied(false);
+      setSentOnline(false);
+      setIsConfirmingSend(false);
+    }
+  }, [isOpen, transaction?.id]);
 
   if (!isOpen || !transaction) return null;
 

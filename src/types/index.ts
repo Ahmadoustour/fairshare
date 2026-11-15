@@ -26,6 +26,7 @@ export interface UserAccount {
 
 export interface RepaymentRecord {
   repaymentId: string;
+  settlementTxId?: string;
   payerUsername?: string;
   amount: number;
   paidAmount?: number;

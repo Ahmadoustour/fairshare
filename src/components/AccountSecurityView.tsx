@@ -45,6 +45,7 @@ import {
 } from '../utils/avatarColors';
 import {
   isValidEmailFormat,
+  isDisposableEmailClient,
   validatePasswordClient as validatePasswordFmt,
 } from '../utils/authValidation';
 
@@ -297,18 +298,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       parsedAge = pAge;
     }
 
-    // 1. Update active local sub-account
-    onUpdateAccount(activeAccount.id, {
-      name: trimmedName,
-      phone: cleanPhone,
-      age: parsedAge,
-      avatarColor,
-      avatarImage,
-    });
-
-    // 2. If user is logged in, sync to server and auth session (identify by userId/username so stale local email never overwrites server email)
-    if (authUser || activeAccount?.id) {
-      const targetUid = activeAccount.id || authUser?.id;
+    // 1. If user is logged in, sync to server first so server validation failures don't silently fake success
+    if (authUser) {
+      const targetUid = activeAccount.id || authUser.id;
       const res = await apiService.updateProfile({
         userId: targetUid || '',
         email: targetUid ? undefined : (authUser?.email || activeAccount.email),
@@ -320,10 +312,28 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         avatarImage: avatarImage || null,
       });
 
+      if (!res.success) {
+        onShowToast(
+          isArabic
+            ? `❌ فشل تحديث البيانات: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
+            : `❌ Failed to update profile: ${res.error || 'Server connection failed'}`
+        );
+        return;
+      }
+
       if (res.user && onUpdateAuthUser && authUser?.id === activeAccount.id) {
         onUpdateAuthUser(res.user);
       }
     }
+
+    // 2. Update active local sub-account
+    onUpdateAccount(activeAccount.id, {
+      name: trimmedName,
+      phone: cleanPhone,
+      age: parsedAge,
+      avatarColor,
+      avatarImage,
+    });
 
     setIsEditingProfile(false);
     onShowToast(isArabic ? 'تم حفظ وتحديث بياناتك الشخصية بنجاح ✓' : 'Profile updated successfully ✓');
@@ -568,13 +578,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    const disposableDomainPatterns = [
-      'tempmail', 'temp-mail', 'yopmail', 'mailinator', '10minutemail', 'guerrillamail',
-      'sharklasers', 'trashmail', 'dispostable', 'getairmail', 'mytemp.email', 'fakemail',
-      'mohmal', 'throwawaymail', 'crazymailing', 'nada.ltd', 'inboxkitten', 'burnermail'
-    ];
-    const emailDomain = cleanNew.split('@')[1] || '';
-    if (disposableDomainPatterns.some((pattern) => emailDomain.includes(pattern))) {
+    if (isDisposableEmailClient(cleanNew)) {
       setEmailError(
         isArabic
           ? 'عذراً، لا يُسمح بتغيير البريد إلى خدمة بريد مؤقت أو وهمي. يرجى استخدام بريد إلكتروني دائم.'
@@ -764,6 +768,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         emailVerified: Boolean(res.user.emailVerified),
         mode: 'ONLINE',
       });
+      const targetNotifId = authUser?.id || res.user.id || activeAccount.id;
       notificationService.addNotification({
         type: 'SECURITY_EMAIL_CHANGED',
         title: isArabic ? '✉️ تم تغيير البريد الإلكتروني' : '✉️ Email Address Changed',
@@ -774,8 +779,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           email: res.user.email,
           oldEmail: currentEmail,
         },
-      }, authUser.id);
-      if (activeAccount?.id && activeAccount.id !== authUser.id) {
+      }, targetNotifId);
+      if (activeAccount?.id && activeAccount.id !== targetNotifId) {
         notificationService.addNotification({
           type: 'SECURITY_EMAIL_CHANGED',
           title: isArabic ? '✉️ تم تغيير البريد الإلكتروني' : '✉️ Email Address Changed',
@@ -2025,7 +2030,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             <input
                               type={showNewPassword ? 'text' : 'password'}
                               required
-                              minLength={6}
+                              minLength={8}
                               value={newPasswordInput}
                               onChange={(e) => setNewPasswordInput(e.target.value)}
                               placeholder="••••••••"
@@ -2051,7 +2056,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             <input
                               type={showConfirmPassword ? 'text' : 'password'}
                               required
-                              minLength={6}
+                              minLength={8}
                               value={confirmPasswordInput}
                               onChange={(e) => setConfirmPasswordInput(e.target.value)}
                               placeholder="••••••••"
@@ -2166,7 +2171,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 <input
                                   type={showNewPassword ? 'text' : 'password'}
                                   required
-                                  minLength={6}
+                                  minLength={8}
                                   value={newPasswordInput}
                                   onChange={(e) => setNewPasswordInput(e.target.value)}
                                   placeholder="••••••••"
@@ -2192,7 +2197,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 <input
                                   type={showConfirmPassword ? 'text' : 'password'}
                                   required
-                                  minLength={6}
+                                  minLength={8}
                                   value={confirmPasswordInput}
                                   onChange={(e) => setConfirmPasswordInput(e.target.value)}
                                   placeholder="••••••••"

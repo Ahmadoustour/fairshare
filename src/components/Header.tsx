@@ -23,12 +23,13 @@ import {
   formatCurrencyValue,
   formatRawInCurrency,
   convertToBase,
+  convertFromBase,
   getExchangeRateFromUSD,
   syncRealExchangeRates,
   isRateStale,
   getStaleRatesWarning,
 } from '../utils/currencyRates';
-import { getNormalizedSignedAmount, cleanUsername, isContactOnline, isTransactionOnline } from '../utils/debtMatching';
+import { getNormalizedSignedAmount, cleanUsername, isContactOnline, isTransactionOnline, getRepaymentCreditInDebtCurrency } from '../utils/debtMatching';
 
 interface HeaderProps {
   currentCurrency: CurrencyCode;
@@ -140,7 +141,9 @@ export const Header: React.FC<HeaderProps> = ({
       : getNormalizedSignedAmount(tx, myUsername);
 
     const curr = tx.originalCurrency || 'USD';
-    const baseAmt = Math.abs(tx.originalAmount !== undefined ? tx.originalAmount : (normSigned !== 0 ? normSigned : tx.signedAmount));
+    const baseAmt = Math.abs(
+      tx.originalAmount !== undefined ? tx.originalAmount : convertFromBase(Math.abs(tx.signedAmount || 0), curr)
+    );
     const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, curr) : convertToBase(baseAmt, curr);
     const effSign = normSigned > 0 ? 1 : -1;
     directConfirmedNetUSD += effSign * effAmt;
@@ -291,8 +294,9 @@ export const Header: React.FC<HeaderProps> = ({
   });
 
   peerPendingMap.forEach((tx) => {
-    const baseAmt = Math.abs(tx.signedAmount || 0);
-    const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, tx.originalCurrency || 'USD') : baseAmt;
+    const curr = tx.originalCurrency || 'USD';
+    const baseAmt = tx.originalAmount !== undefined ? convertToBase(Math.abs(tx.originalAmount), curr) : Math.abs(tx.signedAmount || 0);
+    const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, curr) : baseAmt;
     if (tx.signedAmount > 0) {
       pendingNetDebtUSD += effAmt;
     } else {
@@ -300,17 +304,34 @@ export const Header: React.FC<HeaderProps> = ({
     }
   });
 
-  // Calculate total cash inflows and outflows strictly from physical cash movements (direct income/expenses without active due date, or settled ones), ignoring pending/unapproved debts
+  // Calculate total cash inflows and outflows strictly from physical cash movements (direct income/expenses without active due date, or collected dated repayments), ignoring pending/unapproved debts
   let totalCashInflowUSD = 0;
   let totalCashOutflowUSD = 0;
-  transactions.forEach((tx) => {
+  effectiveTransactions.forEach((tx) => {
     if (tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL') return;
     if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') {
-      if (tx.dueDate && !tx.settled) return; // Unsettled dated transaction has not impacted wallet cash!
-      if (tx.signedAmount > 0) {
-        totalCashInflowUSD += tx.signedAmount;
+      const curr = (tx.originalCurrency || 'USD') as CurrencyCode;
+      const isDated = Boolean(tx.dueDate && String(tx.dueDate).trim().length > 0);
+      if (isDated) {
+        if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
+          for (const rep of tx.repaymentHistory) {
+            const repAmt = getRepaymentCreditInDebtCurrency(rep, curr);
+            const repBase = convertToBase(repAmt, curr);
+            if (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) {
+              totalCashOutflowUSD += repBase;
+            } else {
+              totalCashInflowUSD += repBase;
+            }
+          }
+          return;
+        }
+        if (!tx.settled) return;
+      }
+      const amtBase = tx.originalAmount !== undefined ? convertToBase(Math.abs(tx.originalAmount), curr) : Math.abs(tx.signedAmount || 0);
+      if (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) {
+        totalCashOutflowUSD += amtBase;
       } else {
-        totalCashOutflowUSD += Math.abs(tx.signedAmount);
+        totalCashInflowUSD += amtBase;
       }
     }
   });

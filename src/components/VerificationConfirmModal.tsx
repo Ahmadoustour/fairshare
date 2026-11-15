@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ShieldCheck,
   AlertTriangle,
@@ -40,6 +40,13 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
   const [rejectReason, setRejectReason] = useState('');
   const [isDoubleConfirmed, setIsDoubleConfirmed] = useState(false);
   const isArabic = lang === 'ar';
+
+  useEffect(() => {
+    if (isOpen) {
+      setRejectReason('');
+      setIsDoubleConfirmed(false);
+    }
+  }, [isOpen, transaction?.id, actionType]);
 
   if (!isOpen || !transaction) return null;
 

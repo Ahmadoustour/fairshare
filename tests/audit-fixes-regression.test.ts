@@ -2,10 +2,22 @@ import request from 'supertest';
 import { app } from '../api/index.ts';
 import {
   isValidEmailFormat,
+  isDisposableEmailClient,
   validateUsernameFormat,
   validatePasswordClient,
 } from '../src/utils/authValidation';
-import { convertBetweenCurrencies } from '../src/utils/currencyRates';
+import { promptBiometricAuth } from '../src/utils/biometrics';
+import {
+  convertBetweenCurrencies,
+  roundCurrencyAmount,
+  isZeroDecimalCurrency,
+} from '../src/utils/currencyRates';
+import {
+  getTotalRepaidInDebtCurrency,
+  getRepaymentCreditInDebtCurrency,
+  calculateContactDebtMetrics,
+} from '../src/utils/debtMatching';
+import { parseSignedAmount } from '../src/utils/smartParser';
 import { storageService } from '../src/services/storageService';
 
 describe('Audit Fixes Regression Suite', () => {
@@ -331,4 +343,505 @@ describe('Audit Fixes Regression Suite', () => {
       expect(cfStatusRes.body.provider).toBe('cloudflare');
     });
   });
+
+  describe('6. Security, Cross-Currency Partial Settlement & Sanitization Regression Checks', () => {
+    it('promptBiometricAuth never bypasses lock when WebAuthn is unavailable or rejected', async () => {
+      const noWindowResult = await promptBiometricAuth('Unlock');
+      expect(noWindowResult).toBe(false);
+
+      const origWindow = (globalThis as any).window;
+      (globalThis as any).window = {};
+      try {
+        const noWebAuthnResult = await promptBiometricAuth('Unlock');
+        expect(noWebAuthnResult).toBe(false);
+      } finally {
+        if (origWindow === undefined) {
+          delete (globalThis as any).window;
+        } else {
+          (globalThis as any).window = origWindow;
+        }
+      }
+    });
+
+    it('isDisposableEmailClient rejects temporary mail providers and allows permanent domains', () => {
+      expect(isDisposableEmailClient('user@tempmail.com')).toBe(true);
+      expect(isDisposableEmailClient('test@yopmail.com')).toBe(true);
+      expect(isDisposableEmailClient('anon@mailinator.com')).toBe(true);
+      expect(isDisposableEmailClient('valid.user@gmail.com')).toBe(false);
+    });
+
+    it('respond-online cross-currency partial settlement converts to debtCurrency & walletCurrency once without double subtraction', async () => {
+      const ts = Date.now();
+      const credUser = `cred_cc_${ts}`;
+      const debUser = `deb_cc_${ts}`;
+
+      const regCred = await request(app).post('/api/auth/register-init').send({
+        name: 'Creditor CC',
+        username: credUser,
+        email: `${credUser}@example.com`,
+        password: 'Password123!',
+      });
+      const credId = regCred.body.user.id;
+
+      const regDeb = await request(app).post('/api/auth/register-init').send({
+        name: 'Debtor CC',
+        username: debUser,
+        email: `${debUser}@example.com`,
+        password: 'Password123!',
+      });
+      const debId = regDeb.body.user.id;
+
+      const debtId = `tx_cc_debt_${ts}`;
+      const settleId = `tx-settle-cc-${ts}`;
+
+      // Seed Creditor ledger: USD wallet = 50, debt 100 USD owed by debtor
+      await request(app).post('/api/sync/backup').send({
+        userId: credId,
+        accountId: credId,
+        mode: 'ONLINE',
+        currency: 'USD',
+        walletCurrency: 'USD',
+        walletCash: 50,
+        contacts: [{ id: `c-online-${debUser}`, name: `@${debUser}`, username: debUser, netBalanceUSD: -100 }],
+        transactions: [
+          {
+            id: debtId,
+            senderUsername: credUser,
+            targetUsername: debUser,
+            contactName: `@${debUser}`,
+            signedAmount: -100,
+            originalAmount: 100,
+            remainingAmount: 100,
+            originalCurrency: 'USD',
+            status: 'CONFIRMED',
+            settled: false,
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+          {
+            id: settleId,
+            debtTransactionId: debtId,
+            subType: 'SETTLEMENT',
+            senderUsername: debUser,
+            targetUsername: credUser,
+            contactName: `@${debUser}`,
+            signedAmount: 10,
+            originalAmount: 895000,
+            originalCurrency: 'LBP',
+            note: 'طلب تأكيد سداد جزئي بقيمة 895000 LBP',
+            status: 'PENDING_APPROVAL',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+
+      // Seed Debtor ledger: LBP wallet = 1,000,000, debt +100 USD owed to creditor
+      await request(app).post('/api/sync/backup').send({
+        userId: debId,
+        accountId: debId,
+        mode: 'ONLINE',
+        currency: 'LBP',
+        walletCurrency: 'LBP',
+        walletCash: 1000000,
+        contacts: [{ id: `c-online-${credUser}`, name: `@${credUser}`, username: credUser, netBalanceUSD: 100 }],
+        transactions: [
+          {
+            id: debtId,
+            senderUsername: credUser,
+            targetUsername: debUser,
+            contactName: `@${credUser}`,
+            signedAmount: 100,
+            originalAmount: 100,
+            remainingAmount: 100,
+            originalCurrency: 'USD',
+            status: 'CONFIRMED',
+            settled: false,
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+          {
+            id: settleId,
+            debtTransactionId: debtId,
+            subType: 'SETTLEMENT',
+            senderUsername: debUser,
+            targetUsername: credUser,
+            contactName: `@${credUser}`,
+            signedAmount: -10,
+            originalAmount: 895000,
+            originalCurrency: 'LBP',
+            note: 'طلب تأكيد سداد جزئي بقيمة 895000 LBP',
+            status: 'PENDING_APPROVAL',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+
+      const confirmRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: credUser,
+        senderUsername: debUser,
+        actionType: 'CONFIRM',
+        transactionId: settleId,
+        amount: 895000,
+      });
+      expect(confirmRes.status).toBe(200);
+      expect(confirmRes.body.finalStatus).toBe('CONFIRMED');
+
+      const restoreCred = await request(app).post('/api/sync/restore').send({
+        userId: credId,
+        accountId: credId,
+        mode: 'ONLINE',
+      });
+      const restoreDeb = await request(app).post('/api/sync/restore').send({
+        userId: debId,
+        accountId: debId,
+        mode: 'ONLINE',
+      });
+
+      // 895,000 LBP = 10 USD -> remainingAmount must be exactly 90 USD (neither 0 nor 80)
+      const credDebt = restoreCred.body.transactions.find((t: any) => t.id === debtId);
+      expect(credDebt.remainingAmount).toBe(90);
+      expect(credDebt.settled).toBe(false);
+      expect(credDebt.repaymentHistory.length).toBe(1);
+      expect(credDebt.repaymentHistory[0].amount).toBe(10);
+      expect(credDebt.repaymentHistory[0].paidAmount).toBe(895000);
+
+      const debDebt = restoreDeb.body.transactions.find((t: any) => t.id === debtId);
+      expect(debDebt.remainingAmount).toBe(90);
+      expect(debDebt.settled).toBe(false);
+      expect(debDebt.repaymentHistory.length).toBe(1);
+
+      // Creditor USD wallet: 50 + 10 = 60; Debtor LBP wallet: 1,000,000 - 895,000 = 105,000
+      expect(restoreCred.body.walletCash).toBe(60);
+      expect(restoreDeb.body.walletCash).toBe(105000);
+    });
+
+    it('edit-direct sanitizes note payloads and propagates to userId-keyed counterparty ledgers', async () => {
+      const ts = Date.now();
+      const senderU = `ed_sender_${ts}`;
+      const targetU = `ed_target_${ts}`;
+
+      const rS = await request(app).post('/api/auth/register-init').send({
+        name: 'Edit Sender',
+        username: senderU,
+        email: `${senderU}@example.com`,
+        password: 'Password123!',
+      });
+      const senderId = rS.body.user.id;
+
+      const rT = await request(app).post('/api/auth/register-init').send({
+        name: 'Edit Target',
+        username: targetU,
+        email: `${targetU}@example.com`,
+        password: 'Password123!',
+      });
+      const targetId = rT.body.user.id;
+
+      const reqTxId = `tx-dated-req-${ts}`;
+      await request(app).post('/api/sync/backup').send({
+        userId: senderId,
+        accountId: senderId,
+        mode: 'ONLINE',
+        transactions: [
+          {
+            id: reqTxId,
+            senderUsername: senderU,
+            targetUsername: targetU,
+            targetUserId: targetId,
+            flowType: 'EXPENSE',
+            isRequestCashflow: true,
+            dueDate: '2027-01-01',
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            status: 'PENDING_APPROVAL',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+
+      await request(app).post('/api/sync/backup').send({
+        userId: targetId,
+        accountId: targetId,
+        mode: 'ONLINE',
+        transactions: [
+          {
+            id: `tx_mirror_${reqTxId}`,
+            originalTxId: reqTxId,
+            senderUsername: senderU,
+            targetUsername: targetU,
+            flowType: 'INCOME',
+            isRequestCashflow: true,
+            dueDate: '2027-01-01',
+            signedAmount: 50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            status: 'PENDING_APPROVAL',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+
+      const editRes = await request(app).post('/api/transactions/edit-direct').send({
+        userId: senderId,
+        accountId: senderId,
+        username: senderU,
+        transactionId: reqTxId,
+        updates: {
+          originalAmount: 75,
+          signedAmount: -75,
+          note: '<script>alert(1)</script>Updated Invoice',
+        },
+      });
+      expect(editRes.status).toBe(200);
+      expect(editRes.body.success).toBe(true);
+
+      const restoreSender = await request(app).post('/api/sync/restore').send({
+        userId: senderId,
+        accountId: senderId,
+        mode: 'ONLINE',
+      });
+      const senderTx = restoreSender.body.transactions.find((t: any) => t.id === reqTxId);
+      expect(senderTx.originalAmount).toBe(75);
+      expect(senderTx.note).not.toContain('<script>');
+      expect(senderTx.note).toContain('Updated Invoice');
+
+      const restoreTarget = await request(app).post('/api/sync/restore').send({
+        userId: targetId,
+        accountId: targetId,
+        mode: 'ONLINE',
+      });
+      const targetTx = restoreTarget.body.transactions.find((t: any) => t.originalTxId === reqTxId);
+      expect(targetTx.originalAmount).toBe(75);
+      expect(targetTx.note).not.toContain('<script>');
+      expect(targetTx.note).toContain('Updated Invoice');
+    });
+  });
+
+  describe('9. Round 2 Deep Audit Regressions (Cross-Currency, Parser, Isolation, & Auth Token)', () => {
+    it('computes cross-currency repayment totals accurately without treating LBP paidAmount as USD', () => {
+      const tx: any = {
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        remainingAmount: 90,
+        repaymentHistory: [
+          {
+            repaymentId: 'rep_1',
+            amount: 10,
+            paidAmount: 895000,
+            paymentCurrency: 'LBP',
+            debtCurrency: 'USD',
+          },
+        ],
+      };
+      expect(getRepaymentCreditInDebtCurrency(tx.repaymentHistory[0], 'USD')).toBe(10);
+      expect(getTotalRepaidInDebtCurrency(tx, 'USD')).toBe(10);
+
+      // Legacy fixture without `amount` still resolves and converts if paymentCurrency differs
+      expect(getRepaymentCreditInDebtCurrency({ paidAmount: 20 }, 'USD')).toBe(20);
+      expect(getRepaymentCreditInDebtCurrency({ paidAmount: 895000, paymentCurrency: 'LBP' }, 'USD')).toBe(10);
+
+      expect(isZeroDecimalCurrency('IQD')).toBe(true);
+      expect(isZeroDecimalCurrency('LBP')).toBe(true);
+      expect(isZeroDecimalCurrency('USD')).toBe(false);
+      expect(roundCurrencyAmount(1234.56, 'IQD')).toBe(1235);
+      expect(roundCurrencyAmount(12.345, 'USD')).toBe(12.35);
+    });
+
+    it('calculates contact debt metrics from signedAmount when originalAmount is missing on dated obligations', () => {
+      const contact: any = { id: 'c_metric_1', name: 'omar_dated', username: 'omar_dated', mode: 'ONLINE' };
+      const txs: any[] = [
+        {
+          id: 'tx_dated_no_orig',
+          contactId: 'c_metric_1',
+          contactName: 'omar_dated',
+          flowType: 'EXPENSE',
+          isDirectCashflow: true,
+          dueDate: '2027-05-01',
+          signedAmount: -250,
+          originalCurrency: 'USD',
+          status: 'CONFIRMED',
+          settled: false,
+          mode: 'ONLINE',
+        },
+      ];
+      const metrics = calculateContactDebtMetrics(contact, txs);
+      expect(metrics.netBalanceUSD).toBe(250);
+      expect(metrics.totalGivenUSD).toBe(250);
+    });
+
+    it('parses dotted Arabic currency tokens without trailing double-dot failures', () => {
+      expect(parseSignedAmount('100.50 ر.س')).toEqual({ amount: 100.5, isValid: true });
+      expect(parseSignedAmount('-50,5 د.ع')).toEqual({ amount: -50.5, isValid: true });
+      expect(parseSignedAmount('25.75 ل.ل')).toEqual({ amount: 25.75, isValid: true });
+    });
+
+    it('isolates account settings (currency & PIN lock) per accountId in storageService', () => {
+      const store = new Map<string, string>();
+      const origLS = (globalThis as any).localStorage;
+      const origWin = (globalThis as any).window;
+      const mockLS = {
+        get length() { return store.size; },
+        key(i: number) { return Array.from(store.keys())[i] ?? null; },
+        getItem(k: string) { return store.has(k) ? store.get(k)! : null; },
+        setItem(k: string, v: string) { store.set(k, String(v)); },
+        removeItem(k: string) { store.delete(k); },
+        clear() { store.clear(); },
+      };
+      (globalThis as any).localStorage = mockLS;
+      (globalThis as any).window = { localStorage: mockLS };
+
+      try {
+        const sA = {
+          ...storageService.getSettings('usr_alpha_r2', 'ONLINE'),
+          currency: 'SAR' as const,
+          walletCurrency: 'SAR' as const,
+          currentWalletCashUSD: 500,
+          security: { isEnabled: true, method: 'pin' as const, pinCode: '1357', patternPath: [], biometricsEnabled: false, hideBalances: true },
+        };
+        storageService.saveSettings(sA, 'usr_alpha_r2', 'ONLINE');
+
+        const sB = storageService.getSettings('usr_beta_r2', 'ONLINE');
+        expect(sB.currency).toBe('USD');
+        expect(sB.security?.isEnabled).toBe(false);
+        expect(storageService.getSettings('usr_alpha_r2', 'ONLINE').currency).toBe('SAR');
+        expect(storageService.getSettings('usr_alpha_r2', 'ONLINE').security?.pinCode).toBe('1357');
+
+        storageService.purgeOnlineVault('usr_alpha_r2');
+        expect(store.has('fairshare_settings_usr_alpha_r2_ONLINE')).toBe(false);
+      } finally {
+        (globalThis as any).localStorage = origLS;
+        (globalThis as any).window = origWin;
+      }
+    });
+
+    it('prevents /api/auth/me token prefix collisions between similar user IDs', async () => {
+      const ts = Date.now();
+      const chRes = await request(app).get('/api/auth/bot-challenge');
+      const [n1, n2] = String(chRes.body.prompt || '2 + 3').split('+').map((s: string) => Number(s.trim()));
+      const regRes = await request(app).post('/api/auth/register-init').send({
+        name: 'Prefix Test User',
+        username: `pref_${ts}`,
+        email: `pref_${ts}@example.com`,
+        password: 'Str0ng!Password',
+        challengeId: chRes.body.challengeId,
+        challengeAnswer: String(n1 + n2),
+      });
+      expect(regRes.body.success).toBe(true);
+      const realId = String(regRes.body?.user?.id || '');
+      expect(realId.length).toBeGreaterThan(2);
+      const shortPrefixId = realId.slice(0, -1);
+
+      const prefixRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer tok_${shortPrefixId}_1700000000000`);
+      expect(prefixRes.status).toBe(404);
+
+      const exactRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer tok_${realId}_1700000000000`);
+      expect(exactRes.status).toBe(200);
+      expect(exactRes.body.user.id).toBe(realId);
+    });
+
+    it('rejects modification below cross-currency repaid amount on server & recalculates contact balances after netting', async () => {
+      const ts = Date.now();
+      const userA = `neta_${ts}`;
+      const userB = `netb_${ts}`;
+      const prefixSub = `neta`;
+      const debt1Id = `tx_net1_${ts}`;
+      const debt2Id = `tx_net2_${ts}`;
+
+      // Seed ledger A (userA lent userB $100, userB lent userA $40 -> B owes A $60 net)
+      await request(app).post('/api/sync/backup').send({
+        userId: userA,
+        accountId: userA,
+        mode: 'ONLINE',
+        contacts: [{ id: `c-${userB}`, name: `@${userB}`, username: userB, netBalanceUSD: -60, totalGivenUSD: 0, totalPaidUSD: 60 }],
+        transactions: [
+          {
+            id: debt1Id,
+            originalTxId: debt1Id,
+            senderUsername: userA,
+            targetUsername: userB,
+            contactName: userB,
+            signedAmount: -100,
+            originalAmount: 100,
+            remainingAmount: 100,
+            originalCurrency: 'USD',
+            status: 'CONFIRMED',
+            settled: false,
+            mode: 'ONLINE',
+            date: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            id: debt2Id,
+            originalTxId: debt2Id,
+            senderUsername: userB,
+            targetUsername: userA,
+            contactName: userB,
+            signedAmount: -40,
+            originalAmount: 40,
+            remainingAmount: 40,
+            originalCurrency: 'USD',
+            status: 'CONFIRMED',
+            settled: false,
+            mode: 'ONLINE',
+            date: '2026-01-02T00:00:00.000Z',
+          },
+        ],
+      });
+
+      // Ensure unrelated prefix user does not interfere with netting
+      const badNetRes = await request(app).post('/api/debts/netting').send({
+        userA: prefixSub,
+        userB,
+        currency: 'USD',
+      });
+      expect(badNetRes.status).toBe(400);
+
+      const okNetRes = await request(app).post('/api/debts/netting').send({
+        userA,
+        userB,
+        currency: 'USD',
+      });
+      expect(okNetRes.status).toBe(200);
+      expect(okNetRes.body.offsetAmount).toBe(40);
+      expect(okNetRes.body.netBalance).toBe(60);
+
+      const restoredA = await request(app).post('/api/sync/restore').send({
+        userId: userA,
+        accountId: userA,
+        mode: 'ONLINE',
+      });
+      const updatedDebt1 = restoredA.body.transactions.find((t: any) => t.id === debt1Id);
+      expect(updatedDebt1.remainingAmount).toBe(60);
+
+      // Verify edit-direct and modify-debt block reducing below LBP repayment converted to USD (895000 LBP == 10 USD)
+      updatedDebt1.repaymentHistory = [
+        { repaymentId: `r_lbp_${ts}`, amount: 10, paidAmount: 895000, paymentCurrency: 'LBP', debtCurrency: 'USD' },
+      ];
+      await request(app).post('/api/sync/backup').send({
+        userId: userA,
+        accountId: userA,
+        mode: 'ONLINE',
+        transactions: restoredA.body.transactions,
+      });
+
+      // Reducing originalAmount from 100 -> 50 (leaving 40 remaining) succeeds, while reducing to 5 would be < 10 USD repaid
+      const modFailRes = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: debt1Id,
+        actorUsername: userA,
+        counterpartyUsername: userB,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 5,
+      });
+      expect(modFailRes.status).toBe(400);
+      expect(modFailRes.body.belowRepaidAmount).toBe(true);
+    });
+  });
 });
+

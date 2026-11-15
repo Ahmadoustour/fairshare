@@ -540,8 +540,9 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
               tx.debtTransactionId ||
               (tx.id && tx.id.startsWith('tx-settle-')) ||
               (tx.originalTxId && tx.originalTxId.startsWith('tx-settle-')) ||
-              tx.category === 'Loan & Repayment' ||
-              (tx.note && (tx.note.includes('سداد') || tx.note.includes('settle')))
+              tx.subType === 'SETTLEMENT' ||
+              (tx.category === 'Loan & Repayment' && tx.note && /سداد|تصفية|settle|repay/i.test(tx.note)) ||
+              (tx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب|repayment confirmation|settle|repay/i.test(tx.note))
             );
             const rounds = getNegotiationCountInLast24Hours(tx);
             const maxRounds = 3;

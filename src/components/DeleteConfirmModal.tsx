@@ -28,6 +28,9 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   blockedReason,
 }) => {
   const [isSubmitting, setIsSubmitting] = React.useState(false);
+  React.useEffect(() => {
+    setIsSubmitting(false);
+  }, [isOpen]);
   if (!isOpen) return null;
   const t = TRANSLATIONS[lang];
 

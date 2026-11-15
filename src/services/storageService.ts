@@ -851,22 +851,61 @@ export const storageService = {
     } catch {}
   },
 
-  getSettings(accountId?: string, mode?: AppSyncMode): AppSettings {
-    const raw = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
-    const parsed: AppSettings = raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
+  getSettings(accountId?: string, _mode?: AppSyncMode): AppSettings {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const effectiveAccId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
+    const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
+
+    let raw = safeLocalStorageGet(`fairshare_settings_${effectiveAccId}_ONLINE`);
+    if (!raw && isAlias) {
+      raw =
+        safeLocalStorageGet('fairshare_settings_acc_current_ONLINE') ||
+        safeLocalStorageGet('fairshare_settings_acc_main_ONLINE') ||
+        safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
+    }
+
+    let parsed: AppSettings;
+    if (raw) {
+      try {
+        parsed = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      } catch {
+        parsed = { ...DEFAULT_SETTINGS };
+      }
+    } else {
+      // Preserve global language/theme preference for brand-new accounts without leaking financial or security settings
+      parsed = { ...DEFAULT_SETTINGS };
+      const globalRaw = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
+      if (globalRaw) {
+        try {
+          const g = JSON.parse(globalRaw);
+          if (g?.language) parsed.language = g.language;
+          if (g?.theme) parsed.theme = g.theme;
+        } catch {}
+      }
+    }
+
     parsed.currentWalletCashUSD = this.getWalletCash(effectiveAccId, 'ONLINE');
     return parsed;
   },
 
-  saveSettings(settings: AppSettings, accountId?: string, mode?: AppSyncMode): void {
+  saveSettings(settings: AppSettings, accountId?: string, _mode?: AppSyncMode): void {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const effectiveAccId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     if (typeof settings.currentWalletCashUSD === 'number') {
       this.saveWalletCash(settings.currentWalletCashUSD, effectiveAccId, 'ONLINE');
     }
-    safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+    const serialized = JSON.stringify(settings);
+    safeLocalStorageSet(`fairshare_settings_${effectiveAccId}_ONLINE`, serialized);
+    const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
+    if (isAlias) {
+      safeLocalStorageSet('fairshare_settings_acc_current_ONLINE', serialized);
+      safeLocalStorageSet('fairshare_settings_acc_main_ONLINE', serialized);
+    }
+    const currentActiveId = safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
+    const resolvedActiveId = (!currentActiveId || currentActiveId === 'acc_main') ? 'acc_current' : currentActiveId;
+    if (effectiveAccId === resolvedActiveId) {
+      safeLocalStorageSet(STORAGE_KEYS.SETTINGS, serialized);
+    }
   },
 
   getAccounts(): UserAccount[] {
@@ -1147,6 +1186,7 @@ export const storageService = {
           k.startsWith(`fairshare_txs_${accountId}`) ||
           k.startsWith(`fairshare_contacts_${accountId}`) ||
           k.startsWith(`fairshare_wallet_cash_${accountId}`) ||
+          k.startsWith(`fairshare_settings_${accountId}`) ||
           k === 'fairshare_draft_ONLINE' ||
           k === `fairshare_draft_${accountId}` ||
           k === 'fairshare_wallet_cash_acc_current_ONLINE' ||
@@ -1154,7 +1194,9 @@ export const storageService = {
           k === 'fairshare_contacts_acc_current_ONLINE' ||
           k === 'fairshare_contacts_acc_main_ONLINE' ||
           k === 'fairshare_txs_acc_current_ONLINE' ||
-          k === 'fairshare_txs_acc_main_ONLINE'
+          k === 'fairshare_txs_acc_main_ONLINE' ||
+          k === 'fairshare_settings_acc_current_ONLINE' ||
+          k === 'fairshare_settings_acc_main_ONLINE'
         ) {
           keysToRemove.push(k);
         }
