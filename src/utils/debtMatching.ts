@@ -124,7 +124,7 @@ export function isTransactionForContact(
 
   // Extract contact peer handle from ID (e.g. 'c-online-alice' or 'cnt_peer_alice')
   let peerFromContactId = '';
-  if (cId.startsWith('c-online-')) {
+  if (cId.startsWith('c-online-') && !cId.startsWith('c-online-local-')) {
     peerFromContactId = cleanUsername(cId.replace('c-online-', ''));
   } else if (cId.startsWith('cnt_peer_')) {
     peerFromContactId = cleanUsername(cId.replace('cnt_peer_', ''));
@@ -262,7 +262,7 @@ export function isTransactionAssociatedWithContact(
   }
 
   // Also match peer extracted from contact ID if online
-  if (cId.startsWith('c-online-')) {
+  if (cId.startsWith('c-online-') && !cId.startsWith('c-online-local-')) {
     const peer = cleanUsername(cId.replace('c-online-', ''));
     if (peer && (senderClean === peer || targetClean === peer || txCName === peer)) {
       return true;

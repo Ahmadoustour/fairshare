@@ -1,1 +1,356 @@
-{}
+{
+  "usr_1794766372382_qb91_usr_1794766372382_qb91_ONLINE": {
+    "contacts": [
+      {
+        "id": "c-online-live_a_372235",
+        "name": "@live_a_372235",
+        "username": "live_a_372235",
+        "phone": "",
+        "avatarColor": "bg-emerald-500",
+        "notes": "Verified Online Friend",
+        "createdAt": "2026-11-15T18:12:52.420Z",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1794766384628_25w2",
+        "contactId": "c-online-live_b_372235",
+        "contactName": "@live_a_372235",
+        "senderUsername": "live_a_372235",
+        "targetUsername": "live_b_372235",
+        "signedAmount": 50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "flowType": "THEY_GAVE_YOU",
+        "category": "Loan & Repayment",
+        "date": "2026-11-15T18:13:04.618Z",
+        "settled": false,
+        "status": "REJECTED",
+        "mode": "ONLINE",
+        "utcNormalizedDate": "2026-11-15T18:13:04.618Z",
+        "serverQuotaAt": "2026-11-15T18:13:04.628Z",
+        "exchangeRateTimestamp": 1794766384628,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx-req-live-1794766372235",
+        "isRequestCashflow": false,
+        "isImmutable": false,
+        "note": "[معاملة من @live_a_372235]",
+        "updatedAt": "2026-11-15T18:13:04.714Z",
+        "confirmedBy": "live_a_372235",
+        "rejectionReason": "ملغاة بواسطة صاحب المعاملة",
+        "canceledBy": "live_a_372235",
+        "rejectedBy": "live_a_372235"
+      }
+    ],
+    "walletCash": 0,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-11-15T18:13:04.714Z"
+  },
+  "usr_1794766372382_qb91_acc_current_ONLINE": {
+    "contacts": [
+      {
+        "id": "c-online-live_a_372235",
+        "name": "@live_a_372235",
+        "username": "live_a_372235",
+        "phone": "",
+        "avatarColor": "bg-emerald-500",
+        "notes": "Verified Online Friend",
+        "createdAt": "2026-11-15T18:12:52.420Z",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0
+      }
+    ],
+    "transactions": [],
+    "walletCash": 200,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-11-15T18:13:04.730Z",
+    "deletedTransactionIds": [
+      "tx-dd-live-1794766372235"
+    ]
+  },
+  "usr_1794766372382_qb91_acc_main_ONLINE": {
+    "contacts": [
+      {
+        "id": "c-online-live_a_372235",
+        "name": "@live_a_372235",
+        "username": "live_a_372235",
+        "phone": "",
+        "avatarColor": "bg-emerald-500",
+        "notes": "Verified Online Friend",
+        "createdAt": "2026-11-15T18:12:52.420Z",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx_mirror_1794766384628_25w2",
+        "contactId": "c-online-live_b_372235",
+        "contactName": "@live_a_372235",
+        "senderUsername": "live_a_372235",
+        "targetUsername": "live_b_372235",
+        "signedAmount": 50,
+        "originalAmount": 50,
+        "originalCurrency": "USD",
+        "flowType": "THEY_GAVE_YOU",
+        "category": "Loan & Repayment",
+        "date": "2026-11-15T18:13:04.618Z",
+        "settled": false,
+        "status": "REJECTED",
+        "mode": "ONLINE",
+        "utcNormalizedDate": "2026-11-15T18:13:04.618Z",
+        "serverQuotaAt": "2026-11-15T18:13:04.628Z",
+        "exchangeRateTimestamp": 1794766384628,
+        "exchangeRateUsed": 1,
+        "originalTxId": "tx-req-live-1794766372235",
+        "isRequestCashflow": false,
+        "isImmutable": false,
+        "note": "[معاملة من @live_a_372235]",
+        "updatedAt": "2026-11-15T18:13:04.714Z",
+        "confirmedBy": "live_a_372235",
+        "rejectionReason": "ملغاة بواسطة صاحب المعاملة",
+        "canceledBy": "live_a_372235",
+        "rejectedBy": "live_a_372235"
+      }
+    ],
+    "walletCash": 0,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "updatedAt": "2026-11-15T18:13:04.714Z"
+  },
+  "usr_1794766372361_b72n_usr_1794766372361_b72n_ONLINE": {
+    "contacts": [
+      {
+        "id": "c-online-local-new-1794766372236",
+        "name": "Ahmad2",
+        "netBalanceUSD": -55,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 55,
+        "isOnline": true,
+        "isOnlineLocal": true,
+        "isOnlineVerified": false,
+        "isFriend": false,
+        "mode": "ONLINE",
+        "createdAt": "2026-11-15T18:12:52.425Z"
+      },
+      {
+        "id": "c-online-local-arch-new-1794766372235",
+        "name": "ArchiveSame",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0,
+        "isOnline": true,
+        "isOnlineLocal": true,
+        "isOnlineVerified": false,
+        "isFriend": false,
+        "mode": "ONLINE",
+        "createdAt": "2026-11-15T18:12:52.424Z",
+        "isArchived": false
+      },
+      {
+        "id": "c-online-live_b_372235",
+        "name": "@live_b_372235",
+        "username": "live_b_372235",
+        "phone": "",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "notes": "Verified Online Friend",
+        "createdAt": "2026-11-15T18:12:52.420Z",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx-dd-live2-1794766384560",
+        "contactId": "c-online-local-new-1794766372236",
+        "contactName": "Ahmad2",
+        "signedAmount": -55,
+        "originalAmount": 55,
+        "originalCurrency": "USD",
+        "flowType": "YOU_PAID_THEM",
+        "category": "General",
+        "isDirectDebt": true,
+        "status": "CONFIRMED",
+        "settled": false,
+        "mode": "ONLINE",
+        "date": "2026-11-15T18:13:04.560Z",
+        "updatedAt": "2026-11-15T18:12:52.425Z",
+        "negotiationCount": 0
+      }
+    ],
+    "walletCash": 200,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "deletedTransactionIds": [
+      "tx-req-live-1794766372235",
+      "tx-dd-live-1794766372235"
+    ],
+    "deletedContactIds": [
+      "c-online-local-old-1794766372235",
+      "c-online-local-arch-old-1794766372235"
+    ],
+    "updatedAt": "2026-11-15T18:13:04.730Z"
+  },
+  "usr_1794766372361_b72n_acc_current_ONLINE": {
+    "contacts": [
+      {
+        "id": "c-online-local-new-1794766372236",
+        "name": "Ahmad2",
+        "netBalanceUSD": -55,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 55,
+        "isOnline": true,
+        "isOnlineLocal": true,
+        "isOnlineVerified": false,
+        "isFriend": false,
+        "mode": "ONLINE",
+        "createdAt": "2026-11-15T18:12:52.425Z"
+      },
+      {
+        "id": "c-online-local-arch-new-1794766372235",
+        "name": "ArchiveSame",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0,
+        "isOnline": true,
+        "isOnlineLocal": true,
+        "isOnlineVerified": false,
+        "isFriend": false,
+        "mode": "ONLINE",
+        "createdAt": "2026-11-15T18:12:52.424Z",
+        "isArchived": false
+      },
+      {
+        "id": "c-online-live_b_372235",
+        "name": "@live_b_372235",
+        "username": "live_b_372235",
+        "phone": "",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "notes": "Verified Online Friend",
+        "createdAt": "2026-11-15T18:12:52.420Z",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx-dd-live2-1794766384560",
+        "contactId": "c-online-local-new-1794766372236",
+        "contactName": "Ahmad2",
+        "signedAmount": -55,
+        "originalAmount": 55,
+        "originalCurrency": "USD",
+        "flowType": "YOU_PAID_THEM",
+        "category": "General",
+        "isDirectDebt": true,
+        "status": "CONFIRMED",
+        "settled": false,
+        "mode": "ONLINE",
+        "date": "2026-11-15T18:13:04.560Z",
+        "updatedAt": "2026-11-15T18:12:52.425Z",
+        "negotiationCount": 0
+      }
+    ],
+    "walletCash": 200,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "deletedTransactionIds": [
+      "tx-req-live-1794766372235",
+      "tx-dd-live-1794766372235"
+    ],
+    "deletedContactIds": [
+      "c-online-local-old-1794766372235",
+      "c-online-local-arch-old-1794766372235"
+    ],
+    "updatedAt": "2026-11-15T18:13:04.730Z"
+  },
+  "usr_1794766372361_b72n_acc_main_ONLINE": {
+    "contacts": [
+      {
+        "id": "c-online-local-new-1794766372236",
+        "name": "Ahmad2",
+        "netBalanceUSD": -55,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 55,
+        "isOnline": true,
+        "isOnlineLocal": true,
+        "isOnlineVerified": false,
+        "isFriend": false,
+        "mode": "ONLINE",
+        "createdAt": "2026-11-15T18:12:52.425Z"
+      },
+      {
+        "id": "c-online-local-arch-new-1794766372235",
+        "name": "ArchiveSame",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0,
+        "isOnline": true,
+        "isOnlineLocal": true,
+        "isOnlineVerified": false,
+        "isFriend": false,
+        "mode": "ONLINE",
+        "createdAt": "2026-11-15T18:12:52.424Z",
+        "isArchived": false
+      },
+      {
+        "id": "c-online-live_b_372235",
+        "name": "@live_b_372235",
+        "username": "live_b_372235",
+        "phone": "",
+        "avatarColor": "from-emerald-500 to-teal-600",
+        "notes": "Verified Online Friend",
+        "createdAt": "2026-11-15T18:12:52.420Z",
+        "netBalanceUSD": 0,
+        "totalGivenUSD": 0,
+        "totalPaidUSD": 0
+      }
+    ],
+    "transactions": [
+      {
+        "id": "tx-dd-live2-1794766384560",
+        "contactId": "c-online-local-new-1794766372236",
+        "contactName": "Ahmad2",
+        "signedAmount": -55,
+        "originalAmount": 55,
+        "originalCurrency": "USD",
+        "flowType": "YOU_PAID_THEM",
+        "category": "General",
+        "isDirectDebt": true,
+        "status": "CONFIRMED",
+        "settled": false,
+        "mode": "ONLINE",
+        "date": "2026-11-15T18:13:04.560Z",
+        "updatedAt": "2026-11-15T18:12:52.425Z",
+        "negotiationCount": 0
+      }
+    ],
+    "walletCash": 200,
+    "currency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP",
+    "deletedTransactionIds": [
+      "tx-req-live-1794766372235",
+      "tx-dd-live-1794766372235"
+    ],
+    "deletedContactIds": [
+      "c-online-local-old-1794766372235",
+      "c-online-local-arch-old-1794766372235"
+    ],
+    "updatedAt": "2026-11-15T18:13:04.730Z"
+  }
+}

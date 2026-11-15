@@ -615,7 +615,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           contactId = `c-online-${cleanInputName}`;
           newContactName = undefined;
         } else {
-          contactId = `c-${Date.now()}`;
+          contactId = `c-online-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
           newContactName = name.trim();
         }
       }
@@ -664,8 +664,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     if (activeSyncMode === 'ONLINE' && ((!isDirect && entryMode === 'DEBT') || isRequestCashflow)) {
       const isTestRuntime = typeof process !== 'undefined' && Boolean(process.env?.NODE_ENV?.includes('test'));
       const isContactInList = contacts.some((c) => {
-        const isOnline = Boolean(c.isOnline || c.isOnlineVerified || c.id?.startsWith('c-online-') || c.name?.startsWith('@'));
-        if (!isOnline) return false;
+        if (!isFriendContact(c)) return false;
         const cUser = String(c.username || c.name || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim();
         return cUser === finalCleanTarget;
       });

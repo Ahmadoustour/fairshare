@@ -3,6 +3,7 @@
  */
 
 import { storageService } from '../src/services/storageService';
+import { apiService } from '../src/services/apiService';
 import { Contact, Transaction, UserAccount } from '../src/types';
 import { isFriendContact, isLocalContact, isTransactionForContact, cleanUsername } from '../src/utils/debtMatching';
 import request from 'supertest';
@@ -194,8 +195,10 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       storageService.addDeletedContact(contactId, contactName, accountId, mode);
       expect(storageService.isContactDeleted(contactId, contactName, accountId, mode)).toBe(true);
 
-      // Clear deleted mark on re-add
+      // Re-adding with a NEW unique ID must NOT collide with old deleted ID
       const newContactId = 'c-sami-new';
+      expect(storageService.isContactDeleted(newContactId, contactName, accountId, mode)).toBe(false);
+
       storageService.clearDeletedContact(newContactId, contactName, accountId, mode);
       expect(storageService.isContactDeleted(newContactId, contactName, accountId, mode)).toBe(false);
 
@@ -204,7 +207,434 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
 
       const retrieved = storageService.getContacts(accountId, mode);
       expect(retrieved).toHaveLength(1);
+      expect(retrieved[0].id).toBe(newContactId);
       expect(retrieved[0].name).toBe(contactName);
+    });
+
+    it('Deleting contact Ahmad2 then immediately re-adding Ahmad2 with a new ID and -55 transaction preserves new contact across backup & restore', async () => {
+      const testUserId = `user_readd_same_name_${Date.now()}`;
+      const oldContact = makeTestContact('c-online-local-old-1', 'Ahmad2', 0);
+      const newContact = makeTestContact('c-online-local-new-2', 'Ahmad2', -55);
+      const newTx: Transaction = {
+        id: `tx-readd-${Date.now()}`,
+        contactId: newContact.id,
+        contactName: 'Ahmad2',
+        signedAmount: -55,
+        originalAmount: 55,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+        settled: false,
+        mode: 'ONLINE',
+      };
+
+      // 1. Initial backup with old contact
+      const res1 = await request(app)
+        .post('/api/sync/backup')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+          contacts: [oldContact],
+          transactions: [],
+          walletCash: 0,
+        });
+      expect(res1.status).toBe(200);
+
+      // 2. Delete old contact (even if a legacy client/tombstone includes name or only ID)
+      const res2 = await request(app)
+        .post('/api/sync/backup')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+          contacts: [],
+          transactions: [],
+          walletCash: 0,
+          deletedContactIds: [oldContact.id, 'Ahmad2'],
+        });
+      expect(res2.status).toBe(200);
+
+      // 3. User immediately creates a new contact with the same name 'Ahmad2' + new ID + -55 transaction
+      const res3 = await request(app)
+        .post('/api/sync/backup')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+          contacts: [newContact],
+          transactions: [newTx],
+          walletCash: 0,
+        });
+      expect(res3.status).toBe(200);
+
+      // 4. Restore / poll ledger: newContact MUST NOT disappear and newTx MUST remain attached
+      const restoreRes = await request(app)
+        .post('/api/sync/restore')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+        });
+      expect(restoreRes.status).toBe(200);
+      const restoredContacts = restoreRes.body.contacts || [];
+      const restoredTxs = restoreRes.body.transactions || [];
+
+      expect(restoredContacts).toHaveLength(1);
+      expect(restoredContacts[0].id).toBe(newContact.id);
+      expect(restoredContacts[0].name).toBe('Ahmad2');
+      // c-online-local- contacts must NEVER receive a synthetic username from c-online- stripping
+      expect(restoredContacts[0].username).toBeUndefined();
+      expect(isLocalContact(restoredContacts[0])).toBe(true);
+      expect(isFriendContact(restoredContacts[0])).toBe(false);
+      expect(restoredTxs.some((t: any) => t.id === newTx.id && t.contactId === newContact.id)).toBe(true);
+    });
+
+    it('Deleting an archived contact then re-adding a new contact with the same name never auto-archives the new contact', async () => {
+      const testUserId = `user_arch_readd_${Date.now()}`;
+      const oldArchived = makeTestContact('c-online-local-arch-1', 'Ahmad3', 0);
+      oldArchived.isArchived = true;
+      oldArchived.archivedAt = new Date().toISOString();
+
+      // Local archive tracking by old ID + stale name key
+      storageService.trackArchivedContactKey(oldArchived.id, testUserId);
+      storageService.saveContacts([oldArchived], testUserId, 'ONLINE');
+      storageService.addDeletedContact(oldArchived.id, undefined, testUserId, 'ONLINE');
+      storageService.untrackArchivedContactKey(oldArchived.id, testUserId);
+
+      // Re-add new contact with same name 'Ahmad3' and different ID
+      const freshContact = makeTestContact('c-online-local-fresh-2', 'Ahmad3', -40);
+      storageService.saveContacts([freshContact], testUserId, 'ONLINE');
+      const localRetrieved = storageService.getContacts(testUserId, 'ONLINE');
+      expect(localRetrieved).toHaveLength(1);
+      expect(localRetrieved[0].id).toBe(freshContact.id);
+      expect(Boolean(localRetrieved[0].isArchived)).toBe(false);
+
+      // Verify server backup + restore preserves unarchived freshContact while oldArchived was deleted
+      await request(app).post('/api/sync/backup').send({
+        userId: testUserId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        contacts: [oldArchived],
+        transactions: [],
+        walletCash: 0,
+      });
+      await request(app).post('/api/sync/backup').send({
+        userId: testUserId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [],
+        walletCash: 0,
+        deletedContactIds: [oldArchived.id],
+      });
+      await request(app).post('/api/sync/backup').send({
+        userId: testUserId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        contacts: [freshContact],
+        transactions: [],
+        walletCash: 0,
+      });
+
+      const restoreRes = await request(app).post('/api/sync/restore').send({
+        userId: testUserId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+      });
+      expect(restoreRes.status).toBe(200);
+      const restored = restoreRes.body.contacts || [];
+      expect(restored).toHaveLength(1);
+      expect(restored[0].id).toBe(freshContact.id);
+      expect(Boolean(restored[0].isArchived)).toBe(false);
+    });
+
+    it('Deleting an unsettled direct debt (مباشرة) succeeds via delete-direct, preserves contact, and allows immediate identical re-creation', async () => {
+      const testUserId = `user_direct_debt_del_${Date.now()}`;
+      const contact = makeTestContact('c-online-local-dd-1', 'سعيد', -55);
+      const tx1: Transaction = {
+        id: `tx-dd-1-${Date.now()}`,
+        contactId: contact.id,
+        contactName: 'سعيد',
+        signedAmount: -55,
+        originalAmount: 55,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+        settled: false,
+        isDirectDebt: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+      };
+
+      await request(app).post('/api/sync/backup').send({
+        userId: testUserId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        contacts: [contact],
+        transactions: [tx1],
+        walletCash: 45,
+      });
+
+      // Delete the unsettled direct debt (wallet cash refunded to 100)
+      const delRes = await request(app).post('/api/transactions/delete-direct').send({
+        userId: testUserId,
+        accountId: 'acc_current',
+        transactionId: tx1.id,
+        walletCash: 100,
+      });
+      expect(delRes.status).toBe(200);
+      expect(delRes.body.success).toBe(true);
+
+      const midRestore = await request(app).post('/api/sync/restore').send({
+        userId: testUserId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+      });
+      expect(midRestore.status).toBe(200);
+      expect(midRestore.body.transactions).toHaveLength(0);
+      expect(midRestore.body.contacts).toHaveLength(1);
+      expect(midRestore.body.contacts[0].netBalanceUSD).toBe(0);
+      expect(midRestore.body.walletCash).toBe(100);
+
+      // Immediately recreate identical direct debt within 10s on the same contact
+      const tx2: Transaction = {
+        ...tx1,
+        id: `tx-dd-2-${Date.now()}`,
+        date: new Date().toISOString(),
+      };
+      const recreateRes = await request(app)
+        .post('/api/sync/backup')
+        .set('x-check-duplicate-guard', 'true')
+        .send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+          contacts: [contact],
+          transactions: [tx2],
+          walletCash: 45,
+          deletedTransactionIds: [tx1.id],
+        });
+      expect(recreateRes.status).toBe(200);
+
+      const restoreRes = await request(app).post('/api/sync/restore').send({
+        userId: testUserId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+      });
+      expect(restoreRes.status).toBe(200);
+      const restoredTxs = restoreRes.body.transactions || [];
+      const restoredContacts = restoreRes.body.contacts || [];
+      expect(restoredContacts).toHaveLength(1);
+      expect(restoredContacts[0].id).toBe(contact.id);
+      expect(restoredTxs.some((t: any) => t.id === tx1.id)).toBe(false);
+      expect(restoredTxs.some((t: any) => t.id === tx2.id)).toBe(true);
+    });
+
+    it('Cancelling & deleting a pending request (طلبات) cancels counterparty copy without double-refunding sender and allows sending a new request immediately', async () => {
+      const ts = Date.now();
+      const senderUser = `reqsender_${String(ts).slice(-6)}`;
+      const targetUser = `reqtarget_${String(ts).slice(-6)}`;
+
+      const regSender = await request(app).post('/api/auth/register-init').send({
+        name: 'Req Sender',
+        username: senderUser,
+        email: `${senderUser}@gmail.com`,
+        password: 'Password123!',
+      });
+      const regTarget = await request(app).post('/api/auth/register-init').send({
+        name: 'Req Target',
+        username: targetUser,
+        email: `${targetUser}@gmail.com`,
+        password: 'Password123!',
+      });
+      const sId = regSender.body.user.id;
+      const tId = regTarget.body.user.id;
+
+      // Seed sender with 200 USD wallet cash, then send -50 pending lending request (150 USD left)
+      await request(app).post('/api/sync/wallet-cash').send({ userId: sId, walletCash: 150, mode: 'ONLINE' });
+      const pendingTx1 = {
+        id: `tx-req-cancel-${ts}`,
+        contactId: `c-online-${targetUser}`,
+        contactName: `@${targetUser}`,
+        senderUsername: senderUser,
+        targetUsername: targetUser,
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        flowType: 'YOU_PAID_THEM',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        settled: false,
+        status: 'PENDING_APPROVAL',
+        mode: 'ONLINE',
+      };
+      const createRes1 = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: sId,
+        senderUsername: senderUser,
+        targetUsername: targetUser,
+        transaction: pendingTx1,
+      });
+      expect(createRes1.status).toBe(200);
+
+      // Sender deletes/cancels the pending request: refunds 150 -> 200 locally, backs up deletedTransactionIds, and sends CANCEL with skipSenderRefund: true
+      await request(app).post('/api/sync/wallet-cash').send({ userId: sId, walletCash: 200, mode: 'ONLINE' });
+      await request(app).post('/api/sync/backup').send({
+        userId: sId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        contacts: [{ id: `c-online-${targetUser}`, name: `@${targetUser}`, username: targetUser, isOnlineVerified: true, isFriend: true, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: new Date().toISOString() }],
+        transactions: [],
+        walletCash: 200,
+        deletedTransactionIds: [pendingTx1.id],
+      });
+      const cancelRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: senderUser,
+        senderUsername: senderUser,
+        actionType: 'CANCEL',
+        transactionId: pendingTx1.id,
+        amount: 50,
+        currency: 'USD',
+        skipSenderRefund: true,
+      });
+      expect(cancelRes.status).toBe(200);
+
+      // Verify sender cash stays 200 (NO double refund to 250!) and pendingTx1 never resurrects on restore
+      const senderRestore = await request(app).post('/api/sync/restore').send({
+        userId: sId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+      });
+      expect(senderRestore.status).toBe(200);
+      expect(senderRestore.body.walletCash).toBe(200);
+      expect((senderRestore.body.transactions || []).some((t: any) => t.id === pendingTx1.id)).toBe(false);
+
+      // Counterparty cannot confirm the cancelled request (must reject with 409 conflict)
+      const targetConfirmCancelled = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: targetUser,
+        senderUsername: senderUser,
+        actionType: 'CONFIRM',
+        transactionId: pendingTx1.id,
+        amount: 50,
+        currency: 'USD',
+      });
+      expect(targetConfirmCancelled.status).toBe(409);
+
+      // Sender can immediately send a new request to the same friend without collision
+      const pendingTx2 = {
+        ...pendingTx1,
+        id: `tx-req-new-${ts}`,
+        date: new Date().toISOString(),
+      };
+      const createRes2 = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: sId,
+        senderUsername: senderUser,
+        targetUsername: targetUser,
+        transaction: pendingTx2,
+      });
+      expect(createRes2.status).toBe(200);
+
+      const targetRestore = await request(app).post('/api/sync/restore').send({
+        userId: tId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+      });
+      expect(targetRestore.status).toBe(200);
+      const targetTxs = targetRestore.body.transactions || [];
+      expect(targetTxs.some((t: any) => (t.id === pendingTx2.id || t.originalTxId === pendingTx2.id) && t.status === 'PENDING_APPROVAL')).toBe(true);
+    });
+
+    it('Rapid (<3s) delete then immediate same-name contact + tx creation executes FIFO and preserves the new contact without race overwrites', async () => {
+      const startMs = Date.now();
+      const testUserId = `user_rapid_fifo_${Date.now()}`;
+      const oldContact = makeTestContact('c-online-local-fast-1', 'AhmadFast', 0);
+      const newContact = makeTestContact('c-online-local-fast-2', 'AhmadFast', -55);
+      const newTx: Transaction = {
+        id: `tx-fast-${Date.now()}`,
+        contactId: newContact.id,
+        contactName: 'AhmadFast',
+        signedAmount: -55,
+        originalAmount: 55,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+        settled: false,
+        mode: 'ONLINE',
+      };
+
+      const executionOrder: string[] = [];
+      const originalFetch = (global as any).fetch;
+      let callIndex = 0;
+      (global as any).fetch = async (_url: string, init: any) => {
+        const idx = ++callIndex;
+        const body = JSON.parse(init.body);
+        const tag = body.contacts.length === 0 ? 'delete_backup' : 'readd_backup';
+        executionOrder.push(`start_${tag}`);
+        // First request (delete) takes noticeably longer (60ms) than second request (5ms)
+        await new Promise((r) => setTimeout(r, idx === 1 ? 60 : 5));
+        const res = await request(app).post('/api/sync/backup').send(body);
+        executionOrder.push(`end_${tag}`);
+        return {
+          json: async () => res.body,
+        };
+      };
+
+      try {
+        await request(app).post('/api/sync/backup').send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+          contacts: [oldContact],
+          transactions: [],
+          walletCash: 0,
+        });
+
+        // Trigger both delete and re-add simultaneously (<10ms apart, well under 3s) without awaiting the first
+        const pDelete = apiService.backupLedger({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+          contacts: [],
+          transactions: [],
+          walletCash: 100,
+          deletedContactIds: [oldContact.id],
+        });
+        const pReadd = apiService.backupLedger({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+          contacts: [newContact],
+          transactions: [newTx],
+          walletCash: 45,
+          deletedContactIds: [oldContact.id],
+        });
+
+        const [delRes, addRes] = await Promise.all([pDelete, pReadd]);
+        expect(delRes.success).toBe(true);
+        expect(addRes.success).toBe(true);
+        // Strict FIFO order: delete MUST finish before re-add even begins!
+        expect(executionOrder).toEqual([
+          'start_delete_backup',
+          'end_delete_backup',
+          'start_readd_backup',
+          'end_readd_backup',
+        ]);
+
+        const restoreRes = await request(app).post('/api/sync/restore').send({
+          userId: testUserId,
+          accountId: 'acc_current',
+          mode: 'ONLINE',
+        });
+        expect(restoreRes.status).toBe(200);
+        expect(restoreRes.body.contacts).toHaveLength(1);
+        expect(restoreRes.body.contacts[0].id).toBe(newContact.id);
+        expect(restoreRes.body.contacts[0].name).toBe('AhmadFast');
+        expect(restoreRes.body.transactions.some((t: any) => t.id === newTx.id)).toBe(true);
+        expect(restoreRes.body.walletCash).toBe(45);
+        expect(Date.now() - startMs).toBeLessThan(3000);
+      } finally {
+        (global as any).fetch = originalFetch;
+      }
     });
 
     it('Archiving Persistence: Archived contact remains archived when retrieved after stale unflagged save', () => {

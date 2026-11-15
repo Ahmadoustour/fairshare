@@ -1,1 +1,110 @@
-[]
+[
+  {
+    "id": "usr_1794766345088_ud6i",
+    "username": "live_a_344932",
+    "email": "live_a_344932@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Live User A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-15T18:12:25.088Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "deviceTrustRecords": {
+      "127.0.0.1::dev_client::node": {
+        "firstSeenAt": 1794766345089,
+        "lastSeenAt": 1794766345089,
+        "ip": "127.0.0.1",
+        "deviceId": "dev_client",
+        "browserFamily": "node",
+        "isOriginDevice": true
+      }
+    }
+  },
+  {
+    "id": "usr_1794766345122_trnu",
+    "username": "live_b_344932",
+    "email": "live_b_344932@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Live User B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-15T18:12:25.122Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "deviceTrustRecords": {
+      "127.0.0.1::dev_client::node": {
+        "firstSeenAt": 1794766345122,
+        "lastSeenAt": 1794766345122,
+        "ip": "127.0.0.1",
+        "deviceId": "dev_client",
+        "browserFamily": "node",
+        "isOriginDevice": true
+      }
+    }
+  },
+  {
+    "id": "usr_1794766372361_b72n",
+    "username": "live_a_372235",
+    "email": "live_a_372235@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Live User A",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-15T18:12:52.361Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "deviceTrustRecords": {
+      "127.0.0.1::dev_client::node": {
+        "firstSeenAt": 1794766372361,
+        "lastSeenAt": 1794766372361,
+        "ip": "127.0.0.1",
+        "deviceId": "dev_client",
+        "browserFamily": "node",
+        "isOriginDevice": true
+      }
+    },
+    "walletCash": 200,
+    "preferredCurrency": "USD",
+    "walletCurrency": "USD",
+    "secondaryCurrency": "LBP"
+  },
+  {
+    "id": "usr_1794766372382_qb91",
+    "username": "live_b_372235",
+    "email": "live_b_372235@gmail.com",
+    "passwordHash": "Password123!",
+    "passwordHistory": [
+      "Password123!"
+    ],
+    "name": "Live User B",
+    "avatarColor": "from-emerald-500 to-teal-600",
+    "createdAt": "2026-11-15T18:12:52.383Z",
+    "emailVerified": false,
+    "knownDevices": [
+      "127.0.0.1::dev_client"
+    ],
+    "deviceTrustRecords": {
+      "127.0.0.1::dev_client::node": {
+        "firstSeenAt": 1794766372383,
+        "lastSeenAt": 1794766372383,
+        "ip": "127.0.0.1",
+        "deviceId": "dev_client",
+        "browserFamily": "node",
+        "isOriginDevice": true
+      }
+    }
+  }
+]

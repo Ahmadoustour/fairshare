@@ -15,6 +15,7 @@ import { canonicalizeEmail, areEmailsEqual } from '../utils/canonicalEmail';
 
 let cachedRegistrationHandshake: { token: string; expiresAt: number } | null = null;
 let handshakeFetchPromise: Promise<string | null> | null = null;
+const backupSyncQueues = new Map<string, Promise<any>>();
 
 export function getOrCreateDeviceId(): string {
   try {
@@ -1655,16 +1656,29 @@ export const apiService = {
     walletCurrency?: CurrencyCode;
     secondaryCurrency?: CurrencyCode;
   }): Promise<SyncResponse> {
+    const queueKey = `${params.userId || 'anon'}_${params.accountId || 'acc'}`;
+    const prior = backupSyncQueues.get(queueKey) || Promise.resolve();
+    const runTask = async (): Promise<SyncResponse> => {
+      try {
+        const res = await fetch('/api/sync/backup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+          keepalive: true,
+        });
+        return await res.json();
+      } catch (err: any) {
+        return { success: false, error: 'تعذر مزامنة السجلات مع السيرفر' };
+      }
+    };
+    const queuedPromise = prior.then(runTask, runTask);
+    backupSyncQueues.set(queueKey, queuedPromise);
     try {
-      const res = await fetch('/api/sync/backup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-        keepalive: true,
-      });
-      return await res.json();
-    } catch (err: any) {
-      return { success: false, error: 'تعذر مزامنة السجلات مع السيرفر' };
+      return await queuedPromise;
+    } finally {
+      if (backupSyncQueues.get(queueKey) === queuedPromise) {
+        backupSyncQueues.delete(queueKey);
+      }
     }
   },
 
@@ -1824,6 +1838,7 @@ export const apiService = {
     amount?: number;
     currency?: string;
     reason?: string;
+    skipSenderRefund?: boolean;
   }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string }> {
     try {
       const res = await fetch('/api/transactions/respond-online', {

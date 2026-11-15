@@ -166,14 +166,12 @@ export const storageService = {
     }
   },
 
-  addDeletedContact(contactId: string, contactName?: string, accountId?: string, mode?: AppSyncMode): void {
+  addDeletedContact(contactId: string, _contactName?: string, accountId?: string, mode?: AppSyncMode): void {
     const key = this.getStorageKey('fairshare_deleted_contacts', accountId, mode);
     const current = this.getDeletedContactKeys(accountId, mode);
     const idKey = contactId.trim().toLowerCase();
-    const nameKey = (contactName || '').trim().toLowerCase().replace(/^@+/, '');
     const set = new Set(current);
     if (idKey) set.add(idKey);
-    if (nameKey) set.add(nameKey);
     safeLocalStorageSet(key, JSON.stringify(Array.from(set)));
   },
 
@@ -182,8 +180,9 @@ export const storageService = {
     if (deleted.length === 0) return false;
     const set = new Set(deleted);
     const idKey = contactId.trim().toLowerCase();
+    if (idKey) return set.has(idKey);
     const nameKey = (contactName || '').trim().toLowerCase().replace(/^@+/, '');
-    return set.has(idKey) || (Boolean(nameKey) && set.has(nameKey));
+    return Boolean(nameKey) && set.has(nameKey);
   },
 
   clearDeletedContact(contactId: string, contactName?: string, accountId?: string, mode?: AppSyncMode): void {
@@ -298,6 +297,38 @@ export const storageService = {
       if (!globalList.includes(cleanId)) {
         globalList.push(cleanId);
         safeLocalStorageSet(globalKey, JSON.stringify(globalList));
+      }
+    }
+  },
+
+  untrackDeletedTransactionKey(txId: string, accountId?: string): void {
+    if (!txId) return;
+    const cleanId = String(txId).trim();
+
+    const masterKey = 'fairshare_master_deleted_txs';
+    const rawMaster = safeLocalStorageGet(masterKey);
+    if (rawMaster) {
+      try {
+        const masterList: string[] = JSON.parse(rawMaster);
+        const filtered = masterList.filter((id) => id !== cleanId);
+        safeLocalStorageSet(masterKey, JSON.stringify(filtered));
+      } catch {}
+    }
+
+    const accList = Array.from(new Set([accountId, 'acc_main', 'acc_current'].filter(Boolean) as string[]));
+    for (const acc of accList) {
+      const key = this.getStorageKey('fairshare_deleted_txs', acc, 'ONLINE');
+      const existing = this.getDeletedTransactionKeys(acc, 'ONLINE').filter((id) => id !== cleanId);
+      safeLocalStorageSet(key, JSON.stringify(existing));
+
+      const globalKey = `fairshare_deleted_txs_${acc}`;
+      const rawGlobal = safeLocalStorageGet(globalKey);
+      if (rawGlobal) {
+        try {
+          const globalList: string[] = JSON.parse(rawGlobal);
+          const filtered = globalList.filter((id) => id !== cleanId);
+          safeLocalStorageSet(globalKey, JSON.stringify(filtered));
+        } catch {}
       }
     }
   },
@@ -557,9 +588,10 @@ export const storageService = {
     const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
     contacts = contacts.filter((c) => {
       if (!c) return false;
-      const cId = (c.id || '').toLowerCase();
-      const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
-      return !deletedSet.has(cId) && !deletedSet.has(cName);
+      const cId = (c.id || '').trim().toLowerCase();
+      const cName = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
+      if (cId) return !deletedSet.has(cId);
+      return !cName || !deletedSet.has(cName);
     });
     const archivedKeys = new Set(this.getArchivedContactKeys(accountId).map((k) => k.toLowerCase().replace(/^@+/, '')));
     if (archivedKeys.size > 0) {
@@ -568,7 +600,9 @@ export const storageService = {
         const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
         const cUser = (c.username || '').toLowerCase().replace(/^@+/, '');
         const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);
-        const isArchivedByKey = archivedKeys.has(cId) || (cName && archivedKeys.has(cName)) || (cUser && archivedKeys.has(cUser));
+        const isArchivedByKey = cId
+          ? archivedKeys.has(cId)
+          : ((Boolean(cName) && archivedKeys.has(cName)) || (Boolean(cUser) && archivedKeys.has(cUser)));
         if (c.isArchived === false && !isArchivedInOther && !isArchivedByKey) {
           return c;
         }
@@ -605,9 +639,10 @@ export const storageService = {
     const deletedSet = new Set(deletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
     const filtered = (contacts || []).filter((c) => {
       if (!c) return false;
-      const cId = (c.id || '').toLowerCase();
-      const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
-      return !deletedSet.has(cId) && !deletedSet.has(cName);
+      const cId = (c.id || '').trim().toLowerCase();
+      const cName = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
+      if (cId) return !deletedSet.has(cId);
+      return !cName || !deletedSet.has(cName);
     });
 
     // Record friend contacts avatar and styling in user profile cache for instant retrieval without flickering
@@ -629,10 +664,10 @@ export const storageService = {
     for (const c of filtered) {
       if (c.isArchived) {
         if (c.id) this.trackArchivedContactKey(c.id, accountId);
-        if (c.name) this.trackArchivedContactKey(c.name, accountId);
+        else if (c.name) this.trackArchivedContactKey(c.name, accountId);
       } else if (c.isArchived === false) {
         if (c.id) this.untrackArchivedContactKey(c.id, accountId);
-        if (c.name) this.untrackArchivedContactKey(c.name, accountId);
+        else if (c.name) this.untrackArchivedContactKey(c.name, accountId);
       }
     }
 
@@ -644,7 +679,8 @@ export const storageService = {
       if (c.isArchived === false) {
         return { ...c, mode: 'ONLINE' as AppSyncMode, isArchived: false, archivedAt: undefined };
       }
-      if (c.isArchived || activeArchivedKeys.has(cId) || (cName && activeArchivedKeys.has(cName))) {
+      const archivedByKey = cId ? activeArchivedKeys.has(cId) : (Boolean(cName) && activeArchivedKeys.has(cName));
+      if (c.isArchived || archivedByKey) {
         return { ...c, mode: 'ONLINE' as AppSyncMode, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
       }
       return { ...c, mode: 'ONLINE' as AppSyncMode, isArchived: false, archivedAt: undefined };
@@ -772,10 +808,11 @@ export const storageService = {
           const sUser = (tx.senderUsername || '').toLowerCase().replace(/^@+/, '');
           const tgUser = (tx.targetUsername || '').toLowerCase().replace(/^@+/, '');
           const isArchivedByKey = archivedKeys.size > 0 && (
-            archivedKeys.has(cId) ||
-            (cName && archivedKeys.has(cName)) ||
-            (sUser && archivedKeys.has(sUser)) ||
-            (tgUser && archivedKeys.has(tgUser))
+            cId
+              ? archivedKeys.has(cId)
+              : ((Boolean(cName) && archivedKeys.has(cName)) ||
+                 (Boolean(sUser) && archivedKeys.has(sUser)) ||
+                 (Boolean(tgUser) && archivedKeys.has(tgUser)))
           );
           const shouldBeArchived = Boolean(tx.isArchived) || isArchivedByKey;
           return {

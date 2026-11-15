@@ -1212,7 +1212,10 @@ function recalculateServerContactBalance(
   if (!contact || !Array.isArray(transactions)) return;
   const cUser = String(
     contact.username ||
-      (contact.id && String(contact.id).startsWith('c-online-')
+      (contact.id &&
+        String(contact.id).startsWith('c-online-') &&
+        !String(contact.id).startsWith('c-online-local-') &&
+        !contact.isOnlineLocal
         ? String(contact.id).replace('c-online-', '')
         : '')
   )
@@ -1258,8 +1261,11 @@ function recalculateServerContactBalance(
     else if (cleanOwner) peerCandidate = sClean && sClean !== cleanOwner ? sClean : tgClean || tContact;
     else peerCandidate = tContact || tgClean || sClean;
 
+    const hasStrictIdMismatch = Boolean(t.contactId && contact.id && String(t.contactId).toLowerCase() !== String(contact.id).toLowerCase());
+    if (hasStrictIdMismatch) continue;
+
     const isMatch =
-      (t.contactId && contact.id && t.contactId === contact.id) ||
+      (t.contactId && contact.id && String(t.contactId).toLowerCase() === String(contact.id).toLowerCase()) ||
       (cUser &&
         (peerCandidate === cUser ||
           sClean === cUser ||
@@ -9404,7 +9410,8 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
         for (const lEntry of Object.values(ledgers)) {
           if (Array.isArray(lEntry?.contacts)) {
             for (const c of lEntry.contacts) {
-              const cClean = sanitizeUsername(c?.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '') || c?.name);
+              if (!c || c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-')) continue;
+              const cClean = sanitizeUsername(c?.username || (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') ? c.id.replace('c-online-', '') : '') || c?.name);
               const isMatch = cClean === userUName || (c.userId && String(c.userId).toLowerCase() === String(users[userIdx].id).toLowerCase());
               if (isMatch) {
                 if (avatarImage !== undefined) c.avatarImage = avatarImage ? String(avatarImage) : undefined;
@@ -9894,7 +9901,15 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
       if (Array.isArray(smEntry?.contacts)) {
         for (const sc of smEntry.contacts) {
-          if (sc && sc.name && isContactOnlineServer(sc) && !serverExistingContacts.some((x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === String(sc.name || '').toLowerCase().replace(/^@+/, ''))) {
+          if (!sc || !sc.name || !isContactOnlineServer(sc)) continue;
+          const scIdClean = String(sc.id || '').trim().toLowerCase();
+          const scNameClean = String(sc.name || '').trim().toLowerCase().replace(/^@+/, '');
+          const alreadyListed = serverExistingContacts.some((x) => {
+            const xIdClean = String(x.id || '').trim().toLowerCase();
+            if (scIdClean && xIdClean) return scIdClean === xIdClean;
+            return String(x.name || '').trim().toLowerCase().replace(/^@+/, '') === scNameClean;
+          });
+          if (!alreadyListed) {
             serverExistingContacts.push(sc);
           }
         }
@@ -10196,6 +10211,15 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
+    const callerUsernameClean = String(user?.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const belongsToBackupUser = (k: string): boolean => {
+      const kLow = k.toLowerCase();
+      return Boolean(
+        k.startsWith(`${userId}_`) ||
+        (callerUsernameClean && kLow.startsWith(`${callerUsernameClean}_`))
+      );
+    };
+
     // Ensure all deletedTxIds are thoroughly purged from mergedTransactions and across all ledger entries for this user
     if (deletedTxSet.size > 0) {
       mergedTransactions = mergedTransactions.filter(
@@ -10203,7 +10227,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       );
       for (const [k, lEntry] of Object.entries(ledgers)) {
         if (
-          (k.startsWith(`${userId}_`) || (accountId && k.includes(`_${accountId}_`))) &&
+          (belongsToBackupUser(k) || (accountId && k.includes(`_${accountId}_`))) &&
           Array.isArray(lEntry?.transactions)
         ) {
           lEntry.transactions = lEntry.transactions.filter(
@@ -10263,19 +10287,33 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         if (!c) return false;
         const cId = String(c.id || '').trim().toLowerCase();
         const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
-        if (deletedContactSet.has(cId) || deletedContactSet.has(cName)) return false;
+        if (cId && deletedContactSet.has(cId)) return false;
+        if (!cId && cName && deletedContactSet.has(cName)) return false;
         return isContactOnlineServer(c);
       });
+
+    const activeMergedIds = new Set(
+      mergedContacts.map((c: any) => String(c?.id || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const activeMergedNames = new Set(
+      mergedContacts
+        .filter((c: any) => !deletedContactSet.has(String(c?.id || '').trim().toLowerCase()))
+        .map((c: any) => String(c?.name || '').trim().toLowerCase().replace(/^@+/, ''))
+        .filter(Boolean)
+    );
 
     {
       for (const sc of serverExistingContacts) {
         if (!sc || !sc.name || !isContactOnlineServer(sc)) continue;
         const scId = String(sc.id || '').trim().toLowerCase();
         const scName = String(sc.name || '').trim().toLowerCase().replace(/^@+/, '');
-        if (deletedContactSet.has(scId) || deletedContactSet.has(scName)) continue;
+        if (scId && deletedContactSet.has(scId)) continue;
+        if (!scId && scName && deletedContactSet.has(scName)) continue;
+        if (deletedContactSet.has(scName) && !activeMergedNames.has(scName)) continue;
         const clientMatch = mergedContacts.find(
-          (c: any) => String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName ||
-                      (c?.id && sc?.id && String(c.id).toLowerCase() === String(sc.id).toLowerCase())
+          (c: any) => (c?.id && sc?.id && String(c.id).toLowerCase() === String(sc.id).toLowerCase()) ||
+                      (!c?.id && !sc?.id && String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName) ||
+                      (String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName && !(c?.id && sc?.id && String(c.id).toLowerCase() !== String(sc.id).toLowerCase()))
         );
         if (!clientMatch) {
           mergedContacts.push(sc);
@@ -10297,10 +10335,15 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         ...(Array.isArray(existingSameMode?.deletedTransactionIds) ? existingSameMode.deletedTransactionIds : []),
       ])
     );
+    const prevDeletedContactIds = (Array.isArray(existingSameMode?.deletedContactIds) ? existingSameMode.deletedContactIds : [])
+      .filter((k: any) => {
+        const cleanK = String(k || '').trim().toLowerCase().replace(/^@+/, '');
+        return cleanK && !activeMergedIds.has(cleanK) && !activeMergedNames.has(cleanK);
+      });
     const combinedDeletedContactIds = Array.from(
       new Set([
         ...deletedContactIds,
-        ...(Array.isArray(existingSameMode?.deletedContactIds) ? existingSameMode.deletedContactIds : []),
+        ...prevDeletedContactIds,
       ])
     );
 
@@ -10319,13 +10362,17 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     ledgers[ledgerKey] = { ...unifiedPayload };
 
     // Purge deleted transactions and contacts across ALL ledgers belonging to this user
-    if (combinedDeletedTxIds.length > 0 || combinedDeletedContactIds.length > 0) {
+    if (combinedDeletedTxIds.length > 0 || combinedDeletedContactIds.length > 0 || activeMergedNames.size > 0) {
       const allDelTxSet = new Set(combinedDeletedTxIds);
       const allDelContactSet = new Set(combinedDeletedContactIds);
       for (const [k, lEntry] of Object.entries(ledgers)) {
-        if (!k.startsWith(`${userId}_`) || k.endsWith('_accounts_list') || !lEntry) continue;
+        if (!belongsToBackupUser(k) || k.endsWith('_accounts_list') || !lEntry) continue;
         lEntry.deletedTransactionIds = Array.from(new Set([...(lEntry.deletedTransactionIds || []), ...combinedDeletedTxIds]));
-        lEntry.deletedContactIds = Array.from(new Set([...(lEntry.deletedContactIds || []), ...combinedDeletedContactIds]));
+        const cleanedEntryDeletedContacts = (lEntry.deletedContactIds || []).filter((kDel: any) => {
+          const cleanK = String(kDel || '').trim().toLowerCase().replace(/^@+/, '');
+          return cleanK && !activeMergedIds.has(cleanK) && !activeMergedNames.has(cleanK);
+        });
+        lEntry.deletedContactIds = Array.from(new Set([...cleanedEntryDeletedContacts, ...combinedDeletedContactIds]));
         if (allDelTxSet.size > 0 && Array.isArray(lEntry.transactions)) {
           lEntry.transactions = lEntry.transactions.filter(
             (t: any) => !t || (!allDelTxSet.has(t.id) && (!t.originalTxId || !allDelTxSet.has(t.originalTxId)))
@@ -10336,7 +10383,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             if (!c) return false;
             const cId = String(c.id || '').trim().toLowerCase();
             const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
-            return !allDelContactSet.has(cId) && !allDelContactSet.has(cName);
+            if (cId && allDelContactSet.has(cId)) return false;
+            if (!cId && cName && allDelContactSet.has(cName)) return false;
+            if (cName && allDelContactSet.has(cName) && !activeMergedIds.has(cId) && !activeMergedNames.has(cName)) return false;
+            return true;
           });
         }
       }
@@ -10531,11 +10581,12 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       }
       if (Array.isArray(lEntry?.contacts)) {
         lEntry.contacts.forEach((c: any) => {
-          if (c?.isArchived && c?.name) {
-            userArchivedContactKeys.add(String(c.name).toLowerCase().replace(/^@+/, ''));
-          }
-          if (c?.isArchived && c?.id) {
-            userArchivedContactKeys.add(String(c.id).toLowerCase());
+          if (c?.isArchived) {
+            if (c.id) {
+              userArchivedContactKeys.add(String(c.id).toLowerCase());
+            } else if (c.name) {
+              userArchivedContactKeys.add(String(c.name).toLowerCase().replace(/^@+/, ''));
+            }
           }
         });
       }
@@ -10578,9 +10629,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               if (userDeletedTxIds.has(tx.id) || (tx.originalTxId && userDeletedTxIds.has(tx.originalTxId))) continue;
               const cNameClean = String(tx.contactName || '').toLowerCase().replace(/^@+/, '');
               const cIdClean = String(tx.contactId || '').toLowerCase();
-              if (userDeletedContactKeys.has(cNameClean) || (cIdClean && userDeletedContactKeys.has(cIdClean))) continue;
+              if ((cIdClean && userDeletedContactKeys.has(cIdClean)) || (!cIdClean && cNameClean && userDeletedContactKeys.has(cNameClean))) continue;
 
-              const isContactArchived = userArchivedContactKeys.has(cNameClean) || (cIdClean && userArchivedContactKeys.has(cIdClean));
+              const isContactArchived = cIdClean ? userArchivedContactKeys.has(cIdClean) : (Boolean(cNameClean) && userArchivedContactKeys.has(cNameClean));
               const effectiveTx = isContactArchived
                 ? { ...tx, isArchived: true, archivedAt: tx.archivedAt || new Date().toISOString() }
                 : tx;
@@ -10669,13 +10720,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               if (!isCOnline) continue;
               const cKey = String(c.name).toLowerCase().replace(/^@+/, '');
               const cId = String(c.id || '').toLowerCase();
-              if (userDeletedContactKeys.has(cKey) || (cId && userDeletedContactKeys.has(cId))) continue;
-              const isArch = Boolean(c.isArchived || userArchivedContactKeys.has(cKey) || (cId && userArchivedContactKeys.has(cId)));
+              if ((cId && userDeletedContactKeys.has(cId)) || (!cId && cKey && userDeletedContactKeys.has(cKey))) continue;
+              const isArch = Boolean(c.isArchived || (cId ? userArchivedContactKeys.has(cId) : (Boolean(cKey) && userArchivedContactKeys.has(cKey))));
               const contactObj = isArch ? { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() } : c;
-              const existingIdx = mergedContactsList.findIndex(
-                (x) => String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey ||
-                       (x.id && c.id && String(x.id).toLowerCase() === String(c.id).toLowerCase())
-              );
+              const existingIdx = mergedContactsList.findIndex((x) => {
+                const xId = String(x.id || '').toLowerCase();
+                if (xId && cId) return xId === cId;
+                return String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey;
+              });
               if (existingIdx === -1) {
                 mergedContactsList.push(contactObj);
               } else {
@@ -10740,8 +10792,11 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             );
             if (isTargetedToMe) {
               const cKey = ptx.originalTxId || ptx.id;
-              // If already confirmed or rejected, NEVER pull a stale pending copy
+              // Never resurrect deleted, confirmed, or rejected transactions
               if (
+                userDeletedTxIds.has(ptx.id) ||
+                (ptx.originalTxId && userDeletedTxIds.has(ptx.originalTxId)) ||
+                (cKey && userDeletedTxIds.has(cKey)) ||
                 existingFinalizedKeys.has(ptx.id) ||
                 (ptx.originalTxId && existingFinalizedKeys.has(ptx.originalTxId)) ||
                 existingFinalizedKeys.has(cKey)
@@ -10970,7 +11025,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     if (!Array.isArray(entry.contacts)) entry.contacts = [];
     // Sanitize any generic names and ensure usernames
     for (const c of entry.contacts) {
-      if (c.id?.startsWith('c-online-') && !c.username) {
+      if (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') && !c.isOnlineLocal && !c.username) {
         c.username = c.id.replace('c-online-', '');
       }
       if (c.id?.startsWith('cnt_peer_') && !c.username) {
@@ -10986,13 +11041,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     // Ensure all confirmed active debt counterparties exist in contacts (ONLINE mode only)
     if (currentMode === 'ONLINE') {
       for (const t of returnTxs) {
-        if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow && !t.isRequestCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE') {
+        if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow && !t.isRequestCashflow && !t.isDirectDebt && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE') {
           const sClean = (t.senderUsername || '').toLowerCase().replace(/^@+/, '');
           const tgClean = (t.targetUsername || '').toLowerCase().replace(/^@+/, '');
           const peerClean = currentClean && sClean === currentClean ? tgClean : sClean;
           if (peerClean && peerClean !== currentClean) {
             let contact = entry.contacts.find((c: any) => {
-              const cUser = String(c.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '')).toLowerCase().replace(/^@+/, '');
+              if (c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-')) return false;
+              const cUser = String(c.username || (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') ? c.id.replace('c-online-', '') : '')).toLowerCase().replace(/^@+/, '');
               const cName = String(c.name || '').toLowerCase().replace(/^@+/, '');
               return cUser === peerClean || (cName === peerClean && cName !== 'حسابي');
             });
@@ -11036,7 +11092,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         String(c.id || '').startsWith('c-online-local-') ||
         String(c.id || '').startsWith('c-local-');
       if (isLocalServerContact) continue;
-      const uClean = String(c.username || (c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : '') || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+      const uClean = String(c.username || (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') ? c.id.replace('c-online-', '') : '') || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
       const friendU = usersList.find((u) => {
         const targetU = String(u.username || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
         return targetU === uClean || (c.userId && String(u.id).toLowerCase() === String(c.userId).toLowerCase());
@@ -13627,7 +13683,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               const counterName = isSender ? cleanResponder : cleanSender;
               if (counterName) {
                 const hasCounter = entry.contacts.some((contact: any) => {
-                  const cUser = String(contact.username || (contact.id?.startsWith('c-online-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
+                  if (contact.isOnlineLocal || String(contact.id || '').startsWith('c-online-local-')) return false;
+                  const cUser = String(contact.username || (contact.id?.startsWith('c-online-') && !contact.id.startsWith('c-online-local-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
                   const cName = String(contact.name || '').toLowerCase().replace(/^@+/, '');
                   const isGeneric = cName === 'حسابي' || cName === 'my account';
                   return (
@@ -13653,7 +13710,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               }
 
               for (const contact of entry.contacts) {
-                const cUser = String(contact.username || (contact.id?.startsWith('c-online-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
+                if (contact.isOnlineLocal || String(contact.id || '').startsWith('c-online-local-')) continue;
+                const cUser = String(contact.username || (contact.id?.startsWith('c-online-') && !contact.id.startsWith('c-online-local-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
                 const cName = String(contact.name || '').toLowerCase().replace(/^@+/, '');
                 const isGeneric = cName === 'حسابي' || cName === 'my account';
                 const isContactMatch =
@@ -13890,7 +13948,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               .toLowerCase()
               .replace(/^@+/, '');
             for (const contact of entry.contacts) {
-              const cUser = String(contact.username || (contact.id?.startsWith('c-online-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
+              if (contact.isOnlineLocal || String(contact.id || '').startsWith('c-online-local-')) continue;
+              const cUser = String(contact.username || (contact.id?.startsWith('c-online-') && !contact.id.startsWith('c-online-local-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
               const cName = String(contact.name || '').toLowerCase().replace(/^@+/, '');
               const isGeneric = cName === 'حسابي' || cName === 'my account';
               const isContactMatch =
@@ -14082,7 +14141,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
       // Refund prepaid wallet cash to sender when a pending outflow request (undated expense request or lending debt)
       // is rejected or cancelled before confirmation (strictly once, skipping if sender copy was already finalized by sync/backup).
-      if (!isConfirmed && !isSettlementConfirmation) {
+      if (!isConfirmed && !isSettlementConfirmation && req.body?.skipSenderRefund !== true) {
         const senderAlreadyFinalized = Boolean(
           senderCopyBeforeMutation &&
           (
@@ -15179,6 +15238,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
 
       const isDirectCashflow = Boolean(
         locatedTx.isDirectCashflow ||
+        (locatedTx.isDirectDebt && !locatedTx.targetUsername) ||
         (!locatedTx.isRequestCashflow && !locatedTx.targetUsername && (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE'))
       );
       if (!isDirectCashflow) {
@@ -15244,8 +15304,21 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
         return !matchesId;
       });
 
+      if (belongsToCaller) {
+        if (!Array.isArray(entry.deletedTransactionIds)) entry.deletedTransactionIds = [];
+        const idsToMark = [cleanTxId, locatedTx?.id, locatedTx?.originalTxId].filter(Boolean).map((s: any) => String(s).trim());
+        for (const did of idsToMark) {
+          if (!entry.deletedTransactionIds.includes(did)) {
+            entry.deletedTransactionIds.push(did);
+          }
+        }
+      }
+
       if (entry.transactions.length < beforeLen) {
         deletedCount += beforeLen - entry.transactions.length;
+        if (belongsToCaller) {
+          recalculateLedgerEntryContactsServer(entry, users);
+        }
         entry.updatedAt = nowIso;
       }
 
