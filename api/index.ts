@@ -9713,6 +9713,17 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
   }
 });
 
+function isServerLocalContact(c: any): boolean {
+  if (!c || typeof c !== 'object') return false;
+  if (c.isFriend === false) return true;
+  if (c.isOnlineLocal === true) return true;
+  const id = String(c.id || '');
+  if (id.startsWith('c-online-local-') || id.startsWith('c-local-') || (id.startsWith('c-') && !id.startsWith('c-online-'))) {
+    return true;
+  }
+  return false;
+}
+
 function isContactOnlineServer(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
   if (c.isOnline === false) return false;
@@ -9907,6 +9918,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           const alreadyListed = serverExistingContacts.some((x) => {
             const xIdClean = String(x.id || '').trim().toLowerCase();
             if (scIdClean && xIdClean) return scIdClean === xIdClean;
+            if (isServerLocalContact(x) !== isServerLocalContact(sc)) return false;
             return String(x.name || '').trim().toLowerCase().replace(/^@+/, '') === scNameClean;
           });
           if (!alreadyListed) {
@@ -10307,13 +10319,16 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         if (!sc || !sc.name || !isContactOnlineServer(sc)) continue;
         const scId = String(sc.id || '').trim().toLowerCase();
         const scName = String(sc.name || '').trim().toLowerCase().replace(/^@+/, '');
+        const scIsLocal = isServerLocalContact(sc);
         if (scId && deletedContactSet.has(scId)) continue;
-        if (!scId && scName && deletedContactSet.has(scName)) continue;
-        if (deletedContactSet.has(scName) && !activeMergedNames.has(scName)) continue;
+        if (scIsLocal && !scId && scName && deletedContactSet.has(scName)) continue;
+        if (scIsLocal && deletedContactSet.has(scName) && !activeMergedNames.has(scName)) continue;
         const clientMatch = mergedContacts.find(
-          (c: any) => (c?.id && sc?.id && String(c.id).toLowerCase() === String(sc.id).toLowerCase()) ||
-                      (!c?.id && !sc?.id && String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName) ||
-                      (String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName && !(c?.id && sc?.id && String(c.id).toLowerCase() !== String(sc.id).toLowerCase()))
+          (c: any) =>
+            (c?.id && sc?.id && String(c.id).toLowerCase() === String(sc.id).toLowerCase()) ||
+            (isServerLocalContact(c) === scIsLocal &&
+              ((!c?.id && !sc?.id && String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName) ||
+                (String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName && !(c?.id && sc?.id && String(c.id).toLowerCase() !== String(sc.id).toLowerCase()))))
         );
         if (!clientMatch) {
           mergedContacts.push(sc);
@@ -10384,6 +10399,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             const cId = String(c.id || '').trim().toLowerCase();
             const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
             if (cId && allDelContactSet.has(cId)) return false;
+            if (!isServerLocalContact(c)) return true;
             if (!cId && cName && allDelContactSet.has(cName)) return false;
             if (cName && allDelContactSet.has(cName) && !activeMergedIds.has(cId) && !activeMergedNames.has(cName)) return false;
             return true;
@@ -10726,6 +10742,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               const existingIdx = mergedContactsList.findIndex((x) => {
                 const xId = String(x.id || '').toLowerCase();
                 if (xId && cId) return xId === cId;
+                if (isServerLocalContact(x) !== isServerLocalContact(contactObj)) return false;
                 return String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey;
               });
               if (existingIdx === -1) {
@@ -10912,6 +10929,92 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     const finalWalletCurrency = entry?.walletCurrency || user?.walletCurrency || finalCurrency;
     const finalSecondaryCurrency = entry?.secondaryCurrency || user?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
 
+    if (!isSpecificSubAccount && currentMode === 'ONLINE' && (userUsername || userId)) {
+      const friendReqs = getFriendRequests();
+      const myLowerId = String(userId || '').trim().toLowerCase();
+      const myLowerRawId = String(rawUserId || '').trim().toLowerCase();
+      const acceptedPeerUsernames = Array.from(
+        new Set(
+          friendReqs
+            .filter(
+              (r) =>
+                r &&
+                r.status === 'ACCEPTED' &&
+                (sanitizeUsername(r.senderUsername) === userUsername ||
+                  sanitizeUsername(r.targetUsername) === userUsername ||
+                  (myLowerId && (String(r.senderId || '').toLowerCase() === myLowerId || String(r.targetUserId || '').toLowerCase() === myLowerId)) ||
+                  (myLowerRawId && (String(r.senderId || '').toLowerCase() === myLowerRawId || String(r.targetUserId || '').toLowerCase() === myLowerRawId)))
+            )
+            .map((r) => {
+              const s = sanitizeUsername(r.senderUsername);
+              const t = sanitizeUsername(r.targetUsername);
+              return s === userUsername ? t : s;
+            })
+            .filter((f) => Boolean(f) && f !== userUsername)
+        )
+      );
+
+      if (acceptedPeerUsernames.length > 0) {
+        if (!entry) {
+          entry = {
+            contacts: [],
+            transactions: [],
+            walletCash: finalWalletCash,
+            currency: finalCurrency,
+            walletCurrency: finalWalletCurrency,
+            secondaryCurrency: finalSecondaryCurrency,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        if (!Array.isArray(entry.contacts)) entry.contacts = [];
+        for (const peerClean of acceptedPeerUsernames) {
+          const existingFriend = entry.contacts.find((c: any) => {
+            if (!c || isServerLocalContact(c)) return false;
+            const cUser = String(
+              c.username ||
+                (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') ? c.id.replace('c-online-', '') : '')
+            )
+              .trim()
+              .toLowerCase()
+              .replace(/^@+/, '');
+            const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
+            return cUser === peerClean || (cName === peerClean && cName !== 'حسابي' && cName !== 'my account');
+          });
+          const friendU = usersList.find((u) => sanitizeUsername(u.username) === peerClean);
+          if (!existingFriend) {
+            entry.contacts.push({
+              id: `c-online-${peerClean}`,
+              name: `@${peerClean}`,
+              username: peerClean,
+              phone: friendU?.phone || '',
+              avatarColor: friendU?.avatarColor || 'from-emerald-500 to-teal-600',
+              avatarImage: friendU?.avatarImage,
+              notes: 'صديق أونلاين موثق بالسيرفر',
+              createdAt: new Date().toISOString(),
+              netBalanceUSD: 0,
+              totalGivenUSD: 0,
+              totalPaidUSD: 0,
+              isOnline: true,
+              isOnlineVerified: true,
+              isFriend: true,
+              isOnlineLocal: false,
+              mode: 'ONLINE',
+            });
+          } else {
+            existingFriend.username = peerClean;
+            existingFriend.isOnline = true;
+            existingFriend.isOnlineVerified = true;
+            existingFriend.isFriend = true;
+            existingFriend.isOnlineLocal = false;
+            existingFriend.mode = 'ONLINE';
+            if (!existingFriend.name || existingFriend.name === 'حسابي' || existingFriend.name === 'my account') {
+              existingFriend.name = `@${peerClean}`;
+            }
+          }
+        }
+      }
+    }
+
     if (!entry) {
       return res.json({
         success: true,
@@ -11063,11 +11166,20 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                 currency: t.originalCurrency || 'USD',
                 avatarColor: 'from-emerald-500 to-teal-600',
                 createdAt: new Date().toISOString(),
+                isOnline: true,
                 isOnlineVerified: true,
+                isFriend: true,
+                isOnlineLocal: false,
+                mode: 'ONLINE',
               };
               entry.contacts.push(contact);
             } else {
               contact.username = peerClean;
+              contact.isOnline = true;
+              contact.isOnlineVerified = true;
+              contact.isFriend = true;
+              contact.isOnlineLocal = false;
+              contact.mode = 'ONLINE';
               if (!contact.name || contact.name === 'حسابي' || contact.name === 'my account') {
                 contact.name = `@${peerClean}`;
               }
@@ -11763,8 +11875,9 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       try {
         const ledgers = getLedgers();
         const nowIso = new Date().toISOString();
-        const ensureAutoAcceptContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string) => {
+        const ensureAutoAcceptContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string, friendAvatarImage?: string) => {
           if (!owner) return;
+          const cleanFriendUser = sanitizeUsername(friendUsername);
           const ownerKeys = new Set<string>([
             `${owner.id}_${owner.id}_ONLINE`,
             `${owner.id}_acc_current_ONLINE`,
@@ -11789,29 +11902,47 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
             }
             const entry = ledgers[key];
             if (!Array.isArray(entry.contacts)) entry.contacts = [];
-            const hasFriend = entry.contacts.some(
-              (c: any) => sanitizeUsername(c.name || c.username) === sanitizeUsername(friendUsername)
-            );
-            if (!hasFriend) {
+            const existingFriend = entry.contacts.find((c: any) => {
+              if (!c || isServerLocalContact(c)) return false;
+              return sanitizeUsername(c.username || c.name) === cleanFriendUser;
+            });
+            if (!existingFriend) {
               entry.contacts.push({
-                id: `c-online-${friendUsername}`,
-                name: `@${friendUsername}`,
+                id: `c-online-${cleanFriendUser}`,
+                name: `@${cleanFriendUser}`,
+                username: cleanFriendUser,
                 phone: friendPhone,
                 avatarColor: friendColor,
+                avatarImage: friendAvatarImage,
                 notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
                 createdAt: nowIso,
                 netBalanceUSD: 0,
                 totalGivenUSD: 0,
                 totalPaidUSD: 0,
+                isOnline: true,
+                isOnlineVerified: true,
+                isFriend: true,
+                isOnlineLocal: false,
+                mode: 'ONLINE',
               });
+              entry.updatedAt = nowIso;
+            } else {
+              existingFriend.username = cleanFriendUser;
+              existingFriend.isOnline = true;
+              existingFriend.isOnlineVerified = true;
+              existingFriend.isFriend = true;
+              existingFriend.isOnlineLocal = false;
+              existingFriend.mode = 'ONLINE';
+              if (friendAvatarImage !== undefined) existingFriend.avatarImage = friendAvatarImage;
+              if (friendColor) existingFriend.avatarColor = friendColor;
               entry.updatedAt = nowIso;
             }
           }
         };
 
         const senderUser = users.find((u) => sanitizeUsername(u.username) === cleanSender);
-        ensureAutoAcceptContact(targetUser, cleanSender, senderUser?.phone || '', senderAvatar || 'bg-emerald-500');
-        ensureAutoAcceptContact(senderUser, cleanTarget, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500');
+        ensureAutoAcceptContact(targetUser, cleanSender, senderUser?.phone || '', senderAvatar || senderUser?.avatarColor || 'bg-emerald-500', senderUser?.avatarImage);
+        ensureAutoAcceptContact(senderUser, cleanTarget, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500', targetUser?.avatarImage);
         await saveLedgers(ledgers);
       } catch {}
 
@@ -12132,9 +12263,10 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             }
             const entry = ledgers[key];
             if (!Array.isArray(entry.contacts)) entry.contacts = [];
-            const existingFriend = entry.contacts.find(
-              (c: any) => sanitizeUsername(c.name || c.username) === sanitizeUsername(friendUsername)
-            );
+            const existingFriend = entry.contacts.find((c: any) => {
+              if (!c || isServerLocalContact(c)) return false;
+              return sanitizeUsername(c.username || c.name) === sanitizeUsername(friendUsername);
+            });
             if (!existingFriend) {
               entry.contacts.push({
                 id: `c-online-${friendUsername}`,
@@ -12148,9 +12280,20 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
                 netBalanceUSD: 0,
                 totalGivenUSD: 0,
                 totalPaidUSD: 0,
+                isOnline: true,
+                isOnlineVerified: true,
+                isFriend: true,
+                isOnlineLocal: false,
+                mode: 'ONLINE',
               });
               entry.updatedAt = nowIso;
             } else {
+              existingFriend.username = existingFriend.username || sanitizeUsername(friendUsername);
+              existingFriend.isOnline = true;
+              existingFriend.isOnlineVerified = true;
+              existingFriend.isFriend = true;
+              existingFriend.isOnlineLocal = false;
+              existingFriend.mode = 'ONLINE';
               if (friendAvatarImage !== undefined) existingFriend.avatarImage = friendAvatarImage;
               if (friendColor) existingFriend.avatarColor = friendColor;
               entry.updatedAt = nowIso;
@@ -12175,6 +12318,10 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
           avatarImage: senderUser?.avatarImage,
           notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
           isOnline: true,
+          isOnlineVerified: true,
+          isFriend: true,
+          isOnlineLocal: false,
+          mode: 'ONLINE',
           userId: reqItem.senderId,
           username: reqItem.senderUsername,
         },
@@ -12971,8 +13118,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         if (!Array.isArray(targetEntry.contacts)) targetEntry.contacts = [];
         if (!Array.isArray(targetEntry.transactions)) targetEntry.transactions = [];
 
-        // Ensure sender is in target user's contacts
+        // Ensure sender is in target user's contacts (strictly excluding personal local contacts)
         const existingContact = targetEntry.contacts.find((c: any) => {
+          if (!c || isServerLocalContact(c)) return false;
           const cUser = String(c.username || '').toLowerCase().replace(/^@+/, '');
           const cName = String(c.name || '').toLowerCase().replace(/^@+/, '');
           const cId = String(c.id || '').toLowerCase();
@@ -12996,10 +13144,17 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             currency: transaction.originalCurrency || 'USD',
             avatarColor: sender?.avatarColor || 'from-emerald-500 to-teal-600',
             createdAt: nowIso,
+            isOnline: true,
             isOnlineVerified: !!targetUser,
+            isFriend: true,
+            isOnlineLocal: false,
+            mode: 'ONLINE',
           });
         } else {
           existingContact.username = cleanSenderUser;
+          existingContact.isOnline = true;
+          existingContact.isFriend = true;
+          existingContact.isOnlineLocal = false;
           if (existingContact.name === 'حسابي' || existingContact.name === 'my account' || !existingContact.name) {
             existingContact.name = safePeerDisplayName;
           }
@@ -13704,7 +13859,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                     currency: tx.originalCurrency || 'USD',
                     avatarColor: 'from-emerald-500 to-teal-600',
                     createdAt: new Date().toISOString(),
+                    isOnline: true,
                     isOnlineVerified: true,
+                    isFriend: true,
+                    isOnlineLocal: false,
+                    mode: 'ONLINE',
                   });
                 }
               }
@@ -17916,15 +18075,21 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
         };
         const existingIdx = mergedContactsMerge.findIndex((c: any) =>
           (incContact.id && c.id === incContact.id) ||
-          (incContact.name && c.name && c.name.toLowerCase() === incContact.name.toLowerCase())
+          (isServerLocalContact(c) === isServerLocalContact(incContact) &&
+            sanitizeUsername(c.username || c.name) !== '' &&
+            sanitizeUsername(c.username || c.name) === sanitizeUsername(incContact.username || incContact.name))
         );
 
         if (existingIdx !== -1) {
-          // Conflict Resolution: merge non-empty attributes and take newer timestamp
+          // Conflict Resolution: merge non-empty attributes and take newer timestamp while strictly preserving contact class
           const existing = mergedContactsMerge[existingIdx];
+          const preserveFriendClass = !isServerLocalContact(existing) || !isServerLocalContact(incContact);
           mergedContactsMerge[existingIdx] = {
             ...existing,
             ...incContact,
+            ...(preserveFriendClass
+              ? { isFriend: true, isOnlineLocal: false, isOnline: true, isOnlineVerified: true }
+              : { isFriend: false, isOnlineLocal: true, isOnlineVerified: false }),
             phone: incContact.phone || existing.phone,
             note: incContact.note || existing.note,
             avatarColor: incContact.avatarColor || existing.avatarColor,

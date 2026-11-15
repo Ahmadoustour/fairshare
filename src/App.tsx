@@ -83,6 +83,9 @@ import {
   evaluateEditAmountWalletSufficiency,
   evaluateIncomingDebtModificationWalletSufficiency,
   pruneExpiredPendingRequests,
+  ContactsViewCategory,
+  CONTACTS_VIEW_TAB_STORAGE_KEY,
+  resolveCategoryAfterContactCreation,
 } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -239,6 +242,19 @@ export default function App() {
   const [friendRequestsCount, setFriendRequestsCount] = useState<number>(0);
   const [acceptedFriends, setAcceptedFriends] = useState<string[]>([]);
   const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(false);
+  const [contactsViewCategory, setContactsViewCategory] = useState<ContactsViewCategory>(() => {
+    try {
+      const saved = localStorage.getItem(CONTACTS_VIEW_TAB_STORAGE_KEY);
+      if (saved === 'FRIENDS' || saved === 'CONTACTS') return saved;
+    } catch {}
+    return 'FRIENDS';
+  });
+  const handleContactsViewCategoryChange = (cat: ContactsViewCategory) => {
+    setContactsViewCategory(cat);
+    try {
+      localStorage.setItem(CONTACTS_VIEW_TAB_STORAGE_KEY, cat);
+    } catch {}
+  };
 
   const transactionsRef = useRef<Transaction[]>(transactions);
   transactionsRef.current = transactions;
@@ -801,14 +817,17 @@ export default function App() {
               }
 
               for (const friendName of sanitizedFriends) {
-                const alreadyInContacts = nextContacts.some(
-                  (c) => isFriendContact(c) &&
+                const friendIdx = nextContacts.findIndex(
+                  (c) =>
+                    isFriendContact(c) &&
                     String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === friendName
                 );
                 const prof = profilesMap.get(friendName);
-                if (!alreadyInContacts) {
+                const expectedFriendId = `c-online-${friendName}`;
+                storageService.clearDeletedContact(expectedFriendId, friendName, activeAccount.id, activeAccount.mode);
+                if (friendIdx === -1) {
                   nextContacts.push({
-                    id: `c-online-${friendName}`,
+                    id: expectedFriendId,
                     name: `@${friendName}`,
                     username: friendName,
                     avatarColor: prof?.avatarColor || DEFAULT_AVATAR_COLOR,
@@ -819,11 +838,33 @@ export default function App() {
                     isOnlineVerified: true,
                     isFriend: true,
                     isOnlineLocal: false,
+                    mode: 'ONLINE',
                     netBalanceUSD: 0,
                     totalGivenUSD: 0,
                     totalPaidUSD: 0,
                   });
                   updated = true;
+                } else {
+                  const curFriend = nextContacts[friendIdx];
+                  if (
+                    curFriend.isFriend !== true ||
+                    curFriend.isOnlineLocal !== false ||
+                    curFriend.isOnlineVerified !== true ||
+                    curFriend.isOnline !== true ||
+                    !curFriend.username ||
+                    curFriend.mode !== 'ONLINE'
+                  ) {
+                    nextContacts[friendIdx] = {
+                      ...curFriend,
+                      username: curFriend.username || friendName,
+                      isOnline: true,
+                      isOnlineVerified: true,
+                      isFriend: true,
+                      isOnlineLocal: false,
+                      mode: 'ONLINE',
+                    };
+                    updated = true;
+                  }
                 }
               }
               if (updated) {
@@ -967,7 +1008,10 @@ export default function App() {
             netBalanceUSD: 0,
             totalGivenUSD: 0,
             totalPaidUSD: 0,
+            isOnline: true,
             isOnlineVerified: true,
+            isFriend: true,
+            isOnlineLocal: false,
           });
         }
       }
@@ -1431,8 +1475,9 @@ export default function App() {
             for (const lc of existingLocalContacts) {
               if (lc) {
                 if (lc.id) localContactsMap.set(String(lc.id).toLowerCase(), lc);
+                const kindPrefix = isFriendContact(lc) ? 'friend' : 'local';
                 const lcClean = (lc.username || lc.name || '').trim().toLowerCase().replace(/^@+/, '');
-                if (lcClean) localContactsMap.set(lcClean, lc);
+                if (lcClean) localContactsMap.set(`${kindPrefix}:${lcClean}`, lc);
               }
             }
 
@@ -1449,14 +1494,19 @@ export default function App() {
                 const cId = (c.id || '').toLowerCase();
                 const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
                 const cUser = (c.username || '').toLowerCase().replace(/^@+/, '');
-                const localMatch = localContactsMap.get(cId) || (cUser && localContactsMap.get(cUser)) || (cName && localContactsMap.get(cName));
+                const kindPrefix = isFriendContact(c) ? 'friend' : 'local';
+                const localMatch = localContactsMap.get(cId) || (cUser && localContactsMap.get(`${kindPrefix}:${cUser}`)) || (cName && localContactsMap.get(`${kindPrefix}:${cName}`));
 
                 const effectiveAvatarImage = c.avatarImage || localMatch?.avatarImage;
                 const effectiveAvatarColor = (c.customColorSet ? c.avatarColor : undefined) || localMatch?.avatarColor || c.avatarColor;
                 const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
 
+                const cIsFriend = isFriendContact(c);
                 let updatedC: Contact = {
                   ...c,
+                  ...(cIsFriend
+                    ? { isOnline: true, isFriend: true, isOnlineLocal: false, mode: 'ONLINE' as AppSyncMode }
+                    : {}),
                   avatarImage: effectiveAvatarImage,
                   avatarColor: effectiveAvatarColor,
                   customColorSet: effectiveCustomColorSet,
@@ -1709,10 +1759,11 @@ export default function App() {
             for (const lc of localContacts) {
               if (!lc) continue;
               if (lc.id) localContactsMap.set(lc.id, lc);
+              const kindPrefix = isFriendContact(lc) ? 'friend' : 'local';
               const cName = (lc.name || '').toLowerCase().trim();
-              if (cName) localContactsMap.set(`name:${cName}`, lc);
+              if (cName) localContactsMap.set(`${kindPrefix}:name:${cName}`, lc);
               const uName = (lc.username || '').toLowerCase().trim();
-              if (uName) localContactsMap.set(`user:${uName}`, lc);
+              if (uName) localContactsMap.set(`${kindPrefix}:user:${uName}`, lc);
             }
             const filteredContacts = res.contacts
               .filter((c) => {
@@ -1727,9 +1778,10 @@ export default function App() {
                 const cId = (c.id || '').toLowerCase();
                 const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
                 const isArchived = Boolean(c.isArchived) || (archivedSet.size > 0 && (cId ? archivedSet.has(cId) : (Boolean(cName) && archivedSet.has(cName))));
+                const kindPrefix = isFriendContact(c) ? 'friend' : 'local';
                 const localMatch = (c.id && localContactsMap.get(c.id)) ||
-                  localContactsMap.get(`name:${(c.name || '').toLowerCase().trim()}`) ||
-                  (c.username && localContactsMap.get(`user:${c.username.toLowerCase().trim()}`));
+                  localContactsMap.get(`${kindPrefix}:name:${(c.name || '').toLowerCase().trim()}`) ||
+                  (c.username && localContactsMap.get(`${kindPrefix}:user:${c.username.toLowerCase().trim()}`));
                 const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
                 const shouldUseProf = isFriendContact(c) || !effectiveCustomColorSet;
                 const userProf = shouldUseProf && (c.username || c.name) ? storageService.getUserProfile(c.username || c.name) : null;
@@ -1740,8 +1792,12 @@ export default function App() {
                   c.avatarColor ||
                   userProf?.avatarColor ||
                   'from-emerald-500 to-teal-600';
+                const cIsFriend = isFriendContact(c);
                 return {
                   ...c,
+                  ...(cIsFriend
+                    ? { isOnline: true, isFriend: true, isOnlineLocal: false, mode: 'ONLINE' as AppSyncMode }
+                    : {}),
                   avatarImage: avatarImg,
                   avatarColor: avatarCol,
                   customColorSet: effectiveCustomColorSet,
@@ -2383,8 +2439,9 @@ export default function App() {
             for (const lc of existingLocalContacts) {
               if (lc) {
                 if (lc.id) localContactsMap.set(String(lc.id).toLowerCase(), lc);
+                const kindPrefix = isFriendContact(lc) ? 'friend' : 'local';
                 const lcClean = (lc.username || lc.name || '').trim().toLowerCase().replace(/^@+/, '');
-                if (lcClean) localContactsMap.set(lcClean, lc);
+                if (lcClean) localContactsMap.set(`${kindPrefix}:${lcClean}`, lc);
               }
             }
 
@@ -2404,14 +2461,19 @@ export default function App() {
               const cId = (c.id || '').toLowerCase();
               const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
               const cUser = (c.username || '').toLowerCase().replace(/^@+/, '');
-              const localMatch = localContactsMap.get(cId) || (cUser && localContactsMap.get(cUser)) || (cName && localContactsMap.get(cName));
+              const kindPrefix = isFriendContact(c) ? 'friend' : 'local';
+              const localMatch = localContactsMap.get(cId) || (cUser && localContactsMap.get(`${kindPrefix}:${cUser}`)) || (cName && localContactsMap.get(`${kindPrefix}:${cName}`));
 
               const effectiveAvatarImage = c.avatarImage || localMatch?.avatarImage;
               const effectiveAvatarColor = (c.customColorSet ? c.avatarColor : undefined) || localMatch?.avatarColor || c.avatarColor;
               const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
 
+              const cIsFriend = isFriendContact(c);
               let updatedC: Contact = {
                 ...c,
+                ...(cIsFriend
+                  ? { isOnline: true, isFriend: true, isOnlineLocal: false, mode: 'ONLINE' as AppSyncMode }
+                  : {}),
                 avatarImage: effectiveAvatarImage,
                 avatarColor: effectiveAvatarColor,
                 customColorSet: effectiveCustomColorSet,
@@ -2786,21 +2848,22 @@ export default function App() {
     const isPeerRequest = isOnline && (!isDirect && !isDirectDebt);
 
     if (newContactName && !isPeerRequest) {
-      const isPeerFriend = newContactName.startsWith('@');
+      // Creating a contact during direct cashflow/direct debt MUST strictly create a personal local contact
+      // in CONTACTS (never a friend, even if name starts with '@').
       const contactExists = currentContacts.some(
         (c) =>
-          (txData.contactId && c.id === txData.contactId) ||
-          (!txData.contactId && (
-            (isPeerFriend && isFriendContact(c) && cleanUsername(c.username || c.name) === cleanUsername(newContactName)) ||
-            (!isPeerFriend && isLocalContact(c) && cleanUsername(c.name) === cleanUsername(newContactName))
-          ))
+          (txData.contactId && c.id === txData.contactId && isLocalContact(c)) ||
+          (isLocalContact(c) && cleanUsername(c.name) === cleanUsername(newContactName))
       );
       if (!contactExists) {
-        const isOnlineLocalContact = isOnline && (!targetUserClean || !newContactName.startsWith('@'));
+        const safeLocalId =
+          txData.contactId && String(txData.contactId).startsWith('c-online-local-')
+            ? txData.contactId
+            : `c-online-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const newContact: Contact = {
-          id: txData.contactId || (isOnline ? (isOnlineLocalContact ? `c-online-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : `c-online-${targetUserClean || Date.now()}`) : `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+          id: safeLocalId,
           name: newContactName,
-          username: isPeerFriend ? (targetUserClean || cleanUsername(newContactName)) : undefined,
+          username: undefined,
           avatarColor: DEFAULT_AVATAR_COLOR,
           createdAt: new Date().toISOString(),
           // For direct expenses/incomes and request cashflows, initial debt balance is 0. For confirmed direct debts, balance starts immediately!
@@ -2808,14 +2871,15 @@ export default function App() {
           totalGivenUSD: !isDirectCashflow && !isRequestCashflow && isDirectDebt ? (txData.signedAmount > 0 ? txData.signedAmount : 0) : 0,
           totalPaidUSD: !isDirectCashflow && !isRequestCashflow && isDirectDebt ? (txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0) : 0,
           isOnline: true,
-          isOnlineLocal: isOnlineLocalContact,
-          isOnlineVerified: isPeerFriend,
-          isFriend: Boolean(isPeerFriend),
+          isOnlineLocal: true,
+          isOnlineVerified: false,
+          isFriend: false,
           mode: 'ONLINE',
         };
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
         storageService.untrackArchivedContactKey(newContact.id, activeAccount.id);
         currentContacts.push(newContact);
+        handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(newContact));
       }
       setContacts(currentContacts);
       contactsRef.current = currentContacts;
@@ -3516,7 +3580,7 @@ export default function App() {
     paymentMeta?: RepaymentPaymentMeta
   ) => {
     const isOnline = activeAccount.mode === 'ONLINE';
-    const isPeerFriend = isFriendContact(contact) || Boolean(contact.isFriend || contact.isOnlineVerified || (contact.name && contact.name.startsWith('@')));
+    const isPeerFriend = isFriendContact(contact);
     const displayCurr: CurrencyCode = settings.currency || 'USD';
     const myUserClean = (authUser?.username || activeAccount.username || activeAccount.name || '').replace(/^@+/, '').trim().toLowerCase();
 
@@ -4817,21 +4881,27 @@ export default function App() {
       return;
     }
 
-    // 2. Update contacts list with merged fields and custom color flag
+    // 2. Update contacts list with merged fields and custom color flag (strictly isolated by contact kind)
+    const targetIsFriend = isFriendContact(oldContact || updatedContact);
     const updatedContacts = contacts.map((c) => {
       const cClean = cleanUsername(c.username || c.name);
+      const sameKind = isFriendContact(c) === targetIsFriend;
       if (
         c.id === updatedContact.id ||
         (oldId && c.id === oldId) ||
-        (oldCleanName && cClean === oldCleanName) ||
-        (oldCleanUser && cClean === oldCleanUser)
+        (sameKind && ((oldCleanName && cClean === oldCleanName) || (oldCleanUser && cClean === oldCleanUser)))
       ) {
         const isFriend = isFriendContact(c);
         return {
           ...c,
           ...updatedContact,
           name: isFriend ? c.name : updatedContact.name,
-          username: isFriend ? c.username : updatedContact.username,
+          username: isFriend
+            ? (c.username || cleanUsername(c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : c.name))
+            : undefined,
+          isFriend,
+          isOnlineLocal: !isFriend,
+          isOnlineVerified: isFriend ? (c.isOnlineVerified ?? true) : false,
           customColorSet: true,
         };
       }
@@ -4975,6 +5045,8 @@ export default function App() {
     setContacts(updatedContacts);
     contactsRef.current = updatedContacts;
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+    handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(newContact));
+    setActiveTab('CONTACTS');
     syncCurrentLedger(updatedContacts, transactions, settings.currentWalletCashUSD);
 
     showToast(
@@ -8403,17 +8475,19 @@ export default function App() {
         for (const lc of localContacts) {
           if (!lc) continue;
           if (lc.id) localContactsMap.set(lc.id, lc);
+          const kindPrefix = isFriendContact(lc) ? 'friend' : 'local';
           const cName = (lc.name || '').toLowerCase().trim();
-          if (cName) localContactsMap.set(`name:${cName}`, lc);
+          if (cName) localContactsMap.set(`${kindPrefix}:name:${cName}`, lc);
           const uName = (lc.username || '').toLowerCase().trim();
-          if (uName) localContactsMap.set(`user:${uName}`, lc);
+          if (uName) localContactsMap.set(`${kindPrefix}:user:${uName}`, lc);
         }
         const filteredContacts = restored.contacts
           .filter(isContactOnline)
           .map((c) => {
+            const kindPrefix = isFriendContact(c) ? 'friend' : 'local';
             const localMatch = (c.id && localContactsMap.get(c.id)) ||
-              localContactsMap.get(`name:${(c.name || '').toLowerCase().trim()}`) ||
-              (c.username && localContactsMap.get(`user:${c.username.toLowerCase().trim()}`));
+              localContactsMap.get(`${kindPrefix}:name:${(c.name || '').toLowerCase().trim()}`) ||
+              (c.username && localContactsMap.get(`${kindPrefix}:user:${c.username.toLowerCase().trim()}`));
             const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
             const shouldUseProf = isFriendContact(c) || !effectiveCustomColorSet;
             const userProf = shouldUseProf && (c.username || c.name) ? storageService.getUserProfile(c.username || c.name) : null;
@@ -8424,8 +8498,12 @@ export default function App() {
               c.avatarColor ||
               userProf?.avatarColor ||
               'from-emerald-500 to-teal-600';
+            const cIsFriend = isFriendContact(c);
             return {
               ...c,
+              ...(cIsFriend
+                ? { isOnline: true, isFriend: true, isOnlineLocal: false, mode: 'ONLINE' as AppSyncMode }
+                : {}),
               avatarImage: avatarImg,
               avatarColor: avatarCol,
               customColorSet: effectiveCustomColorSet,
@@ -8894,6 +8972,8 @@ export default function App() {
               currentUserId={authUser?.id || activeAccount.id}
               walletCash={settings.currentWalletCashUSD ?? 0}
               walletCurrency={settings.walletCurrency || 'USD'}
+              viewCategory={contactsViewCategory}
+              onViewCategoryChange={handleContactsViewCategoryChange}
             />
           )}
 
@@ -9133,8 +9213,31 @@ export default function App() {
                 return nextFriends;
               });
             }
+            const targetFriendId = friendContact.id || `c-online-${cleanFriendUser}`;
+            if (cleanFriendUser) {
+              storageService.clearDeletedContact(targetFriendId, cleanFriendUser, activeAccount.id, activeAccount.mode);
+            }
+            const newC: Contact = {
+              id: targetFriendId,
+              name: friendContact.name || `@${cleanFriendUser}`,
+              username: cleanFriendUser,
+              phone: friendContact.phone || undefined,
+              notes: friendContact.notes || undefined,
+              avatarColor: friendContact.avatarColor || DEFAULT_AVATAR_COLOR,
+              avatarImage: friendContact.avatarImage,
+              createdAt: new Date().toISOString(),
+              isOnline: true,
+              isOnlineVerified: true,
+              isFriend: true,
+              isOnlineLocal: false,
+              mode: 'ONLINE',
+              netBalanceUSD: 0,
+              totalGivenUSD: 0,
+              totalPaidUSD: 0,
+            };
+            handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(newC));
             setContacts((prev) => {
-              const exists = prev.some((c) => {
+              const existingIdx = prev.findIndex((c) => {
                 const isOnlineFriend = isFriendContact(c);
                 if (!isOnlineFriend) return false;
                 const cUser = String(c.username || c.name || '')
@@ -9144,25 +9247,33 @@ export default function App() {
                   .trim();
                 return cUser === cleanFriendUser;
               });
-              if (exists) return prev;
-              const newC: Contact = {
-                id: friendContact.id || `c-online-${cleanFriendUser}`,
-                name: friendContact.name || `@${cleanFriendUser}`,
-                username: cleanFriendUser,
-                phone: friendContact.phone || undefined,
-                notes: friendContact.notes || undefined,
-                avatarColor: friendContact.avatarColor || DEFAULT_AVATAR_COLOR,
-                avatarImage: friendContact.avatarImage,
-                createdAt: new Date().toISOString(),
-                isOnline: true,
-                isOnlineVerified: true,
-                isFriend: true,
-                isOnlineLocal: false,
-                netBalanceUSD: 0,
-                totalGivenUSD: 0,
-                totalPaidUSD: 0,
-              };
+              if (existingIdx !== -1) {
+                const existing = prev[existingIdx];
+                if (
+                  existing.isFriend === true &&
+                  existing.isOnlineLocal === false &&
+                  existing.isOnlineVerified === true &&
+                  existing.mode === 'ONLINE' &&
+                  existing.username === cleanFriendUser
+                ) {
+                  return prev;
+                }
+                const normalized = [...prev];
+                normalized[existingIdx] = {
+                  ...existing,
+                  username: existing.username || cleanFriendUser,
+                  isOnline: true,
+                  isOnlineVerified: true,
+                  isFriend: true,
+                  isOnlineLocal: false,
+                  mode: 'ONLINE',
+                };
+                contactsRef.current = normalized;
+                storageService.saveContacts(normalized, activeAccount.id, activeAccount.mode);
+                return normalized;
+              }
               const updated = [...prev, newC];
+              contactsRef.current = updated;
               storageService.saveContacts(updated, activeAccount.id, activeAccount.mode);
               syncCurrentLedger(updated, transactions, settings.currentWalletCashUSD);
               return updated;

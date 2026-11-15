@@ -27,7 +27,21 @@ import { AddContactModal } from './AddContactModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
-import { isTransactionAssociatedWithContact, calculateContactDebtMetrics, cleanUsername, isContactOnline, isTransactionOnline, isFriendContact, isLocalContact, getNormalizedSignedAmount, getRepaymentCreditInDebtCurrency } from '../utils/debtMatching';
+import {
+  isTransactionAssociatedWithContact,
+  calculateContactDebtMetrics,
+  cleanUsername,
+  isContactOnline,
+  isTransactionOnline,
+  isFriendContact,
+  isLocalContact,
+  getNormalizedSignedAmount,
+  getRepaymentCreditInDebtCurrency,
+  ContactsViewCategory,
+  CONTACTS_VIEW_TAB_STORAGE_KEY,
+  deduplicateContactsForCategory,
+  filterContactsForTab,
+} from '../utils/debtMatching';
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
@@ -56,6 +70,8 @@ interface ContactCardListProps {
   currentUserId?: string;
   walletCash?: number;
   walletCurrency?: CurrencyCode;
+  viewCategory?: ContactsViewCategory;
+  onViewCategoryChange?: (category: ContactsViewCategory) => void;
 }
 
 export const ContactCardList: React.FC<ContactCardListProps> = ({
@@ -82,6 +98,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   currentUserId,
   walletCash,
   walletCurrency,
+  viewCategory: controlledViewCategory,
+  onViewCategoryChange,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -108,80 +126,28 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   const [contactToDelete, setContactToDelete] = useState<Contact | null>(null);
 
   // Category view filter: 2 distinct tabs - Friends only vs Contacts only
-  const [viewCategory, setViewCategory] = useState<'FRIENDS' | 'CONTACTS'>(() => {
+  const [internalViewCategory, setInternalViewCategory] = useState<ContactsViewCategory>(() => {
     try {
-      const saved = localStorage.getItem('fairshare_contacts_view_tab_v3');
+      const saved = localStorage.getItem(CONTACTS_VIEW_TAB_STORAGE_KEY);
       if (saved === 'FRIENDS' || saved === 'CONTACTS') return saved;
     } catch {}
     return activeSyncMode === 'ONLINE' ? 'FRIENDS' : 'CONTACTS';
   });
 
-  const handleSelectCategory = (cat: 'FRIENDS' | 'CONTACTS') => {
-    setViewCategory(cat);
+  const viewCategory = controlledViewCategory ?? internalViewCategory;
+
+  const handleSelectCategory = (cat: ContactsViewCategory) => {
+    setInternalViewCategory(cat);
     try {
-      localStorage.setItem('fairshare_contacts_view_tab_v3', cat);
+      localStorage.setItem(CONTACTS_VIEW_TAB_STORAGE_KEY, cat);
     } catch {}
+    onViewCategoryChange?.(cat);
   };
 
-  const activeContacts = useMemo(() => {
-    const unarchived = contacts.filter((c) => !c.isArchived && isContactOnline(c));
-    const seen = new Set<string>();
-    const deduplicated: Contact[] = [];
-    for (const c of unarchived) {
-      if (!c) continue;
-      const cleanName = String(c.username || c.name || '')
-        .trim()
-        .toLowerCase()
-        .replace(/^@+/, '')
-        .replace(/@+$/, '');
-      const isFriend = isFriendContact(c);
-      // Friends key uses username; local contact key uses unique contact ID to guarantee that identical names never collide!
-      const key = isFriend
-        ? `friend:${cleanName}`
-        : `online:local:${c.id || cleanName}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      deduplicated.push(c);
-    }
-
-    // Ensure counterparties of confirmed active debts are never missing from contact list (ONLINE mode)
-    const myClean = cleanUsername(currentUsername);
-    for (const tx of transactions || []) {
-      if (!tx || !isTransactionOnline(tx) || tx.settled || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.status !== 'CONFIRMED') continue;
-        // Never manufacture an online friend from a transaction tied to a local contact ID
-        if (tx.contactId && (tx.contactId.startsWith('c-online-local-') || tx.contactId.startsWith('c-local-') || (tx.contactId.startsWith('c-') && !tx.contactId.startsWith('c-online-')))) continue;
-        const sClean = cleanUsername(tx.senderUsername);
-        const tgClean = cleanUsername(tx.targetUsername);
-        const isSenderMe = Boolean(myClean && sClean === myClean);
-        const isTargetMe = Boolean(myClean && tgClean === myClean);
-        let peer = '';
-        if (isSenderMe) peer = tgClean || cleanUsername(tx.contactName);
-        else if (isTargetMe) peer = sClean || cleanUsername(tx.contactName);
-        else peer = sClean !== myClean ? sClean : tgClean;
-
-        if (!peer || peer === 'حسابي' || peer === 'my account' || peer === myClean) continue;
-        const onlineKey = `friend:${peer}`;
-        if (!seen.has(onlineKey)) {
-          seen.add(onlineKey);
-          const existingMatch = contacts.find((c) => isFriendContact(c) && cleanUsername(c.username || c.name) === peer);
-          deduplicated.push({
-            id: `c-online-${peer}`,
-            name: `@${peer}`,
-            username: peer,
-            avatarColor: existingMatch?.avatarColor || DEFAULT_AVATAR_COLOR,
-            avatarImage: existingMatch?.avatarImage,
-            createdAt: tx.date || new Date().toISOString(),
-            netBalanceUSD: 0,
-            totalGivenUSD: 0,
-            totalPaidUSD: 0,
-            isOnline: true,
-            isOnlineVerified: true,
-          });
-        }
-    }
-
-    return deduplicated;
-  }, [contacts, transactions, currentUsername]);
+  const activeContacts = useMemo(
+    () => deduplicateContactsForCategory(contacts, transactions, currentUsername, DEFAULT_AVATAR_COLOR),
+    [contacts, transactions, currentUsername]
+  );
 
   const friendsCount = useMemo(() => {
     return activeContacts.filter(isFriendContact).length;
@@ -196,19 +162,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   };
 
   // Filter contacts based on category view filter and search query
-  const filteredContacts = useMemo(() => {
-    let list = activeContacts;
-
-    if (viewCategory === 'FRIENDS') {
-      list = list.filter(isFriendContact);
-    } else {
-      // Strictly local online contacts (CONTACTS view) - friends NEVER leak here
-      list = list.filter(isLocalContact);
-    }
-
-    if (!contactSearchQuery.trim()) return list;
-    return list.filter((c) => matchesContact(c, contactSearchQuery));
-  }, [activeContacts, viewCategory, contactSearchQuery]);
+  const filteredContacts = useMemo(
+    () => filterContactsForTab(activeContacts, viewCategory, contactSearchQuery, matchesContact),
+    [activeContacts, viewCategory, contactSearchQuery]
+  );
 
   const contactsWithBalances = useMemo(() => {
     return filteredContacts
@@ -1064,6 +1021,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           onClose={() => setIsAddContactOpen(false)}
           onAddContact={(newC) => {
             onAddContact(newC);
+            handleSelectCategory('CONTACTS');
             setIsAddContactOpen(false);
             setContactSearchQuery('');
           }}

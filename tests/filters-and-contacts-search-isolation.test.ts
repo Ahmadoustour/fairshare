@@ -2,9 +2,11 @@ import { Contact, Transaction } from '../src/types';
 import {
   isFriendContact,
   isLocalContact,
-  isContactOnline,
-  cleanUsername,
+  deduplicateContactsForCategory,
+  filterContactsForTab,
+  resolveCategoryAfterContactCreation,
 } from '../src/utils/debtMatching';
+import { matchesContact } from '../src/utils/searchUtils';
 
 describe('Deep Verification: Records Filters Precision & Friends/Contacts Search Isolation', () => {
   const now = new Date('2026-11-07T12:00:00Z').getTime();
@@ -686,40 +688,8 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       viewCategory: 'FRIENDS' | 'CONTACTS',
       query: string = ''
     ) => {
-      let list = contactsList;
-
-      if (viewCategory === 'FRIENDS') {
-        list = list.filter(isFriendContact);
-      } else {
-        list = list.filter(isLocalContact);
-      }
-
-      if (!query.trim()) return list;
-      const rawQ = query;
-      const q = rawQ.toLowerCase().trim();
-      const cleanQ = cleanUsername(q);
-      const hasTrailingSpace = rawQ.endsWith(' ');
-
-      if (hasTrailingSpace) {
-        const normQ = q.replace(/\s+/g, ' ');
-        const exactMatches = list.filter((c) => {
-          const normName = (c.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
-          const normUser = cleanUsername(c.username || c.name);
-          return normName === normQ || (cleanQ !== '' && (normUser === cleanQ || `@${normUser}` === normQ));
-        });
-        if (exactMatches.length > 0) {
-          return exactMatches;
-        }
-      }
-
-      return list.filter(
-        (c) =>
-          c.name.toLowerCase().includes(q) ||
-          Boolean(c.username && cleanUsername(c.username).toLowerCase().includes(cleanQ || q)) ||
-          Boolean(c.username && `@${cleanUsername(c.username).toLowerCase()}`.includes(q)) ||
-          c.notes?.toLowerCase().includes(q) ||
-          c.phone?.includes(q)
-      );
+      const deduped = deduplicateContactsForCategory(contactsList, [], undefined);
+      return filterContactsForTab(deduped, viewCategory, query, matchesContact);
     };
 
     it('isFriendContact correctly identifies friends and excludes local contacts', () => {
@@ -771,6 +741,30 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       const results = filterContactsList(testContacts, 'FRIENDS', '@khalil');
       expect(results.length).toBe(1);
       expect(results[0].username).toBe('khalil');
+    });
+
+    it('Adding a new local contact routes to CONTACTS tab and appears strictly in CONTACTS even with @ or matching friend name', () => {
+      const newLocal: Contact = {
+        id: 'c-online-local-new-555',
+        name: '@sami',
+        createdAt: '2026-11-15T12:00:00Z',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineLocal: true,
+        isOnlineVerified: false,
+        isFriend: false,
+        mode: 'ONLINE',
+      };
+
+      expect(resolveCategoryAfterContactCreation(newLocal)).toBe('CONTACTS');
+      const all = [...testContacts, newLocal];
+      const contactsTab = filterContactsList(all, 'CONTACTS');
+      const friendsTab = filterContactsList(all, 'FRIENDS');
+
+      expect(contactsTab.some((c) => c.id === 'c-online-local-new-555')).toBe(true);
+      expect(friendsTab.some((c) => c.id === 'c-online-local-new-555')).toBe(false);
     });
   });
 });

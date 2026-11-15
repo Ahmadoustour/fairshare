@@ -1,5 +1,17 @@
 import { Transaction, Contact } from '../src/types';
-import { isTransactionOnline, isFriendContact, isLocalContact, cleanUsername } from '../src/utils/debtMatching';
+import {
+  isTransactionOnline,
+  isFriendContact,
+  isLocalContact,
+  isOnlineDirectTransaction,
+  isTransactionDeleteDisabled,
+  canEditTransactionDirectly,
+  requiresPeerModificationApproval,
+  isAcceptedFriendTarget,
+  resolveCategoryAfterContactCreation,
+  filterContactsForTab,
+  deduplicateContactsForCategory,
+} from '../src/utils/debtMatching';
 
 describe('Direct Debt in Online Mode (المقارنة المعمارية والدين المباشر في الأونلاين)', () => {
   const localOnlineContact: Contact = {
@@ -61,12 +73,6 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
   });
 
   test('Online direct debt filter classification (DIRECT vs REQUEST)', () => {
-    const isOnlineDirectTx = (t: Transaction): boolean => {
-      if (t.isRequestCashflow) return false;
-      if (t.isDirectDebt || t.isDirectCashflow) return true;
-      if (t.targetUsername || t.senderUsername || t.status === 'PENDING_APPROVAL') return false;
-      return true;
-    };
 
     const directDebtTx: Transaction = {
       id: 'tx-direct-1002',
@@ -101,15 +107,11 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
       date: new Date().toISOString(),
     };
 
-    expect(isOnlineDirectTx(directDebtTx)).toBe(true);
-    expect(isOnlineDirectTx(peerDebtRequestTx)).toBe(false);
+    expect(isOnlineDirectTransaction(directDebtTx)).toBe(true);
+    expect(isOnlineDirectTransaction(peerDebtRequestTx)).toBe(false);
   });
 
-  test('Settled online direct debt is deletable without bilateral lock', () => {
-    const isDirectCashflow = false;
-    const isRequestCashflow = false;
-    const isOnlineMode = true;
-
+  test('Settled and unsettled online direct debt are deletable without bilateral lock', () => {
     const settledDirectDebt: Transaction = {
       id: 'tx-direct-1003',
       contactId: localOnlineContact.id,
@@ -127,21 +129,7 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
       date: new Date().toISOString(),
     };
 
-    const isBilateralOnlineDebt = (tx: Transaction) =>
-      isOnlineMode && !isDirectCashflow && !isRequestCashflow && !tx.isDirectDebt && Boolean(tx.targetUsername);
-
-    const isDirectDebt = (tx: Transaction) =>
-      Boolean(tx.isDirectDebt);
-
-    const isDebtUnsettled = (tx: Transaction) =>
-      !isDirectCashflow && !isRequestCashflow && !isDirectDebt(tx) && !tx.settled && tx.status !== 'REJECTED' && !tx.canceledBy;
-
-    const isDeleteDisabled = (tx: Transaction) =>
-      isDebtUnsettled(tx) || isBilateralOnlineDebt(tx);
-
-    expect(isBilateralOnlineDebt(settledDirectDebt)).toBe(false);
-    expect(isDebtUnsettled(settledDirectDebt)).toBe(false);
-    expect(isDeleteDisabled(settledDirectDebt)).toBe(false); // Can be deleted!
+    expect(isTransactionDeleteDisabled(settledDirectDebt, true)).toBe(false);
 
     // Unsettled direct debt is also cancelable & deletable
     const unsettledDirectDebt: Transaction = {
@@ -160,9 +148,9 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
       status: 'CONFIRMED',
       date: new Date().toISOString(),
     };
-    expect(isDeleteDisabled(unsettledDirectDebt)).toBe(false); // Unsettled direct debt is deletable!
+    expect(isTransactionDeleteDisabled(unsettledDirectDebt, true)).toBe(false);
 
-    // In contrast, settled bilateral debt with targetUsername:
+    // In contrast, settled bilateral debt with targetUsername is locked
     const settledPeerDebt: Transaction = {
       id: 'tx-peer-1004',
       contactId: friendOnlineContact.id,
@@ -181,14 +169,10 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
       date: new Date().toISOString(),
     };
 
-    expect(isBilateralOnlineDebt(settledPeerDebt)).toBe(true);
-    expect(isDeleteDisabled(settledPeerDebt)).toBe(true); // Locked in Online mode to protect bilateral history
+    expect(isTransactionDeleteDisabled(settledPeerDebt, true)).toBe(true);
   });
 
   test('Online direct debt can be edited directly without peer approval', () => {
-    let activeSyncMode: import('../src/types').AppSyncMode = 'ONLINE';
-    const isRequestCashflow = false;
-
     const directDebt: Transaction = {
       id: 'tx-direct-1005',
       contactId: localOnlineContact.id,
@@ -204,22 +188,8 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
       date: new Date().toISOString(),
     };
 
-    const canEditDirect = (tx: Transaction) => Boolean(
-      (tx.isDirectCashflow && !isRequestCashflow) ||
-      ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isRequestCashflow) ||
-      Boolean(tx.isDirectDebt)
-    );
-
-    const requiresPeerApproval = (tx: Transaction, previewDelta: number, isCreditor: boolean) =>
-      tx.status !== 'PENDING_APPROVAL' &&
-      activeSyncMode === 'ONLINE' &&
-      !tx.isDirectDebt &&
-      Boolean(tx.targetUsername) &&
-      (previewDelta > 0.001 || (!isCreditor && previewDelta < -0.001));
-
-    expect(canEditDirect(directDebt)).toBe(true);
-    // Increasing amount by 50:
-    expect(requiresPeerApproval(directDebt, 50, true)).toBe(false); // Does NOT require peer approval!
+    expect(canEditTransactionDirectly(directDebt)).toBe(true);
+    expect(requiresPeerModificationApproval(directDebt, 50, true, true)).toBe(false);
   });
 
   test('Deleting unsettled direct debt adjusts wallet cash and contact balances correctly', () => {
@@ -311,57 +281,38 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
       },
     ];
 
-    // 1. Entering an arbitrary name when in REQUEST mode must NOT become DIRECT debt
-    const onlineDebtType: 'REQUEST' | 'DIRECT' = 'REQUEST';
-    const arbitraryInput = 'Random Unregistered Name';
-    const rawCleanTarget = arbitraryInput.trim().replace(/^@+/, '').toLowerCase();
+    expect(isAcceptedFriendTarget('Random Unregistered Name', acceptedFriends, contacts)).toBe(false);
+    expect(isAcceptedFriendTarget('@verified_friend', acceptedFriends, contacts)).toBe(true);
+    expect(isAcceptedFriendTarget('Local Contact Guy', acceptedFriends, contacts)).toBe(false);
+  });
 
-    const isTargetFriend = Boolean(
-      acceptedFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === rawCleanTarget) ||
-      contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === rawCleanTarget || cleanUsername(c.name) === rawCleanTarget))
-    );
+  it('Creating a local contact (including @-prefixed names) routes directly to CONTACTS category and never into FRIENDS', () => {
+    const newlyCreatedLocal: Contact = {
+      id: 'c-online-local-at-1',
+      name: '@local_merchant',
+      createdAt: new Date().toISOString(),
+      isOnline: true,
+      isOnlineLocal: true,
+      isOnlineVerified: false,
+      isFriend: false,
+      mode: 'ONLINE',
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+    };
 
-    expect(isTargetFriend).toBe(false);
+    expect(isLocalContact(newlyCreatedLocal)).toBe(true);
+    expect(isFriendContact(newlyCreatedLocal)).toBe(false);
+    expect(resolveCategoryAfterContactCreation(newlyCreatedLocal)).toBe('CONTACTS');
 
-    // In REQUEST mode, if not a friend, request is BLOCKED and never converts to DIRECT
-    const isRequestDebt = onlineDebtType === 'REQUEST';
-    const isAllowedToSubmit = !isRequestDebt || isTargetFriend;
-    expect(isAllowedToSubmit).toBe(false);
+    const deduped = deduplicateContactsForCategory([friendOnlineContact, newlyCreatedLocal], [], 'me');
+    const inFriendsTab = filterContactsForTab(deduped, 'FRIENDS');
+    const inContactsTab = filterContactsForTab(deduped, 'CONTACTS');
 
-    // 2. Peer request must never pass a new contact name to be added to contacts
-    const newContactName = isRequestDebt ? undefined : arbitraryInput;
-    expect(newContactName).toBeUndefined();
-
-    // 3. For an accepted friend, it is accepted and remains a REQUEST
-    const friendInput = '@verified_friend';
-    const friendClean = friendInput.trim().replace(/^@+/, '').toLowerCase();
-    const isFriendValid = Boolean(
-      acceptedFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === friendClean) ||
-      contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === friendClean || cleanUsername(c.name) === friendClean))
-    );
-    expect(isFriendValid).toBe(true);
-
-    // 4. In DIRECT mode, transactions can ONLY be done with contacts, and CANNOT be done with friends
-    const directDebtMode: 'REQUEST' | 'DIRECT' = 'DIRECT';
-    const contactInput = 'Local Contact Guy';
-    const isContactFriend = Boolean(
-      acceptedFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === contactInput.toLowerCase().trim()) ||
-      contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === contactInput.toLowerCase().trim() || cleanUsername(c.name) === contactInput.toLowerCase().trim()))
-    );
-    expect(isContactFriend).toBe(false);
-    // Allowed for local contacts:
-    const isAllowedDirect = directDebtMode === 'DIRECT' && !isContactFriend;
-    expect(isAllowedDirect).toBe(true);
-
-    // Entering a friend in DIRECT mode is strictly blocked:
-    const friendInDirectInput = '@verified_friend';
-    const friendInDirectClean = friendInDirectInput.replace(/^@+/, '').toLowerCase().trim();
-    const isFriendInDirect = Boolean(
-      acceptedFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === friendInDirectClean) ||
-      contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === friendInDirectClean || cleanUsername(c.name) === friendInDirectClean))
-    );
-    const isBlockedDirectWithFriend = directDebtMode === 'DIRECT' && isFriendInDirect;
-    expect(isBlockedDirectWithFriend).toBe(true);
+    expect(inFriendsTab.some((c) => c.id === newlyCreatedLocal.id)).toBe(false);
+    expect(inContactsTab.map((c) => c.id)).toEqual([newlyCreatedLocal.id]);
+    expect(inFriendsTab.map((c) => c.id)).toEqual([friendOnlineContact.id]);
   });
 });
+
 

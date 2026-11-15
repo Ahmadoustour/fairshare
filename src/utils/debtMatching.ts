@@ -1854,3 +1854,203 @@ export function pruneExpiredPendingRequests(
   };
 }
 
+export type ContactsViewCategory = 'FRIENDS' | 'CONTACTS';
+export const CONTACTS_VIEW_TAB_STORAGE_KEY = 'fairshare_contacts_view_tab_v3';
+
+/**
+ * Resolves which sub-tab ('FRIENDS' | 'CONTACTS') should become active after adding a contact.
+ * Creating a local contact ALWAYS switches/keeps view in 'CONTACTS' (جهات الاتصال) so it never
+ * hides or appears misplaced under 'FRIENDS' (الأصدقاء).
+ */
+export function resolveCategoryAfterContactCreation(
+  contact?: Pick<Contact, 'id' | 'isFriend' | 'isOnlineLocal' | 'isOnlineVerified' | 'username' | 'name'> | null
+): ContactsViewCategory {
+  if (!contact) return 'CONTACTS';
+  return isLocalContact(contact) ? 'CONTACTS' : 'FRIENDS';
+}
+
+/**
+ * Builds deduplicated active contacts list separated strictly by identity class:
+ * - Friends deduplicate by canonical username ('friend:<username>')
+ * - Local contacts deduplicate by unique contact ID ('online:local:<id>')
+ * Also auto-synthesizes missing verified friend entries for active confirmed peer debts,
+ * never converting or colliding with local contacts.
+ */
+export function deduplicateContactsForCategory(
+  contacts: Contact[],
+  transactions: Transaction[],
+  currentUsername?: string | null,
+  defaultAvatarColor: string = 'from-emerald-500 to-teal-600'
+): Contact[] {
+  const unarchived = (contacts || []).filter((c) => c && !c.isArchived && isContactOnline(c));
+  const seen = new Set<string>();
+  const deduplicated: Contact[] = [];
+
+  for (const c of unarchived) {
+    if (!c) continue;
+    const cleanName = cleanUsername(c.username || c.name);
+    const isFriend = isFriendContact(c);
+    const key = isFriend ? `friend:${cleanName}` : `online:local:${c.id || cleanName}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduplicated.push(c);
+  }
+
+  const myClean = cleanUsername(currentUsername);
+  for (const tx of transactions || []) {
+    if (
+      !tx ||
+      !isTransactionOnline(tx) ||
+      tx.settled ||
+      tx.isDirectCashflow ||
+      tx.isDirectDebt ||
+      tx.flowType === 'INCOME' ||
+      tx.flowType === 'EXPENSE' ||
+      tx.status !== 'CONFIRMED'
+    ) {
+      continue;
+    }
+    if (
+      tx.contactId &&
+      (tx.contactId.startsWith('c-online-local-') ||
+        tx.contactId.startsWith('c-local-') ||
+        (tx.contactId.startsWith('c-') && !tx.contactId.startsWith('c-online-')))
+    ) {
+      continue;
+    }
+    const sClean = cleanUsername(tx.senderUsername);
+    const tgClean = cleanUsername(tx.targetUsername);
+    const isSenderMe = Boolean(myClean && sClean === myClean);
+    const isTargetMe = Boolean(myClean && tgClean === myClean);
+    let peer = '';
+    if (isSenderMe) peer = tgClean || cleanUsername(tx.contactName);
+    else if (isTargetMe) peer = sClean || cleanUsername(tx.contactName);
+    else peer = sClean !== myClean ? sClean : tgClean;
+
+    if (!peer || peer === 'حسابي' || peer === 'my account' || peer === myClean) continue;
+    const onlineKey = `friend:${peer}`;
+    if (!seen.has(onlineKey)) {
+      seen.add(onlineKey);
+      const existingMatch = (contacts || []).find(
+        (c) => isFriendContact(c) && cleanUsername(c.username || c.name) === peer
+      );
+      deduplicated.push({
+        id: `c-online-${peer}`,
+        name: `@${peer}`,
+        username: peer,
+        avatarColor: existingMatch?.avatarColor || defaultAvatarColor,
+        avatarImage: existingMatch?.avatarImage,
+        createdAt: tx.date || new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isOnlineVerified: true,
+        isFriend: true,
+        isOnlineLocal: false,
+      });
+    }
+  }
+
+  return deduplicated;
+}
+
+/**
+ * Strictly filters contacts into either 'FRIENDS' or 'CONTACTS' without cross-category leakage,
+ * and applies optional search query matching.
+ */
+export function filterContactsForTab(
+  contacts: Contact[],
+  viewCategory: ContactsViewCategory,
+  searchQuery: string = '',
+  matchesFn?: (c: Contact, query: string) => boolean
+): Contact[] {
+  const list = (contacts || []).filter((c) =>
+    viewCategory === 'FRIENDS' ? isFriendContact(c) : isLocalContact(c)
+  );
+  if (!searchQuery.trim()) return list;
+  if (matchesFn) {
+    return list.filter((c) => matchesFn(c, searchQuery));
+  }
+  const q = searchQuery.toLowerCase().trim();
+  const cleanQ = cleanUsername(q);
+  return list.filter((c) => {
+    const nameMatch = (c.name || '').toLowerCase().includes(q);
+    const userClean = cleanUsername(c.username);
+    const userMatch = Boolean(userClean && (userClean.includes(cleanQ || q) || `@${userClean}`.includes(q)));
+    const notesMatch = Boolean(c.notes?.toLowerCase().includes(q));
+    const phoneMatch = Boolean(c.phone?.includes(q));
+    return nameMatch || userMatch || notesMatch || phoneMatch;
+  });
+}
+
+export function isOnlineDirectTransaction(t: Transaction): boolean {
+  if (!t) return false;
+  if (t.isRequestCashflow) return false;
+  if (t.isDirectDebt || t.isDirectCashflow) return true;
+  if (t.targetUsername || t.senderUsername || t.status === 'PENDING_APPROVAL') return false;
+  return true;
+}
+
+export function isAcceptedFriendTarget(
+  input: string,
+  acceptedFriends: string[] = [],
+  contacts: Contact[] = []
+): boolean {
+  const cleanTarget = cleanUsername(input);
+  if (!cleanTarget) return false;
+  if (acceptedFriends.some((f) => cleanUsername(f) === cleanTarget)) return true;
+  return contacts.some(
+    (c) =>
+      isFriendContact(c) &&
+      (cleanUsername(c.username) === cleanTarget || cleanUsername(c.name) === cleanTarget)
+  );
+}
+
+export function isTransactionDeleteDisabled(
+  tx: Transaction,
+  isOnlineMode: boolean = true
+): boolean {
+  if (!tx) return false;
+  const isCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
+  const isReqCashflow = Boolean(tx.isRequestCashflow);
+  const isDirectDebt = Boolean(tx.isDirectDebt);
+  const isBilateralOnlineDebt =
+    isOnlineMode && !isCashflow && !isReqCashflow && !isDirectDebt && Boolean(tx.targetUsername);
+  const isDebtUnsettled =
+    !isCashflow &&
+    !isReqCashflow &&
+    !isDirectDebt &&
+    !tx.settled &&
+    tx.status !== 'REJECTED' &&
+    !tx.canceledBy;
+  return isDebtUnsettled || isBilateralOnlineDebt;
+}
+
+export function canEditTransactionDirectly(tx: Transaction): boolean {
+  if (!tx) return false;
+  const isReqCashflow = Boolean(tx.isRequestCashflow);
+  return Boolean(
+    (tx.isDirectCashflow && !isReqCashflow) ||
+      ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isReqCashflow) ||
+      Boolean(tx.isDirectDebt)
+  );
+}
+
+export function requiresPeerModificationApproval(
+  tx: Transaction,
+  previewDelta: number,
+  isCreditor: boolean,
+  isOnlineMode: boolean = true
+): boolean {
+  if (!tx) return false;
+  return (
+    tx.status !== 'PENDING_APPROVAL' &&
+    isOnlineMode &&
+    !tx.isDirectDebt &&
+    Boolean(tx.targetUsername) &&
+    (previewDelta > 0.001 || (!isCreditor && previewDelta < -0.001))
+  );
+}
+
+

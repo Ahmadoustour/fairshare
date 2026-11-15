@@ -180,11 +180,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       if (initialContactName) {
         setEntryMode('DEBT');
         setContactInput(initialContactName);
-        const match = contacts.find(
+        const matches = contacts.filter(
           (c) => c.name.toLowerCase() === initialContactName.toLowerCase()
         );
-        setSelectedContact(match || null);
-        if (match && (match.isFriend || match.isOnlineVerified || match.name.startsWith('@'))) {
+        const match = matches.find((c) => isFriendContact(c)) || matches[0] || null;
+        setSelectedContact(match);
+        if (match && isFriendContact(match)) {
           setOnlineDebtType('REQUEST');
         } else {
           setOnlineDebtType('DIRECT');

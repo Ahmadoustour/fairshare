@@ -327,6 +327,10 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
             avatarColor: DEFAULT_AVATAR_COLOR,
             notes: isArabic ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
             isOnline: true,
+            isOnlineVerified: true,
+            isFriend: true,
+            isOnlineLocal: false,
+            mode: 'ONLINE',
             username: cleanTarget,
           });
         }

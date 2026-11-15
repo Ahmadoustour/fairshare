@@ -132,9 +132,12 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
   });
 
   it('5. Settlement request collision prevention rejects duplicate settlement requests between same friends', async () => {
-    // 1st request should create or fail cleanly
+    const uniq = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const colA = `user_col_a_${uniq}`;
+    const colB = `user_col_b_${uniq}`;
+
     const tx1 = {
-      id: `tx-settle-test-${Date.now()}`,
+      id: `tx-settle-test-1-${uniq}`,
       subType: 'SETTLEMENT',
       signedAmount: -50,
       originalAmount: 50,
@@ -146,17 +149,21 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const res1 = await request(app)
       .post('/api/transactions/create-online')
+      .set('x-bypass-cooldown', 'true')
       .send({
-        senderUserId: 'user_col_a',
-        senderUsername: 'user_col_a',
+        senderUserId: colA,
+        senderUsername: colA,
         senderName: 'User Col A',
-        targetUsername: 'user_col_b',
+        targetUsername: colB,
         transaction: tx1,
       });
 
-    // 2nd settlement request between the same peers must be blocked with 409 Conflict
+    expect(res1.status).toBe(200);
+    expect(res1.body.success).toBe(true);
+
+    // 2nd settlement request between the same peers MUST unconditionally be blocked with 409 Conflict
     const tx2 = {
-      id: `tx-settle-test-2-${Date.now()}`,
+      id: `tx-settle-test-2-${uniq}`,
       subType: 'SETTLEMENT',
       signedAmount: -30,
       originalAmount: 30,
@@ -168,29 +175,29 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const res2 = await request(app)
       .post('/api/transactions/create-online')
+      .set('x-bypass-cooldown', 'true')
       .send({
-        senderUserId: 'user_col_b',
-        senderUsername: 'user_col_b',
+        senderUserId: colB,
+        senderUsername: colB,
         senderName: 'User Col B',
-        targetUsername: 'user_col_a',
+        targetUsername: colA,
         transaction: tx2,
       });
 
-    if (res1.status === 200 || res1.status === 201) {
-      expect(res2.status).toBe(409);
-      expect(res2.body.conflict).toBe(true);
-      expect(res2.body.error).toContain('طلب سداد معلق بالفعل');
-    }
+    expect(res2.status).toBe(409);
+    expect(res2.body.conflict).toBe(true);
+    expect(res2.body.error).toContain('طلب سداد معلق بالفعل');
   });
 
   it('6. Blocks sending new debt or expense transactions while a settlement is pending between the same friends, but allows third parties', async () => {
-    const friendA = `user_fr_a_${Date.now()}`;
-    const friendB = `user_fr_b_${Date.now()}`;
-    const friendC = `user_fr_c_${Date.now()}`;
+    const uniq = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const friendA = `user_fr_a_${uniq}`;
+    const friendB = `user_fr_b_${uniq}`;
+    const friendC = `user_fr_c_${uniq}`;
 
     // 1. Friend A sends a settlement request to Friend B
     const settleTx = {
-      id: `tx-settle-blk-${Date.now()}`,
+      id: `tx-settle-blk-${uniq}`,
       subType: 'SETTLEMENT',
       signedAmount: -75,
       originalAmount: 75,
@@ -203,6 +210,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const resSettle = await request(app)
       .post('/api/transactions/create-online')
+      .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: friendA,
         senderUsername: friendA,
@@ -215,7 +223,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     // 2. Friend B tries to send a NEW debt request to Friend A while settlement is pending: MUST be blocked with 409
     const newDebtTx = {
-      id: `tx-debt-blocked-${Date.now()}`,
+      id: `tx-debt-blocked-${uniq}`,
       signedAmount: 25,
       originalAmount: 25,
       originalCurrency: 'USD',
@@ -228,6 +236,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const resNewDebt = await request(app)
       .post('/api/transactions/create-online')
+      .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: friendB,
         senderUsername: friendB,
@@ -242,7 +251,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     // 3. Third-party friend C can still send a transaction to Friend A without any block (Strict Peer Isolation)
     const thirdPartyTx = {
-      id: `tx-c-to-a-${Date.now()}`,
+      id: `tx-c-to-a-${uniq}`,
       signedAmount: 40,
       originalAmount: 40,
       originalCurrency: 'USD',
@@ -254,6 +263,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const resThirdParty = await request(app)
       .post('/api/transactions/create-online')
+      .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: friendC,
         senderUsername: friendC,
@@ -266,61 +276,155 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     expect(resThirdParty.body.success).toBe(true);
   });
 
-  it('7. Rejection preserves REJECTED state with reason, and Confirmation cleans up pending notification and records repayment history', async () => {
-    const userX = `usr_x_${Date.now()}`;
-    const userY = `usr_y_${Date.now()}`;
+  it('7. Rejection preserves REJECTED state with reason, and Confirmation records repayment history and settles debt', async () => {
+    const uniq = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const userX = `usr_x_${uniq}`;
+    const userY = `usr_y_${uniq}`;
 
-    // Create a debt from X to Y
-    const debtTx = {
-      id: `tx_debt_orig_${Date.now()}`,
-      senderUsername: userX,
-      targetUsername: userY,
-      signedAmount: -100,
-      originalAmount: 100,
-      originalCurrency: 'USD',
-      mode: 'ONLINE',
-      status: 'CONFIRMED',
-      isImmutable: true,
-      category: 'Loan & Repayment',
-      date: new Date().toISOString(),
-    };
+    const regX = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'User X',
+      username: userX,
+      email: `${userX}@example.com`,
+      password: 'Password123!',
+    });
+    const regY = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'User Y',
+      username: userY,
+      email: `${userY}@example.com`,
+      password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regX.status);
+    expect([200, 201]).toContain(regY.status);
 
-    const settleReqTx = {
-      id: `tx-settle-flow-${Date.now()}`,
-      debtTransactionId: debtTx.id,
-      subType: 'SETTLEMENT',
-      signedAmount: -100,
-      originalAmount: 100,
-      originalCurrency: 'USD',
-      mode: 'ONLINE',
-      note: 'طلب تأكيد سداد وتصفية كامل الدين',
-      status: 'PENDING_APPROVAL',
-      date: new Date().toISOString(),
-    };
-
-    await request(app)
+    // Create & confirm original debt from X to Y ($100 lent by X)
+    const debtId = `tx_debt_orig_${uniq}`;
+    const debtCreateRes = await request(app)
       .post('/api/transactions/create-online')
+      .set('x-bypass-cooldown', 'true')
       .send({
-        senderUserId: userY,
+        senderUserId: regX.body.user.id,
+        senderUsername: userX,
+        senderName: 'User X',
+        targetUsername: userY,
+        transaction: {
+          id: debtId,
+          contactName: `@${userY}`,
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(debtCreateRes.status).toBe(200);
+
+    const debtConfirmRes = await request(app)
+      .post('/api/transactions/respond-online')
+      .send({
+        responderUsername: userY,
+        senderUsername: userX,
+        actionType: 'CONFIRM',
+        transactionId: debtId,
+        amount: 100,
+        currency: 'USD',
+      });
+    expect(debtConfirmRes.status).toBe(200);
+
+    // Case 1: Send settlement request and REJECT it
+    const settleReqId1 = `tx-settle-rej-${uniq}`;
+    const createSettle1 = await request(app)
+      .post('/api/transactions/create-online')
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: regY.body.user.id,
         senderUsername: userY,
         senderName: 'User Y',
         targetUsername: userX,
-        transaction: settleReqTx,
+        transaction: {
+          id: settleReqId1,
+          debtTransactionId: debtId,
+          subType: 'SETTLEMENT',
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          note: 'طلب تأكيد سداد وتصفية كامل الدين',
+          status: 'PENDING_APPROVAL',
+          date: new Date().toISOString(),
+        },
       });
+    expect(createSettle1.status).toBe(200);
 
-    // Case 1: Rejecting the settlement request
     const rejectRes = await request(app)
       .post('/api/transactions/respond-online')
       .send({
         responderUsername: userX,
         senderUsername: userY,
         actionType: 'REJECT',
-        transactionId: settleReqTx.id,
+        transactionId: settleReqId1,
         reason: 'المبلغ غير مطابق للاتفاق',
       });
 
     expect(rejectRes.status).toBe(200);
     expect(rejectRes.body.finalStatus).toBe('REJECTED');
+
+    // Case 2: Send 2nd settlement request and CONFIRM it -> debt settled + repaymentHistory recorded
+    const settleReqId2 = `tx-settle-acc-${uniq}`;
+    const createSettle2 = await request(app)
+      .post('/api/transactions/create-online')
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: regY.body.user.id,
+        senderUsername: userY,
+        senderName: 'User Y',
+        targetUsername: userX,
+        transaction: {
+          id: settleReqId2,
+          debtTransactionId: debtId,
+          subType: 'SETTLEMENT',
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          note: 'طلب تأكيد سداد وتصفية كامل الدين',
+          status: 'PENDING_APPROVAL',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(createSettle2.status).toBe(200);
+
+    const confirmSettleRes = await request(app)
+      .post('/api/transactions/respond-online')
+      .send({
+        responderUsername: userX,
+        senderUsername: userY,
+        actionType: 'CONFIRM',
+        transactionId: settleReqId2,
+        amount: 100,
+        currency: 'USD',
+      });
+    expect(confirmSettleRes.status).toBe(200);
+    expect(confirmSettleRes.body.finalStatus).toBe('CONFIRMED');
+
+    const restoreX = await request(app)
+      .post('/api/sync/restore')
+      .send({ userId: regX.body.user.id, mode: 'ONLINE' });
+    expect(restoreX.status).toBe(200);
+    const settledDebt = (restoreX.body.transactions || []).find((t: any) => t.id === debtId || t.originalTxId === debtId);
+    expect(settledDebt).toBeDefined();
+    expect(settledDebt.settled).toBe(true);
+    expect(settledDebt.remainingAmount).toBe(0);
+    expect(Array.isArray(settledDebt.repaymentHistory)).toBe(true);
+    expect(settledDebt.repaymentHistory.length).toBeGreaterThanOrEqual(1);
+  });
+
+  afterAll(async () => {
+    try {
+      await request(app).post('/api/test/reset').send({ cleanAllTestUsers: true, cleanUsers: true });
+    } catch {}
   });
 
   it('8. Deferred expenses and returns remain in active debts and NEVER enter cashflow until collected or paid', () => {
