@@ -4256,6 +4256,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       // 5. Pass1 is now beyond the last 3 passwords -> 4th cycle can reuse pass1 successfully!
       const reusePass1AfterCycle = await request(server)
         .post('/api/auth/change-password')
+        .set('x-bypass-cooldown', 'true')
         .send({ userId, oldPassword: pass4, newPassword: pass1, confirmPassword: pass1 });
       expect(reusePass1AfterCycle.status).toBe(200);
       expect(reusePass1AfterCycle.body.success).toBe(true);
@@ -4390,13 +4391,16 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       // 5. Cycle 4: rPass1 is now outside the last 3 passwords -> Resetting back to rPass1 via OTP MUST SUCCEED (HTTP 200)!
       const otpCycle4 = await getOtpForReset();
-      const doResetBackTo1 = await request(server).post('/api/auth/reset-password-with-otp').send({
-        email: eResetUser,
-        userId: resetUserId,
-        otp: otpCycle4,
-        newPassword: rPass1,
-        confirmPassword: rPass1,
-      });
+      const doResetBackTo1 = await request(server)
+        .post('/api/auth/reset-password-with-otp')
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          email: eResetUser,
+          userId: resetUserId,
+          otp: otpCycle4,
+          newPassword: rPass1,
+          confirmPassword: rPass1,
+        });
       expect(doResetBackTo1.status).toBe(200);
       expect(doResetBackTo1.body.success).toBe(true);
 
@@ -9674,13 +9678,16 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           const toEmail = emails[step + 1];
           const isUnverified = step === 0; // step 0 is unverified, subsequent steps become verified via OTP
 
-          const sendRes = await request(server).post('/api/auth/send-email-change-otp').send({
-            userId: mainId,
-            currentEmail: fromEmail,
-            newEmail: toEmail,
-            username: mainUsername,
-            isUnverified,
-          });
+          const sendRes = await request(server)
+            .post('/api/auth/send-email-change-otp')
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              userId: mainId,
+              currentEmail: fromEmail,
+              newEmail: toEmail,
+              username: mainUsername,
+              isUnverified,
+            });
           expect(sendRes.status).toBe(200);
           expect(sendRes.body.success).toBe(true);
 
@@ -9871,13 +9878,16 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           const toEmail = subEmails[step + 1];
           const isUnverified = step === 0;
 
-          const sendRes = await request(server).post('/api/auth/send-email-change-otp').send({
-            userId: subId,
-            currentEmail: fromEmail,
-            newEmail: toEmail,
-            username: subUsername,
-            isUnverified,
-          });
+          const sendRes = await request(server)
+            .post('/api/auth/send-email-change-otp')
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              userId: subId,
+              currentEmail: fromEmail,
+              newEmail: toEmail,
+              username: subUsername,
+              isUnverified,
+            });
           expect(sendRes.status).toBe(200);
           expect(sendRes.body.success).toBe(true);
 
@@ -12140,6 +12150,258 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         } catch {}
       });
     });
+
+  describe('27. OTP Rate Limits & Password Change Device Trust Limits', () => {
+    it('27.1: Enforces 60s cooldown on immediate OTP resend without bypass header', async () => {
+      const tsOtp = Date.now();
+      const uEmail = `otp_lim_${tsOtp}@gmail.com`;
+      const uName = `otp_lim_${tsOtp}`;
+
+      const regRes = await request(server)
+        .post('/api/auth/register-init')
+        .set('x-fairshare-test', 'true')
+        .send({
+          name: 'OTP Lim User',
+          username: uName,
+          email: uEmail,
+          password: 'Password#2026!',
+        });
+      expect([200, 201]).toContain(regRes.status);
+      const uid = regRes.body.user.id;
+
+      const firstOtp = await request(server)
+        .post('/api/auth/send-verify-email-otp')
+        .send({ userId: uid, email: uEmail, username: uName });
+      expect(firstOtp.status).toBe(200);
+      expect(firstOtp.body.success).toBe(true);
+
+      const secondOtpImmediate = await request(server)
+        .post('/api/auth/send-verify-email-otp')
+        .send({ userId: uid, email: uEmail, username: uName });
+      expect(secondOtpImmediate.status).toBe(200);
+      expect(secondOtpImmediate.body.success).toBe(false);
+      expect(secondOtpImmediate.body.rateLimitExceeded).toBe(true);
+      expect(secondOtpImmediate.body.remainingSeconds).toBeGreaterThan(0);
+
+      try {
+        await request(server).post('/api/auth/delete-account').send({ userId: uid, username: uName, email: uEmail });
+      } catch {}
+    });
+
+    it('27.2: Trusted origin device allows max 3 password changes in 24h and blocks 4th with HTTP 429', async () => {
+      const tsPw = Date.now();
+      const uEmail = `pw_trust_${tsPw}@gmail.com`;
+      const uName = `pw_trust_${tsPw}`;
+      const originUa = 'Mozilla/5.0 (Windows NT 10.0) Chrome/124.0.0.0 Safari/537.36';
+      const originIp = '203.0.113.10';
+
+      const regRes = await request(server)
+        .post('/api/auth/register-init')
+        .set('x-fairshare-test', 'true')
+        .set('x-forwarded-for', originIp)
+        .set('user-agent', originUa)
+        .set('x-device-id', 'origin_dev_1')
+        .send({
+          name: 'Trusted Pw User',
+          username: uName,
+          email: uEmail,
+          password: 'PwTrust#0001!',
+        });
+      expect([200, 201]).toContain(regRes.status);
+      const uid = regRes.body.user.id;
+
+      // Change 1, 2, 3 succeed from same origin device/IP/browser
+      const c1 = await request(server)
+        .post('/api/auth/change-password')
+        .set('x-forwarded-for', originIp)
+        .set('user-agent', originUa)
+        .set('x-device-id', 'origin_dev_1')
+        .send({ userId: uid, oldPassword: 'PwTrust#0001!', newPassword: 'PwTrust#0002!', confirmPassword: 'PwTrust#0002!' });
+      expect(c1.status).toBe(200);
+
+      const c2 = await request(server)
+        .post('/api/auth/change-password')
+        .set('x-forwarded-for', originIp)
+        .set('user-agent', originUa)
+        .set('x-device-id', 'origin_dev_1')
+        .send({ userId: uid, oldPassword: 'PwTrust#0002!', newPassword: 'PwTrust#0003!', confirmPassword: 'PwTrust#0003!' });
+      expect(c2.status).toBe(200);
+
+      const c3 = await request(server)
+        .post('/api/auth/change-password')
+        .set('x-forwarded-for', originIp)
+        .set('user-agent', originUa)
+        .set('x-device-id', 'origin_dev_1')
+        .send({ userId: uid, oldPassword: 'PwTrust#0003!', newPassword: 'PwTrust#0004!', confirmPassword: 'PwTrust#0004!' });
+      expect(c3.status).toBe(200);
+
+      // Change 4 within 24h MUST fail with HTTP 429
+      const c4 = await request(server)
+        .post('/api/auth/change-password')
+        .set('x-forwarded-for', originIp)
+        .set('user-agent', originUa)
+        .set('x-device-id', 'origin_dev_1')
+        .send({ userId: uid, oldPassword: 'PwTrust#0004!', newPassword: 'PwTrust#0005!', confirmPassword: 'PwTrust#0005!' });
+      expect(c4.status).toBe(429);
+      expect(c4.body.rateLimitExceeded).toBe(true);
+
+      try {
+        await request(server).post('/api/auth/delete-account').send({ userId: uid, username: uName, email: uEmail });
+      } catch {}
+    });
+
+    it('27.3: New browser or new IP allows ONLY 1 password change in 48 hours and blocks 2nd (both direct and OTP reset) with HTTP 429', async () => {
+      const tsNew = Date.now();
+      const uEmail = `pw_newdev_${tsNew}@gmail.com`;
+      const uName = `pw_newdev_${tsNew}`;
+      const originUa = 'Mozilla/5.0 (Windows NT 10.0) Chrome/124.0.0.0 Safari/537.36';
+      const newBrowserUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X) Firefox/126.0';
+
+      // Register from Origin IP + Chrome
+      const regRes = await request(server)
+        .post('/api/auth/register-init')
+        .set('x-fairshare-test', 'true')
+        .set('x-forwarded-for', '198.51.100.1')
+        .set('user-agent', originUa)
+        .set('x-device-id', 'orig_browser_1')
+        .send({
+          name: 'New Browser Guard User',
+          username: uName,
+          email: uEmail,
+          password: 'NewGuard#0001!',
+        });
+      expect([200, 201]).toContain(regRes.status);
+      const uid = regRes.body.user.id;
+
+      // Verify email so OTP reset path can also be tested
+      const verSend = await request(server)
+        .post('/api/auth/send-verify-email-otp')
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: uid, email: uEmail, username: uName });
+      const verCode = await fetchTestOtp(uEmail, verSend.body?.code);
+      await request(server)
+        .post('/api/auth/confirm-verify-email-otp')
+        .send({ userId: uid, email: uEmail, otp: verCode });
+
+      // Sign in from a NEW IP & NEW Browser (Firefox)
+      const newLogin = await request(server)
+        .post('/api/auth/login')
+        .set('x-forwarded-for', '198.51.100.77')
+        .set('user-agent', newBrowserUa)
+        .set('x-device-id', 'new_browser_2')
+        .send({ identifier: uName, password: 'NewGuard#0001!' });
+      expect(newLogin.status).toBe(200);
+
+      // 1st password change from new browser/IP SUCCEEDS
+      const firstNewChange = await request(server)
+        .post('/api/auth/change-password')
+        .set('x-forwarded-for', '198.51.100.77')
+        .set('user-agent', newBrowserUa)
+        .set('x-device-id', 'new_browser_2')
+        .send({ userId: uid, oldPassword: 'NewGuard#0001!', newPassword: 'NewGuard#0002!', confirmPassword: 'NewGuard#0002!' });
+      expect(firstNewChange.status).toBe(200);
+
+      // 2nd password change within 48h from new browser/IP MUST FAIL (HTTP 429)
+      const secondNewChange = await request(server)
+        .post('/api/auth/change-password')
+        .set('x-forwarded-for', '198.51.100.77')
+        .set('user-agent', newBrowserUa)
+        .set('x-device-id', 'new_browser_2')
+        .send({ userId: uid, oldPassword: 'NewGuard#0002!', newPassword: 'NewGuard#0003!', confirmPassword: 'NewGuard#0003!' });
+      expect(secondNewChange.status).toBe(429);
+      expect(secondNewChange.body.newDevicePasswordLimitExceeded).toBe(true);
+      expect(String(secondNewChange.body.error)).toMatch(/48 ساعة|48 hours/i);
+
+      // Even trying via Forgot/Reset Password OTP from another new IP within 48h MUST FAIL (HTTP 429)
+      const resetSend = await request(server)
+        .post('/api/auth/send-reset-otp')
+        .set('x-bypass-cooldown', 'true')
+        .send({ email: uEmail, userId: uid });
+      const resetOtp = await fetchTestOtp(uEmail, resetSend.body?.code);
+      const resetAttempt = await request(server)
+        .post('/api/auth/reset-password-with-otp')
+        .set('x-forwarded-for', '198.51.100.99')
+        .set('user-agent', newBrowserUa)
+        .set('x-device-id', 'new_browser_3')
+        .send({
+          email: uEmail,
+          userId: uid,
+          otp: resetOtp,
+          newPassword: 'NewGuard#0004!',
+          confirmPassword: 'NewGuard#0004!',
+        });
+      expect(resetAttempt.status).toBe(429);
+      expect(resetAttempt.body.newDevicePasswordLimitExceeded).toBe(true);
+
+      try {
+        await request(server).post('/api/auth/delete-account').send({ userId: uid, username: uName, email: uEmail });
+      } catch {}
+    });
+
+    it('27.4: Enforces hourly OTP cap (max 5 OTPs per hour) even across distinct completed actions', async () => {
+      const tsHr = Date.now();
+      const uName = `otp_hr_${tsHr}`;
+      const emails = Array.from({ length: 7 }, (_, i) => `otp_hr_${i}_${tsHr}@gmail.com`);
+
+      const regRes = await request(server)
+        .post('/api/auth/register-init')
+        .set('x-fairshare-test', 'true')
+        .send({
+          name: 'OTP Hourly Guard',
+          username: uName,
+          email: emails[0],
+          password: 'Hourly#Pass2026!',
+        });
+      expect([200, 201]).toContain(regRes.status);
+      const uid = regRes.body.user.id;
+
+      // 5 completed email-change hops consume 5 OTPs within the hour (each completed hop clears short cooldown)
+      for (let i = 0; i < 5; i++) {
+        const sRes = await request(server)
+          .post('/api/auth/send-email-change-otp')
+          .send({
+            userId: uid,
+            currentEmail: emails[i],
+            newEmail: emails[i + 1],
+            username: uName,
+            isUnverified: i === 0,
+          });
+        expect(sRes.status).toBe(200);
+        expect(sRes.body.success).toBe(true);
+
+        const otpCode = (await fetchTestOtp(emails[i + 1], sRes.body?.code)) || (await fetchTestOtp(emails[i]));
+        const vRes = await request(server)
+          .post('/api/auth/verify-email-change')
+          .send({
+            userId: uid,
+            otp: otpCode,
+            currentEmail: emails[i],
+            newEmail: emails[i + 1],
+            username: uName,
+          });
+        expect(vRes.status).toBe(200);
+      }
+
+      // 6th OTP request within the same hour MUST be blocked by the hourly cap (5/hour)
+      const sixthRes = await request(server)
+        .post('/api/auth/send-email-change-otp')
+        .send({
+          userId: uid,
+          currentEmail: emails[5],
+          newEmail: emails[6],
+          username: uName,
+          isUnverified: false,
+        });
+      expect(sixthRes.status).toBe(200);
+      expect(sixthRes.body.success).toBe(false);
+      expect(sixthRes.body.rateLimitExceeded).toBe(true);
+      expect(String(sixthRes.body.error)).toMatch(/5|الساعة|hour/i);
+
+      try {
+        await request(server).post('/api/auth/delete-account').send({ userId: uid, username: uName, email: emails[5] });
+      } catch {}
+    });
+  });
 
   afterAll(async () => {
     try {

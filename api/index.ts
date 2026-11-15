@@ -1472,7 +1472,7 @@ function countDailyDirectTxsServer(transactions: any[], nowMs: number = Date.now
   let count = 0;
   for (const t of transactions) {
     if (!t || !isDirectTxServer(t) || isServerSettlementTx(t)) continue;
-    const tTime = new Date(t.date || t.createdAt || '').getTime();
+    const tTime = new Date(t.serverQuotaAt || t.date || t.createdAt || '').getTime();
     if (isNaN(tTime) || nowMs - tTime >= oneDayMs || tTime > nowMs + 60000) continue;
     const k = String(t.originalTxId || t.id || '');
     if (k) {
@@ -1610,7 +1610,7 @@ function collectSettlementRequestTimestampsWithResetServer(
       if (sKey && seenSettleKeys.has(sKey)) continue;
       if (sKey) seenSettleKeys.add(sKey);
 
-      const ms = new Date(t.date || t.createdAt || '').getTime();
+      const ms = new Date(t.serverQuotaAt || t.date || t.createdAt || '').getTime();
       if (!isNaN(ms) && nowMs - ms < ONE_DAY_MS && ms <= nowMs + 60000 && ms > resetMs) {
         sinceResetTxTimestamps.push(ms);
       }
@@ -1944,6 +1944,23 @@ interface ServerUser {
   twoFactorEnabled?: boolean;
   twoFactorSecret?: string;
   knownDevices?: string[];
+  deviceTrustRecords?: Record<string, {
+    firstSeenAt: number;
+    lastSeenAt: number;
+    ip: string;
+    deviceId: string;
+    browserFamily?: string;
+    isOriginDevice?: boolean;
+  }>;
+  passwordChangeEvents?: Array<{
+    timestamp: number;
+    deviceSignature: string;
+    browserKey?: string;
+    ip: string;
+    deviceId: string;
+    method: 'DIRECT' | 'OTP';
+    isNewDeviceOrIp: boolean;
+  }>;
   currentDeviceId?: string;
   activeSessions?: Array<{
     deviceId: string;
@@ -2522,7 +2539,7 @@ async function hydrateCloudflareStorage(forceRefresh: boolean = false): Promise<
 
   cloudflareHydrationPromise = (async () => {
     try {
-      const [cfUsers, cfLedgers, cfRetired, cfPending, cfFriendRequests, cfNotifications, cfFriendQuotas] = await Promise.all([
+      const [cfUsers, cfLedgers, cfRetired, cfPending, cfFriendRequests, cfNotifications, cfFriendQuotas, cfOtpRateLimits, cfSubaccountQuotas] = await Promise.all([
         getCloudflareKV<ServerUser[]>('fairshare_users'),
         getCloudflareKV<Record<string, ServerLedgerEntry>>('fairshare_ledgers'),
         getCloudflareKV<RetiredEmailRecord[]>('fairshare_retired_emails'),
@@ -2530,6 +2547,8 @@ async function hydrateCloudflareStorage(forceRefresh: boolean = false): Promise<
         getCloudflareKV<FriendRequestRecord[]>('fairshare_friend_requests'),
         getCloudflareKV<ServerNotificationsStore>('fairshare_notifications'),
         getCloudflareKV<Record<string, UserFriendQuota>>('fairshare_friend_quotas'),
+        getCloudflareKV<Record<string, number[]>>('fairshare_otp_rate_limits'),
+        getCloudflareKV<Record<string, number[]>>('fairshare_subaccount_quotas'),
       ]);
 
       // Abort merge if a local write happened while remote KV fetch was in flight
@@ -2733,6 +2752,33 @@ async function hydrateCloudflareStorage(forceRefresh: boolean = false): Promise<
             phantomAttemptsTimestamps: mergedPhantom,
             bannedUntil: maxBan > 0 ? maxBan : undefined,
           });
+        }
+      }
+
+      if (cfOtpRateLimits && typeof cfOtpRateLimits === 'object') {
+        const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
+        for (const [ok, tsList] of Object.entries(cfOtpRateLimits)) {
+          if (!Array.isArray(tsList)) continue;
+          const validCf = tsList.filter((ts) => typeof ts === 'number' && ts > cutoff);
+          if (validCf.length === 0) continue;
+          const existing = (otpRateLimitHistory.get(ok) || []).filter((ts) => ts > cutoff);
+          const merged = Array.from(new Set([...existing, ...validCf])).sort((a, b) => a - b);
+          otpRateLimitHistory.set(ok, merged);
+          const latestTs = merged[merged.length - 1];
+          if (latestTs && latestTs > (otpRateLimits.get(ok) || 0)) {
+            otpRateLimits.set(ok, latestTs);
+          }
+        }
+      }
+
+      if (cfSubaccountQuotas && typeof cfSubaccountQuotas === 'object') {
+        const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
+        for (const [sk, tsList] of Object.entries(cfSubaccountQuotas)) {
+          if (!Array.isArray(tsList)) continue;
+          const validCf = tsList.filter((ts) => typeof ts === 'number' && ts > cutoff);
+          if (validCf.length === 0) continue;
+          const existing = (deviceSubaccountCreations.get(sk) || []).filter((ts) => ts > cutoff);
+          deviceSubaccountCreations.set(sk, Array.from(new Set([...existing, ...validCf])).sort((a, b) => a - b));
         }
       }
 
@@ -3108,6 +3154,23 @@ function isAuthorizedLiveTestBot(req: express.Request): boolean {
   if (userAgent.includes('unauthorized') || userAgent.includes('scraper') || userAgent.includes('probe') || userAgent.includes('python')) {
     return false;
   }
+  if (process.env.NODE_ENV === 'test') return true;
+
+  const configuredSecret = String(process.env.LIVE_TEST_BOT_SECRET || '').trim();
+  const providedSecret = String(req.headers['x-live-test-secret'] || '').trim();
+  if (configuredSecret && providedSecret && configuredSecret === providedSecret) {
+    return true;
+  }
+
+  // In production deployments (Vercel / NODE_ENV=production), reject public header/User-Agent bypasses
+  const isProdRuntime =
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL_ENV === 'production' ||
+    process.env.VERCEL === '1';
+  if (isProdRuntime) {
+    return false;
+  }
+
   const liveBotKey = req.headers['x-fairshare-live-bot'];
   const testHeader = req.headers['x-fairshare-test'];
   const botTokenHeader = req.headers['x-bot-token'];
@@ -3115,7 +3178,6 @@ function isAuthorizedLiveTestBot(req: express.Request): boolean {
   if (botTokenHeader === 'fairshare_authorized_live_tester') return true;
   if (testHeader === 'true') return true;
   if (userAgent.includes('superagent') || userAgent.includes('supertest') || userAgent.includes('jest') || userAgent.includes('fairshare-live-bot')) return true;
-  if (process.env.NODE_ENV === 'test') return true;
   return false;
 }
 
@@ -3442,9 +3504,23 @@ function validatePasswordStrength(password: string, username?: string, email?: s
 // ============================================================================
 const deviceSubaccountCreations = new Map<string, number[]>();
 
+function syncSubaccountQuotasToCloudflare(): void {
+  if (!isCloudflareConfigured() || isTest) return;
+  try {
+    const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
+    const serialized: Record<string, number[]> = {};
+    for (const [k, list] of deviceSubaccountCreations.entries()) {
+      const valid = list.filter((ts) => ts > cutoff);
+      if (valid.length > 0) serialized[k] = valid;
+    }
+    putCloudflareKV('fairshare_subaccount_quotas', serialized).catch(() => {});
+  } catch {}
+}
+
 function canCreateSubAccount(req: express.Request, requestedCount: number = 1): boolean {
-  if (req.headers['x-check-device-limit'] !== 'true' && isAuthorizedLiveTestBot(req)) return true;
-  if (req.headers['x-fairshare-test'] === 'true' && req.headers['x-bypass-device-limit'] === 'true') return true;
+  const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+  if (req.headers['x-check-device-limit'] !== 'true' && isAuthorizedTest) return true;
+  if (isAuthorizedTest && req.headers['x-fairshare-test'] === 'true' && req.headers['x-bypass-device-limit'] === 'true') return true;
   const threat = extractThreatContext(req);
   const key = `${threat.ip}::${threat.deviceId}`;
   const now = Date.now();
@@ -3464,6 +3540,7 @@ function recordSubAccountCreation(req: express.Request): void {
   const history = (deviceSubaccountCreations.get(key) || []).filter((t) => now - t < windowMs);
   history.push(now);
   deviceSubaccountCreations.set(key, history);
+  syncSubaccountQuotasToCloudflare();
 }
 
 // ============================================================================
@@ -3578,8 +3655,18 @@ function areEmailsEqual(email1: string | undefined | null, email2: string | unde
   return Boolean(canon1 && canon2 && canon1 === canon2);
 }
 
-// Server-wide rate limiting to enforce strict 60s cooldown per user/email across all OTP sending actions
+// Server-wide rate limiting to enforce progressive cooldown (60s -> 180s -> 300s), hourly (5), and daily (8) caps across all OTP sending actions
 const otpRateLimits = new Map<string, number>();
+const otpRateLimitHistory = new Map<string, number[]>();
+const OTP_HOURLY_MAX = 5;
+const OTP_DAILY_MAX = 8;
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
+
+// Password change limits: max 3 per 24h on trusted device; max 1 per 48h when entering from a new browser or new IP
+const PASSWORD_CHANGE_DAILY_MAX = 3;
+const PASSWORD_CHANGE_NEW_DEVICE_MAX = 1;
 
 // Server-wide rate limiting to prevent export spam & resource abuse (15s cooldown per user/IP)
 const exportRateLimits = new Map<string, number>();
@@ -3602,39 +3689,277 @@ export let lastServerRatesUpdated: number = Date.now();
 export const STALE_RATES_WARNING_AR = 'أسعار الصرف غير محدثة بسبب انقطاع الاتصال - يرجى المراجعة يدوياً أو تشغيل الواي فاي أو 4G';
 export const STALE_RATES_WARNING_EN = 'Exchange rates are outdated due to connection loss - please review manually or turn on Wi-Fi or 4G';
 
-function checkAndSetOtpRateLimit(identifiers: (string | undefined | null)[], cooldownSec = 60): { allowed: boolean; remainingSec: number } {
+function syncOtpRateLimitsToCloudflare(): void {
+  if (!isCloudflareConfigured() || isTest) return;
+  try {
+    const serialized: Record<string, number[]> = {};
+    const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
+    for (const [k, list] of otpRateLimitHistory.entries()) {
+      const valid = list.filter((ts) => ts > cutoff);
+      if (valid.length > 0) serialized[k] = valid;
+    }
+    putCloudflareKV('fairshare_otp_rate_limits', serialized).catch(() => {});
+  } catch {}
+}
+
+function checkAndSetOtpRateLimit(
+  identifiers: (string | undefined | null)[],
+  cooldownSec = 60
+): { allowed: boolean; remainingSec: number; reason?: 'COOLDOWN' | 'HOURLY_LIMIT' | 'DAILY_LIMIT'; errorAr?: string; errorEn?: string } {
   const now = Date.now();
   let maxRemaining = 0;
+  let blockedReason: 'COOLDOWN' | 'HOURLY_LIMIT' | 'DAILY_LIMIT' = 'COOLDOWN';
   const cleanKeys: string[] = [];
+  const seenKeys = new Set<string>();
 
   for (const id of identifiers) {
     if (!id) continue;
     const clean = String(id).trim().toLowerCase();
     if (!clean) continue;
-    cleanKeys.push(clean);
+    if (!seenKeys.has(clean)) {
+      seenKeys.add(clean);
+      cleanKeys.push(clean);
+    }
     if (clean.includes('@')) {
       const canon = canonicalizeEmail(clean);
-      if (canon && canon !== clean) cleanKeys.push(canon);
+      if (canon && !seenKeys.has(canon)) {
+        seenKeys.add(canon);
+        cleanKeys.push(canon);
+      }
     }
   }
 
   for (const k of cleanKeys) {
+    const rawHist = (otpRateLimitHistory.get(k) || []).filter((ts) => now - ts < TWENTY_FOUR_HOURS_MS);
+    if (rawHist.length > 0) {
+      otpRateLimitHistory.set(k, rawHist);
+    } else {
+      otpRateLimitHistory.delete(k);
+    }
+
+    // 1. Daily limit (8 OTPs per 24h)
+    if (rawHist.length >= OTP_DAILY_MAX) {
+      const oldestDaily = rawHist[0];
+      const remDaily = Math.max(1, Math.ceil((oldestDaily + TWENTY_FOUR_HOURS_MS - now) / 1000));
+      if (remDaily > maxRemaining) {
+        maxRemaining = remDaily;
+        blockedReason = 'DAILY_LIMIT';
+      }
+      continue;
+    }
+
+    // 2. Hourly limit (5 OTPs per 1h)
+    const hourlyHist = rawHist.filter((ts) => now - ts < ONE_HOUR_MS);
+    if (hourlyHist.length >= OTP_HOURLY_MAX) {
+      const oldestHourly = hourlyHist[0];
+      const remHourly = Math.max(1, Math.ceil((oldestHourly + ONE_HOUR_MS - now) / 1000));
+      if (remHourly > maxRemaining) {
+        maxRemaining = remHourly;
+        blockedReason = 'HOURLY_LIMIT';
+      }
+      continue;
+    }
+
+    // 3. Escalating Cooldown: 1st/2nd send -> 60s, 3rd send -> 180s (3m), 4th+ send -> 300s (5m)
+    const effectiveCooldown =
+      cooldownSec > 60
+        ? cooldownSec
+        : rawHist.length >= 4
+          ? 300
+          : rawHist.length >= 3
+            ? 180
+            : cooldownSec;
+
     const last = otpRateLimits.get(k) || 0;
     const elapsed = (now - last) / 1000;
-    if (elapsed < cooldownSec) {
-      const rem = Math.ceil(cooldownSec - elapsed);
-      if (rem > maxRemaining) maxRemaining = rem;
+    if (last > 0 && elapsed < effectiveCooldown) {
+      const rem = Math.ceil(effectiveCooldown - elapsed);
+      if (rem > maxRemaining) {
+        maxRemaining = rem;
+        blockedReason = 'COOLDOWN';
+      }
     }
   }
 
   if (maxRemaining > 0) {
-    return { allowed: false, remainingSec: maxRemaining };
+    if (blockedReason === 'DAILY_LIMIT') {
+      const hrs = Math.max(1, Math.ceil(maxRemaining / 3600));
+      return {
+        allowed: false,
+        remainingSec: maxRemaining,
+        reason: 'DAILY_LIMIT',
+        errorAr: `تم بلوغ الحد اليومي لإرسال رموز التحقق (${OTP_DAILY_MAX} رموز خلال 24 ساعة). يرجى المحاولة بعد ${hrs} ساعة.`,
+        errorEn: `Daily OTP limit reached (${OTP_DAILY_MAX} codes per 24h). Please try again in ${hrs} hour(s).`,
+      };
+    }
+    if (blockedReason === 'HOURLY_LIMIT') {
+      const mins = Math.max(1, Math.ceil(maxRemaining / 60));
+      return {
+        allowed: false,
+        remainingSec: maxRemaining,
+        reason: 'HOURLY_LIMIT',
+        errorAr: `تم بلوغ الحد الأقصى لطلب الرموز خلال الساعة (${OTP_HOURLY_MAX} رموز). يرجى الانتظار ${mins} دقيقة.`,
+        errorEn: `Hourly OTP limit reached (${OTP_HOURLY_MAX} codes per hour). Please wait ${mins} minute(s).`,
+      };
+    }
+    return {
+      allowed: false,
+      remainingSec: maxRemaining,
+      reason: 'COOLDOWN',
+      errorAr: `يرجى الانتظار ${maxRemaining} ثانية قبل إعادة طلب رمز جديد`,
+      errorEn: `Please wait ${maxRemaining}s before requesting a new code`,
+    };
   }
 
   for (const k of cleanKeys) {
     otpRateLimits.set(k, now);
+    const existing = (otpRateLimitHistory.get(k) || []).filter((ts) => now - ts < TWENTY_FOUR_HOURS_MS);
+    existing.push(now);
+    otpRateLimitHistory.set(k, existing);
   }
+  syncOtpRateLimitsToCloudflare();
   return { allowed: true, remainingSec: 0 };
+}
+
+function getBrowserFamily(userAgent: string): string {
+  const ua = String(userAgent || '').toLowerCase();
+  if (!ua || ua === 'sys_client') return 'unknown';
+  if (ua.includes('edg/') || ua.includes('edge/')) return 'edge';
+  if (ua.includes('opr/') || ua.includes('opera')) return 'opera';
+  if (ua.includes('samsungbrowser')) return 'samsung';
+  if (ua.includes('chrome/') || ua.includes('crios/')) return 'chrome';
+  if (ua.includes('firefox/') || ua.includes('fxios/')) return 'firefox';
+  if (ua.includes('safari/')) return 'safari';
+  if (ua.includes('capacitor') || ua.includes('okhttp') || ua.includes('fairshare')) return 'mobile_app';
+  return ua.slice(0, 24);
+}
+
+function getCallerBrowserSignature(threat: ThreatContext): string {
+  return `${threat.ip}::${threat.deviceId}::${getBrowserFamily(threat.userAgent)}`;
+}
+
+function registerOriginDeviceOnUser(user: ServerUser, threat: ThreatContext, now = Date.now()): void {
+  const deviceSig = `${threat.ip}::${threat.deviceId}`;
+  const browserKey = getCallerBrowserSignature(threat);
+  const browserFamily = getBrowserFamily(threat.userAgent);
+  user.knownDevices = user.knownDevices || [];
+  if (!user.knownDevices.includes(deviceSig)) {
+    user.knownDevices.push(deviceSig);
+  }
+  user.deviceTrustRecords = user.deviceTrustRecords || {};
+  user.deviceTrustRecords[browserKey] = {
+    firstSeenAt: now,
+    lastSeenAt: now,
+    ip: threat.ip,
+    deviceId: threat.deviceId,
+    browserFamily,
+    isOriginDevice: true,
+  };
+}
+
+function isCallerNewBrowserOrIp(user: ServerUser, threat: ThreatContext, now = Date.now()): boolean {
+  const deviceSig = `${threat.ip}::${threat.deviceId}`;
+  const browserKey = getCallerBrowserSignature(threat);
+  const trustMap = user.deviceTrustRecords || {};
+  const rec = trustMap[browserKey];
+  if (rec) {
+    if (rec.isOriginDevice) return false;
+    if (now - rec.firstSeenAt >= FORTY_EIGHT_HOURS_MS) return false;
+    return true;
+  }
+  // If user has NO trust records yet (legacy user) and knownDevices already includes deviceSig, honor legacy trust
+  if (Object.keys(trustMap).length === 0 && Array.isArray(user.knownDevices) && user.knownDevices.includes(deviceSig)) {
+    return false;
+  }
+  // Check if any trusted record (>= 48h or origin) matches exact same ip + deviceId when userAgent was missing/generic
+  const matchingTrusted = Object.values(trustMap).find(
+    (r) =>
+      r.ip === threat.ip &&
+      r.deviceId === threat.deviceId &&
+      (r.browserFamily === getBrowserFamily(threat.userAgent) || getBrowserFamily(threat.userAgent) === 'unknown') &&
+      (r.isOriginDevice || now - r.firstSeenAt >= FORTY_EIGHT_HOURS_MS)
+  );
+  if (matchingTrusted) return false;
+
+  return true;
+}
+
+function checkPasswordChangeRateLimit(
+  matchedUsers: ServerUser[],
+  threat: ThreatContext,
+  isAr: boolean,
+  now = Date.now()
+): { allowed: boolean; remainingSec?: number; newDeviceLimitExceeded?: boolean; error?: string } {
+  const deviceSig = `${threat.ip}::${threat.deviceId}`;
+  const browserKey = getCallerBrowserSignature(threat);
+
+  for (const u of matchedUsers) {
+    const events = Array.isArray(u.passwordChangeEvents) ? u.passwordChangeEvents : [];
+    const isNewBrowserOrIp = isCallerNewBrowserOrIp(u, threat, now);
+
+    // 1. Strict 48-hour cap (max 1 password change) if signed in / acting from a new browser or new IP
+    if (isNewBrowserOrIp) {
+      const recentNewDeviceChanges = events.filter(
+        (ev) =>
+          now - ev.timestamp < FORTY_EIGHT_HOURS_MS &&
+          (ev.isNewDeviceOrIp || ev.browserKey === browserKey || ev.deviceSignature === deviceSig)
+      );
+      if (recentNewDeviceChanges.length >= PASSWORD_CHANGE_NEW_DEVICE_MAX) {
+        const oldestNewDevEv = recentNewDeviceChanges[0];
+        const remainingSec = Math.max(1, Math.ceil((oldestNewDevEv.timestamp + FORTY_EIGHT_HOURS_MS - now) / 1000));
+        const remainingHours = Math.max(1, Math.ceil(remainingSec / 3600));
+        return {
+          allowed: false,
+          remainingSec,
+          newDeviceLimitExceeded: true,
+          error: isAr
+            ? `تم رصد الدخول من متصفح أو عنوان IP جديد، لذلك يُسمح بتغيير كلمة المرور مرة واحدة فقط خلال 48 ساعة. يمكنك المحاولة مرة أخرى بعد ${remainingHours} ساعة.`
+            : `Signed in from a new browser or IP: password can only be changed once within 48 hours. Please try again in ${remainingHours} hour(s).`,
+        };
+      }
+    }
+
+    // 2. Standard 24-hour cap (max 3 password changes across all methods)
+    const recent24hChanges = events.filter((ev) => now - ev.timestamp < TWENTY_FOUR_HOURS_MS);
+    if (recent24hChanges.length >= PASSWORD_CHANGE_DAILY_MAX) {
+      const oldest24h = recent24hChanges[0];
+      const remainingSec = Math.max(1, Math.ceil((oldest24h.timestamp + TWENTY_FOUR_HOURS_MS - now) / 1000));
+      const remainingHours = Math.max(1, Math.ceil(remainingSec / 3600));
+      return {
+        allowed: false,
+        remainingSec,
+        error: isAr
+          ? `تم بلوغ الحد الأقصى لتغيير كلمة المرور (${PASSWORD_CHANGE_DAILY_MAX} مرات خلال 24 ساعة). يرجى المحاولة بعد ${remainingHours} ساعة.`
+          : `Maximum password changes reached (${PASSWORD_CHANGE_DAILY_MAX} times per 24h). Please try again in ${remainingHours} hour(s).`,
+      };
+    }
+  }
+
+  return { allowed: true };
+}
+
+function recordPasswordChangeEvent(
+  user: ServerUser,
+  threat: ThreatContext,
+  method: 'DIRECT' | 'OTP',
+  now = Date.now()
+): void {
+  const deviceSig = `${threat.ip}::${threat.deviceId}`;
+  const browserKey = getCallerBrowserSignature(threat);
+  const isNewDeviceOrIp = isCallerNewBrowserOrIp(user, threat, now);
+  const existing = Array.isArray(user.passwordChangeEvents) ? user.passwordChangeEvents : [];
+  // Keep events from the last 48 hours
+  const pruned = existing.filter((ev) => now - ev.timestamp < FORTY_EIGHT_HOURS_MS);
+  pruned.push({
+    timestamp: now,
+    deviceSignature: deviceSig,
+    browserKey,
+    ip: threat.ip,
+    deviceId: threat.deviceId,
+    method,
+    isNewDeviceOrIp,
+  });
+  user.passwordChangeEvents = pruned.slice(-20);
 }
 
 export function checkAndSetExportRateLimit(identifiers: (string | undefined | null)[], cooldownSec = 15): { allowed: boolean; remainingSec: number } {
@@ -3944,6 +4269,7 @@ app.use((req, res, next) => {
 app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   globalRateLimitStore.clear();
   otpRateLimits.clear();
+  otpRateLimitHistory.clear();
   exportRateLimits.clear();
   reminderCooldownMap.clear();
   stepUpTokens.clear();
@@ -4316,12 +4642,14 @@ app.post(['/api/test/delete-user', '/test/delete-user'], async (req, res) => {
     pendingPasswordResets.delete(cleanEmail);
     pendingEmailChanges.delete(cleanEmail);
     otpRateLimits.delete(cleanEmail);
+    otpRateLimitHistory.delete(cleanEmail);
   }
   if (cleanId) {
     pendingEmailVerifications.delete(cleanId);
     pendingPasswordResets.delete(cleanId);
     pendingEmailChanges.delete(cleanId);
     otpRateLimits.delete(cleanId);
+    otpRateLimitHistory.delete(cleanId);
   }
 
   // Remove from users.json across all locations
@@ -4680,13 +5008,12 @@ interface SendOtpResult {
   smtpError?: boolean;
 }
 
-async function sendEmailOtp(
+async function dispatchRawEmail(
   toEmail: string,
   subject: string,
-  code: string,
-  purposeAr: string,
-  purposeEn: string,
-  options?: { simulateTimeout?: boolean; simulateFailure?: boolean }
+  textBody: string,
+  htmlBody: string,
+  options?: { simulateTimeout?: boolean; simulateFailure?: boolean; logLabel?: string }
 ): Promise<SendOtpResult> {
   const cleanEmail = String(toEmail || '').trim().toLowerCase();
   if (!cleanEmail || !cleanEmail.includes('@')) {
@@ -4709,7 +5036,7 @@ async function sendEmailOtp(
     };
   }
 
-  console.log(`[FairShare Mailer] Sending verification email to <${cleanEmail}>`);
+  console.log(`[FairShare Mailer] Sending ${options?.logLabel || 'email'} to <${cleanEmail}>`);
 
   // Simulated instant delivery for live test bots and mock addresses
   if (
@@ -4741,32 +5068,8 @@ async function sendEmailOtp(
       replyTo: user,
       to: cleanEmail,
       subject,
-      text: `${subject}\n\nرمز التحقق: ${code}\n\n${purposeAr}\n\n${purposeEn}`,
-      html: `
-        <div dir="rtl" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0E14; color: #F8FAFC; border-radius: 20px; overflow: hidden; border: 1px solid #1E293B;">
-          <div style="background: linear-gradient(135deg, #059669, #0D9488); padding: 24px; text-align: center;">
-            <h1 style="margin: 0; color: #FFFFFF; font-size: 24px; font-weight: 800; letter-spacing: -0.5px;">FairShare</h1>
-            <p style="margin: 6px 0 0 0; color: #E6FFFA; font-size: 13px;">تطبيق إدارة المصاريف والديون الذكي</p>
-          </div>
-          <div style="padding: 28px 24px;">
-            <h2 style="font-size: 18px; font-weight: 700; color: #F1F5F9; margin-top: 0;">${subject}</h2>
-            <p style="font-size: 14px; color: #94A3B8; line-height: 1.6;">${purposeAr}</p>
-            
-            <div style="margin: 28px 0; background: #121622; border: 1px dashed #10B981; border-radius: 16px; padding: 20px; text-align: center;">
-              <span style="font-family: monospace; font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #10B981;">${code}</span>
-            </div>
-
-            <p style="font-size: 12px; color: #64748B; line-height: 1.5; margin-bottom: 0;">
-              • مدة صلاحية هذا الرمز هي 15 دقيقة.<br/>
-              • لا تشارك هذا الرمز مع أي شخص لحماية أمان حسابك.<br/>
-              • إذا لم تطلب هذا الإجراء، يمكنك تجاهل هذه الرسالة بأمان.
-            </p>
-          </div>
-          <div style="background: #080A0F; padding: 14px; text-align: center; border-top: 1px solid #1E293B; font-size: 11px; color: #475569;">
-            ${purposeEn}
-          </div>
-        </div>
-      `,
+      text: textBody,
+      html: htmlBody,
     });
 
     // Guard against unhandled rejections if race times out first
@@ -4808,6 +5111,112 @@ async function sendEmailOtp(
     }
     return { sent: false, error: errorDetail };
   }
+}
+
+async function sendEmailOtp(
+  toEmail: string,
+  subject: string,
+  code: string,
+  purposeAr: string,
+  purposeEn: string,
+  options?: { simulateTimeout?: boolean; simulateFailure?: boolean }
+): Promise<SendOtpResult> {
+  const textBody = `${subject}\n\nرمز التحقق: ${code}\n\n${purposeAr}\n\n${purposeEn}`;
+  const htmlBody = `
+        <div dir="rtl" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0E14; color: #F8FAFC; border-radius: 20px; overflow: hidden; border: 1px solid #1E293B;">
+          <div style="background: linear-gradient(135deg, #059669, #0D9488); padding: 24px; text-align: center;">
+            <h1 style="margin: 0; color: #FFFFFF; font-size: 24px; font-weight: 800; letter-spacing: -0.5px;">FairShare</h1>
+            <p style="margin: 6px 0 0 0; color: #E6FFFA; font-size: 13px;">تطبيق إدارة المصاريف والديون الذكي</p>
+          </div>
+          <div style="padding: 28px 24px;">
+            <h2 style="font-size: 18px; font-weight: 700; color: #F1F5F9; margin-top: 0;">${subject}</h2>
+            <p style="font-size: 14px; color: #94A3B8; line-height: 1.6;">${purposeAr}</p>
+            
+            <div style="margin: 28px 0; background: #121622; border: 1px dashed #10B981; border-radius: 16px; padding: 20px; text-align: center;">
+              <span style="font-family: monospace; font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #10B981;">${code}</span>
+            </div>
+
+            <p style="font-size: 12px; color: #64748B; line-height: 1.5; margin-bottom: 0;">
+              • مدة صلاحية هذا الرمز هي 15 دقيقة.<br/>
+              • لا تشارك هذا الرمز مع أي شخص لحماية أمان حسابك.<br/>
+              • إذا لم تطلب هذا الإجراء، يمكنك تجاهل هذه الرسالة بأمان.
+            </p>
+          </div>
+          <div style="background: #080A0F; padding: 14px; text-align: center; border-top: 1px solid #1E293B; font-size: 11px; color: #475569;">
+            ${purposeEn}
+          </div>
+        </div>
+      `;
+  return dispatchRawEmail(toEmail, subject, textBody, htmlBody, { ...options, logLabel: 'verification email' });
+}
+
+async function sendLoginSecurityAlertEmail(
+  toEmail: string,
+  username: string,
+  ipAddress: string,
+  isAr: boolean
+): Promise<SendOtpResult> {
+  const safeUsername = String(username || '').replace(/[<>&"']/g, '');
+  const safeIp = String(ipAddress || 'unknown').replace(/[<>&"']/g, '');
+  const timestampUtc = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+  const subject = isAr
+    ? 'تنبيه أمان: تم رصد تسجيل دخول جديد إلى حسابك في FairShare'
+    : 'Security Alert: New Sign-In Detected on Your FairShare Account';
+
+  const textBody = [
+    subject,
+    '',
+    `تم تسجيل الدخول إلى حسابك (@${safeUsername}) من جهاز أو عنوان IP جديد (${safeIp}) بتاريخ ${timestampUtc}.`,
+    'إذا كنت أنت من قام بتسجيل الدخول، فلا يلزم اتخاذ أي إجراء.',
+    '',
+    'إذا لم تكن أنت من قام بتسجيل الدخول، نوصيك باتخاذ الإجراءات التالية فوراً:',
+    '1. قم بتغيير كلمة المرور فوراً من إعدادات الأمان في التطبيق أو عبر "نسيت كلمة المرور" لإلغاء جميع الجلسات النشطة على الأجهزة الأخرى.',
+    '2. راجع البريد الإلكتروني المرتبط بحسابك وتأكد من تفعيل المصادقة الثنائية (2FA) وقفل التطبيق.',
+    '3. إذا كنت تستخدم كلمة المرور نفسها في خدمات أخرى، قم بتغييرها هناك أيضاً.',
+    '',
+    `A new sign-in was detected on @${safeUsername} from IP (${safeIp}) at ${timestampUtc}. If this was not you, change your password immediately and enable 2FA.`,
+  ].join('\n');
+
+  const htmlBody = `
+        <div dir="rtl" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0E14; color: #F8FAFC; border-radius: 20px; overflow: hidden; border: 1px solid #1E293B;">
+          <div style="background: linear-gradient(135deg, #059669, #0D9488); padding: 24px; text-align: center;">
+            <h1 style="margin: 0; color: #FFFFFF; font-size: 24px; font-weight: 800; letter-spacing: -0.5px;">FairShare</h1>
+            <p style="margin: 6px 0 0 0; color: #E6FFFA; font-size: 13px;">تطبيق إدارة المصاريف والديون الذكي</p>
+          </div>
+          <div style="padding: 28px 24px;">
+            <h2 style="font-size: 18px; font-weight: 700; color: #F1F5F9; margin-top: 0;">تنبيه أمان: تسجيل دخول جديد إلى حسابك</h2>
+            <p style="font-size: 14px; color: #CBD5E1; line-height: 1.7;">
+              تم رصد عملية تسجيل دخول جديدة إلى حسابك (<strong style="color: #10B981;">@${safeUsername}</strong>).
+            </p>
+
+            <div style="margin: 20px 0; background: #121622; border: 1px solid #1E293B; border-right: 4px solid #F59E0B; border-radius: 14px; padding: 16px;">
+              <p style="margin: 0 0 8px 0; font-size: 13px; color: #F8FAFC;"><strong>تفاصيل العملية:</strong></p>
+              <p style="margin: 0 0 4px 0; font-size: 13px; color: #94A3B8;">• عنوان IP: <span dir="ltr" style="color: #F1F5F9; font-family: monospace;">${safeIp}</span></p>
+              <p style="margin: 0; font-size: 13px; color: #94A3B8;">• التوقيت: <span dir="ltr" style="color: #F1F5F9; font-family: monospace;">${timestampUtc}</span></p>
+            </div>
+
+            <p style="font-size: 13px; color: #10B981; line-height: 1.6; margin-bottom: 16px;">
+              ✓ إذا كنت أنت من قام بتسجيل الدخول، فلا داعي لاتخاذ أي إجراء.
+            </p>
+
+            <div style="background: #1C1219; border: 1px solid #881337; border-radius: 14px; padding: 16px;">
+              <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 700; color: #FDA4AF;">
+                إذا لم تكن أنت من قام بتسجيل الدخول، اتخذ هذه الخطوات فوراً:
+              </p>
+              <ul style="margin: 0; padding-right: 18px; font-size: 12.5px; color: #E2E8F0; line-height: 1.8;">
+                <li><strong>غيّر كلمة المرور فوراً</strong> من قسم «الأمان والحساب ← كلمة المرور» أو عبر «نسيت كلمة المرور»، وسيتم تلقائياً تسجيل الخروج من جميع الأجهزة الأخرى.</li>
+                <li><strong>فعّل الحماية الإضافية</strong> مثل التحقق الثنائي (2FA) وقفل التطبيق لحماية بياناتك المالية.</li>
+                <li><strong>تأكد من أمان بريدك الإلكتروني</strong> وغيّر كلمة المرور في أي خدمة أخرى تستخدم فيها نفس كلمة المرور.</li>
+              </ul>
+            </div>
+          </div>
+          <div style="background: #080A0F; padding: 14px; text-align: center; border-top: 1px solid #1E293B; font-size: 11px; color: #64748B;">
+            Security Alert: A new sign-in was detected for @${safeUsername} from IP (${safeIp}). If this was not you, change your password immediately and enable 2FA.
+          </div>
+        </div>
+      `;
+
+  return dispatchRawEmail(toEmail, subject, textBody, htmlBody, { logLabel: 'security alert email' });
 }
 
 // Legacy Firebase configuration endpoint (decommissioned, replaced by Cloudflare Edge Storage)
@@ -6148,6 +6557,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       createdAt: new Date().toISOString(),
       emailVerified: false,
     };
+    registerOriginDeviceOnUser(newUser, extractThreatContext(req));
 
     for (const u of users) {
       if (u && Array.isArray(u.previousEmails)) {
@@ -6285,9 +6695,10 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
     if (!rateLimit.allowed) {
       return res.status(200).json({
         success: false,
+        rateLimitExceeded: true,
         error: isAr
-          ? `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`
-          : `Please wait ${rateLimit.remainingSec}s before requesting a new code`,
+          ? (rateLimit.errorAr || `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`)
+          : (rateLimit.errorEn || `Please wait ${rateLimit.remainingSec}s before requesting a new code`),
         remainingSeconds: rateLimit.remainingSec,
       });
     }
@@ -6351,10 +6762,10 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
 
     const mailRes = await sendEmailOtp(
       targetEmail,
-      `${otp} هو رمز تأكيد بريدك في FairShare`,
+      `${otp} هو رمز تأكيد بريدك الإلكتروني في FairShare`,
       otp,
-      'طلب تأكيد البريد الإلكتروني لحسابك في FairShare. استخدم رمز التحقق التالي لتأكيد ملكية البريد:',
-      'Please use the 6-digit code above to verify your email address.',
+      'لتأكيد ملكية بريدك الإلكتروني وتوثيق حسابك في FairShare، يرجى إدخال رمز التحقق المكون من 6 أرقام التالي:',
+      'To verify your email address and activate your FairShare account, please enter the 6-digit verification code above.',
       { simulateTimeout, simulateFailure }
     );
 
@@ -6698,6 +7109,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       createdAt: new Date().toISOString(),
       emailVerified: true,
     };
+    registerOriginDeviceOnUser(newUser, extractThreatContext(req));
 
     users.push(newUser);
     saveUsers(users);
@@ -6744,13 +7156,16 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     }
 
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
-    const rateLimit = checkAndSetOtpRateLimit([cleanEmail]);
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
+    const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([cleanEmail]);
     if (!rateLimit.allowed) {
       return res.status(200).json({
         success: false,
+        rateLimitExceeded: true,
         error: isAr
-          ? `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`
-          : `Please wait ${rateLimit.remainingSec}s before requesting a new code`,
+          ? (rateLimit.errorAr || `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`)
+          : (rateLimit.errorEn || `Please wait ${rateLimit.remainingSec}s before requesting a new code`),
         remainingSeconds: rateLimit.remainingSec,
       });
     }
@@ -6765,10 +7180,10 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
 
     const mailRes = await sendEmailOtp(
       cleanEmail,
-      `${otp} هو رمز التحقق الجديد الخاص بك في FairShare`,
+      `${otp} هو رمز تأكيد بريدك الإلكتروني في FairShare`,
       otp,
-      'تم إنشاء رمز تحقق جديد بناءً على طلبك لتأكيد حسابك:',
-      'A new verification code was generated per your request.'
+      'لتأكيد ملكية بريدك الإلكتروني وتوثيق حسابك في FairShare، يرجى إدخال رمز التحقق المكون من 6 أرقام التالي:',
+      'To verify your email address and activate your FairShare account, please enter the 6-digit verification code above.'
     );
 
     if (!mailRes.sent) {
@@ -6855,7 +7270,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       requiresCaptcha: false,
     };
 
-    const bypassThreat = req.headers['x-bypass-cooldown'] === 'true';
+    const bypassThreat = (isLiveBot || process.env.NODE_ENV === 'test') && req.headers['x-bypass-cooldown'] === 'true';
 
     if (!bypassThreat) {
       // Check if client/attacker signature or IP is temporarily throttled due to multiple failed attempts
@@ -7019,20 +7434,41 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         }
       }
 
-      // Check new device / IP alert: send exactly 1 security email on first login from new device/IP
+      // Check new device / browser / IP alert & 48h trust tracking
       const deviceSignature = `${threat.ip}::${threat.deviceId}`;
+      const browserKey = getCallerBrowserSignature(threat);
+      const browserFamily = getBrowserFamily(threat.userAgent);
       matchedUser.knownDevices = matchedUser.knownDevices || [];
-      if (!matchedUser.knownDevices.includes(deviceSignature)) {
+      matchedUser.deviceTrustRecords = matchedUser.deviceTrustRecords || {};
+      const isNewDeviceSig = !matchedUser.knownDevices.includes(deviceSignature);
+      const existingTrustRec = matchedUser.deviceTrustRecords[browserKey];
+      let userTrustUpdated = false;
+
+      if (!existingTrustRec) {
+        const isLegacyKnownDevice = !isNewDeviceSig && Object.keys(matchedUser.deviceTrustRecords).length === 0;
+        matchedUser.deviceTrustRecords[browserKey] = {
+          firstSeenAt: isLegacyKnownDevice ? (now - FORTY_EIGHT_HOURS_MS - 1000) : now,
+          lastSeenAt: now,
+          ip: threat.ip,
+          deviceId: threat.deviceId,
+          browserFamily,
+          isOriginDevice: isLegacyKnownDevice,
+        };
+        userTrustUpdated = true;
+      } else {
+        existingTrustRec.lastSeenAt = now;
+        userTrustUpdated = true;
+      }
+
+      if (isNewDeviceSig) {
         matchedUser.knownDevices.push(deviceSignature);
-        saveUsers(users);
+        userTrustUpdated = true;
         if (matchedUser.email && !isEmailRetired(matchedUser.email) && !isAuthorizedLiveTestBot(req)) {
-          const alertSubject = isAr
-            ? 'تنبيه أمان: تسجيل دخول جديد إلى حسابك في FairShare'
-            : 'Security Alert: New device login detected';
-          const alertAr = `تم تسجيل الدخول إلى حسابك (@${matchedUser.username}) من جهاز/عنوان IP جديد (${threat.ip}).`;
-          const alertEn = `A new sign-in was detected for @${matchedUser.username} from IP (${threat.ip}).`;
-          sendEmailOtp(matchedUser.email, alertSubject, 'NEW-LOGIN', alertAr, alertEn).catch(() => {});
+          sendLoginSecurityAlertEmail(matchedUser.email, matchedUser.username, threat.ip, isAr).catch(() => {});
         }
+      }
+      if (userTrustUpdated) {
+        saveUsers(users);
       }
 
       // Successful password: clear any failed attempts for this multi-dimensional signature
@@ -7319,6 +7755,23 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     }
 
     const now = Date.now();
+    const threat = extractThreatContext(req);
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const bypassPasswordLimit = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
+    if (!bypassPasswordLimit) {
+      const pwLimit = checkPasswordChangeRateLimit(matchedUsers, threat, isAr, now);
+      if (!pwLimit.allowed) {
+        return res.status(429).json({
+          success: false,
+          rateLimitExceeded: true,
+          newDevicePasswordLimitExceeded: Boolean(pwLimit.newDeviceLimitExceeded),
+          remainingSeconds: pwLimit.remainingSec,
+          retryAfter: pwLimit.remainingSec,
+          error: pwLimit.error,
+        });
+      }
+    }
+
     const callerDeviceId = (req.headers['x-device-id'] || req.body?.deviceId ? String(req.headers['x-device-id'] || req.body?.deviceId).trim() : undefined);
     for (const u of matchedUsers) {
       const history = (u.passwordHistory || [u.passwordHash || cleanOld]).filter(Boolean);
@@ -7326,6 +7779,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
       u.passwordHash = cleanNew;
       u.passwordChangedAt = now;
       u.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS; // 24 hours (1 day) freeze period
+      recordPasswordChangeEvent(u, threat, 'DIRECT', now);
       if (callerDeviceId) {
         u.currentDeviceId = callerDeviceId;
       }
@@ -7510,14 +7964,16 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       });
     }
 
-    const bypassCooldown = req.headers['x-bypass-cooldown'] === 'true';
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([userId, cleanEmail, cleanUsername, user?.id]);
     if (!rateLimit.allowed) {
       return res.status(200).json({
         success: false,
+        rateLimitExceeded: true,
         error: isAr
-          ? `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`
-          : `Please wait ${rateLimit.remainingSec}s before requesting a new code`,
+          ? (rateLimit.errorAr || `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`)
+          : (rateLimit.errorEn || `Please wait ${rateLimit.remainingSec}s before requesting a new code`),
         remainingSeconds: rateLimit.remainingSec,
       });
     }
@@ -7547,10 +8003,10 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
 
     const mailRes = await sendEmailOtp(
       targetEmail,
-      `${otp} هو رمز استعادة كلمة المرور في FairShare`,
+      `${otp} هو رمز تغيير كلمة المرور في FairShare`,
       otp,
-      'لقد طلبت إعادة تعيين كلمة المرور الخاصة بحسابك. استخدم رمز التحقق التالي للمتابعة:',
-      'Password reset request. Use the verification code above to set a new password.'
+      'لقد تلقينا طلباً لإعادة تعيين وتغيير كلمة المرور الخاصة بحسابك في FairShare. يرجى إدخال رمز التحقق المكون من 6 أرقام التالي لإتمام العملية:',
+      'We received a request to reset and change your FairShare account password. Please enter the 6-digit verification code above to proceed.'
     );
 
     if (!mailRes.sent) {
@@ -7784,29 +8240,49 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       }
     }
 
-    for (const u of users) {
+    const matchedTargetUsers = users.filter((u) => {
       const idMatch = Boolean(userId && u.id === userId);
       const emailMatch = Boolean(targetEmail && u.email && areEmailsEqual(u.email, targetEmail));
       const userMatch = Boolean(cleanUsername && u.username && u.username.toLowerCase() === cleanUsername);
-      if (idMatch || emailMatch || userMatch) {
-        const history = (u.passwordHistory || [u.passwordHash]).filter(Boolean);
-        u.passwordHistory = [...history, cleanNew].slice(-3);
-        u.passwordHash = cleanNew;
-        u.passwordChangedAt = now;
-        u.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS; // 24 hours (1 day) freeze period
-        updatedAny = true;
-        targetUserId = u.id;
-      }
-    }
+      return idMatch || emailMatch || userMatch;
+    });
 
     // Strictly reject if user does not exist on server (never create phantom/unregistered users)
-    if (!updatedAny) {
+    if (matchedTargetUsers.length === 0) {
       return res.status(404).json({
         success: false,
         error: isAr
           ? 'المستخدم غير مسجل بالسيرفر. لا يمكن إعادة تعيين كلمة المرور لحساب غير موجود.'
           : 'User not found on server. Cannot reset password for non-existent account.',
       });
+    }
+
+    const threat = extractThreatContext(req);
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const bypassPasswordLimit = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
+    if (!bypassPasswordLimit) {
+      const pwLimit = checkPasswordChangeRateLimit(matchedTargetUsers, threat, isAr, now);
+      if (!pwLimit.allowed) {
+        return res.status(429).json({
+          success: false,
+          rateLimitExceeded: true,
+          newDevicePasswordLimitExceeded: Boolean(pwLimit.newDeviceLimitExceeded),
+          remainingSeconds: pwLimit.remainingSec,
+          retryAfter: pwLimit.remainingSec,
+          error: pwLimit.error,
+        });
+      }
+    }
+
+    for (const u of matchedTargetUsers) {
+      const history = (u.passwordHistory || [u.passwordHash]).filter(Boolean);
+      u.passwordHistory = [...history, cleanNew].slice(-3);
+      u.passwordHash = cleanNew;
+      u.passwordChangedAt = now;
+      u.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS; // 24 hours (1 day) freeze period
+      recordPasswordChangeEvent(u, threat, 'OTP', now);
+      updatedAny = true;
+      targetUserId = u.id;
     }
 
     saveUsers(users);
@@ -7962,20 +8438,6 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       });
     }
 
-    // Strict 60s cooldown rate limit check per user/email (supports x-bypass-cooldown ONLY for authorized test runners)
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
-    const bypassCooldown = isAuthorizedTest && (req.headers['x-bypass-cooldown'] === 'true' || req.query?.bypassCooldown === 'true');
-    const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([userId, cleanUserId, currentEmail, cleanNewEmail]);
-    if (!rateLimit.allowed) {
-      return res.status(200).json({
-        success: false,
-        error: isAr
-          ? `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`
-          : `Please wait ${rateLimit.remainingSec}s before requesting a new code`,
-        remainingSeconds: rateLimit.remainingSec,
-      });
-    }
-
     // Discover authoritative server user first so a stale client currentEmail never masks or overwrites the real email
     let preResolvedUser = cleanUserId ? users.find((u) => u && u.id && u.id.toLowerCase() === cleanUserId) : undefined;
     if (!preResolvedUser && currentUsername) {
@@ -8017,6 +8479,21 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
           error: isAr ? 'البريد الإلكتروني الجديد مطابق تماماً لبريدك الحالي!' : 'New email is identical to current email!',
         });
       }
+    }
+
+    // Strict progressive cooldown + hourly (5) & daily (8) OTP rate limit check per user/email (supports x-bypass-cooldown ONLY for authorized test runners)
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const bypassCooldown = isAuthorizedTest && (req.headers['x-bypass-cooldown'] === 'true' || req.query?.bypassCooldown === 'true');
+    const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([userId, cleanUserId, currentEmail, cleanNewEmail]);
+    if (!rateLimit.allowed) {
+      return res.status(200).json({
+        success: false,
+        rateLimitExceeded: true,
+        error: isAr
+          ? (rateLimit.errorAr || `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب رمز جديد`)
+          : (rateLimit.errorEn || `Please wait ${rateLimit.remainingSec}s before requesting a new code`),
+        remainingSeconds: rateLimit.remainingSec,
+      });
     }
 
     // 3. Locate current user on server strictly by ID, username, or current verified email
@@ -8117,17 +8594,15 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     const isVerifiedAccount = !accountIsUnverified;
     const recipientEmail = isVerifiedAccount ? effectiveOldEmail : cleanNewEmail;
 
-    const emailSubject = isVerifiedAccount
-      ? `${otp} هو رمز أمان الموافقة على تغيير بريدك الإلكتروني في FairShare`
-      : `${otp} هو رمز تأكيد بريدك الإلكتروني الجديد في FairShare`;
+    const emailSubject = `${otp} هو رمز تأكيد تغيير بريدك الإلكتروني في FairShare`;
 
     const emailHtmlNotice = isVerifiedAccount
-      ? `لقد تم طلب تغيير البريد الإلكتروني لحسابك إلى (${cleanNewEmail}). لدواعي الأمان وتأكيد الموافقة على هذا التغيير من بريدك الحالي الموثق، أدخل رمز التحقق التالي:`
-      : `لقد تم طلب تغيير أو توثيق البريد الإلكتروني لحسابك إلى (${cleanNewEmail}). لتأكيد ملكية هذا البريد وتوثيق حسابك به، أدخل رمز التحقق التالي:`;
+      ? `لقد تم طلب تغيير البريد الإلكتروني المرتبط بحسابك إلى (${cleanNewEmail}). لتأكيد موافقتك وحماية حسابك، يرجى إدخال رمز التحقق المكون من 6 أرقام التالي:`
+      : `لقد تم طلب ربط وتوثيق البريد الإلكتروني الجديد (${cleanNewEmail}) بحسابك في FairShare. يرجى إدخال رمز التحقق المكون من 6 أرقام التالي لإتمام التغيير:`;
 
     const emailTextNotice = isVerifiedAccount
-      ? `Security code to change your email to (${cleanNewEmail}): ${otp}. Enter this code from your current verified email to authorize changing your email address.`
-      : `Email verification code for your new email (${cleanNewEmail}): ${otp}. Enter this code to verify and activate your account with this email.`;
+      ? `A request was made to change your FairShare account email to (${cleanNewEmail}). To authorize this change, please enter the 6-digit verification code above.`
+      : `A request was made to link and verify (${cleanNewEmail}) as your new FairShare account email. Please enter the 6-digit verification code above to complete the change.`;
 
     const mailResult = await sendEmailOtp(
       recipientEmail,
@@ -10291,7 +10766,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
         if (existing) {
           if (acc.name && existing.name !== acc.name) { existing.name = acc.name; usersChanged = true; }
           const pPass = acc.password || acc.passwordHash;
-          if (pPass && existing.passwordHash !== pPass) { existing.passwordHash = pPass; usersChanged = true; }
+          if (pPass && !existing.passwordHash) { existing.passwordHash = pPass; usersChanged = true; }
 
           if (accUser && existing.username !== accUser) {
             const uCheck = isUsernameTakenOnServer(accUser, existing.id, existing.username);
@@ -10331,7 +10806,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
                 const upd = updateUserEmailServerWide(existing.id, accEmail, {
                   username: accUser || existing.username,
                   oldEmail: oldEmailToPurge,
-                  passwordHash: pPass || existing.passwordHash,
+                  passwordHash: existing.passwordHash || pPass,
                   name: acc.name || existing.name,
                   isVerified: Boolean(acc.emailVerified),
                 });
@@ -10397,6 +10872,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
               emailVerified: Boolean(acc.emailVerified),
               parentUserId: userId,
             };
+            registerOriginDeviceOnUser(newUser, extractThreatContext(req));
             users.push(newUser);
             usersChanged = true;
             sanitizedAccounts.push(acc);
@@ -11425,8 +11901,10 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
     const normalizedUtcIso = new Date(txTimeMs).toISOString();
+    const serverQuotaIso = new Date().toISOString();
     transaction.date = normalizedUtcIso;
     transaction.utcNormalizedDate = normalizedUtcIso;
+    transaction.serverQuotaAt = serverQuotaIso;
     transaction.exchangeRateTimestamp = transaction.exchangeRateTimestamp || Date.now();
     transaction.exchangeRateUsed = transaction.exchangeRateUsed || 1.0;
 
@@ -11756,6 +12234,10 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         });
       }
       // Ensure live post-reset settlement timestamps are strictly newer than any same-ms reset timestamp
+      const serverQuotaNowMs = new Date(transaction.serverQuotaAt || Date.now()).getTime();
+      if (resetMs > 0 && serverQuotaNowMs <= resetMs && Math.abs(Date.now() - serverQuotaNowMs) < 2000) {
+        transaction.serverQuotaAt = new Date(resetMs + 1).toISOString();
+      }
       if (resetMs > 0 && txTimeMs <= resetMs && Math.abs(Date.now() - txTimeMs) < 2000) {
         txTimeMs = resetMs + 1;
         const bumpedIso = new Date(txTimeMs).toISOString();
@@ -11858,7 +12340,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         if (!tSender && cleanSenderUser && tTarget === cleanSenderUser) continue;
 
         const txKey = String(t.originalTxId || t.id || '');
-        const tTime = new Date(t.date || t.createdAt || '').getTime();
+        const tTime = new Date(t.serverQuotaAt || t.date || t.createdAt || '').getTime();
         const isIn24h = !isNaN(tTime) && nowMs - tTime < oneDayMs && tTime <= nowMs + 60000;
 
         // Global 40/24h count (all outgoing non-direct, non-settlement requests across all peers)
@@ -14052,11 +14534,13 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         : `mod_pend_${cleanTxId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const rawEditMs = modifiedAt ? new Date(String(modifiedAt)).getTime() : NaN;
       const serverEditNowMs = Date.now();
-      let clampedEditMs = !isNaN(rawEditMs) && rawEditMs > 0 ? Math.min(rawEditMs, serverEditNowMs) : serverEditNowMs;
-      while (!modifiedAt && existingPendingEditIsoSet.has(new Date(clampedEditMs).toISOString())) {
-        clampedEditMs += 1;
+      const clampedEditMs = !isNaN(rawEditMs) && rawEditMs > 0 ? Math.min(rawEditMs, serverEditNowMs) : serverEditNowMs;
+      let serverQuotaEditMs = serverEditNowMs;
+      while (existingPendingEditIsoSet.has(new Date(serverQuotaEditMs).toISOString())) {
+        serverQuotaEditMs += 1;
       }
       const effNowIso = new Date(clampedEditMs).toISOString();
+      const quotaEditIso = new Date(serverQuotaEditMs).toISOString();
       let updatedCount = 0;
       for (const entry of Object.values(ledgers)) {
         if (!Array.isArray(entry.transactions)) continue;
@@ -14134,8 +14618,8 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
                 });
               }
               const pts = Array.isArray(tx.pendingEditTimestamps) ? [...tx.pendingEditTimestamps] : [];
-              if (!pts.includes(effNowIso)) {
-                pts.push(effNowIso);
+              if (!pts.includes(quotaEditIso)) {
+                pts.push(quotaEditIso);
               }
               tx.pendingEditTimestamps = pts;
             }
@@ -15007,16 +15491,19 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           }
         }
         const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
-        if (!isAuthTest && !skipNegotiationCap && roundsIn24h >= 3) {
+        const enforceNegCap = !isAuthTest || req.headers['x-enforce-negotiation-limit'] === 'true';
+        if (enforceNegCap && !skipNegotiationCap && roundsIn24h >= 3) {
           return res.status(400).json({
             success: false,
             error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
           });
         }
-        while (!requestedAt && existingNegIsoSet.has(new Date(clampedReqMs).toISOString())) {
-          clampedReqMs += 1;
+        let serverQuotaNegMs = serverNowMs;
+        while (existingNegIsoSet.has(new Date(serverQuotaNegMs).toISOString())) {
+          serverQuotaNegMs += 1;
         }
         const reqIso = new Date(clampedReqMs).toISOString();
+        const quotaNegIso = new Date(serverQuotaNegMs).toISOString();
 
         if (refTx.pendingAmountModification?.status === 'PENDING') {
           const prevRequester = String(refTx.pendingAmountModification?.requestedBy || '').trim().toLowerCase().replace(/^@+/, '');
@@ -15298,7 +15785,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
         const updatedTimestamps = Array.from(new Set([
           ...Array.from(existingNegIsoSet),
-          reqIso,
+          quotaNegIso,
         ]));
         const newRoundsIn24h = getNegotiationCountIn24h({ ...refTx, negotiationTimestamps: updatedTimestamps });
 
@@ -16980,8 +17467,9 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
       }
 
       const isMergeTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const bypassMergeCooldown = isMergeTest && req.headers['x-bypass-cooldown'] === 'true';
       const enforceMergeLimits =
-        (!isMergeTest && req.headers['x-bypass-cooldown'] !== 'true') ||
+        (!isMergeTest && !bypassMergeCooldown) ||
         req.headers['x-check-quota'] === 'true' ||
         req.headers['x-check-active-limit'] === 'true' ||
         req.headers['x-check-direct-limit'] === 'true' ||
@@ -16994,7 +17482,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
 
         if (
           newlyAddedDirectMerge.length > 0 &&
-          ((!isMergeTest && req.headers['x-bypass-cooldown'] !== 'true') ||
+          ((!isMergeTest && !bypassMergeCooldown) ||
             req.headers['x-check-duplicate-guard'] === 'true' ||
             req.headers['x-check-all-limits'] === 'true')
         ) {
@@ -17013,7 +17501,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
 
         if (
           newlyAddedDirectMerge.length > 0 &&
-          ((!isMergeTest && req.headers['x-bypass-cooldown'] !== 'true') ||
+          ((!isMergeTest && !bypassMergeCooldown) ||
             req.headers['x-check-quota'] === 'true' ||
             req.headers['x-check-direct-limit'] === 'true' ||
             req.headers['x-check-all-limits'] === 'true')
@@ -17029,7 +17517,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
         }
 
         if (
-          (!isMergeTest && req.headers['x-bypass-cooldown'] !== 'true') ||
+          (!isMergeTest && !bypassMergeCooldown) ||
           req.headers['x-check-quota'] === 'true' ||
           req.headers['x-check-active-limit'] === 'true' ||
           req.headers['x-check-all-limits'] === 'true'
@@ -17250,8 +17738,9 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
         }
         const mergedBatchTxs = Array.from(existingMap.values());
         const isBatchTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+        const bypassBatchCooldown = isBatchTest && req.headers['x-bypass-cooldown'] === 'true';
         const enforceBatchLimits =
-          (!isBatchTest && req.headers['x-bypass-cooldown'] !== 'true') ||
+          (!isBatchTest && !bypassBatchCooldown) ||
           req.headers['x-check-active-limit'] === 'true';
         if (enforceBatchLimits) {
           const isArBatch = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
@@ -17340,7 +17829,7 @@ app.get(['/api/auth/sessions', '/auth/sessions'], (req, res) => {
 // -----------------------------------------------------------------------------
 app.all(['/api/export-backup', '/export-backup', '/api/export-data', '/export-data'], (req, res) => {
   try {
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test' || req.headers['x-bypass-cooldown'] === 'true' || req.header('x-bypass-cooldown') === 'true';
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
     const bypassCooldown = Boolean((req.headers['x-bypass-cooldown'] === 'true' || req.header('x-bypass-cooldown') === 'true' || req.query?.bypassCooldown === 'true') && isAuthorizedTest);
     const userId = req.body?.userId || req.query?.userId || req.ip || 'anonymous';
 
