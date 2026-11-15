@@ -1587,6 +1587,7 @@ export function isDuplicateDirectTransaction(
     isDirectDebt?: boolean;
     isDirectCashflow?: boolean;
     isRequestCashflow?: boolean;
+    flowType?: string;
     originalAmount?: number;
     signedAmount?: number;
     targetUsername?: string;
@@ -1596,7 +1597,7 @@ export function isDuplicateDirectTransaction(
     date?: string;
     createdAt?: string;
   },
-  existingTransactions: Partial<Transaction>[],
+  existingTransactions: Array<Omit<Partial<Transaction>, 'originalCurrency'> & { originalCurrency?: string }>,
   nowMs: number = Date.now()
 ): boolean {
   const isCandidateDirect = Boolean(
@@ -1617,7 +1618,7 @@ export function isDuplicateDirectTransaction(
   for (const ex of existingTransactions) {
     if (!ex) continue;
     const isExDirect = Boolean(ex.isDirectDebt || (ex.isDirectCashflow && !ex.isRequestCashflow));
-    if (!isExDirect || isSettlementTransaction(ex)) continue;
+    if (!isExDirect || isSettlementTransaction(ex as Partial<Transaction>)) continue;
     if (candidate.id && ex.id && candidate.id === ex.id) continue;
 
     const exTime = new Date(ex.date || ex.createdAt || '').getTime();

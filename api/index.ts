@@ -14763,8 +14763,8 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
 // 10. EDIT PENDING TRANSACTION (Creator edits details while status is PENDING_APPROVAL)
 app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async (req, res) => {
   try {
-    const { transactionId, senderUsername, requestedBy, editorUsername, username, newAmount, newCurrency, currency, targetCurrency, newNote, newDueDate, newReasons, reason, modId, modifiedAt } = req.body || {};
-    const effSender = senderUsername || requestedBy || editorUsername || username;
+    const { transactionId, senderUsername, requestedBy, editorUsername, actorUsername, username, newAmount, newCurrency, currency, targetCurrency, newNote, newDueDate, newReasons, reason, modId, modifiedAt } = req.body || {};
+    const effSender = senderUsername || requestedBy || editorUsername || actorUsername || username;
     if (!transactionId || !effSender) {
       return res.status(400).json({ success: false, error: 'معرف المعاملة واسم المنشئ مطلوبان' });
     }

@@ -255,7 +255,7 @@ export async function syncRealExchangeRates(): Promise<{ success: boolean; date?
 /**
  * Get current rate for a currency (from USD)
  */
-export function getExchangeRateFromUSD(code: CurrencyCode): number {
+export function getExchangeRateFromUSD(code: CurrencyCode | string): number {
   if (code === 'USD') return 1.0;
   if (dynamicRates[code] && dynamicRates[code] > 0) {
     if (code === 'LBP' && dynamicRates[code] < 15000) {
@@ -263,13 +263,13 @@ export function getExchangeRateFromUSD(code: CurrencyCode): number {
     }
     return dynamicRates[code];
   }
-  return CURRENCY_CONFIG[code]?.rateFromUSD || 1.0;
+  return CURRENCY_CONFIG[code as CurrencyCode]?.rateFromUSD || 1.0;
 }
 
 /**
  * Converts an amount from base currency (USD) to target currency.
  */
-export function convertFromBase(amountInUSD: number, targetCurrency: CurrencyCode): number {
+export function convertFromBase(amountInUSD: number, targetCurrency: CurrencyCode | string): number {
   const rate = getExchangeRateFromUSD(targetCurrency);
   return roundCurrencyAmount(amountInUSD * rate, targetCurrency);
 }
