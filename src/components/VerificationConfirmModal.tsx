@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatTransactionInCurrency, convertBetweenCurrencies, formatRawInCurrency } from '../utils/currencyRates';
+import { isConfirmOutflowTransaction } from '../utils/debtMatching';
 import { Language } from '../utils/translations';
 
 interface VerificationConfirmModalProps {
@@ -52,7 +53,7 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
 
   const isConfirm = actionType === 'CONFIRM';
   const effWalletCurr = walletCurrency || currencyCode;
-  const isOutflow = isConfirm && (transaction.signedAmount < 0 || transaction.flowType === 'YOU_PAID_THEM');
+  const isOutflow = isConfirm && isConfirmOutflowTransaction(transaction);
   const outflowInWallet = isOutflow && typeof currentWalletCash === 'number'
     ? convertBetweenCurrencies(
         transaction.originalAmount !== undefined ? transaction.originalAmount : Math.abs(transaction.signedAmount),
@@ -60,7 +61,7 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
         effWalletCurr
       )
     : 0;
-  const isInsufficientFunds = isOutflow && typeof currentWalletCash === 'number' && currentWalletCash < outflowInWallet;
+  const isInsufficientFunds = isOutflow && typeof currentWalletCash === 'number' && (currentWalletCash - outflowInWallet) < -0.001;
 
   const handleFinalSubmit = () => {
     if (isConfirm && isInsufficientFunds) return;

@@ -271,7 +271,7 @@ export function getExchangeRateFromUSD(code: CurrencyCode): number {
  */
 export function convertFromBase(amountInUSD: number, targetCurrency: CurrencyCode): number {
   const rate = getExchangeRateFromUSD(targetCurrency);
-  return Math.round(amountInUSD * rate * 100) / 100;
+  return roundCurrencyAmount(amountInUSD * rate, targetCurrency);
 }
 
 /**
@@ -296,7 +296,7 @@ export function convertBetweenCurrencies(
   const rateTo = getExchangeRateFromUSD(toCurrency);
   if (rateFrom <= 0 || rateTo <= 0) return amount;
   const inTarget = (amount / rateFrom) * rateTo;
-  if (toCurrency === 'LBP' || toCurrency === 'IQD') {
+  if (isZeroDecimalCurrency(toCurrency)) {
     return Math.round(inTarget);
   }
   return Math.round(inTarget * 100) / 100;
@@ -314,7 +314,7 @@ export function formatCurrencyValue(
   const symbol = isArabic ? meta.symbolAr : meta.symbolEn;
   const converted = convertFromBase(amountInUSD, currencyCode);
 
-  const hasDecimals = currencyCode !== 'LBP' && currencyCode !== 'IQD' && converted % 1 !== 0;
+  const hasDecimals = !isZeroDecimalCurrency(currencyCode) && converted % 1 !== 0;
   const isNegative = converted < -0.00001;
   const formattedNumber = Math.abs(converted).toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
     minimumFractionDigits: hasDecimals ? 2 : 0,
@@ -340,7 +340,7 @@ export function formatRawInCurrency(
 ): string {
   const meta = CURRENCY_CONFIG[currencyCode] || CURRENCY_CONFIG.USD;
   const symbol = isArabic ? meta.symbolAr : meta.symbolEn;
-  const hasDecimals = currencyCode !== 'LBP' && currencyCode !== 'IQD' && amount % 1 !== 0;
+  const hasDecimals = !isZeroDecimalCurrency(currencyCode) && amount % 1 !== 0;
   const isNegative = amount < -0.00001;
   const formattedNumber = Math.abs(amount).toLocaleString(isArabic ? 'ar-SA' : 'en-US', {
     minimumFractionDigits: hasDecimals ? 2 : 0,

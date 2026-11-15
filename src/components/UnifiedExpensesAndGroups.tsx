@@ -194,7 +194,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const isDeleteBlocked = useMemo(() => {
     if (!txToDelete) return false;
     const isDirect = Boolean(
-      txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE'
+      !txToDelete.isRequestCashflow &&
+      (txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE')
     );
 
     if (isDirect) {
@@ -234,7 +235,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const deleteBlockedReason = useMemo(() => {
     if (!isDeleteBlocked || !txToDelete) return undefined;
     const isDirect = Boolean(
-      txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE'
+      !txToDelete.isRequestCashflow &&
+      (txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE')
     );
     let txCashAmt = 0;
     if (isDirect) {

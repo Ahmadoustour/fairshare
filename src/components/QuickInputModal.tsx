@@ -570,7 +570,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       const effWalletCurr = walletCurrency || 'USD';
       const requiredCash = convertBetweenCurrencies(parsedAmtVal, txCurrency, effWalletCurr);
       const availableCash = walletCash ?? 0;
-      if (availableCash < requiredCash) {
+      if ((availableCash - requiredCash) < -0.001) {
         setDuplicateWarning(
           isArabic
             ? `⚠️ رصيد المحفظة غير كافٍ لإتمام هذه المعاملة. رصيدك الحالي: ${formatRawInCurrency(availableCash, effWalletCurr, true)} والمطلوب: ${formatRawInCurrency(requiredCash, effWalletCurr, true)}. لا يمكنك تسجيل مصاريف أو دين لك إلا بوجود رصيد كافٍ في المحفظة.`
@@ -1478,7 +1478,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             {/* Live Insufficient Wallet Balance Alert */}
             {amountSign === '-' && rawAmountValue.trim() !== '' && parseAmountInput(rawAmountValue) >= 0.05 && (() => {
               const reqCash = convertBetweenCurrencies(parseAmountInput(rawAmountValue), txCurrency, walletCurrency);
-              if (walletCash < reqCash) {
+              if ((walletCash - reqCash) < -0.001) {
                 return (
                   <div className="mt-2 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-semibold flex items-center gap-1.5">
                     <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-500" />

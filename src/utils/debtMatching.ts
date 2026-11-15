@@ -417,16 +417,31 @@ export function getRepaymentCreditInDebtCurrency(
   debtCurrency: CurrencyCode = 'USD'
 ): number {
   if (!rep) return 0;
-  const targetCurr = (debtCurrency || rep.debtCurrency || 'USD') as CurrencyCode;
+  const targetCurr = String(debtCurrency || rep.debtCurrency || 'USD').toUpperCase() as CurrencyCode;
+  const payCurr = rep.paymentCurrency ? String(rep.paymentCurrency).toUpperCase() : '';
+  if (
+    rep.paidAmount !== undefined &&
+    rep.paidAmount !== null &&
+    !Number.isNaN(Number(rep.paidAmount)) &&
+    payCurr &&
+    payCurr === targetCurr
+  ) {
+    return roundCurrencyAmount(Number(rep.paidAmount), targetCurr);
+  }
   if (rep.amount !== undefined && rep.amount !== null && !Number.isNaN(Number(rep.amount))) {
-    return roundCurrencyAmount(Number(rep.amount), targetCurr);
+    const repDebtCurr = String(rep.debtCurrency || targetCurr).toUpperCase() as CurrencyCode;
+    const amt = Number(rep.amount);
+    if (repDebtCurr !== targetCurr) {
+      return roundCurrencyAmount(convertBetweenCurrencies(amt, repDebtCurr, targetCurr), targetCurr);
+    }
+    return roundCurrencyAmount(amt, targetCurr);
   }
   if (rep.paidAmount !== undefined && rep.paidAmount !== null && !Number.isNaN(Number(rep.paidAmount))) {
     const paid = Number(rep.paidAmount);
-    const payCurr = String(rep.paymentCurrency || targetCurr).toUpperCase();
-    if (payCurr !== String(targetCurr).toUpperCase()) {
+    const effectivePayCurr = (payCurr || targetCurr) as CurrencyCode;
+    if (effectivePayCurr !== targetCurr) {
       return roundCurrencyAmount(
-        convertBetweenCurrencies(paid, payCurr as CurrencyCode, targetCurr),
+        convertBetweenCurrencies(paid, effectivePayCurr, targetCurr),
         targetCurr
       );
     }
@@ -1268,7 +1283,7 @@ export function getDailyNewRequestCountForPeer(
 
   for (const t of transactions) {
     if (!t) continue;
-    if (t.isDirectCashflow || t.isDirectDebt || t.status === 'REJECTED') continue;
+    if ((t.isDirectCashflow && !t.isRequestCashflow) || t.isDirectDebt || t.status === 'REJECTED') continue;
     if (isSettlementTransaction(t)) continue;
 
     // If senderUsername is recorded, only count outgoing requests sent by current user
@@ -1324,7 +1339,7 @@ export function getDailyPeerRejectionShieldCount(
 
   for (const t of transactions) {
     if (!t) continue;
-    if (t.isDirectCashflow || t.isDirectDebt) continue;
+    if ((t.isDirectCashflow && !t.isRequestCashflow) || t.isDirectDebt) continue;
     if (isSettlementTransaction(t)) continue;
 
     if (myClean && t.senderUsername && cleanUsername(t.senderUsername) !== myClean) continue;
@@ -1399,7 +1414,7 @@ export function getDailyGlobalOnlineRequestCount(
 
   for (const t of transactions) {
     if (!t) continue;
-    if (t.isDirectCashflow || t.isDirectDebt) continue;
+    if ((t.isDirectCashflow && !t.isRequestCashflow) || t.isDirectDebt) continue;
     if (isSettlementTransaction(t)) continue;
 
     if (myClean && t.senderUsername && cleanUsername(t.senderUsername) !== myClean) continue;
@@ -1449,7 +1464,7 @@ export function getPendingRequestCountForPeer(
   for (const t of transactions) {
     if (!t) continue;
     if (t.status !== 'PENDING_APPROVAL') continue;
-    if (t.isDirectCashflow || t.isDirectDebt) continue;
+    if ((t.isDirectCashflow && !t.isRequestCashflow) || t.isDirectDebt) continue;
     if (isSettlementTransaction(t)) continue;
 
     if (myClean && t.senderUsername && cleanUsername(t.senderUsername) !== myClean) continue;
@@ -1589,12 +1604,14 @@ export function isDuplicateDirectTransaction(
   );
   if (!isCandidateDirect) return false;
 
-  const candAmt =
-    Math.round(Math.abs(Number(candidate.originalAmount ?? candidate.signedAmount ?? 0)) * 100) / 100;
+  const candCurr = String(candidate.originalCurrency || 'USD').trim().toUpperCase() as CurrencyCode;
+  const candAmt = roundCurrencyAmount(
+    Math.abs(Number(candidate.originalAmount ?? candidate.signedAmount ?? 0)),
+    candCurr
+  );
   const candSign = (Number(candidate.signedAmount) || 0) < 0 ? -1 : 1;
   const candTarget = cleanUsername(candidate.targetUsername || candidate.contactName || '');
   const candCat = String(candidate.category || '').trim().toLowerCase();
-  const candCurr = String(candidate.originalCurrency || 'USD').trim().toUpperCase();
   const candTime = new Date(candidate.date || candidate.createdAt || nowMs).getTime();
 
   for (const ex of existingTransactions) {
@@ -1606,11 +1623,11 @@ export function isDuplicateDirectTransaction(
     const exTime = new Date(ex.date || ex.createdAt || '').getTime();
     if (isNaN(exTime) || Math.abs(candTime - exTime) > DIRECT_DUPLICATE_WINDOW_MS) continue;
 
-    const exAmt = Math.round(Math.abs(Number(ex.originalAmount ?? ex.signedAmount ?? 0)) * 100) / 100;
+    const exCurr = String(ex.originalCurrency || 'USD').trim().toUpperCase() as CurrencyCode;
+    const exAmt = roundCurrencyAmount(Math.abs(Number(ex.originalAmount ?? ex.signedAmount ?? 0)), exCurr);
     const exSign = (Number(ex.signedAmount) || 0) < 0 ? -1 : 1;
     const exTarget = cleanUsername(ex.targetUsername || ex.contactName || '');
     const exCat = String(ex.category || '').trim().toLowerCase();
-    const exCurr = String(ex.originalCurrency || 'USD').trim().toUpperCase();
 
     if (
       candAmt === exAmt &&
@@ -1624,6 +1641,31 @@ export function isDuplicateDirectTransaction(
   }
 
   return false;
+}
+
+/**
+ * Determines whether confirming an incoming online transaction results in a physical cash outflow
+ * from the confirming user's wallet. Settlements (which represent incoming repayments to a creditor),
+ * dated cashflow requests, and incoming borrowed loans (signedAmount > 0) are NOT outflows.
+ */
+export function isConfirmOutflowTransaction(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx) return false;
+  const isSettlementTx = Boolean(
+    tx.debtTransactionId ||
+    String(tx.id || '').startsWith('tx-settle-') ||
+    String(tx.originalTxId || '').startsWith('tx-settle-') ||
+    tx.subType === 'SETTLEMENT' ||
+    (tx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل/i.test(String(tx.note)))
+  );
+  const isDatedRequestCashflow = Boolean(tx.isRequestCashflow && tx.dueDate);
+  if (isSettlementTx || isDatedRequestCashflow) return false;
+  const isMirror = String(tx.id || '').startsWith('tx_mirror_');
+  const signed = Number(tx.signedAmount || 0);
+  return (
+    signed < 0 ||
+    tx.flowType === 'EXPENSE' ||
+    (!isMirror && tx.flowType === 'YOU_PAID_THEM' && signed <= 0)
+  );
 }
 
 export const UNIFIED_LIMIT_REACHED_AR = 'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.';

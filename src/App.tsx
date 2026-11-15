@@ -15,6 +15,7 @@ import {
   convertToBase,
   convertBetweenCurrencies,
   roundCurrencyAmount,
+  isZeroDecimalCurrency,
 } from './utils/currencyRates';
 import { TRANSLATIONS, translateServerMessage } from './utils/translations';
 
@@ -3227,7 +3228,7 @@ export default function App() {
         const refundAmt = tx.originalCurrency && pendingAmt !== undefined
           ? convertBetweenCurrencies(pendingAmt, tx.originalCurrency, walletCurr)
           : convertFromBase(pendingAmt, walletCurr);
-        nextCash = Math.round((nextCash + refundAmt) * 100) / 100;
+        nextCash = roundCurrencyAmount(nextCash + refundAmt, walletCurr);
         currentWalletCashRef.current = nextCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
@@ -3243,10 +3244,10 @@ export default function App() {
 
         if (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU') {
           // Reverse borrowed cash: subtract it from wallet
-          nextCash = Math.round((nextCash - txCashAmt) * 100) / 100;
+          nextCash = Math.max(0, roundCurrencyAmount(nextCash - txCashAmt, walletCurr));
         } else if (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM') {
           // Reverse lent cash that was paid out: refund it back to wallet!
-          nextCash = Math.round((nextCash + txCashAmt) * 100) / 100;
+          nextCash = roundCurrencyAmount(nextCash + txCashAmt, walletCurr);
         }
         currentWalletCashRef.current = nextCash;
         lastLocalWalletCashMutationRef.current = Date.now();
@@ -3477,14 +3478,10 @@ export default function App() {
           const deductUSD = Math.min(remDeductUSD, curRemUSD);
           remDeductUSD = Math.max(0, remDeductUSD - deductUSD);
           const newRemUSD = Math.max(0, curRemUSD - deductUSD);
-          const newRemOrig = ['LBP', 'IQD'].includes(curr)
-            ? Math.round(convertFromBase(newRemUSD, curr))
-            : Math.round(convertFromBase(newRemUSD, curr) * 100) / 100;
+          const newRemOrig = roundCurrencyAmount(convertFromBase(newRemUSD, curr), curr);
           const isDone = newRemOrig <= 0.01;
 
-          const deductOrig = ['LBP', 'IQD'].includes(curr)
-            ? Math.round(convertFromBase(deductUSD, curr))
-            : Math.round(convertFromBase(deductUSD, curr) * 100) / 100;
+          const deductOrig = roundCurrencyAmount(convertFromBase(deductUSD, curr), curr);
 
           offsetSettledIds.push(t.id);
 
@@ -3601,16 +3598,14 @@ export default function App() {
     if (absNetUSD <= 0.01) return;
 
     const rawMaxInDisplay = convertFromBase(absNetUSD, displayCurr);
-    const maxInDisplay = ['LBP', 'IQD'].includes(displayCurr)
-      ? Math.round(rawMaxInDisplay)
-      : Math.round(rawMaxInDisplay * 100) / 100;
+    const maxInDisplay = roundCurrencyAmount(rawMaxInDisplay, displayCurr);
 
     const enteredInDisplay = customAmount !== undefined && customAmount > 0 ? Number(customAmount) : maxInDisplay;
     if (enteredInDisplay < 0.05) {
       showToast(isArabic ? '⛔ خطأ: لا يمكن سداد مبلغ أقل من 0.05 بأي عملة!' : '⛔ Error: Cannot settle less than 0.05 in any currency!');
       return;
     }
-    const epsilon = ['LBP', 'IQD'].includes(displayCurr) ? 1 : 0.005;
+    const epsilon = isZeroDecimalCurrency(displayCurr) ? 1 : 0.005;
 
     // Strict Overpayment Guard: Reject payment exceeding remaining net debt
     if (enteredInDisplay - maxInDisplay > epsilon) {
@@ -3620,7 +3615,7 @@ export default function App() {
 
     const isPartial = maxInDisplay - enteredInDisplay > epsilon;
     if (isPartial) {
-      const remainingInDisplay = Math.max(0, Math.round((maxInDisplay - enteredInDisplay) * 100) / 100);
+      const remainingInDisplay = Math.max(0, roundCurrencyAmount(maxInDisplay - enteredInDisplay, displayCurr));
       if (remainingInDisplay > 0 && remainingInDisplay < 0.05) {
         showToast(isArabic ? '⛔ خطأ: لا يمكن أن يكون المبلغ المتبقي بعد السداد أقل من 0.05. يرجى سداد كامل المبلغ.' : '⛔ Error: Remaining debt after repayment cannot be less than 0.05. Please settle in full.');
         return;
@@ -3892,30 +3887,53 @@ export default function App() {
 
     if (!isPartial) {
       // Settle all remaining debt and dated obligations for this contact in full
-      transactions.forEach((t) => {
-        if (t.settled) return;
+      const fullSettleTargets = transactions.filter((t) => {
+        if (t.settled) return false;
         const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
         const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
         const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
-        if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return;
+        if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return false;
 
-        const isMatch =
+        return (
           isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
-          isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id);
-        if (!isMatch) return;
+          isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id)
+        );
+      });
 
+      const fullSettleWeightsUSD = fullSettleTargets.map((t) => {
+        const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
+        const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
+        return convertToBase(curRem, (t.originalCurrency || 'USD') as CurrencyCode);
+      });
+      const totalFullSettleUSD = fullSettleWeightsUSD.reduce((sum, w) => sum + w, 0);
+      let allocatedFullCrossPaid = 0;
+
+      fullSettleTargets.forEach((t, idx) => {
         settledDebtIds.push(t.id);
         const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
         const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
+        const actualDebtCurr = t.originalCurrency || displayCurr;
         const isTxCross = Boolean(
           paymentMeta &&
           paymentMeta.paidAmount > 0 &&
           paymentMeta.paymentCurrency &&
-          paymentMeta.paymentCurrency !== (t.originalCurrency || displayCurr)
+          paymentMeta.paymentCurrency !== actualDebtCurr
         );
-        const actualPaidAmt = isTxCross ? paymentMeta!.paidAmount : curRem;
-        const actualPayCurr = isTxCross ? paymentMeta!.paymentCurrency : (t.originalCurrency || displayCurr);
-        const actualDebtCurr = t.originalCurrency || displayCurr;
+        const actualPayCurr = isTxCross ? paymentMeta!.paymentCurrency : actualDebtCurr;
+        let actualPaidAmt = curRem;
+        if (isTxCross && paymentMeta) {
+          if (fullSettleTargets.length <= 1 || totalFullSettleUSD <= 0) {
+            actualPaidAmt = paymentMeta.paidAmount;
+          } else if (idx === fullSettleTargets.length - 1) {
+            actualPaidAmt = Math.max(0, roundCurrencyAmount(paymentMeta.paidAmount - allocatedFullCrossPaid, actualPayCurr));
+          } else {
+            actualPaidAmt = roundCurrencyAmount(
+              (paymentMeta.paidAmount * fullSettleWeightsUSD[idx]) / totalFullSettleUSD,
+              actualPayCurr
+            );
+            allocatedFullCrossPaid += actualPaidAmt;
+          }
+        }
 
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         history.push({
@@ -3925,7 +3943,7 @@ export default function App() {
           paidAmount: actualPaidAmt,
           paymentCurrency: actualPayCurr,
           debtCurrency: actualDebtCurr,
-          exchangeRate: isTxCross ? (paymentMeta!.exchangeRate || (curRem / actualPaidAmt)) : 1,
+          exchangeRate: isTxCross ? (actualPaidAmt > 0 ? curRem / actualPaidAmt : paymentMeta!.exchangeRate) : 1,
           date: nowIso,
           note: isArabic
             ? (isTxCross
@@ -3976,35 +3994,62 @@ export default function App() {
       const candidatesToProcess = (directionalDebts.length > 0 ? directionalDebts : matchingDebts)
         .sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
 
+      const partialAllocations: Array<{
+        t: Transaction;
+        origAmt: number;
+        tCurr: CurrencyCode;
+        payThisUSD: number;
+        payThisOrig: number;
+        newRemOrig: number;
+        isDone: boolean;
+      }> = [];
+
       for (const t of candidatesToProcess) {
         if (remainingRepayUSD <= 0) break;
         const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
         const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
-        const curRemUSD = convertToBase(curRem, t.originalCurrency || 'USD');
+        const tCurr = (t.originalCurrency || 'USD') as CurrencyCode;
+        const curRemUSD = convertToBase(curRem, tCurr);
         if (curRemUSD <= 0) continue;
 
         const payThisUSD = Math.min(remainingRepayUSD, curRemUSD);
         remainingRepayUSD = Math.max(0, remainingRepayUSD - payThisUSD);
         const newRemUSD = Math.max(0, curRemUSD - payThisUSD);
-        const newRemOrig = ['LBP', 'IQD'].includes(t.originalCurrency || 'USD')
-          ? Math.round(convertFromBase(newRemUSD, t.originalCurrency || 'USD'))
-          : Math.round(convertFromBase(newRemUSD, t.originalCurrency || 'USD') * 100) / 100;
+        const newRemOrig = roundCurrencyAmount(convertFromBase(newRemUSD, tCurr), tCurr);
         const isDone = newRemOrig <= 0.01;
+        const payThisOrig = roundCurrencyAmount(convertFromBase(payThisUSD, tCurr), tCurr);
+
+        partialAllocations.push({ t, origAmt, tCurr, payThisUSD, payThisOrig, newRemOrig, isDone });
+      }
+
+      const totalAllocatedUSD = partialAllocations.reduce((sum, a) => sum + a.payThisUSD, 0);
+      let allocatedPartialCrossPaid = 0;
+
+      partialAllocations.forEach(({ t, origAmt, tCurr, payThisUSD, payThisOrig, newRemOrig, isDone }, idx) => {
         settledDebtIds.push(t.id);
 
-        const payThisOrig = ['LBP', 'IQD'].includes(t.originalCurrency || 'USD')
-          ? Math.round(convertFromBase(payThisUSD, t.originalCurrency || 'USD'))
-          : Math.round(convertFromBase(payThisUSD, t.originalCurrency || 'USD') * 100) / 100;
-
+        const actualDebtCurr = t.originalCurrency || displayCurr;
         const isTxCross = Boolean(
           paymentMeta &&
           paymentMeta.paidAmount > 0 &&
           paymentMeta.paymentCurrency &&
-          paymentMeta.paymentCurrency !== (t.originalCurrency || displayCurr)
+          paymentMeta.paymentCurrency !== actualDebtCurr
         );
-        const actualPaidAmt = isTxCross ? paymentMeta!.paidAmount : payThisOrig;
-        const actualPayCurr = isTxCross ? paymentMeta!.paymentCurrency : (t.originalCurrency || displayCurr);
-        const actualDebtCurr = t.originalCurrency || displayCurr;
+        const actualPayCurr = isTxCross ? paymentMeta!.paymentCurrency : actualDebtCurr;
+        let actualPaidAmt = payThisOrig;
+        if (isTxCross && paymentMeta) {
+          if (partialAllocations.length <= 1 || totalAllocatedUSD <= 0) {
+            actualPaidAmt = paymentMeta.paidAmount;
+          } else if (idx === partialAllocations.length - 1) {
+            actualPaidAmt = Math.max(0, roundCurrencyAmount(paymentMeta.paidAmount - allocatedPartialCrossPaid, actualPayCurr));
+          } else {
+            actualPaidAmt = roundCurrencyAmount(
+              (paymentMeta.paidAmount * payThisUSD) / totalAllocatedUSD,
+              actualPayCurr
+            );
+            allocatedPartialCrossPaid += actualPaidAmt;
+          }
+        }
 
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         history.push({
@@ -4014,7 +4059,7 @@ export default function App() {
           paidAmount: actualPaidAmt,
           paymentCurrency: actualPayCurr,
           debtCurrency: actualDebtCurr,
-          exchangeRate: isTxCross ? (paymentMeta!.exchangeRate || (payThisOrig / actualPaidAmt)) : 1,
+          exchangeRate: isTxCross ? (actualPaidAmt > 0 ? payThisOrig / actualPaidAmt : paymentMeta!.exchangeRate) : 1,
           date: nowIso,
           note: isDone
             ? (isArabic
@@ -4047,7 +4092,7 @@ export default function App() {
         }
         delete updatedT.pendingSettlement;
         txUpdatesMap.set(t.id, updatedT);
-      }
+      });
     }
 
     const updatedExistingTxs = transactions.map((t) => txUpdatesMap.get(t.id) || t);
@@ -4126,7 +4171,7 @@ export default function App() {
     const currentRemaining = tx.remainingAmount !== undefined ? tx.remainingAmount : origAmount;
     const rawPayAmt = customAmount !== undefined && customAmount > 0 ? Number(customAmount) : currentRemaining;
     const txCurr = tx.originalCurrency || settings.currency || 'USD';
-    const txEpsilon = ['LBP', 'IQD'].includes(txCurr) ? 1 : 0.005;
+    const txEpsilon = isZeroDecimalCurrency(txCurr) ? 1 : 0.005;
 
     // Minimum Settlement Amount Guard (0.05 in any currency)
     if (rawPayAmt < 0.05 || (paymentMeta && paymentMeta.paidAmount > 0 && paymentMeta.paidAmount < 0.05)) {
@@ -4142,7 +4187,7 @@ export default function App() {
 
     const isPartial = currentRemaining - rawPayAmt > txEpsilon;
     const payAmt = isPartial ? rawPayAmt : currentRemaining;
-    const newRemaining = isPartial ? Math.max(0, Math.round((currentRemaining - payAmt) * 100) / 100) : 0;
+    const newRemaining = isPartial ? Math.max(0, roundCurrencyAmount(currentRemaining - payAmt, txCurr)) : 0;
     if (isPartial && newRemaining > 0 && newRemaining < 0.05) {
       showToast(isArabic ? '⛔ خطأ: لا يمكن أن يكون المبلغ المتبقي بعد السداد أقل من 0.05. يرجى سداد كامل المبلغ.' : '⛔ Error: Remaining debt after repayment cannot be less than 0.05. Please settle in full.');
       return;
@@ -6870,7 +6915,7 @@ export default function App() {
           ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
           : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
         const currentCash = nextWalletCash;
-        if (currentCash < outflowAmt) {
+        if ((currentCash - outflowAmt) < -0.001) {
           showToast(
             isArabic
               ? `⚠️ رصيد المحفظة غير كافٍ للموافقة (${formatRawInCurrency(currentCash, walletCurr, true)}). المبلغ المطلوب: ${formatRawInCurrency(outflowAmt, walletCurr, true)}`
@@ -7618,7 +7663,7 @@ export default function App() {
         );
         return;
       }
-      const potentialRem = Math.max(0, Math.round((rawOrig - waiveAmt) * 100) / 100);
+      const potentialRem = Math.max(0, roundCurrencyAmount(rawOrig - waiveAmt, activeCurrency));
       const potentialRemUSD = convertBetweenCurrencies(potentialRem, activeCurrency, 'USD');
       if (potentialRem > 0 && (potentialRem < 0.05 || potentialRemUSD <= 0.05)) {
         showToast(
@@ -7630,7 +7675,7 @@ export default function App() {
       }
     }
 
-    const newRemaining = Math.max(0, Math.round((rawOrig - waiveAmt) * 100) / 100);
+    const newRemaining = Math.max(0, roundCurrencyAmount(rawOrig - waiveAmt, activeCurrency));
     const isFull = action === 'FULL_WAIVER' || newRemaining <= 0;
     const deltaUSD = convertBetweenCurrencies(waiveAmt, activeCurrency, 'USD');
 

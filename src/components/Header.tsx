@@ -297,9 +297,10 @@ export const Header: React.FC<HeaderProps> = ({
     const curr = tx.originalCurrency || 'USD';
     const baseAmt = tx.originalAmount !== undefined ? convertToBase(Math.abs(tx.originalAmount), curr) : Math.abs(tx.signedAmount || 0);
     const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, curr) : baseAmt;
-    if (tx.signedAmount > 0) {
+    const normSigned = getNormalizedSignedAmount(tx, myUsername);
+    if (normSigned > 0) {
       pendingNetDebtUSD += effAmt;
-    } else {
+    } else if (normSigned < 0) {
       pendingNetDebtUSD -= effAmt;
     }
   });

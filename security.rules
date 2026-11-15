@@ -234,6 +234,23 @@ service cloud.firestore {
              );
     }
 
+    // Helper 25: Daily Quotas, Active Cap & Anti-Spam Rate-Limit Guard
+    // Aligned 1:1 with server (/api/index.ts) & client (src/utils/debtMatching.ts):
+    // - Global sliding-window rate limit: 180 req/min; tx write ops: 13/min; export cooldown: 15s
+    // - Online new requests: 40/24h global, 7/24h per peer, 5 active PENDING_APPROVAL per peer, 3 consecutive rejections -> 24h shield
+    // - Settlements: 3/24h per debt cycle (resets to 0 on each accepted non-extension debt modification)
+    // - Pending edits: 3/24h per debt; Negotiation rounds: 3/24h; Silent pending expiration: 7 days (168h)
+    // - Direct entries: 75/24h + 10s duplicate guard; Account active unsettled cap: 2,000; Reminders: 24h cooldown
+    // - Auth/Account quotas: OTP 60s->180s->300s (5/h, 8/24h), Password changes 3/24h trusted / 1/48h new browser/IP + 24h financial freeze, Friend reqs 15/24h (+ 5 phantom probes ban), Sub-accounts 5/24h/device
+    function isDailyQuotaMetadataValid() {
+      return request.resource == null ||
+             request.resource.data == null ||
+             (
+               (!('negotiationCount' in request.resource.data) || (request.resource.data.negotiationCount is number && request.resource.data.negotiationCount >= 0 && request.resource.data.negotiationCount <= 3)) &&
+               (!('pendingEditCount' in request.resource.data) || (request.resource.data.pendingEditCount is number && request.resource.data.pendingEditCount >= 0 && request.resource.data.pendingEditCount <= 3))
+             );
+    }
+
     // ------------------------------------------------------------------------
     // 1. FairShare Central Users Collection (/fairshare_users)
     // ------------------------------------------------------------------------
@@ -270,6 +287,7 @@ service cloud.firestore {
                       !isInFinancialCoolDown() &&
                       isRepaymentCeilingValid() &&
                       isMinimumAmountValid() &&
+                      isDailyQuotaMetadataValid() &&
                       isPayloadSizeValid() &&
                       isAuditTrailPreserved() &&
                       isPhantomUnarchiveBlocked() &&
@@ -283,6 +301,7 @@ service cloud.firestore {
                       !isInFinancialCoolDown() &&
                       isRepaymentCeilingValid() &&
                       isMinimumAmountValid() &&
+                      isDailyQuotaMetadataValid() &&
                       isPayloadSizeValid() &&
                       isAuditTrailPreserved() &&
                       isPhantomUnarchiveBlocked() &&

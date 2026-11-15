@@ -34,13 +34,14 @@ jobs:
       - name: Build Application
         run: npm run build
 
-      - name: Run Experimental Tests (Jest Suite - 526 Tests)
+      - name: Run Experimental Tests (Jest Suite - 717 Tests)
         run: npm test
 
-      - name: Run Real Live Bot Tests (2316 Live Tests)
+      - name: Run Real Live Bot Tests (2358 Live Tests)
         run: |
           npx tsx server.ts &
           SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
           for i in {1..30}; do
             if curl -s -f http://localhost:3000/api/health > /dev/null 2>&1; then
               echo "Server is ready on http://localhost:3000"
@@ -50,4 +51,6 @@ jobs:
             sleep 1
           done
           node scripts/test-live-bot.js http://localhost:3000
-          kill $SERVER_PID 2>/dev/null || true
+          npx tsx scripts/test-all-financial-modes.mjs
+          node scripts/verify-financial-invariants-live.mjs
+          node scripts/verify-modifications-and-bilateral-live.mjs

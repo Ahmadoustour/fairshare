@@ -9,6 +9,7 @@ import {
 import { promptBiometricAuth } from '../src/utils/biometrics';
 import {
   convertBetweenCurrencies,
+  convertFromBase,
   roundCurrencyAmount,
   isZeroDecimalCurrency,
 } from '../src/utils/currencyRates';
@@ -16,6 +17,12 @@ import {
   getTotalRepaidInDebtCurrency,
   getRepaymentCreditInDebtCurrency,
   calculateContactDebtMetrics,
+  getDailyNewRequestCountForPeer,
+  getDailyGlobalOnlineRequestCount,
+  getPendingRequestCountForPeer,
+  isDailyPeerRejectionShieldActive,
+  isDuplicateDirectTransaction,
+  isConfirmOutflowTransaction,
 } from '../src/utils/debtMatching';
 import { parseSignedAmount } from '../src/utils/smartParser';
 import { storageService } from '../src/services/storageService';
@@ -841,6 +848,525 @@ describe('Audit Fixes Regression Suite', () => {
       });
       expect(modFailRes.status).toBe(400);
       expect(modFailRes.body.belowRepaidAmount).toBe(true);
+    });
+  });
+
+  describe('7. Deep Audit Fixes & Daily Limit Parity Verification', () => {
+    it('preserves fractional base-USD signedAmount when creating LBP/IQD zero-decimal transactions via create-online', async () => {
+      const ts = Date.now();
+      const sUser = `zdec_s_${ts}`;
+      const tUser = `zdec_t_${ts}`;
+      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'ZeroDec Sender', username: sUser, email: `${sUser}@example.com`, password: 'Password123!',
+      });
+      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'ZeroDec Target', username: tUser, email: `${tUser}@example.com`, password: 'Password123!',
+      });
+
+      const txId = `tx_lbp_frac_${ts}`;
+      const cr = await request(app)
+        .post('/api/transactions/create-online')
+        .send({
+          senderUsername: sUser,
+          senderName: 'ZeroDec Sender',
+          targetUsername: tUser,
+          transaction: {
+            id: txId,
+            contactName: `@${tUser}`,
+            signedAmount: -1.5, // 134,250 LBP in USD
+            originalAmount: 134250.4,
+            originalCurrency: 'LBP',
+            category: 'Loan & Repayment',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(cr.status).toBe(200);
+
+      const restTarget = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(tUser)}&mode=ONLINE`);
+      const mirrored = (restTarget.body.transactions || []).find((t: any) => t.originalTxId === txId);
+      expect(mirrored).toBeDefined();
+      expect(mirrored.originalAmount).toBe(134250);
+      expect(mirrored.signedAmount).toBe(1.5);
+    });
+
+    it('recalculates signedAmount on edit-direct when originalAmount/currency change without explicit signedAmount', async () => {
+      const ts = Date.now();
+      const uOwner = `edir_o_${ts}`;
+      const reg = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'EditDirect Owner', username: uOwner, email: `${uOwner}@example.com`, password: 'Password123!',
+      });
+      const uid = reg.body.user.id;
+      const txId = `tx_edir_${ts}`;
+
+      await request(app).post('/api/sync/backup').send({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        transactions: [
+          {
+            id: txId,
+            contactName: 'Cafe',
+            isDirectCashflow: true,
+            flowType: 'EXPENSE',
+            signedAmount: -10,
+            originalAmount: 10,
+            originalCurrency: 'USD',
+            category: 'Food',
+            date: new Date().toISOString(),
+            status: 'CONFIRMED',
+          },
+        ],
+        contacts: [],
+      });
+
+      const editRes = await request(app).post('/api/transactions/edit-direct').send({
+        userId: uid,
+        username: uOwner,
+        transactionId: txId,
+        updates: {
+          originalAmount: 75,
+          originalCurrency: 'SAR', // 75 SAR = 20 USD
+          flowType: 'INCOME',
+        },
+      });
+      expect(editRes.status).toBe(200);
+
+      const rest = await request(app).post('/api/sync/restore').send({ userId: uid, mode: 'ONLINE' });
+      const edited = (rest.body.transactions || []).find((t: any) => t.id === txId);
+      expect(edited).toBeDefined();
+      expect(edited.originalAmount).toBe(75);
+      expect(edited.originalCurrency).toBe('SAR');
+      expect(edited.flowType).toBe('INCOME');
+      expect(edited.signedAmount).toBe(20);
+    });
+
+    it('computes actualRepaid accurately in baseCurr during modify-debt CASE A unilateral currency switch & decrease', async () => {
+      const ts = Date.now();
+      const cred = `modcur_c_${ts}`;
+      const deb = `modcur_d_${ts}`;
+      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'ModCurr Creditor', username: cred, email: `${cred}@example.com`, password: 'Password123!',
+      });
+      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'ModCurr Debtor', username: deb, email: `${deb}@example.com`, password: 'Password123!',
+      });
+
+      const debtId = `tx_modcur_${ts}`;
+      await request(app).post('/api/transactions/create-online').send({
+        senderUsername: cred,
+        senderName: 'ModCurr Creditor',
+        targetUsername: deb,
+        transaction: {
+          id: debtId,
+          contactName: `@${deb}`,
+          signedAmount: -200,
+          originalAmount: 200,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: deb,
+        senderUsername: cred,
+        actionType: 'CONFIRM',
+        transactionId: debtId,
+        amount: 200,
+        currency: 'USD',
+      });
+
+      // Partially repay 92 EUR (= 100 USD at ref rate 0.92)
+      const partRes = await request(app).post('/api/transactions/partial-repayment').send({
+        debtTransactionId: debtId,
+        payerUsername: deb,
+        recipientUsername: cred,
+        paymentAmount: 92,
+        paymentCurrency: 'EUR',
+      });
+      expect(partRes.status).toBe(200);
+      expect(partRes.body.remainingAmount).toBe(100);
+
+      // Creditor unilaterally modifies debt currency to EUR (184 EUR = 200 USD) and decreases to 138 EUR (= 150 USD; repaid is 92 EUR -> remaining must be 46 EUR)
+      const modRes = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: debtId,
+        actorUsername: cred,
+        counterpartyUsername: deb,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 138,
+        currency: 'EUR',
+      });
+      expect(modRes.status).toBe(200);
+      expect(modRes.body.appliedImmediately).toBe(true);
+      expect(modRes.body.remainingAmount).toBe(46);
+    });
+
+    it('treats isRequestCashflow transactions identically in all client daily counters and server x-check-all-limits (even with x-fairshare-test)', async () => {
+      const now = Date.now();
+      const reqCfTxs = Array.from({ length: 3 }, (_, i) => ({
+        id: `tx_reqcf_${i}_${now}`,
+        contactName: '@peerX',
+        senderUsername: 'me',
+        targetUsername: 'peerX',
+        isDirectCashflow: true,
+        isRequestCashflow: true,
+        flowType: 'EXPENSE' as const,
+        signedAmount: -20,
+        originalAmount: 20,
+        originalCurrency: 'USD' as const,
+        category: 'General',
+        date: new Date(now - (i + 1) * 60000).toISOString(),
+        status: i === 2 ? ('PENDING_APPROVAL' as const) : ('REJECTED' as const),
+      }));
+
+      expect(getDailyNewRequestCountForPeer(reqCfTxs, { myUsername: 'me', targetUsername: 'peerX', nowMs: now })).toBe(1);
+      expect(getDailyGlobalOnlineRequestCount(reqCfTxs, 'me', now)).toBe(3);
+      expect(getPendingRequestCountForPeer(reqCfTxs, { myUsername: 'me', targetUsername: 'peerX' })).toBe(1);
+      expect(isDailyPeerRejectionShieldActive([
+        ...reqCfTxs.slice(0, 2),
+        { ...reqCfTxs[0], id: `tx_reqcf_3_${now}`, status: 'REJECTED' },
+      ], { myUsername: 'me', targetUsername: 'peerX', nowMs: now })).toBe(true);
+
+      // Server: x-fairshare-test + x-check-all-limits must enforce 3/24h settlement limit AND 7/24h peer limit
+      const sU = `alllim_s_${now}`;
+      const tU = `alllim_t_${now}`;
+      const rS = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'AllLim S', username: sU, email: `${sU}@example.com`, password: 'Password123!',
+      });
+      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'AllLim T', username: tU, email: `${tU}@example.com`, password: 'Password123!',
+      });
+      const uidS = rS.body.user.id;
+
+      for (let i = 1; i <= 7; i++) {
+        const res = await request(app)
+          .post('/api/transactions/create-online')
+          .set('x-fairshare-test', 'true')
+          .set('x-check-all-limits', 'true')
+          .send({
+            senderUserId: uidS,
+            senderUsername: sU,
+            senderName: 'AllLim S',
+            targetUsername: tU,
+            transaction: {
+              id: `tx_al_${i}_${now}`,
+              contactName: `@${tU}`,
+              signedAmount: -(10 + i),
+              originalAmount: 10 + i,
+              originalCurrency: 'USD',
+              category: 'General',
+              flowType: 'YOU_PAID_THEM',
+              date: new Date(now + i).toISOString(),
+              mode: 'ONLINE',
+              status: i === 1 ? 'CONFIRMED' : 'PENDING_APPROVAL',
+            },
+          });
+        if (i <= 6) {
+          expect(res.status).toBe(200);
+        } else {
+          // 6th pending (i = 7, with 6 total < 7 daily peer) hits 5 pending/peer even with x-fairshare-test when x-check-all-limits is set!
+          expect(res.status).toBe(429);
+          expect(res.body.pendingLimitReached).toBe(true);
+          break;
+        }
+      }
+    });
+  });
+
+  describe('8. Round 2 Deep Audit Regressions', () => {
+    it('convertFromBase & isDuplicateDirectTransaction round zero-decimal currencies (LBP, IQD, JPY, IRR) to integers', () => {
+      for (const curr of ['LBP', 'IQD', 'JPY', 'IRR'] as const) {
+        const val = convertFromBase(1.23456, curr);
+        expect(Number.isInteger(val)).toBe(true);
+      }
+
+      const now = Date.now();
+      const existing = [
+        {
+          id: 'tx_dup_jpy_1',
+          isDirectCashflow: true,
+          flowType: 'EXPENSE' as const,
+          signedAmount: -10,
+          originalAmount: 1500,
+          originalCurrency: 'JPY' as const,
+          targetUsername: 'shop',
+          category: 'Food',
+          date: new Date(now - 2000).toISOString(),
+        },
+      ];
+      expect(
+        isDuplicateDirectTransaction(
+          {
+            id: 'tx_dup_jpy_2',
+            isDirectCashflow: true,
+            flowType: 'EXPENSE',
+            signedAmount: -10,
+            originalAmount: 1500.4,
+            originalCurrency: 'JPY',
+            targetUsername: 'shop',
+            category: 'Food',
+            date: new Date(now).toISOString(),
+          },
+          existing,
+          now
+        )
+      ).toBe(true);
+    });
+
+    it('isConfirmOutflowTransaction allows settlement claims, dated requests, and incoming mirrored loans while flagging real outflows', () => {
+      // Settlement claim from debtor to creditor (creditor receives cash even if flowType is YOU_PAID_THEM)
+      expect(
+        isConfirmOutflowTransaction({
+          id: 'tx-settle-123',
+          debtTransactionId: 'tx_orig_1',
+          flowType: 'YOU_PAID_THEM',
+          signedAmount: 50,
+          subType: 'SETTLEMENT',
+        })
+      ).toBe(false);
+
+      // Dated request cashflow does not deduct wallet cash upon confirmation
+      expect(
+        isConfirmOutflowTransaction({
+          id: 'tx_dated_req_1',
+          isRequestCashflow: true,
+          flowType: 'EXPENSE',
+          signedAmount: -40,
+          dueDate: '2026-12-31T00:00:00.000Z',
+        })
+      ).toBe(false);
+
+      // Mirrored incoming borrowed debt (signedAmount > 0) is an inflow for borrower
+      expect(
+        isConfirmOutflowTransaction({
+          id: 'tx_mirror_loan_1',
+          flowType: 'YOU_PAID_THEM',
+          signedAmount: 100,
+        })
+      ).toBe(false);
+
+      // Real outflow: undated EXPENSE or lending loan (signedAmount < 0)
+      expect(
+        isConfirmOutflowTransaction({
+          id: 'tx_mirror_outflow_1',
+          flowType: 'YOU_PAID_THEM',
+          signedAmount: -100,
+        })
+      ).toBe(true);
+      expect(
+        isConfirmOutflowTransaction({
+          id: 'tx_req_exp_1',
+          isRequestCashflow: true,
+          flowType: 'EXPENSE',
+          signedAmount: -25,
+        })
+      ).toBe(true);
+    });
+
+    it('edit-pending & modify-debt honor x-check-all-limits with x-fairshare-test and preserve zero-decimal rounding', async () => {
+      const ts = Date.now();
+      const sU = `r2_s_${ts}`;
+      const rU = `r2_r_${ts}`;
+      const regS = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'R2 Sender', username: sU, email: `${sU}@example.com`, password: 'Password123!',
+      });
+      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'R2 Receiver', username: rU, email: `${rU}@example.com`, password: 'Password123!',
+      });
+      const uidS = regS.body.user.id;
+
+      const pendId1 = `tx_r2_p1_${ts}`;
+      const pendId2 = `tx_r2_p2_${ts}`;
+      for (const [id, amt] of [[pendId1, 100000], [pendId2, 200000]] as const) {
+        await request(app).post('/api/transactions/create-online').send({
+          senderUserId: uidS,
+          senderUsername: sU,
+          senderName: 'R2 Sender',
+          targetUsername: rU,
+          transaction: {
+            id,
+            contactName: `@${rU}`,
+            signedAmount: -(amt / 89500),
+            originalAmount: amt,
+            originalCurrency: 'LBP',
+            category: 'Loan & Repayment',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      }
+
+      // 3 edits allowed, 4th blocked when x-check-all-limits: true is sent even with x-fairshare-test: true
+      for (let i = 1; i <= 4; i++) {
+        const editRes = await request(app)
+          .post('/api/transactions/edit-pending')
+          .set('x-fairshare-test', 'true')
+          .set('x-check-all-limits', 'true')
+          .send({
+            transactionId: pendId1,
+            actorUsername: sU,
+            newAmount: 100000 + i * 500 + 0.4,
+            newCurrency: 'LBP',
+          });
+        if (i <= 3) {
+          expect(editRes.status).toBe(200);
+          expect(Number.isInteger(editRes.body.transaction?.originalAmount ?? 1)).toBe(true);
+        } else {
+          expect(editRes.status).toBe(400);
+          expect(editRes.body.pendingEditLimitReached).toBe(true);
+        }
+      }
+
+      // Confirm pendId1 and verify pendId2 (independent pending request) is NOT deleted!
+      const confRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: rU,
+        senderUsername: sU,
+        actionType: 'CONFIRM',
+        transactionId: pendId1,
+        amount: 101500,
+        currency: 'LBP',
+      });
+      expect(confRes.status).toBe(200);
+
+      const restSender = await request(app).post('/api/sync/restore').send({ userId: uidS, mode: 'ONLINE' });
+      const stillPending2 = (restSender.body.transactions || []).find((t: any) => t.id === pendId2 || t.originalTxId === pendId2);
+      expect(stillPending2).toBeDefined();
+      expect(stillPending2.status).toBe('PENDING_APPROVAL');
+
+      // 3 negotiations allowed, 4th blocked via x-check-all-limits: true on confirmed pendId1
+      for (let i = 1; i <= 4; i++) {
+        const modRes = await request(app)
+          .post('/api/transactions/modify-debt')
+          .set('x-fairshare-test', 'true')
+          .set('x-check-all-limits', 'true')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            transactionId: pendId1,
+            actorUsername: sU,
+            counterpartyUsername: rU,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 101500 + i * 10000,
+            currency: 'LBP',
+          });
+        if (i <= 3) {
+          expect(modRes.status).toBe(200);
+        } else {
+          expect(modRes.status).toBe(400);
+        }
+      }
+    });
+
+    it('/api/ledger/settle enforces >= 0.05 (including strings) and rejects overpayments', async () => {
+      const ts = Date.now();
+      const sU = `r2_ls_s_${ts}`;
+      const rU = `r2_ls_r_${ts}`;
+      const regS = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'LS Sender', username: sU, email: `${sU}@example.com`, password: 'Password123!',
+      });
+      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'LS Receiver', username: rU, email: `${rU}@example.com`, password: 'Password123!',
+      });
+
+      const txId = `tx_ls_${ts}`;
+      await request(app).post('/api/transactions/create-online').send({
+        senderUserId: regS.body.user.id,
+        senderUsername: sU,
+        senderName: 'LS Sender',
+        targetUsername: rU,
+        transaction: {
+          id: txId,
+          contactName: `@${rU}`,
+          signedAmount: -50,
+          originalAmount: 50,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+        },
+      });
+
+      const tinyStrRes = await request(app).post('/api/ledger/settle').send({
+        transactionId: txId,
+        amount: '0.01',
+      });
+      expect(tinyStrRes.status).toBe(400);
+
+      const overRes = await request(app).post('/api/ledger/settle').send({
+        transactionId: txId,
+        amount: 75,
+      });
+      expect(overRes.status).toBe(400);
+      expect(overRes.body.overpaymentBlocked).toBe(true);
+
+      const okRes = await request(app).post('/api/ledger/settle').send({
+        transactionId: txId,
+        amount: '50',
+      });
+      expect(okRes.status).toBe(200);
+      expect(okRes.body.settled).toBe(true);
+    });
+
+    it('respond-online checks responder ledger walletCash fallback for outflow confirmations', async () => {
+      const ts = Date.now();
+      const borrowU = `r2_b_${ts}`;
+      const lendU = `r2_l_${ts}`;
+      const regB = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'R2 Borrower', username: borrowU, email: `${borrowU}@example.com`, password: 'Password123!',
+      });
+      const regL = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'R2 Lender', username: lendU, email: `${lendU}@example.com`, password: 'Password123!',
+      });
+
+      // Seed lender ledger walletCash = 100 USD via backup (even though responderUser.walletCash starts undefined/0)
+      await request(app).post('/api/sync/backup').send({
+        userId: regL.body.user.id,
+        accountId: regL.body.user.id,
+        mode: 'ONLINE',
+        walletCash: 100,
+        walletCurrency: 'USD',
+        transactions: [],
+        contacts: [],
+      });
+
+      const txId = `tx_wfb_${ts}`;
+      await request(app).post('/api/transactions/create-online').send({
+        senderUserId: regB.body.user.id,
+        senderUsername: borrowU,
+        senderName: 'R2 Borrower',
+        targetUsername: lendU,
+        transaction: {
+          id: txId,
+          contactName: `@${lendU}`,
+          signedAmount: 80,
+          originalAmount: 80,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          flowType: 'THEY_GAVE_YOU',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+      const confirmRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: lendU,
+        senderUsername: borrowU,
+        actionType: 'CONFIRM',
+        transactionId: txId,
+        amount: 80,
+        currency: 'USD',
+      });
+      expect(confirmRes.status).toBe(200);
+      expect(confirmRes.body.success).toBe(true);
     });
   });
 });

@@ -111,21 +111,21 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
         : Math.abs(transaction.originalAmount || transaction.signedAmount))
     : (() => {
         const converted = convertFromBase(Math.abs(netBalance?.netAmount || 0), debtCurrency);
-        return ['LBP', 'IQD'].includes(debtCurrency)
+        return ['LBP', 'IQD', 'JPY', 'IRR'].includes(debtCurrency)
           ? Math.round(converted)
           : Math.round(converted * 100) / 100;
       })();
 
   const offsetUSD = hasOpposingDebts ? Math.min(totalOwedToYouUSD, totalYouOweUSD) : 0;
   const rawOffsetAmount = hasOpposingDebts ? convertFromBase(offsetUSD, debtCurrency) : 0;
-  const offsetAmount = ['LBP', 'IQD'].includes(debtCurrency)
+  const offsetAmount = ['LBP', 'IQD', 'JPY', 'IRR'].includes(debtCurrency)
     ? Math.round(rawOffsetAmount)
     : Math.round(rawOffsetAmount * 100) / 100;
   const formattedOffsetAmount = formatRawInCurrency(offsetAmount, debtCurrency, isArabic);
 
   const netRemainingUSD = hasOpposingDebts ? Math.abs(totalYouOweUSD - totalOwedToYouUSD) : 0;
   const rawNetRemaining = hasOpposingDebts ? convertFromBase(netRemainingUSD, debtCurrency) : 0;
-  const netRemainingAmount = ['LBP', 'IQD'].includes(debtCurrency)
+  const netRemainingAmount = ['LBP', 'IQD', 'JPY', 'IRR'].includes(debtCurrency)
     ? Math.round(rawNetRemaining)
     : Math.round(rawNetRemaining * 100) / 100;
   const formattedNetRemaining = formatRawInCurrency(netRemainingAmount, debtCurrency, isArabic);
@@ -219,14 +219,13 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
     isSingleTx &&
     transaction?.isRequestCashflow &&
     transaction?.dueDate &&
-    !transaction?.isDirectCashflow &&
     (Boolean(transaction?.targetUsername) || Boolean(transaction?.senderUsername))
   );
   const isDirectTx = Boolean(
     isSingleTx
       ? (
           transaction?.isDirectDebt ||
-          transaction?.isDirectCashflow ||
+          (transaction?.isDirectCashflow && !transaction?.isRequestCashflow) ||
           ((transaction?.flowType === 'INCOME' || transaction?.flowType === 'EXPENSE') && !isBilateralDatedRequest) ||
           (!transaction?.targetUsername && !transaction?.senderUsername) ||
           transaction?.contactId?.startsWith('c-local-') ||

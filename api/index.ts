@@ -1333,14 +1333,29 @@ function roundServerCurrency(amount: number, currency?: string | null): number {
 function getRepaymentCreditServer(rep: any, debtCurrency: string = 'USD'): number {
   if (!rep) return 0;
   const targetCurr = String(debtCurrency || rep.debtCurrency || 'USD').toUpperCase();
+  const payCurr = rep.paymentCurrency ? String(rep.paymentCurrency).toUpperCase() : '';
+  if (
+    rep.paidAmount !== undefined &&
+    rep.paidAmount !== null &&
+    !Number.isNaN(Number(rep.paidAmount)) &&
+    payCurr &&
+    payCurr === targetCurr
+  ) {
+    return roundServerCurrency(Number(rep.paidAmount), targetCurr);
+  }
   if (rep.amount !== undefined && rep.amount !== null && !Number.isNaN(Number(rep.amount))) {
-    return roundServerCurrency(Number(rep.amount), targetCurr);
+    const repDebtCurr = String(rep.debtCurrency || targetCurr).toUpperCase();
+    const amt = Number(rep.amount);
+    if (repDebtCurr !== targetCurr) {
+      return roundServerCurrency(serverConvertBetweenCurrencies(amt, repDebtCurr, targetCurr), targetCurr);
+    }
+    return roundServerCurrency(amt, targetCurr);
   }
   if (rep.paidAmount !== undefined && rep.paidAmount !== null && !Number.isNaN(Number(rep.paidAmount))) {
     const paid = Number(rep.paidAmount);
-    const payCurr = String(rep.paymentCurrency || targetCurr).toUpperCase();
-    if (payCurr !== targetCurr) {
-      return roundServerCurrency(serverConvertBetweenCurrencies(paid, payCurr, targetCurr), targetCurr);
+    const effectivePayCurr = payCurr || targetCurr;
+    if (effectivePayCurr !== targetCurr) {
+      return roundServerCurrency(serverConvertBetweenCurrencies(paid, effectivePayCurr, targetCurr), targetCurr);
     }
     return roundServerCurrency(paid, targetCurr);
   }
@@ -1434,11 +1449,11 @@ function isDirectTxServer(t: any): boolean {
 
 function isDuplicateDirectTxServer(candidate: any, existingList: any[], nowMs: number = Date.now()): boolean {
   if (!isDirectTxServer(candidate)) return false;
-  const candAmt = Math.round(Math.abs(Number(candidate.originalAmount ?? candidate.signedAmount ?? 0)) * 100) / 100;
+  const candCurr = String(candidate.originalCurrency || 'USD').trim().toUpperCase();
+  const candAmt = roundServerCurrency(Math.abs(Number(candidate.originalAmount ?? candidate.signedAmount ?? 0)), candCurr);
   const candSign = (Number(candidate.signedAmount) || 0) < 0 ? -1 : 1;
   const candTarget = sanitizeUsername(candidate.targetUsername || candidate.contactName || '');
   const candCat = String(candidate.category || '').trim().toLowerCase();
-  const candCurr = String(candidate.originalCurrency || 'USD').trim().toUpperCase();
   const candTime = new Date(candidate.date || candidate.createdAt || nowMs).getTime();
 
   for (const ex of existingList) {
@@ -1447,11 +1462,11 @@ function isDuplicateDirectTxServer(candidate: any, existingList: any[], nowMs: n
     const exTime = new Date(ex.date || ex.createdAt || '').getTime();
     if (isNaN(exTime) || Math.abs(candTime - exTime) > DIRECT_DUPLICATE_WINDOW_MS_SERVER) continue;
 
-    const exAmt = Math.round(Math.abs(Number(ex.originalAmount ?? ex.signedAmount ?? 0)) * 100) / 100;
+    const exCurr = String(ex.originalCurrency || 'USD').trim().toUpperCase();
+    const exAmt = roundServerCurrency(Math.abs(Number(ex.originalAmount ?? ex.signedAmount ?? 0)), exCurr);
     const exSign = (Number(ex.signedAmount) || 0) < 0 ? -1 : 1;
     const exTarget = sanitizeUsername(ex.targetUsername || ex.contactName || '');
     const exCat = String(ex.category || '').trim().toLowerCase();
-    const exCurr = String(ex.originalCurrency || 'USD').trim().toUpperCase();
 
     if (
       candAmt === exAmt &&
@@ -8865,7 +8880,9 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     // Strict progressive cooldown + hourly (5) & daily (8) OTP rate limit check per user/email (supports x-bypass-cooldown ONLY for authorized test runners)
     const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
     const bypassCooldown = isAuthorizedTest && (req.headers['x-bypass-cooldown'] === 'true' || req.query?.bypassCooldown === 'true');
-    const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([userId, cleanUserId, currentEmail, cleanNewEmail]);
+    const rateLimit = bypassCooldown
+      ? { allowed: true, remainingSec: 0 }
+      : checkAndSetOtpRateLimit([userId, cleanUserId, preResolvedUser?.id, currentEmail, authoritativeCurrentEmail, cleanNewEmail]);
     if (!rateLimit.allowed) {
       return res.status(200).json({
         success: false,
@@ -9110,6 +9127,10 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
 
     if (Date.now() > pending.expiresAt) {
       pendingEmailChanges.delete(pending.userId);
+      if (cleanUserId) pendingEmailChanges.delete(cleanUserId);
+      if (currentEmail) pendingEmailChanges.delete(currentEmail);
+      if (pending.oldEmail) pendingEmailChanges.delete(pending.oldEmail);
+      if (pending.newEmail) pendingEmailChanges.delete(pending.newEmail);
       return res.status(400).json({
         success: false,
         error: isAr ? 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد' : 'Verification code expired (15 mins), please request a new code',
@@ -12437,7 +12458,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     // Protection 2: Scale and Sub-Cent Precision Rounding
     const isZeroDecimal = ['LBP', 'IRR', 'JPY', 'IQD'].includes(transaction.originalCurrency);
     const normalizedOrig = isZeroDecimal ? Math.round(origAmt) : Math.round(origAmt * 100) / 100;
-    const normalizedSigned = isZeroDecimal ? Math.round(signedAmt) : Math.round(signedAmt * 100) / 100;
+    const normalizedSigned = Math.round(signedAmt * 100) / 100;
     transaction.originalAmount = normalizedOrig;
     transaction.signedAmount = normalizedSigned;
 
@@ -12607,7 +12628,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const enforceSettlementLimit =
       (!isTestReq && !bypass24hQuota) ||
       req.headers['x-check-settlement-limit'] === 'true' ||
-      req.headers['x-check-quota'] === 'true';
+      req.headers['x-check-quota'] === 'true' ||
+      req.headers['x-check-all-limits'] === 'true';
 
     if (isNewSettlementReq && targetSettlementDebtId) {
       const allLedgersForSettleCheck = getLedgers();
@@ -12699,12 +12721,12 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     }
 
     // 3. Online New Request Quotas (40 global/24h, 7/24h per peer, 5 pending per peer, 3 consecutive rejections shield)
-    if (
-      !isNewSettlementReq &&
-      !isDirectTxInput &&
-      !bypass24hQuota &&
-      (!isTestReq || req.headers['x-check-quota'] === 'true' || req.headers['x-check-pending-limit'] === 'true' || req.headers['x-check-all-limits'] === 'true')
-    ) {
+    const enforceOnlineNewReqQuota =
+      (!isTestReq && !bypass24hQuota) ||
+      req.headers['x-check-quota'] === 'true' ||
+      req.headers['x-check-pending-limit'] === 'true' ||
+      req.headers['x-check-all-limits'] === 'true';
+    if (!isNewSettlementReq && !isDirectTxInput && enforceOnlineNewReqQuota) {
       const nowMs = Date.now();
       const oneDayMs = 24 * 60 * 60 * 1000;
       let countIn24h = 0;
@@ -12717,7 +12739,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       const peerTimeline = new Map<string, { status: string; timeMs: number }>();
 
       for (const t of senderAllTxsForQuota) {
-        if (!t || t.isDirectCashflow || t.isDirectDebt) continue;
+        if (!t || (t.isDirectCashflow && !t.isRequestCashflow) || t.isDirectDebt) continue;
         if (isServerSettlementTx(t)) continue;
 
         const tTarget = sanitizeUsername(t.targetUsername || t.contactName);
@@ -13248,13 +13270,20 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       if (!isSettlement && !isDatedRequestCashflow) {
         // Check responder's copy in responder's ledger to determine outflow perspective accurately
         let responderCopy: any = null;
+        let responderLedgerEntry: any = null;
         for (const [key, entry] of Object.entries(ledgers)) {
           if (!Array.isArray(entry.transactions)) continue;
           const isRespLedger = (responderUser && key.startsWith(`${responderUser.id}_`)) || key.toLowerCase().startsWith(`${cleanResponder}_`);
           if (isRespLedger) {
+            if (!responderLedgerEntry && typeof entry.walletCash === 'number') {
+              responderLedgerEntry = entry;
+            }
             const foundInResp = entry.transactions.find((tx: any) => isSameServerTransactionEntity(tx, foundTargetTx) || tx.id === cleanTxId);
             if (foundInResp) {
               responderCopy = foundInResp;
+              if (typeof entry.walletCash === 'number') {
+                responderLedgerEntry = entry;
+              }
               break;
             }
           }
@@ -13277,13 +13306,22 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             );
 
         if (isOutflowForResponder) {
+          const respWalletCurr = String(
+            responderLedgerEntry?.walletCurrency ||
+            responderUser?.walletCurrency ||
+            responderLedgerEntry?.currency ||
+            responderUser?.preferredCurrency ||
+            'USD'
+          ).toUpperCase();
           const reqAmt = serverConvertBetweenCurrencies(
             foundTargetTx.originalAmount || Math.abs(foundTargetTx.signedAmount || 0),
             foundTargetTx.originalCurrency || 'USD',
-            responderUser?.walletCurrency || responderUser?.preferredCurrency || 'USD'
+            respWalletCurr
           );
-          const currentRespCash = typeof responderUser?.walletCash === 'number' ? responderUser.walletCash : 0;
-          if (currentRespCash < reqAmt) {
+          const currentRespCash = typeof responderLedgerEntry?.walletCash === 'number'
+            ? responderLedgerEntry.walletCash
+            : (typeof responderUser?.walletCash === 'number' ? responderUser.walletCash : 0);
+          if ((currentRespCash - reqAmt) < -0.001) {
             activeResolvingTransactions.delete(cleanTxId);
             return res.status(400).json({
               success: false,
@@ -13643,19 +13681,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         }
         if (matched) {
           if (isConfirmed) {
-            // Purge any lingering pending transactions for this peer debt so revisions never accumulate
+            // Purge any lingering stale PENDING_APPROVAL duplicate of this confirmed entity
             entry.transactions = entry.transactions.filter((t: any) => {
               if (t.status !== 'PENDING_APPROVAL' || t.isDirectCashflow) return true;
               const isMatch = foundTargetTx
                 ? isSameServerTransactionEntity(t, foundTargetTx)
                 : matchesInitialTx(t);
               if (isMatch) return false;
-              const tSender = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '');
-              const tTarget = String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '');
-              if ((tSender && tTarget && tSender === cleanSender && tTarget === cleanResponder) ||
-                  (tSender && tTarget && tSender === cleanResponder && tTarget === cleanSender)) {
-                return false;
-              }
               return true;
             });
           }
@@ -13845,12 +13877,6 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 ? isSameServerTransactionEntity(t, foundTargetTx)
                 : matchesInitialTx(t);
               if (isMatch) return false;
-              const tSender = String(t.senderUsername || '').toLowerCase().replace(/^@+/, '');
-              const tTarget = String(t.targetUsername || t.contactName || '').toLowerCase().replace(/^@+/, '');
-              if ((tSender && tTarget && tSender === cleanSender && tTarget === cleanResponder) ||
-                  (tSender && tTarget && tSender === cleanResponder && tTarget === cleanSender)) {
-                return false;
-              }
               return true;
             });
           }
@@ -14885,7 +14911,10 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
 
       const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
       const isAuthTestEdit = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
-      const enforcePendingEditLimit = !isAuthTestEdit || req.headers['x-check-pending-edit-limit'] === 'true';
+      const enforcePendingEditLimit =
+        !isAuthTestEdit ||
+        req.headers['x-check-pending-edit-limit'] === 'true' ||
+        req.headers['x-check-all-limits'] === 'true';
       if (enforcePendingEditLimit && maxPendingEditsIn24h >= 3) {
         return res.status(400).json({
           success: false,
@@ -14948,7 +14977,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
               tx.settlementRateType = req.body.settlementRateType;
             }
             if (newAmount !== undefined) {
-              const numAmt = Number(newAmount);
+              const numAmt = roundServerCurrency(Number(newAmount), targetCurr);
               const rate = SERVER_CURRENCY_RATES_FROM_USD[targetCurr] || 1.0;
               const baseUsd = Math.round((numAmt / rate) * 100) / 100;
               const isNegative = (tx.signedAmount || 0) < 0;
@@ -15387,7 +15416,10 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
           }
         }
         const isAuthTestDirect = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
-        const enforcePendingEditLimitDirect = !isAuthTestDirect || req.headers['x-check-pending-edit-limit'] === 'true';
+        const enforcePendingEditLimitDirect =
+          !isAuthTestDirect ||
+          req.headers['x-check-pending-edit-limit'] === 'true' ||
+          req.headers['x-check-all-limits'] === 'true';
         if (enforcePendingEditLimitDirect && maxPendingEditsIn24h >= 3) {
           return res.status(400).json({
             success: false,
@@ -15444,8 +15476,8 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
         }
         if (updates.originalCurrency) tx.originalCurrency = String(updates.originalCurrency).toUpperCase();
         if (updates.originalAmount !== undefined) {
-          const numAmt = Number(updates.originalAmount);
           const effCurr = String(tx.originalCurrency || prevCurr).toUpperCase();
+          const numAmt = roundServerCurrency(Number(updates.originalAmount), effCurr);
           tx.originalAmount = numAmt;
           if (tx.dueDate) {
             const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined }, effCurr);
@@ -15454,7 +15486,19 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
           }
         }
         if (updates.dueDate !== undefined) tx.dueDate = updates.dueDate;
-        if (updates.signedAmount !== undefined) tx.signedAmount = Number(updates.signedAmount);
+        if (updates.signedAmount !== undefined) {
+          tx.signedAmount = Number(updates.signedAmount);
+        } else if (updates.originalAmount !== undefined || updates.originalCurrency || updates.flowType) {
+          const effAmt = tx.originalAmount !== undefined ? Number(tx.originalAmount) : prevAmt;
+          const effCurr = String(tx.originalCurrency || prevCurr || 'USD').toUpperCase();
+          const effRate = SERVER_CURRENCY_RATES_FROM_USD[effCurr] || 1.0;
+          const absUsd = Math.round((effAmt / effRate) * 100) / 100;
+          const isOutflow =
+            tx.flowType === 'EXPENSE' ||
+            tx.flowType === 'YOU_PAID_THEM' ||
+            (tx.flowType !== 'INCOME' && tx.flowType !== 'THEY_GAVE_YOU' && Number(tx.signedAmount || 0) < 0);
+          tx.signedAmount = isOutflow ? -Math.abs(absUsd) : Math.abs(absUsd);
+        }
         if (updates.note !== undefined) tx.note = updates.note ? sanitizeSafeText(String(updates.note)) : undefined;
         if (Array.isArray(updates.reasons) && updates.reasons.length > 0) {
           tx.reasons = updates.reasons;
@@ -15563,8 +15607,8 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
 
           if (updates.originalCurrency) tx.originalCurrency = String(updates.originalCurrency).toUpperCase();
           if (updates.originalAmount !== undefined) {
-            const numAmt = Number(updates.originalAmount);
             const effCurr = String(tx.originalCurrency || prevCurr).toUpperCase();
+            const numAmt = roundServerCurrency(Number(updates.originalAmount), effCurr);
             tx.originalAmount = numAmt;
             if (tx.dueDate) {
               const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined }, effCurr);
@@ -15573,9 +15617,21 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
             }
           }
           if (updates.dueDate !== undefined) tx.dueDate = updates.dueDate;
-          if (updates.signedAmount !== undefined) tx.signedAmount = -Number(updates.signedAmount);
           if (updates.flowType === 'INCOME' || updates.flowType === 'EXPENSE') {
             tx.flowType = updates.flowType === 'INCOME' ? 'EXPENSE' : 'INCOME';
+          }
+          if (updates.signedAmount !== undefined) {
+            tx.signedAmount = -Number(updates.signedAmount);
+          } else if (updates.originalAmount !== undefined || updates.originalCurrency || updates.flowType) {
+            const effAmt = tx.originalAmount !== undefined ? Number(tx.originalAmount) : prevAmt;
+            const effCurr = String(tx.originalCurrency || prevCurr || 'USD').toUpperCase();
+            const effRate = SERVER_CURRENCY_RATES_FROM_USD[effCurr] || 1.0;
+            const absUsd = Math.round((effAmt / effRate) * 100) / 100;
+            const isPeerOutflow =
+              tx.flowType === 'EXPENSE' ||
+              tx.flowType === 'YOU_PAID_THEM' ||
+              (tx.flowType !== 'INCOME' && tx.flowType !== 'THEY_GAVE_YOU' && Number(tx.signedAmount || 0) < 0);
+            tx.signedAmount = isPeerOutflow ? -Math.abs(absUsd) : Math.abs(absUsd);
           }
           if (updates.note !== undefined) {
             const cleanPeerNote = updates.note ? sanitizeSafeText(String(updates.note)) : '';
@@ -15877,7 +15933,10 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           }
         }
         const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
-        const enforceNegCap = !isAuthTest || req.headers['x-enforce-negotiation-limit'] === 'true';
+        const enforceNegCap =
+          !isAuthTest ||
+          req.headers['x-enforce-negotiation-limit'] === 'true' ||
+          req.headers['x-check-all-limits'] === 'true';
         if (enforceNegCap && !skipNegotiationCap && roundsIn24h >= 3) {
           return res.status(400).json({
             success: false,
@@ -15992,6 +16051,8 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           const absReduction = Math.abs(deltaAmt);
           const deltaBaseUsd = Math.round((absReduction / rateFromUsd) * 100) / 100;
           let updatedCount = 0;
+          let responseRemaining = Math.max(0, roundServerCurrency(normalizedNew - getTotalRepaidServer({ ...refTx, remainingAmount: undefined, originalCurrency: baseCurr }, baseCurr), baseCurr));
+          let responseSettled = responseRemaining <= 0;
 
           for (const [, entry] of Object.entries(ledgers)) {
             if (!Array.isArray(entry?.transactions)) continue;
@@ -16017,10 +16078,12 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               const prevReasons = Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined);
 
               if (isDecrease) {
-                const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined }, prevCurr);
+                const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined, originalCurrency: baseCurr }, baseCurr);
                 tx.originalAmount = normalizedNew;
                 tx.remainingAmount = Math.max(0, roundServerCurrency(normalizedNew - actualRepaid, baseCurr));
                 tx.settled = tx.remainingAmount <= 0;
+                responseRemaining = tx.remainingAmount;
+                responseSettled = tx.settled;
                 if (tx.settled && !tx.settledAt) tx.settledAt = nowIso;
                 tx.originalCurrency = baseCurr;
                 const newBaseUsd = Math.round((normalizedNew / rateFromUsd) * 100) / 100;
@@ -16131,6 +16194,8 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             requiresApproval: false,
             previousAmount: currentEffective,
             newAmount: normalizedNew,
+            remainingAmount: responseRemaining,
+            settled: responseSettled,
             deltaAmount: deltaAmt,
             currency: baseCurr,
             updatedCount,
@@ -16773,7 +16838,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
         attemptedAmount: settledInDebt,
         attemptedPaymentAmount: payAmt,
         paymentCurrency: activePaymentCurrency,
-        excessAmount: Math.round((settledInDebt - currentRemaining) * 100) / 100,
+        excessAmount: roundServerCurrency(settledInDebt - currentRemaining, baseDebtCurrency),
         currency: baseDebtCurrency,
         error: `المبلغ المدخل (${payAmt} ${activePaymentCurrency}${isCrossCurrency ? ` = ${settledInDebt} ${baseDebtCurrency}` : ''}) أكبر من قيمة الدين المتبقي (${currentRemaining} ${baseDebtCurrency})، يُمنع السداد الزائد وتجاوز سقف الدين`,
       });
@@ -16781,7 +16846,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
 
     const newRemaining = settledInDebt >= currentRemaining - 0.001
       ? 0
-      : Math.max(0, Math.round((currentRemaining - settledInDebt) * 100) / 100);
+      : Math.max(0, roundServerCurrency(currentRemaining - settledInDebt, baseDebtCurrency));
 
     if (isCreditorWaiver) {
       if (newRemaining > 0) {
@@ -16946,7 +17011,8 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للتصفية' });
   }
 
-  if (amount !== undefined && (typeof amount !== 'number' || isNaN(amount) || amount < 0.05)) {
+  const parsedNumAmount = amount !== undefined && amount !== null && amount !== '' ? Number(amount) : undefined;
+  if (amount !== undefined && (parsedNumAmount === undefined || isNaN(parsedNumAmount) || !isFinite(parsedNumAmount) || parsedNumAmount < 0.05)) {
     return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
   }
 
@@ -17001,6 +17067,22 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     });
   }
 
+  const origAmountCheck = targetTx.originalAmount || Math.abs(targetTx.signedAmount || 0);
+  const currentRemCheck = typeof targetTx.remainingAmount === 'number' ? targetTx.remainingAmount : origAmountCheck;
+  const targetCurrCheck = String(targetTx.originalCurrency || 'USD').toUpperCase();
+  const settleEps = isZeroDecServer(targetCurrCheck) ? 1 : 0.005;
+  if (parsedNumAmount !== undefined && parsedNumAmount > currentRemCheck + settleEps) {
+    return res.status(400).json({
+      success: false,
+      overpaymentBlocked: true,
+      exceedsDebt: true,
+      remainingAmount: currentRemCheck,
+      attemptedAmount: parsedNumAmount,
+      currency: targetCurrCheck,
+      error: `المبلغ المدخل (${parsedNumAmount} ${targetCurrCheck}) أكبر من قيمة الدين المتبقي (${currentRemCheck} ${targetCurrCheck})، يُمنع السداد الزائد وتجاوز سقف الدين`,
+    });
+  }
+
   // Acquire atomic lock
   activeResolvingTransactions.add(cleanTxId);
   recentlyResolvedTransactions.set(cleanTxId, Date.now());
@@ -17009,8 +17091,8 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
   await new Promise((resolve) => setTimeout(resolve, 40));
 
   try {
-    const origAmount = targetTx.originalAmount || Math.abs(targetTx.signedAmount || 0);
-    const settleAmt = typeof amount === 'number' && amount > 0 ? amount : (targetTx.remainingAmount ?? origAmount);
+    const origAmount = origAmountCheck;
+    const settleAmt = parsedNumAmount !== undefined && parsedNumAmount > 0 ? Math.min(parsedNumAmount, currentRemCheck) : currentRemCheck;
 
     const settleRepaymentRecord = {
       repaymentId: `settle_${cleanTxId}`,
@@ -17593,9 +17675,9 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
     }
 
     // Convert payment currency B to base debt currency A
-    const settledAmountInA = Math.round((payAmtB / rateAtoB) * 100) / 100;
+    const settledAmountInA = roundServerCurrency(payAmtB / rateAtoB, currA);
     // Credit value in account ledger currency C
-    const creditedAmountInC = Math.round((payAmtB * rateBtoC) * 100) / 100;
+    const creditedAmountInC = roundServerCurrency(payAmtB * rateBtoC, currC);
 
     const ledgers = getLedgers();
     let debtTx: any = null;
@@ -17633,13 +17715,13 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
         exceedsDebt: true,
         remainingDebtInA: currentRemaining,
         attemptedAmountInA: settledAmountInA,
-        excessAmountInA: Math.round((settledAmountInA - currentRemaining) * 100) / 100,
+        excessAmountInA: roundServerCurrency(settledAmountInA - currentRemaining, currA),
         error: `المبلغ المدخل بسعر الصرف (${settledAmountInA} ${currA}) أكبر من أصل الدين المتبقي (${currentRemaining} ${currA})، يُمنع السداد الزائد وتجاوز سقف الدين`,
       });
     }
     const newRemaining = settledAmountInA >= currentRemaining - 0.001
       ? 0
-      : Math.max(0, Math.round((currentRemaining - settledAmountInA) * 100) / 100);
+      : Math.max(0, roundServerCurrency(currentRemaining - settledAmountInA, currA));
     const isSettled = newRemaining <= 0;
 
     const repaymentRecord = {
@@ -18128,7 +18210,8 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
         const bypassBatchCooldown = isBatchTest && req.headers['x-bypass-cooldown'] === 'true';
         const enforceBatchLimits =
           (!isBatchTest && !bypassBatchCooldown) ||
-          req.headers['x-check-active-limit'] === 'true';
+          req.headers['x-check-active-limit'] === 'true' ||
+          req.headers['x-check-all-limits'] === 'true';
         if (enforceBatchLimits) {
           const isArBatch = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
           const activeBCount = countActiveUnsettledTxsServer(mergedBatchTxs);
