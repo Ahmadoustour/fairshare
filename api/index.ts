@@ -1634,6 +1634,8 @@ function collectSettlementRequestTimestampsWithResetServer(
 function getUserServerNotifications(username?: string, userId?: string): ServerStoredNotification[] {
   const keys = resolveAllNotificationKeys(username, userId);
   if (keys.length === 0) return [];
+  // Ensure any 7-day expired pending transaction requests and their pending notifications are silently pruned
+  try { getLedgers(); } catch {}
   const store = getNotificationsStore();
   const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
   const combinedMap = new Map<string, ServerStoredNotification>();
@@ -1654,6 +1656,20 @@ function getUserServerNotifications(username?: string, userId?: string): ServerS
   return Array.from(combinedMap.values()).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
+}
+
+function getUserServerDeletedNotificationIds(username?: string, userId?: string): string[] {
+  const keys = resolveAllNotificationKeys(username, userId);
+  if (keys.length === 0) return [];
+  const store = getNotificationsStore();
+  const ids = new Set<string>();
+  for (const uKey of keys) {
+    const deletedMap = store.deletedIdsByUser[uKey] || {};
+    for (const id of Object.keys(deletedMap)) {
+      if (id) ids.add(id);
+    }
+  }
+  return Array.from(ids);
 }
 
 function cleanExpiredFriendRequests(list: FriendRequestRecord[]): FriendRequestRecord[] {
@@ -2205,6 +2221,300 @@ function saveUsers(users: ServerUser[]) {
   }
 }
 
+const PENDING_TX_REQUEST_EXPIRATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+function getPendingTxRequestTimestampMsServer(tx: any): number {
+  if (!tx) return NaN;
+  const raw = tx.serverQuotaAt || tx.createdAt || tx.date || tx.updatedAt;
+  if (!raw) return NaN;
+  const ms = new Date(raw).getTime();
+  return isNaN(ms) ? NaN : ms;
+}
+
+function pruneExpiredPendingRequestsInTransactionArrayServer(
+  transactions: any[],
+  nowMs: number = Date.now(),
+  externalExpired?: {
+    pendingTxIds?: Set<string>;
+    settlementDebtIds?: Set<string>;
+    settleTxIds?: Set<string>;
+    modTxIds?: Set<string>;
+    extTxIds?: Set<string>;
+  }
+): {
+  transactions: any[];
+  changed: boolean;
+  expiredPendingTxIds: Set<string>;
+  expiredSettlementDebtIds: Set<string>;
+  expiredSettleTxIds: Set<string>;
+  expiredModTxIds: Set<string>;
+  expiredExtTxIds: Set<string>;
+} {
+  const expiredPendingTxIds = new Set<string>(externalExpired?.pendingTxIds || []);
+  const expiredSettlementDebtIds = new Set<string>(externalExpired?.settlementDebtIds || []);
+  const expiredSettleTxIds = new Set<string>(externalExpired?.settleTxIds || []);
+  const expiredModTxIds = new Set<string>(externalExpired?.modTxIds || []);
+  const expiredExtTxIds = new Set<string>(externalExpired?.extTxIds || []);
+
+  if (!Array.isArray(transactions) || transactions.length === 0) {
+    return {
+      transactions: Array.isArray(transactions) ? transactions : [],
+      changed: false,
+      expiredPendingTxIds,
+      expiredSettlementDebtIds,
+      expiredSettleTxIds,
+      expiredModTxIds,
+      expiredExtTxIds,
+    };
+  }
+
+  let changed = false;
+
+  const addCanonicalId = (targetSet: Set<string>, rawId: any) => {
+    if (!rawId) return;
+    const str = String(rawId);
+    targetSet.add(str);
+    const stripped = str.replace(/^tx_mirror_/, '');
+    if (stripped) targetSet.add(stripped);
+  };
+  const hasCanonicalId = (targetSet: Set<string>, rawId: any): boolean => {
+    if (!rawId) return false;
+    const str = String(rawId);
+    if (targetSet.has(str)) return true;
+    const stripped = str.replace(/^tx_mirror_/, '');
+    return Boolean(stripped && targetSet.has(stripped));
+  };
+
+  // First pass: detect expired items inside this array
+  for (const tx of transactions) {
+    if (!tx || typeof tx !== 'object') continue;
+    const isPendingStatus = (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') && !tx.isDirectCashflow;
+    if (isPendingStatus) {
+      const ts = getPendingTxRequestTimestampMsServer(tx);
+      if (!isNaN(ts) && nowMs - ts >= PENDING_TX_REQUEST_EXPIRATION_MS) {
+        if (isServerSettlementTx(tx)) {
+          addCanonicalId(expiredPendingTxIds, tx.id);
+          addCanonicalId(expiredSettleTxIds, tx.id);
+          const parentDebtId = tx.debtTransactionId || tx.originalTxId;
+          addCanonicalId(expiredSettlementDebtIds, parentDebtId);
+        } else {
+          addCanonicalId(expiredPendingTxIds, tx.id);
+          addCanonicalId(expiredPendingTxIds, tx.originalTxId);
+          addCanonicalId(expiredSettlementDebtIds, tx.debtTransactionId);
+        }
+      }
+    }
+    if (tx.pendingSettlement?.status === 'PENDING') {
+      const rawSettleTs = tx.pendingSettlement.requestedAt || tx.updatedAt;
+      const settleTs = rawSettleTs ? new Date(rawSettleTs).getTime() : NaN;
+      const sTxId = tx.pendingSettlement.settlementTxId ? String(tx.pendingSettlement.settlementTxId) : '';
+      if ((!isNaN(settleTs) && nowMs - settleTs >= PENDING_TX_REQUEST_EXPIRATION_MS) || hasCanonicalId(expiredPendingTxIds, sTxId)) {
+        addCanonicalId(expiredPendingTxIds, sTxId);
+        addCanonicalId(expiredSettleTxIds, sTxId);
+        addCanonicalId(expiredSettleTxIds, tx.id);
+        addCanonicalId(expiredSettleTxIds, tx.originalTxId);
+      }
+    }
+    if (tx.pendingAmountModification?.status === 'PENDING') {
+      const rawModTs = tx.pendingAmountModification.requestedAt || tx.updatedAt;
+      const modTs = rawModTs ? new Date(rawModTs).getTime() : NaN;
+      if (!isNaN(modTs) && nowMs - modTs >= PENDING_TX_REQUEST_EXPIRATION_MS) {
+        addCanonicalId(expiredModTxIds, tx.id);
+        addCanonicalId(expiredModTxIds, tx.originalTxId);
+      }
+    }
+    if (tx.pendingExtension?.status === 'PENDING') {
+      const rawExtTs = tx.pendingExtension.requestedAt || tx.updatedAt;
+      const extTs = rawExtTs ? new Date(rawExtTs).getTime() : NaN;
+      if (!isNaN(extTs) && nowMs - extTs >= PENDING_TX_REQUEST_EXPIRATION_MS) {
+        addCanonicalId(expiredExtTxIds, tx.id);
+        addCanonicalId(expiredExtTxIds, tx.originalTxId);
+      }
+    }
+  }
+
+  // Second pass: filter out expired pending transactions and strip expired pending sub-requests
+  const nextTransactions: any[] = [];
+  for (const tx of transactions) {
+    if (!tx || typeof tx !== 'object') {
+      nextTransactions.push(tx);
+      continue;
+    }
+    const isPendingStatus = (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') && !tx.isDirectCashflow;
+    if (isPendingStatus) {
+      const isExpired =
+        hasCanonicalId(expiredPendingTxIds, tx.id) ||
+        (!isServerSettlementTx(tx) && hasCanonicalId(expiredPendingTxIds, tx.originalTxId)) ||
+        (isServerSettlementTx(tx) && (hasCanonicalId(expiredSettlementDebtIds, tx.debtTransactionId) || hasCanonicalId(expiredSettlementDebtIds, tx.originalTxId)));
+      if (isExpired) {
+        changed = true;
+        continue;
+      }
+    }
+
+    let nextTx = tx;
+    let txMutated = false;
+
+    if (tx.pendingSettlement?.status === 'PENDING') {
+      const sTxId = tx.pendingSettlement.settlementTxId ? String(tx.pendingSettlement.settlementTxId) : '';
+      const isExpiredSettle =
+        hasCanonicalId(expiredSettleTxIds, tx.id) ||
+        hasCanonicalId(expiredSettlementDebtIds, tx.id) ||
+        hasCanonicalId(expiredSettleTxIds, tx.originalTxId) ||
+        hasCanonicalId(expiredSettlementDebtIds, tx.originalTxId) ||
+        hasCanonicalId(expiredPendingTxIds, sTxId) ||
+        hasCanonicalId(expiredSettleTxIds, sTxId);
+      if (isExpiredSettle) {
+        nextTx = { ...nextTx };
+        delete nextTx.pendingSettlement;
+        txMutated = true;
+      }
+    }
+
+    if (nextTx.pendingAmountModification?.status === 'PENDING') {
+      if (hasCanonicalId(expiredModTxIds, tx.id) || hasCanonicalId(expiredModTxIds, tx.originalTxId)) {
+        if (!txMutated) nextTx = { ...nextTx };
+        delete nextTx.pendingAmountModification;
+        txMutated = true;
+      }
+    }
+
+    if (nextTx.pendingExtension?.status === 'PENDING') {
+      if (hasCanonicalId(expiredExtTxIds, tx.id) || hasCanonicalId(expiredExtTxIds, tx.originalTxId)) {
+        if (!txMutated) nextTx = { ...nextTx };
+        delete nextTx.pendingExtension;
+        txMutated = true;
+      }
+    }
+
+    if (txMutated) changed = true;
+    nextTransactions.push(nextTx);
+  }
+
+  return {
+    transactions: nextTransactions,
+    changed,
+    expiredPendingTxIds,
+    expiredSettlementDebtIds,
+    expiredSettleTxIds,
+    expiredModTxIds,
+    expiredExtTxIds,
+  };
+}
+
+function pruneExpiredPendingNotificationsServer(expired: {
+  pendingTxIds: Set<string>;
+  settleTxIds: Set<string>;
+  modTxIds: Set<string>;
+  extTxIds: Set<string>;
+}): void {
+  if (
+    expired.pendingTxIds.size === 0 &&
+    expired.settleTxIds.size === 0 &&
+    expired.modTxIds.size === 0 &&
+    expired.extTxIds.size === 0
+  ) {
+    return;
+  }
+  const hasIdOrStripped = (set: Set<string>, id: string): boolean => {
+    if (!id) return false;
+    if (set.has(id)) return true;
+    const stripped = id.replace(/^tx_mirror_/, '');
+    return Boolean(stripped && set.has(stripped));
+  };
+  try {
+    const store = getNotificationsStore();
+    const now = Date.now();
+    let storeChanged = false;
+    for (const [uKey, list] of Object.entries(store.itemsByUser)) {
+      if (!Array.isArray(list) || list.length === 0) continue;
+      const nextList = list.filter((item) => {
+        if (!item) return false;
+        const txId = item.transactionId ? String(item.transactionId) : '';
+        if (!txId) return true;
+        const shouldRemove =
+          (item.type === 'TRANSACTION_PENDING' && hasIdOrStripped(expired.pendingTxIds, txId)) ||
+          (item.type === 'DEBT_SETTLEMENT_REQUESTED' && (hasIdOrStripped(expired.settleTxIds, txId) || hasIdOrStripped(expired.pendingTxIds, txId))) ||
+          (item.type === 'DEBT_MODIFICATION_REQUESTED' && hasIdOrStripped(expired.modTxIds, txId)) ||
+          (item.type === 'DEBT_EXTENSION_REQUESTED' && hasIdOrStripped(expired.extTxIds, txId));
+        if (shouldRemove) {
+          if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
+          if (item.id) store.deletedIdsByUser[uKey][item.id] = now;
+          storeChanged = true;
+          return false;
+        }
+        return true;
+      });
+      if (nextList.length !== list.length) {
+        store.itemsByUser[uKey] = nextList;
+      }
+    }
+    if (storeChanged) {
+      saveNotificationsStore(store);
+    }
+  } catch {}
+}
+
+function cleanExpiredPendingRequestsInLedgers(
+  ledgers: Record<string, ServerLedgerEntry>,
+  nowMs: number = Date.now()
+): boolean {
+  if (!ledgers || typeof ledgers !== 'object') return false;
+
+  const globalExpired = {
+    pendingTxIds: new Set<string>(),
+    settlementDebtIds: new Set<string>(),
+    settleTxIds: new Set<string>(),
+    modTxIds: new Set<string>(),
+    extTxIds: new Set<string>(),
+  };
+
+  // Pass 1: collect all expired pending request IDs across all ledgers (both parties)
+  for (const [key, entry] of Object.entries(ledgers)) {
+    if (key.endsWith('_accounts_list') || !entry || !Array.isArray(entry.transactions) || entry.transactions.length === 0) {
+      continue;
+    }
+    const res = pruneExpiredPendingRequestsInTransactionArrayServer(entry.transactions, nowMs);
+    res.expiredPendingTxIds.forEach((id) => globalExpired.pendingTxIds.add(id));
+    res.expiredSettlementDebtIds.forEach((id) => globalExpired.settlementDebtIds.add(id));
+    res.expiredSettleTxIds.forEach((id) => globalExpired.settleTxIds.add(id));
+    res.expiredModTxIds.forEach((id) => globalExpired.modTxIds.add(id));
+    res.expiredExtTxIds.forEach((id) => globalExpired.extTxIds.add(id));
+  }
+
+  if (
+    globalExpired.pendingTxIds.size === 0 &&
+    globalExpired.settlementDebtIds.size === 0 &&
+    globalExpired.settleTxIds.size === 0 &&
+    globalExpired.modTxIds.size === 0 &&
+    globalExpired.extTxIds.size === 0
+  ) {
+    return false;
+  }
+
+  // Pass 2: silently purge matched pending requests from BOTH parties' ledgers
+  let anyLedgerChanged = false;
+  const nowIso = new Date(nowMs).toISOString();
+  for (const [key, entry] of Object.entries(ledgers)) {
+    if (key.endsWith('_accounts_list') || !entry || !Array.isArray(entry.transactions) || entry.transactions.length === 0) {
+      continue;
+    }
+    const res = pruneExpiredPendingRequestsInTransactionArrayServer(entry.transactions, nowMs, globalExpired);
+    if (res.changed) {
+      entry.transactions = res.transactions;
+      entry.updatedAt = nowIso;
+      anyLedgerChanged = true;
+    }
+  }
+
+  if (anyLedgerChanged) {
+    saveLedgers(ledgers);
+    pruneExpiredPendingNotificationsServer(globalExpired);
+  }
+
+  return anyLedgerChanged;
+}
+
 function getLedgers(): Record<string, ServerLedgerEntry> {
   const filePath = fs.existsSync(LEDGERS_FILE)
     ? LEDGERS_FILE
@@ -2229,6 +2539,10 @@ function getLedgers(): Record<string, ServerLedgerEntry> {
     memoryLedgers = {};
     lastLedgersFileMtime = 0;
     lastLedgersFileSize = -1;
+  }
+
+  if (memoryLedgers) {
+    cleanExpiredPendingRequestsInLedgers(memoryLedgers);
   }
 
   return { ...memoryLedgers };
@@ -4796,6 +5110,75 @@ app.post(['/api/test/backdate-user', '/test/backdate-user'], async (req, res) =>
   return res.json({ success: true, user: target, backdatedDays: days });
 });
 
+// Dedicated Backdating Test Endpoint for 7-day pending transaction request expiration live simulation
+app.post(['/api/test/backdate-pending-request', '/test/backdate-pending-request'], (req, res) => {
+  if (process.env.NODE_ENV === 'production' && !isAuthorizedLiveTestBot(req)) {
+    return res.status(403).json({ success: false, error: 'Forbidden' });
+  }
+  const { transactionId, daysAgo, hoursAgo, targetKind } = req.body || {};
+  const cleanId = String(transactionId || '').trim();
+  if (!cleanId) {
+    return res.status(400).json({ success: false, error: 'transactionId required' });
+  }
+  const cleanBareId = cleanId.replace(/^tx_mirror_/, '');
+  const ageMs =
+    typeof hoursAgo === 'number'
+      ? hoursAgo * 60 * 60 * 1000
+      : (typeof daysAgo === 'number' ? daysAgo : 7.05) * 24 * 60 * 60 * 1000;
+  const targetIso = new Date(Date.now() - ageMs).toISOString();
+  const kind = String(targetKind || 'ALL').toUpperCase();
+
+  const ledgers = getLedgers();
+  let matchedCount = 0;
+
+  for (const [key, entry] of Object.entries(ledgers)) {
+    if (key.endsWith('_accounts_list') || !entry || !Array.isArray(entry.transactions)) continue;
+    for (const tx of entry.transactions) {
+      if (!tx || typeof tx !== 'object') continue;
+      const txId = String(tx.id || '');
+      const txBareId = txId.replace(/^tx_mirror_/, '');
+      const origId = String(tx.originalTxId || '');
+      const debtId = String(tx.debtTransactionId || '');
+      const matchesTx =
+        txId === cleanId ||
+        txBareId === cleanBareId ||
+        origId === cleanId ||
+        origId === cleanBareId ||
+        (debtId && (debtId === cleanId || debtId === cleanBareId));
+      if (!matchesTx) continue;
+
+      if (
+        (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') &&
+        (kind === 'ALL' || kind === 'TRANSACTION' || kind === 'SETTLEMENT') &&
+        (txId === cleanId || txBareId === cleanBareId || origId === cleanId || origId === cleanBareId)
+      ) {
+        tx.serverQuotaAt = targetIso;
+        tx.createdAt = targetIso;
+        tx.date = targetIso;
+        tx.updatedAt = targetIso;
+        matchedCount++;
+      }
+      if (tx.pendingSettlement?.status === 'PENDING' && (kind === 'ALL' || kind === 'SETTLEMENT')) {
+        tx.pendingSettlement.requestedAt = targetIso;
+        matchedCount++;
+      }
+      if (tx.pendingAmountModification?.status === 'PENDING' && (kind === 'ALL' || kind === 'MODIFICATION')) {
+        tx.pendingAmountModification.requestedAt = targetIso;
+        matchedCount++;
+      }
+      if (tx.pendingExtension?.status === 'PENDING' && (kind === 'ALL' || kind === 'EXTENSION')) {
+        tx.pendingExtension.requestedAt = targetIso;
+        matchedCount++;
+      }
+    }
+  }
+
+  if (matchedCount > 0) {
+    saveLedgers(ledgers);
+  }
+  return res.json({ success: true, matchedCount, targetIso });
+});
+
 // Trigger manual unverified users purge
 app.post(['/api/test/purge-unverified', '/test/purge-unverified'], (_req, res) => {
   purgeExpiredUnverifiedAccounts();
@@ -5171,10 +5554,9 @@ async function sendLoginSecurityAlertEmail(
     '',
     'إذا لم تكن أنت من قام بتسجيل الدخول، نوصيك باتخاذ الإجراءات التالية فوراً:',
     '1. قم بتغيير كلمة المرور فوراً من إعدادات الأمان في التطبيق أو عبر "نسيت كلمة المرور" لإلغاء جميع الجلسات النشطة على الأجهزة الأخرى.',
-    '2. راجع البريد الإلكتروني المرتبط بحسابك وتأكد من تفعيل المصادقة الثنائية (2FA) وقفل التطبيق.',
-    '3. إذا كنت تستخدم كلمة المرور نفسها في خدمات أخرى، قم بتغييرها هناك أيضاً.',
+    '2. إذا كنت تستخدم كلمة المرور نفسها في خدمات أخرى، قم بتغييرها هناك أيضاً.',
     '',
-    `A new sign-in was detected on @${safeUsername} from IP (${safeIp}) at ${timestampUtc}. If this was not you, change your password immediately and enable 2FA.`,
+    `A new sign-in was detected on @${safeUsername} from IP (${safeIp}) at ${timestampUtc}. If this was not you, change your password immediately.`,
   ].join('\n');
 
   const htmlBody = `
@@ -5205,13 +5587,12 @@ async function sendLoginSecurityAlertEmail(
               </p>
               <ul style="margin: 0; padding-right: 18px; font-size: 12.5px; color: #E2E8F0; line-height: 1.8;">
                 <li><strong>غيّر كلمة المرور فوراً</strong> من قسم «الأمان والحساب ← كلمة المرور» أو عبر «نسيت كلمة المرور»، وسيتم تلقائياً تسجيل الخروج من جميع الأجهزة الأخرى.</li>
-                <li><strong>فعّل الحماية الإضافية</strong> مثل التحقق الثنائي (2FA) وقفل التطبيق لحماية بياناتك المالية.</li>
                 <li><strong>تأكد من أمان بريدك الإلكتروني</strong> وغيّر كلمة المرور في أي خدمة أخرى تستخدم فيها نفس كلمة المرور.</li>
               </ul>
             </div>
           </div>
           <div style="background: #080A0F; padding: 14px; text-align: center; border-top: 1px solid #1E293B; font-size: 11px; color: #64748B;">
-            Security Alert: A new sign-in was detected for @${safeUsername} from IP (${safeIp}). If this was not you, change your password immediately and enable 2FA.
+            Security Alert: A new sign-in was detected for @${safeUsername} from IP (${safeIp}). If this was not you, change your password immediately.
           </div>
         </div>
       `;
@@ -9452,8 +9833,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     const nowIso = new Date().toISOString();
 
-    // Sanitize transactions: accept valid numeric amounts including zero and negative values
-    const sanitizedTransactions = (Array.isArray(transactions) ? transactions : [])
+    // Sanitize transactions: accept valid numeric amounts including zero and negative values, and prune 7-day expired pending requests
+    const rawSanitizedTransactions = (Array.isArray(transactions) ? transactions : [])
       .filter((tx: any) => {
         if (!tx || typeof tx !== 'object') return false;
         const amt = Number(tx.originalAmount !== undefined ? tx.originalAmount : (tx.signedAmount !== undefined ? tx.signedAmount : 0));
@@ -9464,6 +9845,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         mode: 'ONLINE',
       }))
       .filter(isTransactionOnlineServer);
+    const sanitizedTransactions = pruneExpiredPendingRequestsInTransactionArrayServer(
+      rawSanitizedTransactions,
+      Date.now()
+    ).transactions;
 
     // Collect existing server transactions across all primary keys of the SAME mode so multi-key splits never cause flickering
     const sameModeKeys = isSpecificSubAccount
@@ -11771,9 +12156,10 @@ app.all(['/api/notifications', '/notifications', '/api/notifications/poll', '/no
       return res.status(400).json({ success: false, error: 'username or userId is required' });
     }
     const notifications = getUserServerNotifications(username, userId);
-    return res.json({ success: true, notifications });
+    const deletedIds = getUserServerDeletedNotificationIds(username, userId);
+    return res.json({ success: true, notifications, deletedIds });
   } catch (err: any) {
-    return res.status(500).json({ success: false, notifications: [], error: err?.message });
+    return res.status(500).json({ success: false, notifications: [], deletedIds: [], error: err?.message });
   }
 });
 
@@ -17399,7 +17785,8 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
 
     // 2. Smart Merge Transactions (staged on copies before enforcing limits so 429 never pollutes in-memory ledger)
     if (Array.isArray(transactions)) {
-      for (const incTx of transactions) {
+      const prunedIncTransactions = pruneExpiredPendingRequestsInTransactionArrayServer(transactions, Date.now()).transactions;
+      for (const incTx of prunedIncTransactions) {
         if (!incTx || (!incTx.id && !incTx.originalTxId)) continue;
         const existingIdx = mergedTransactionsMerge.findIndex((t: any) =>
           isSameServerTransactionEntity(t, incTx)

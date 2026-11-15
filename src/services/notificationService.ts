@@ -523,21 +523,34 @@ class NotificationService {
     return newNotif;
   }
 
-  mergeServerNotifications(serverItems: any[], accountId?: string): void {
-    if (!Array.isArray(serverItems) || serverItems.length === 0) return;
+  mergeServerNotifications(serverItems: any[], accountId?: string, deletedIds?: string[]): void {
+    const incomingDeletedSet = new Set(
+      (Array.isArray(deletedIds) ? deletedIds : []).filter(Boolean).map(String)
+    );
+    if (incomingDeletedSet.size > 0) {
+      this.markDeletedLocally(Array.from(incomingDeletedSet), accountId);
+    }
+    const hasServerItems = Array.isArray(serverItems) && serverItems.length > 0;
+    if (!hasServerItems && incomingDeletedSet.size === 0) return;
+
     const deletedMap = this.getDeletedIdsMap(accountId);
     const oneWeekAgo = Date.now() - SEVEN_DAYS_MS;
     const current = this.getNotifications(accountId);
     const byId = new Map<string, AppNotification>();
+    let changed = false;
     for (const item of current) {
-      if (item && item.id) byId.set(item.id, item);
+      if (!item || !item.id) continue;
+      if (incomingDeletedSet.has(item.id)) {
+        changed = true;
+        continue;
+      }
+      byId.set(item.id, item);
     }
 
-    let changed = false;
-    for (const sItem of serverItems) {
+    for (const sItem of hasServerItems ? serverItems : []) {
       if (!sItem || !sItem.id) continue;
       if (sItem.type === 'ACCOUNT_SWITCHED') continue;
-      if (deletedMap[sItem.id]) continue;
+      if (deletedMap[sItem.id] || incomingDeletedSet.has(String(sItem.id))) continue;
       if (isSettlementNotification(sItem)) continue;
       const createdMs = new Date(sItem.createdAt).getTime();
       if (!isNaN(createdMs) && createdMs < oneWeekAgo) continue;
@@ -708,6 +721,71 @@ class NotificationService {
   removePendingNotifications(_transactionId: string, _accountId?: string): void {
     // Retain notifications: Online notifications must never disappear automatically.
     // They are preserved in the user's notification center until explicitly deleted by the user or 7 days expire.
+  }
+
+  pruneExpiredPendingRequestNotifications(
+    expired: {
+      expiredPendingTxIds?: string[];
+      expiredSettleTxIds?: string[];
+      expiredModTxIds?: string[];
+      expiredExtTxIds?: string[];
+      pendingTxIds?: string[];
+      settleTxIds?: string[];
+      modTxIds?: string[];
+      extTxIds?: string[];
+    },
+    accountId?: string
+  ): void {
+    const toCanonSet = (ids: string[]) => {
+      const set = new Set<string>();
+      for (const raw of ids) {
+        if (!raw) continue;
+        const s = String(raw);
+        set.add(s);
+        const stripped = s.replace(/^tx_mirror_/, '');
+        if (stripped) set.add(stripped);
+      }
+      return set;
+    };
+    const hasCanon = (set: Set<string>, id: string) => {
+      if (!id) return false;
+      if (set.has(id)) return true;
+      const stripped = id.replace(/^tx_mirror_/, '');
+      return Boolean(stripped && set.has(stripped));
+    };
+
+    const pendingSet = toCanonSet(expired.expiredPendingTxIds || expired.pendingTxIds || []);
+    const settleSet = toCanonSet(expired.expiredSettleTxIds || expired.settleTxIds || []);
+    const modSet = toCanonSet(expired.expiredModTxIds || expired.modTxIds || []);
+    const extSet = toCanonSet(expired.expiredExtTxIds || expired.extTxIds || []);
+    if (pendingSet.size === 0 && settleSet.size === 0 && modSet.size === 0 && extSet.size === 0) return;
+
+    const list = this.getNotifications(accountId);
+    const removedIds: string[] = [];
+    const updated = list.filter((n) => {
+      const txId = n.transactionId ? String(n.transactionId) : '';
+      if (!txId) return true;
+      const shouldRemove =
+        (n.type === 'TRANSACTION_PENDING' && hasCanon(pendingSet, txId)) ||
+        (n.type === 'DEBT_SETTLEMENT_REQUESTED' && (hasCanon(settleSet, txId) || hasCanon(pendingSet, txId))) ||
+        (n.type === 'DEBT_MODIFICATION_REQUESTED' && hasCanon(modSet, txId)) ||
+        (n.type === 'DEBT_EXTENSION_REQUESTED' && hasCanon(extSet, txId));
+      if (shouldRemove) {
+        removedIds.push(n.id);
+        return false;
+      }
+      return true;
+    });
+    if (removedIds.length > 0) {
+      this.markDeletedLocally(removedIds, accountId);
+      try {
+        const storage = this.getStorage();
+        if (storage) {
+          storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
+        }
+      } catch {}
+      this.dispatchUpdateEvent();
+    }
   }
 
   clearAll(accountId?: string): void {

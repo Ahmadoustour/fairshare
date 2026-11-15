@@ -1633,3 +1633,181 @@ export function getUnifiedLimitReachedMessage(isArabic: boolean = true): string 
   return isArabic ? UNIFIED_LIMIT_REACHED_AR : UNIFIED_LIMIT_REACHED_EN;
 }
 
+export const PENDING_TX_REQUEST_EXPIRATION_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface PrunedPendingRequestsResult {
+  transactions: Transaction[];
+  changed: boolean;
+  expiredPendingTxIds: string[];
+  expiredSettleTxIds: string[];
+  expiredModTxIds: string[];
+  expiredExtTxIds: string[];
+}
+
+export function pruneExpiredPendingRequests(
+  transactions: Transaction[],
+  nowMs: number = Date.now()
+): PrunedPendingRequestsResult {
+  if (!Array.isArray(transactions) || transactions.length === 0) {
+    return {
+      transactions: Array.isArray(transactions) ? transactions : [],
+      changed: false,
+      expiredPendingTxIds: [],
+      expiredSettleTxIds: [],
+      expiredModTxIds: [],
+      expiredExtTxIds: [],
+    };
+  }
+
+  const expiredPendingTxIds = new Set<string>();
+  const expiredSettlementDebtIds = new Set<string>();
+  const expiredSettleTxIds = new Set<string>();
+  const expiredModTxIds = new Set<string>();
+  const expiredExtTxIds = new Set<string>();
+
+  const addCanonicalId = (targetSet: Set<string>, rawId: any) => {
+    if (!rawId) return;
+    const str = String(rawId);
+    targetSet.add(str);
+    const stripped = str.replace(/^tx_mirror_/, '');
+    if (stripped) targetSet.add(stripped);
+  };
+  const hasCanonicalId = (targetSet: Set<string>, rawId: any): boolean => {
+    if (!rawId) return false;
+    const str = String(rawId);
+    if (targetSet.has(str)) return true;
+    const stripped = str.replace(/^tx_mirror_/, '');
+    return Boolean(stripped && targetSet.has(stripped));
+  };
+
+  for (const tx of transactions) {
+    if (!tx) continue;
+    const isPendingStatus = (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') && !tx.isDirectCashflow;
+    if (isPendingStatus) {
+      const rawTs = (tx as any).serverQuotaAt || tx.createdAt || tx.date || tx.updatedAt;
+      const ts = rawTs ? new Date(rawTs).getTime() : NaN;
+      if (!isNaN(ts) && nowMs - ts >= PENDING_TX_REQUEST_EXPIRATION_MS) {
+        if (isSettlementTransaction(tx)) {
+          addCanonicalId(expiredPendingTxIds, tx.id);
+          addCanonicalId(expiredSettleTxIds, tx.id);
+          const parentDebtId = tx.debtTransactionId || tx.originalTxId;
+          addCanonicalId(expiredSettlementDebtIds, parentDebtId);
+        } else {
+          addCanonicalId(expiredPendingTxIds, tx.id);
+          addCanonicalId(expiredPendingTxIds, tx.originalTxId);
+          addCanonicalId(expiredSettlementDebtIds, tx.debtTransactionId);
+        }
+      }
+    }
+    if (tx.pendingSettlement?.status === 'PENDING') {
+      const rawSettleTs = tx.pendingSettlement.requestedAt || tx.updatedAt;
+      const settleTs = rawSettleTs ? new Date(rawSettleTs).getTime() : NaN;
+      const sTxId = tx.pendingSettlement.settlementTxId ? String(tx.pendingSettlement.settlementTxId) : '';
+      if ((!isNaN(settleTs) && nowMs - settleTs >= PENDING_TX_REQUEST_EXPIRATION_MS) || hasCanonicalId(expiredPendingTxIds, sTxId)) {
+        addCanonicalId(expiredPendingTxIds, sTxId);
+        addCanonicalId(expiredSettleTxIds, sTxId);
+        addCanonicalId(expiredSettleTxIds, tx.id);
+        addCanonicalId(expiredSettleTxIds, tx.originalTxId);
+      }
+    }
+    if (tx.pendingAmountModification?.status === 'PENDING') {
+      const rawModTs = tx.pendingAmountModification.requestedAt || tx.updatedAt;
+      const modTs = rawModTs ? new Date(rawModTs).getTime() : NaN;
+      if (!isNaN(modTs) && nowMs - modTs >= PENDING_TX_REQUEST_EXPIRATION_MS) {
+        addCanonicalId(expiredModTxIds, tx.id);
+        addCanonicalId(expiredModTxIds, tx.originalTxId);
+      }
+    }
+    if (tx.pendingExtension?.status === 'PENDING') {
+      const rawExtTs = tx.pendingExtension.requestedAt || tx.updatedAt;
+      const extTs = rawExtTs ? new Date(rawExtTs).getTime() : NaN;
+      if (!isNaN(extTs) && nowMs - extTs >= PENDING_TX_REQUEST_EXPIRATION_MS) {
+        addCanonicalId(expiredExtTxIds, tx.id);
+        addCanonicalId(expiredExtTxIds, tx.originalTxId);
+      }
+    }
+  }
+
+  if (
+    expiredPendingTxIds.size === 0 &&
+    expiredSettlementDebtIds.size === 0 &&
+    expiredSettleTxIds.size === 0 &&
+    expiredModTxIds.size === 0 &&
+    expiredExtTxIds.size === 0
+  ) {
+    return {
+      transactions,
+      changed: false,
+      expiredPendingTxIds: [],
+      expiredSettleTxIds: [],
+      expiredModTxIds: [],
+      expiredExtTxIds: [],
+    };
+  }
+
+  let changed = false;
+  const nextTransactions: Transaction[] = [];
+
+  for (const tx of transactions) {
+    if (!tx) continue;
+    const isPendingStatus = (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') && !tx.isDirectCashflow;
+    if (isPendingStatus) {
+      const isExpired =
+        hasCanonicalId(expiredPendingTxIds, tx.id) ||
+        hasCanonicalId(expiredPendingTxIds, tx.originalTxId) ||
+        (isSettlementTransaction(tx) && hasCanonicalId(expiredSettlementDebtIds, tx.debtTransactionId));
+      if (isExpired) {
+        changed = true;
+        continue;
+      }
+    }
+
+    let nextTx = tx;
+    let txMutated = false;
+
+    if (tx.pendingSettlement?.status === 'PENDING') {
+      const sTxId = tx.pendingSettlement.settlementTxId ? String(tx.pendingSettlement.settlementTxId) : '';
+      const isExpiredSettle =
+        hasCanonicalId(expiredSettleTxIds, tx.id) ||
+        hasCanonicalId(expiredSettleTxIds, tx.originalTxId) ||
+        hasCanonicalId(expiredSettlementDebtIds, tx.id) ||
+        hasCanonicalId(expiredSettlementDebtIds, tx.originalTxId) ||
+        hasCanonicalId(expiredPendingTxIds, sTxId) ||
+        hasCanonicalId(expiredSettleTxIds, sTxId);
+      if (isExpiredSettle) {
+        nextTx = { ...nextTx };
+        delete nextTx.pendingSettlement;
+        txMutated = true;
+      }
+    }
+
+    if (nextTx.pendingAmountModification?.status === 'PENDING') {
+      if (hasCanonicalId(expiredModTxIds, tx.id) || hasCanonicalId(expiredModTxIds, tx.originalTxId)) {
+        if (!txMutated) nextTx = { ...nextTx };
+        delete nextTx.pendingAmountModification;
+        txMutated = true;
+      }
+    }
+
+    if (nextTx.pendingExtension?.status === 'PENDING') {
+      if (hasCanonicalId(expiredExtTxIds, tx.id) || hasCanonicalId(expiredExtTxIds, tx.originalTxId)) {
+        if (!txMutated) nextTx = { ...nextTx };
+        delete nextTx.pendingExtension;
+        txMutated = true;
+      }
+    }
+
+    if (txMutated) changed = true;
+    nextTransactions.push(nextTx);
+  }
+
+  return {
+    transactions: nextTransactions,
+    changed,
+    expiredPendingTxIds: Array.from(expiredPendingTxIds),
+    expiredSettleTxIds: Array.from(expiredSettleTxIds),
+    expiredModTxIds: Array.from(expiredModTxIds),
+    expiredExtTxIds: Array.from(expiredExtTxIds),
+  };
+}
+

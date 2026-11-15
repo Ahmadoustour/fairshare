@@ -3,6 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
 import { app } from '../api/index.ts';
+import {
+  pruneExpiredPendingRequests,
+  PENDING_TX_REQUEST_EXPIRATION_MS,
+  calculateContactDebtMetrics,
+} from '../src/utils/debtMatching.ts';
+import { notificationService } from '../src/services/notificationService.ts';
 
 async function fetchTestOtp(email: string, directCode?: string): Promise<string> {
   if (directCode && /^\d{6}$/.test(String(directCode))) {
@@ -1215,6 +1221,743 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         targetUsername: `ft_${sfx}_16`,
       });
       expect(unlocked16.status).toBe(200);
+    });
+  });
+
+  // =========================================================================
+  // 5. 7-DAY SILENT PENDING TRANSACTION REQUEST EXPIRATION & EMAIL CLEANUP
+  // =========================================================================
+  describe('5. 7-Day Silent Pending Transaction Request Expiration & Gmail Template Cleanup', () => {
+    it('5.1: Pending new tx, settlement, modification, and extension stay alive < 7 days and silently vanish from BOTH parties at >= 7 days with zero notifications', async () => {
+      const ts = baseNow;
+      const u1Name = `exp7_a_${ts}`;
+      const u2Name = `exp7_b_${ts}`;
+
+      const r1 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'Expire Seven A', username: u1Name, email: `${u1Name}@example.com`, password: 'Expire7#2026!',
+      });
+      const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'Expire Seven B', username: u2Name, email: `${u2Name}@example.com`, password: 'Expire7#2026!',
+      });
+      expect([200, 201]).toContain(r1.status);
+      expect([200, 201]).toContain(r2.status);
+      const user1 = r1.body.user;
+      const user2 = r2.body.user;
+
+      // Verify both accounts' emails so the 7-day unverified-account purge does not delete them
+      const v1 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user1.id, email: user1.email, username: u1Name });
+      const o1 = await fetchTestOtp(user1.email, v1.body?.code);
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: user1.email, otp: o1 });
+
+      const v2 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user2.id, email: user2.email, username: u2Name });
+      const o2 = await fetchTestOtp(user2.email, v2.body?.code);
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: user2.email, otp: o2 });
+
+      const fr = await request(app).post('/api/friends/send-request').send({
+        senderUserId: user1.id,
+        senderUsername: u1Name,
+        senderName: user1.name,
+        targetUsername: u2Name,
+      });
+      if (fr.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({
+          requestId: fr.body.request.id,
+          action: 'ACCEPT',
+          username: u2Name,
+        });
+      }
+
+      // A) Create a confirmed base debt for testing pending settlement, modification, and extension
+      const baseDebtId = `tx_exp7_base_${ts}`;
+      const baseDueDate = new Date(baseNow + 20 * 24 * 60 * 60 * 1000).toISOString();
+      const baseRes = await request(app)
+        .post('/api/transactions/create-online')
+        .send({
+          senderUserId: user1.id,
+          senderUsername: u1Name,
+          senderName: user1.name,
+          targetUsername: u2Name,
+          transaction: {
+            id: baseDebtId,
+            contactName: u2Name,
+            targetUsername: u2Name,
+            senderUsername: u1Name,
+            signedAmount: -200,
+            originalAmount: 200,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            date: new Date(baseNow).toISOString(),
+            dueDate: baseDueDate,
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(baseRes.status).toBe(200);
+
+      const baseConf = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: u2Name,
+        senderUsername: u1Name,
+        actionType: 'CONFIRM',
+        transactionId: baseDebtId,
+        amount: 200,
+        currency: 'USD',
+      });
+      expect(baseConf.status).toBe(200);
+
+      // B) Create another confirmed debt specifically to hold pending modification + pending extension
+      const modDebtId = `tx_exp7_moddebt_${ts}`;
+      const modDebtRes = await request(app)
+        .post('/api/transactions/create-online')
+        .send({
+          senderUserId: user1.id,
+          senderUsername: u1Name,
+          senderName: user1.name,
+          targetUsername: u2Name,
+          transaction: {
+            id: modDebtId,
+            contactName: u2Name,
+            targetUsername: u2Name,
+            senderUsername: u1Name,
+            signedAmount: -150,
+            originalAmount: 150,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            date: new Date(baseNow).toISOString(),
+            dueDate: baseDueDate,
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(modDebtRes.status).toBe(200);
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: u2Name,
+        senderUsername: u1Name,
+        actionType: 'CONFIRM',
+        transactionId: modDebtId,
+        amount: 150,
+        currency: 'USD',
+      });
+
+      baseNow += 5000;
+
+      // 1) Pending NEW transaction request
+      const pendNewId = `tx_exp7_new_${ts}`;
+      const newPendRes = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: user1.id,
+        senderUsername: u1Name,
+        senderName: user1.name,
+        targetUsername: u2Name,
+        transaction: {
+          id: pendNewId,
+          contactName: u2Name,
+          targetUsername: u2Name,
+          senderUsername: u1Name,
+          signedAmount: -75,
+          originalAmount: 75,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          date: new Date(baseNow).toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      expect(newPendRes.status).toBe(200);
+
+      // 2) Pending SETTLEMENT request on baseDebtId
+      const pendSettleId = `tx-settle-exp7-${ts}`;
+      const settleReqRes = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: user2.id,
+        senderUsername: u2Name,
+        senderName: user2.name,
+        targetUsername: u1Name,
+        transaction: {
+          id: pendSettleId,
+          debtTransactionId: baseDebtId,
+          originalTxId: baseDebtId,
+          subType: 'SETTLEMENT',
+          contactName: u1Name,
+          signedAmount: -50,
+          originalAmount: 50,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          date: new Date(baseNow).toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      expect(settleReqRes.status).toBe(200);
+
+      // 3) Pending MODIFICATION request on modDebtId
+      const modReqRes = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: modDebtId,
+        actorUsername: u1Name,
+        counterpartyUsername: u2Name,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 190,
+        currency: 'USD',
+        reason: 'Pending 7d test mod',
+      });
+      expect(modReqRes.status).toBe(200);
+
+      // 4) Pending EXTENSION request on modDebtId
+      const extDueDate = new Date(baseNow + 30 * 24 * 60 * 60 * 1000).toISOString();
+      const extReqRes = await request(app).post('/api/transactions/extend-debt').send({
+        transactionId: modDebtId,
+        requestedBy: u2Name,
+        counterpartyUsername: u1Name,
+        actionType: 'REQUEST',
+        newDueDate: extDueDate,
+        reason: 'Pending 7d test ext',
+      });
+      expect(extReqRes.status).toBe(200);
+
+      // At 6 days + 23 hours: ALL 4 pending requests & their pending notifications MUST still exist
+      baseNow += 7 * 24 * 60 * 60 * 1000 - 60 * 60 * 1000;
+
+      const u1RestoreBefore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
+      const u2RestoreBefore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`);
+      expect(u1RestoreBefore.status).toBe(200);
+      expect(u2RestoreBefore.status).toBe(200);
+
+      const u1TxsBefore: any[] = u1RestoreBefore.body.transactions || [];
+      const u2TxsBefore: any[] = u2RestoreBefore.body.transactions || [];
+
+      expect(u1TxsBefore.some((t) => t.id === pendNewId || t.originalTxId === pendNewId)).toBe(true);
+      expect(u2TxsBefore.some((t) => t.id === pendNewId || t.originalTxId === pendNewId)).toBe(true);
+      expect(u1TxsBefore.some((t) => t.id === pendSettleId || t.originalTxId === pendSettleId)).toBe(true);
+      expect(u2TxsBefore.some((t) => t.id === pendSettleId || t.originalTxId === pendSettleId)).toBe(true);
+      expect(u1TxsBefore.find((t) => t.id === modDebtId || t.originalTxId === modDebtId)?.pendingAmountModification?.status).toBe('PENDING');
+      expect(u2TxsBefore.find((t) => t.id === modDebtId || t.originalTxId === modDebtId)?.pendingAmountModification?.status).toBe('PENDING');
+      expect(u1TxsBefore.find((t) => t.id === modDebtId || t.originalTxId === modDebtId)?.pendingExtension?.status).toBe('PENDING');
+      expect(u2TxsBefore.find((t) => t.id === modDebtId || t.originalTxId === modDebtId)?.pendingExtension?.status).toBe('PENDING');
+
+      const u1NotifsBefore = await request(app).post('/api/notifications/poll').send({ username: u1Name, userId: user1.id });
+      const u2NotifsBefore = await request(app).post('/api/notifications/poll').send({ username: u2Name, userId: user2.id });
+      const countU1NotifsBefore = (u1NotifsBefore.body.notifications || []).length;
+      const countU2NotifsBefore = (u2NotifsBefore.body.notifications || []).length;
+
+      expect((u2NotifsBefore.body.notifications || []).some((n: any) => n.type === 'TRANSACTION_PENDING' && n.transactionId === pendNewId)).toBe(true);
+      expect((u1NotifsBefore.body.notifications || []).some((n: any) => n.type === 'TRANSACTION_PENDING' && n.transactionId === pendSettleId)).toBe(true);
+      expect((u2NotifsBefore.body.notifications || []).some((n: any) => n.type === 'DEBT_MODIFICATION_REQUESTED')).toBe(true);
+      expect((u1NotifsBefore.body.notifications || []).some((n: any) => n.type === 'DEBT_EXTENSION_REQUESTED')).toBe(true);
+
+      // Advance past 7 days (+2 hours -> 7d + 1h total)
+      baseNow += 2 * 60 * 60 * 1000;
+
+      // Poll notifications FIRST -> triggers cleanup silently with ZERO new notifications!
+      const u1NotifsAfter = await request(app).post('/api/notifications/poll').send({ username: u1Name, userId: user1.id });
+      const u2NotifsAfter = await request(app).post('/api/notifications/poll').send({ username: u2Name, userId: user2.id });
+      const u1ListAfter: any[] = u1NotifsAfter.body.notifications || [];
+      const u2ListAfter: any[] = u2NotifsAfter.body.notifications || [];
+
+      expect(u1ListAfter.length).toBeLessThan(countU1NotifsBefore);
+      expect(u2ListAfter.length).toBeLessThan(countU2NotifsBefore);
+      expect(Array.isArray(u1NotifsAfter.body.deletedIds)).toBe(true);
+      expect(Array.isArray(u2NotifsAfter.body.deletedIds)).toBe(true);
+      expect((u1NotifsAfter.body.deletedIds || []).length).toBeGreaterThanOrEqual(2);
+      expect((u2NotifsAfter.body.deletedIds || []).length).toBeGreaterThanOrEqual(2);
+      expect(u2ListAfter.some((n) => n.type === 'TRANSACTION_PENDING' && n.transactionId === pendNewId)).toBe(false);
+      expect(u1ListAfter.some((n) => n.type === 'TRANSACTION_PENDING' && n.transactionId === pendSettleId)).toBe(false);
+      expect(u1ListAfter.some((n) => n.type === 'DEBT_SETTLEMENT_REQUESTED')).toBe(false);
+      expect(u2ListAfter.some((n) => n.type === 'DEBT_MODIFICATION_REQUESTED')).toBe(false);
+      expect(u1ListAfter.some((n) => n.type === 'DEBT_EXTENSION_REQUESTED')).toBe(false);
+      // Confirm NO rejection/expiration/timeout notification was generated for either user
+      expect(u1ListAfter.some((n) => n.type === 'TRANSACTION_REJECTED' || n.type === 'DEBT_MODIFICATION_REJECTED' || n.type === 'DEBT_EXTENSION_REJECTED' || n.type === 'DEBT_SETTLEMENT_REJECTED')).toBe(false);
+      expect(u2ListAfter.some((n) => n.type === 'TRANSACTION_REJECTED' || n.type === 'DEBT_MODIFICATION_REJECTED' || n.type === 'DEBT_EXTENSION_REJECTED' || n.type === 'DEBT_SETTLEMENT_REJECTED')).toBe(false);
+
+      // Restore ledgers for BOTH parties -> all 4 pending requests are completely removed from BOTH sides
+      const u1RestoreAfter = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
+      const u2RestoreAfter = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`);
+      const u1TxsAfter: any[] = u1RestoreAfter.body.transactions || [];
+      const u2TxsAfter: any[] = u2RestoreAfter.body.transactions || [];
+
+      expect(u1TxsAfter.some((t) => t.id === pendNewId || t.originalTxId === pendNewId)).toBe(false);
+      expect(u2TxsAfter.some((t) => t.id === pendNewId || t.originalTxId === pendNewId)).toBe(false);
+      expect(u1TxsAfter.some((t) => t.id === pendSettleId || t.originalTxId === pendSettleId)).toBe(false);
+      expect(u2TxsAfter.some((t) => t.id === pendSettleId || t.originalTxId === pendSettleId)).toBe(false);
+
+      const u1BaseAfter = u1TxsAfter.find((t) => t.id === baseDebtId || t.originalTxId === baseDebtId);
+      const u2BaseAfter = u2TxsAfter.find((t) => t.id === baseDebtId || t.originalTxId === baseDebtId);
+      expect(u1BaseAfter).toBeDefined();
+      expect(u2BaseAfter).toBeDefined();
+      expect(u1BaseAfter.pendingSettlement).toBeUndefined();
+      expect(u2BaseAfter.pendingSettlement).toBeUndefined();
+      expect(u1BaseAfter.settled).not.toBe(true);
+      expect(u1BaseAfter.remainingAmount ?? u1BaseAfter.originalAmount).toBe(200);
+
+      const u1ModAfter = u1TxsAfter.find((t) => t.id === modDebtId || t.originalTxId === modDebtId);
+      const u2ModAfter = u2TxsAfter.find((t) => t.id === modDebtId || t.originalTxId === modDebtId);
+      expect(u1ModAfter).toBeDefined();
+      expect(u2ModAfter).toBeDefined();
+      expect(u1ModAfter.pendingAmountModification).toBeUndefined();
+      expect(u2ModAfter.pendingAmountModification).toBeUndefined();
+      expect(u1ModAfter.pendingExtension).toBeUndefined();
+      expect(u2ModAfter.pendingExtension).toBeUndefined();
+      expect(u1ModAfter.originalAmount).toBe(150);
+      expect(u1ModAfter.dueDate).toBe(baseDueDate);
+      expect(u1ModAfter.amountModificationHistory || []).toHaveLength(0);
+      expect(u1ModAfter.extensionHistory || []).toHaveLength(0);
+
+      // Stale client backup attempting to push an expired pending request CANNOT resurrect it
+      const stalePush = await request(app).post('/api/sync/backup').send({
+        userId: user1.id,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [
+          {
+            id: pendNewId,
+            contactName: u2Name,
+            targetUsername: u2Name,
+            senderUsername: u1Name,
+            signedAmount: -75,
+            originalAmount: 75,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            date: new Date(baseNow - 8 * 24 * 60 * 60 * 1000).toISOString(),
+            serverQuotaAt: new Date(baseNow - 8 * 24 * 60 * 60 * 1000).toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        ],
+      });
+      expect(stalePush.status).toBe(200);
+
+      const u1RestoreAfterPush = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
+      expect((u1RestoreAfterPush.body.transactions || []).some((t: any) => t.id === pendNewId)).toBe(false);
+    });
+
+    it('5.2: Client pruneExpiredPendingRequests prunes >= 7 day pending requests cleanly and preserves confirmed/direct entries', () => {
+      const now = baseNow;
+      const oldIso = new Date(now - PENDING_TX_REQUEST_EXPIRATION_MS - 1000).toISOString();
+      const freshIso = new Date(now - PENDING_TX_REQUEST_EXPIRATION_MS + 60 * 60 * 1000).toISOString();
+
+      const res = pruneExpiredPendingRequests(
+        [
+          {
+            id: 'tx_old_pend',
+            contactName: '@peer',
+            signedAmount: -30,
+            originalAmount: 30,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            date: oldIso,
+            status: 'PENDING_APPROVAL',
+          },
+          {
+            id: 'tx_fresh_pend',
+            contactName: '@peer',
+            signedAmount: -40,
+            originalAmount: 40,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            date: freshIso,
+            status: 'PENDING_APPROVAL',
+          },
+          {
+            id: 'tx_old_confirmed_with_reqs',
+            contactName: '@peer',
+            signedAmount: -100,
+            originalAmount: 100,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            date: oldIso,
+            status: 'CONFIRMED',
+            pendingSettlement: {
+              requestedBy: 'peer',
+              requestedAmount: 50,
+              status: 'PENDING',
+              requestedAt: oldIso,
+              settlementTxId: 'tx_old_settle_child',
+            },
+            pendingAmountModification: {
+              requestedBy: 'me',
+              requestedByRole: 'CREDITOR',
+              previousAmount: 100,
+              newAmount: 120,
+              deltaAmount: 20,
+              currency: 'USD',
+              status: 'PENDING',
+              requestedAt: oldIso,
+            },
+            pendingExtension: {
+              requestedBy: 'peer',
+              requestedByRole: 'DEBTOR',
+              newDueDate: new Date(now + 10 * 24 * 3600 * 1000).toISOString(),
+              status: 'PENDING',
+              requestedAt: oldIso,
+            },
+          },
+          {
+            id: 'tx_old_settle_child',
+            debtTransactionId: 'tx_old_confirmed_with_reqs',
+            originalTxId: 'tx_old_confirmed_with_reqs',
+            subType: 'SETTLEMENT',
+            contactName: '@peer',
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            date: oldIso,
+            status: 'PENDING_APPROVAL',
+          },
+        ] as any[],
+        now
+      );
+
+      expect(res.changed).toBe(true);
+      expect(res.transactions.map((t) => t.id)).toEqual(['tx_fresh_pend', 'tx_old_confirmed_with_reqs']);
+      const keptConfirmed = res.transactions.find((t) => t.id === 'tx_old_confirmed_with_reqs')!;
+      expect(keptConfirmed.pendingSettlement).toBeUndefined();
+      expect(keptConfirmed.pendingAmountModification).toBeUndefined();
+      expect(keptConfirmed.pendingExtension).toBeUndefined();
+    });
+
+    it('5.3: Gmail login security alert template no longer includes the 2FA / App-lock advice bullet', () => {
+      const apiSource = fs.readFileSync(path.join(process.cwd(), 'api', 'index.ts'), 'utf-8');
+      expect(apiSource).not.toContain('فعّل الحماية الإضافية');
+      expect(apiSource).not.toContain('التحقق الثنائي (2FA) وقفل التطبيق لحماية بياناتك المالية');
+      expect(apiSource).not.toContain('تفعيل المصادقة الثنائية (2FA) وقفل التطبيق');
+      expect(apiSource).not.toContain('and enable 2FA');
+    });
+
+    it('5.4: Exact 7d boundary, tx_mirror_ canonical stripping, and cross-device deletedIds notification purge work cleanly', () => {
+      const now = baseNow;
+      const justBefore7dIso = new Date(now - PENDING_TX_REQUEST_EXPIRATION_MS + 10_000).toISOString();
+      const exact7dIso = new Date(now - PENDING_TX_REQUEST_EXPIRATION_MS).toISOString();
+
+      const res = pruneExpiredPendingRequests(
+        [
+          {
+            id: 'tx_just_before_7d',
+            contactName: '@peer',
+            signedAmount: -25,
+            originalAmount: 25,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            date: justBefore7dIso,
+            serverQuotaAt: justBefore7dIso,
+            status: 'PENDING_APPROVAL',
+          },
+          {
+            id: 'tx_mirror_canon_7d',
+            contactName: '@peer',
+            signedAmount: 35,
+            originalAmount: 35,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            date: exact7dIso,
+            serverQuotaAt: exact7dIso,
+            status: 'PENDING_APPROVAL',
+          },
+        ] as any[],
+        now
+      );
+
+      expect(res.changed).toBe(true);
+      expect(res.transactions.map((t) => t.id)).toEqual(['tx_just_before_7d']);
+      expect(res.expiredPendingTxIds).toContain('tx_mirror_canon_7d');
+      expect(res.expiredPendingTxIds).toContain('canon_7d');
+
+      const origLS = (globalThis as any).localStorage;
+      const mem = new Map<string, string>();
+      (globalThis as any).localStorage = {
+        getItem: (k: string) => (mem.has(k) ? mem.get(k)! : null),
+        setItem: (k: string, v: string) => { mem.set(k, String(v)); },
+        removeItem: (k: string) => { mem.delete(k); },
+        clear: () => { mem.clear(); },
+        key: (i: number) => Array.from(mem.keys())[i] ?? null,
+        get length() { return mem.size; },
+      };
+
+      try {
+        const accId = 'acc_canon_test';
+        notificationService.addNotification({
+          id: 'txpend_canon_7d_1',
+          type: 'TRANSACTION_PENDING',
+          title: 'Pending',
+          message: 'Pending canon',
+          transactionId: 'canon_7d',
+          createdAt: new Date(now).toISOString(),
+        }, accId);
+        notificationService.addNotification({
+          id: 'txpend_keep_1',
+          type: 'TRANSACTION_PENDING',
+          title: 'Keep',
+          message: 'Keep me',
+          transactionId: 'tx_just_before_7d',
+          createdAt: new Date(now).toISOString(),
+        }, accId);
+
+        notificationService.pruneExpiredPendingRequestNotifications(res, accId);
+        const afterPrune = notificationService.getNotifications(accId);
+        expect(afterPrune.map((n) => n.id)).toEqual(['txpend_keep_1']);
+
+        // Cross-device server deletedIds removal (even when serverItems is empty or contains unrelated items)
+        notificationService.mergeServerNotifications([], accId, ['txpend_keep_1']);
+        expect(notificationService.getNotifications(accId)).toHaveLength(0);
+      } finally {
+        (globalThis as any).localStorage = origLS;
+      }
+    });
+
+    it('5.5: Backdated historical tx.date does NOT prematurely expire a newly created pending request (serverQuotaAt / createdAt governs)', async () => {
+      const ts = baseNow;
+      const u1Name = `exp7_hist_a_${ts}`;
+      const u2Name = `exp7_hist_b_${ts}`;
+
+      const r1 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'Hist A', username: u1Name, email: `${u1Name}@example.com`, password: 'Expire7#2026!',
+      });
+      const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'Hist B', username: u2Name, email: `${u2Name}@example.com`, password: 'Expire7#2026!',
+      });
+      const user1 = r1.body.user;
+      const user2 = r2.body.user;
+      const v1 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user1.id, email: user1.email, username: u1Name });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: user1.email, otp: await fetchTestOtp(user1.email, v1.body?.code) });
+      const v2 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user2.id, email: user2.email, username: u2Name });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: user2.email, otp: await fetchTestOtp(user2.email, v2.body?.code) });
+
+      const fr = await request(app).post('/api/friends/send-request').send({
+        senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
+      });
+      if (fr.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name });
+      }
+
+      // Transaction display date is 15 days in the past, while serverQuotaAt is NOW
+      const histTxId = `tx_exp7_histdate_${ts}`;
+      const historicalDateIso = new Date(baseNow - 15 * 24 * 60 * 60 * 1000).toISOString();
+      const createRes = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: user1.id,
+        senderUsername: u1Name,
+        senderName: user1.name,
+        targetUsername: u2Name,
+        transaction: {
+          id: histTxId,
+          contactName: u2Name,
+          targetUsername: u2Name,
+          senderUsername: u1Name,
+          signedAmount: -45,
+          originalAmount: 45,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          date: historicalDateIso,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      expect(createRes.status).toBe(200);
+
+      // Advance 2 days -> must STILL be pending on server and client!
+      baseNow += 2 * 24 * 60 * 60 * 1000;
+      const u1Res = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
+      const u2Res = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`);
+      expect((u1Res.body.transactions || []).some((t: any) => t.id === histTxId || t.originalTxId === histTxId)).toBe(true);
+      expect((u2Res.body.transactions || []).some((t: any) => t.id === histTxId || t.originalTxId === histTxId)).toBe(true);
+
+      const clientCheck = pruneExpiredPendingRequests(u1Res.body.transactions || [], baseNow);
+      expect(clientCheck.transactions.some((t) => t.id === histTxId)).toBe(true);
+    });
+
+    it('5.6: Editing a pending tx on Day 2 refreshes txpend notification, yet still expires silently at Day 7 with deletedIds', async () => {
+      const ts = baseNow;
+      const u1Name = `exp7_edit_a_${ts}`;
+      const u2Name = `exp7_edit_b_${ts}`;
+
+      const r1 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'Edit7 A', username: u1Name, email: `${u1Name}@example.com`, password: 'Expire7#2026!',
+      });
+      const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'Edit7 B', username: u2Name, email: `${u2Name}@example.com`, password: 'Expire7#2026!',
+      });
+      const user1 = r1.body.user;
+      const user2 = r2.body.user;
+      const v1 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user1.id, email: user1.email, username: u1Name });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: user1.email, otp: await fetchTestOtp(user1.email, v1.body?.code) });
+      const v2 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user2.id, email: user2.email, username: u2Name });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: user2.email, otp: await fetchTestOtp(user2.email, v2.body?.code) });
+
+      const fr = await request(app).post('/api/friends/send-request').send({
+        senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
+      });
+      if (fr.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name });
+      }
+
+      const editTxId = `tx_exp7_ed_${ts}`;
+      await request(app).post('/api/transactions/create-online').send({
+        senderUserId: user1.id,
+        senderUsername: u1Name,
+        senderName: user1.name,
+        targetUsername: u2Name,
+        transaction: {
+          id: editTxId,
+          contactName: u2Name,
+          targetUsername: u2Name,
+          senderUsername: u1Name,
+          signedAmount: -60,
+          originalAmount: 60,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          date: new Date(baseNow).toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+      // Day 2: edit pending tx (refreshes txpend_ notification on server)
+      baseNow += 2 * 24 * 60 * 60 * 1000;
+      const editRes = await request(app).post('/api/transactions/edit-pending').send({
+        transactionId: editTxId,
+        senderUsername: u1Name,
+        newAmount: 80,
+        newCurrency: 'USD',
+        newNote: 'Day 2 edit',
+      });
+      expect(editRes.status).toBe(200);
+
+      // Day 7 (+ 5 days + 5 minutes after Day 2 edit)
+      baseNow += 5 * 24 * 60 * 60 * 1000 + 5 * 60 * 1000;
+
+      const u2Notifs = await request(app).post('/api/notifications/poll').send({ username: u2Name, userId: user2.id });
+      const u2List: any[] = u2Notifs.body.notifications || [];
+      expect(u2List.some((n) => n.type === 'TRANSACTION_PENDING' && n.transactionId === editTxId)).toBe(false);
+      expect((u2Notifs.body.deletedIds || []).some((id: string) => String(id).startsWith('txpend_'))).toBe(true);
+
+      const u1Restore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
+      const u2Restore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`);
+      expect((u1Restore.body.transactions || []).some((t: any) => t.id === editTxId || t.originalTxId === editTxId)).toBe(false);
+      expect((u2Restore.body.transactions || []).some((t: any) => t.id === editTxId || t.originalTxId === editTxId)).toBe(false);
+    });
+
+    it('5.7: 7-day silent expiry frees peer pending slot (5 max), resists backup-merge resurrection, and preserves contact balances', async () => {
+      const ts = baseNow;
+      const u1Name = `exp7_slot_a_${ts}`;
+      const u2Name = `exp7_slot_b_${ts}`;
+
+      const r1 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'Slot7 A', username: u1Name, email: `${u1Name}@example.com`, password: 'Expire7#2026!',
+      });
+      const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'Slot7 B', username: u2Name, email: `${u2Name}@example.com`, password: 'Expire7#2026!',
+      });
+      const user1 = r1.body.user;
+      const user2 = r2.body.user;
+      const v1 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user1.id, email: user1.email, username: u1Name });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: user1.email, otp: await fetchTestOtp(user1.email, v1.body?.code) });
+      const v2 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user2.id, email: user2.email, username: u2Name });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: user2.email, otp: await fetchTestOtp(user2.email, v2.body?.code) });
+
+      const fr = await request(app).post('/api/friends/send-request').send({
+        senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
+      });
+      if (fr.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name });
+      }
+
+      // Confirm 1 base debt (200 USD) so we verify contact netBalanceUSD stays exact
+      const confId = `tx_exp7_conf_${ts}`;
+      await request(app).post('/api/transactions/create-online').send({
+        senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
+        transaction: {
+          id: confId, contactName: u2Name, targetUsername: u2Name, senderUsername: u1Name,
+          signedAmount: -200, originalAmount: 200, originalCurrency: 'USD',
+          category: 'Loan & Repayment', date: new Date(baseNow).toISOString(), mode: 'ONLINE', status: 'PENDING_APPROVAL',
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: u2Name, senderUsername: u1Name, actionType: 'CONFIRM', transactionId: confId, amount: 200, currency: 'USD',
+      });
+
+      // Fill all 5 peer pending slots
+      const slotIds: string[] = [];
+      for (let i = 1; i <= 5; i++) {
+        baseNow += 100;
+        const pid = `tx_exp7_slot_${i}_${ts}`;
+        slotIds.push(pid);
+        const pRes = await request(app)
+          .post('/api/transactions/create-online')
+          .set('x-check-quota', 'true')
+          .set('x-check-pending-limit', 'true')
+          .send({
+            senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
+            transaction: {
+              id: pid, contactName: u2Name, targetUsername: u2Name, senderUsername: u1Name,
+              signedAmount: -10 * i, originalAmount: 10 * i, originalCurrency: 'USD',
+              category: 'Loan & Repayment', date: new Date(baseNow).toISOString(), mode: 'ONLINE', status: 'PENDING_APPROVAL',
+            },
+          });
+        expect(pRes.status).toBe(200);
+      }
+
+      // 6th pending request hits 5-pending-per-peer limit (429)
+      const blocked6 = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-check-quota', 'true')
+        .set('x-check-pending-limit', 'true')
+        .send({
+          senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
+          transaction: {
+            id: `tx_exp7_slot6_blocked_${ts}`, contactName: u2Name, targetUsername: u2Name, senderUsername: u1Name,
+            signedAmount: -10, originalAmount: 10, originalCurrency: 'USD',
+            category: 'Loan & Repayment', date: new Date(baseNow).toISOString(), mode: 'ONLINE', status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(blocked6.status).toBe(429);
+      expect(blocked6.body.pendingLimitReached).toBe(true);
+
+      // Advance > 7 days -> all 5 expire silently!
+      baseNow += PENDING_TX_REQUEST_EXPIRATION_MS + 60 * 1000;
+
+      // Stale backup-merge attempt CANNOT resurrect any expired pending slot
+      const staleMerge = await request(app).post('/api/sync/backup-merge').send({
+        userId: user1.id,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [
+          {
+            id: slotIds[0],
+            contactName: u2Name,
+            targetUsername: u2Name,
+            senderUsername: u1Name,
+            signedAmount: -10,
+            originalAmount: 10,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            date: new Date(baseNow - PENDING_TX_REQUEST_EXPIRATION_MS - 60000).toISOString(),
+            serverQuotaAt: new Date(baseNow - PENDING_TX_REQUEST_EXPIRATION_MS - 60000).toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        ],
+      });
+      expect(staleMerge.status).toBe(200);
+
+      // Freed slot allows a new request to succeed (200)
+      const unlocked = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-check-quota', 'true')
+        .set('x-check-pending-limit', 'true')
+        .send({
+          senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
+          transaction: {
+            id: `tx_exp7_slot_reopened_${ts}`, contactName: u2Name, targetUsername: u2Name, senderUsername: u1Name,
+            signedAmount: -25, originalAmount: 25, originalCurrency: 'USD',
+            category: 'Loan & Repayment', date: new Date(baseNow).toISOString(), mode: 'ONLINE', status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(unlocked.status).toBe(200);
+
+      // Verify expired slots stay gone and contact netBalanceUSD matches confirmed debt (200 USD) exactly
+      const u1Rest = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
+      const u1Txs: any[] = u1Rest.body.transactions || [];
+      for (const oldPid of slotIds) {
+        expect(u1Txs.some((t) => t.id === oldPid || t.originalTxId === oldPid)).toBe(false);
+      }
+      const contactU2 = { id: `c-online-${u2Name}`, name: `@${u2Name}`, username: u2Name, isFriend: true, isOnlineVerified: true } as any;
+      const metrics = calculateContactDebtMetrics(contactU2, u1Txs, u1Name, user1.id);
+      expect(metrics.netBalanceUSD).toBe(-200);
     });
   });
 });

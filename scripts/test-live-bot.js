@@ -13982,6 +13982,315 @@ export async function runLiveBotSuite(options = {}) {
 
     log('✅ Section 19.P: Zero-Overpayment Debt Modification Invariant verified 100% on live bot!');
 
+    // Section 19.Q: 7-Day Silent Pending Request Expiration Lifecycle (New Tx, Settlement, Modification, Extension)
+    currentSection = 'Section 19.Q: 7-Day Silent Pending Request Expiration';
+    log(`\n--- ${currentSection} ---`);
+    const sec19Q_userA = `q_expA_${ts.toString().slice(-6)}`;
+    const sec19Q_userB = `q_expB_${ts.toString().slice(-6)}`;
+
+    const reg19QA = await api('/api/auth/register-init', 'POST', {
+      username: sec19Q_userA,
+      email: `${sec19Q_userA}@test.com`,
+      password: 'Password123!',
+      name: 'Expire7 Q A',
+    });
+    assert(reg19QA.status === 200 || reg19QA.status === 201, '19.Q Check 1: User A registered');
+    const sec19Q_idA = reg19QA.body?.user?.id || sec19Q_userA;
+
+    const reg19QB = await api('/api/auth/register-init', 'POST', {
+      username: sec19Q_userB,
+      email: `${sec19Q_userB}@test.com`,
+      password: 'Password123!',
+      name: 'Expire7 Q B',
+    });
+    assert(reg19QB.status === 200 || reg19QB.status === 201, '19.Q Check 2: User B registered');
+    const sec19Q_idB = reg19QB.body?.user?.id || sec19Q_userB;
+
+    // Make them friends
+    await api('/api/friends/send-request', 'POST', {
+      senderUserId: sec19Q_idA,
+      senderUsername: sec19Q_userA,
+      senderName: 'Expire7 Q A',
+      targetUsername: sec19Q_userB,
+    });
+    const reqs19Q = await api(`/api/friends/requests?username=${sec19Q_userB}`, 'GET');
+    const fId19Q = reqs19Q.body?.incoming?.[0]?.id;
+    if (fId19Q) {
+      await api('/api/friends/respond', 'POST', {
+        requestId: fId19Q,
+        username: sec19Q_userB,
+        recipientUsername: sec19Q_userB,
+        action: 'ACCEPT',
+      });
+    }
+
+    // 1. Create 2 confirmed base debts (200 USD for settlement request, 150 USD for mod + ext requests)
+    const qBaseDebtId = `tx_q_base_${ts}`;
+    const qModDebtId = `tx_q_moddebt_${ts}`;
+    const qBaseDueDate = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString();
+
+    const qBaseRes = await api('/api/transactions/create-online', 'POST', {
+      senderUserId: sec19Q_idA,
+      senderUsername: sec19Q_userA,
+      senderName: 'Expire7 Q A',
+      targetUsername: sec19Q_userB,
+      transaction: {
+        id: qBaseDebtId,
+        contactName: sec19Q_userB,
+        targetUsername: sec19Q_userB,
+        senderUsername: sec19Q_userA,
+        signedAmount: -200,
+        originalAmount: 200,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        dueDate: qBaseDueDate,
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    assert(qBaseRes.status === 200, '19.Q Check 3: Base debt 1 created');
+    const qBaseConf = await api('/api/transactions/respond-online', 'POST', {
+      responderUsername: sec19Q_userB,
+      senderUsername: sec19Q_userA,
+      actionType: 'CONFIRM',
+      transactionId: qBaseDebtId,
+      amount: 200,
+      currency: 'USD',
+    });
+    assert(qBaseConf.status === 200, '19.Q Check 4: Base debt 1 confirmed');
+
+    const qModBaseRes = await api('/api/transactions/create-online', 'POST', {
+      senderUserId: sec19Q_idA,
+      senderUsername: sec19Q_userA,
+      senderName: 'Expire7 Q A',
+      targetUsername: sec19Q_userB,
+      transaction: {
+        id: qModDebtId,
+        contactName: sec19Q_userB,
+        targetUsername: sec19Q_userB,
+        senderUsername: sec19Q_userA,
+        signedAmount: -150,
+        originalAmount: 150,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        dueDate: qBaseDueDate,
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    assert(qModBaseRes.status === 200, '19.Q Check 5: Base debt 2 created');
+    const qModBaseConf = await api('/api/transactions/respond-online', 'POST', {
+      responderUsername: sec19Q_userB,
+      senderUsername: sec19Q_userA,
+      actionType: 'CONFIRM',
+      transactionId: qModDebtId,
+      amount: 150,
+      currency: 'USD',
+    });
+    assert(qModBaseConf.status === 200, '19.Q Check 6: Base debt 2 confirmed');
+
+    // 2. Create all 4 pending request types:
+    // (a) Pending new transaction (A -> B)
+    const qPendNewId = `tx_q_new_${ts}`;
+    const qNewPendRes = await api('/api/transactions/create-online', 'POST', {
+      senderUserId: sec19Q_idA,
+      senderUsername: sec19Q_userA,
+      senderName: 'Expire7 Q A',
+      targetUsername: sec19Q_userB,
+      transaction: {
+        id: qPendNewId,
+        contactName: sec19Q_userB,
+        targetUsername: sec19Q_userB,
+        senderUsername: sec19Q_userA,
+        signedAmount: -75,
+        originalAmount: 75,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    assert(qNewPendRes.status === 200, '19.Q Check 7: Pending new tx request created');
+
+    // (b) Pending partial settlement (B -> A on qBaseDebtId)
+    const qPendSettleId = `tx-settle-q-${ts}`;
+    const qSettlePendRes = await api('/api/transactions/create-online', 'POST', {
+      senderUserId: sec19Q_idB,
+      senderUsername: sec19Q_userB,
+      senderName: 'Expire7 Q B',
+      targetUsername: sec19Q_userA,
+      transaction: {
+        id: qPendSettleId,
+        debtTransactionId: qBaseDebtId,
+        originalTxId: qBaseDebtId,
+        subType: 'SETTLEMENT',
+        contactName: sec19Q_userA,
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    assert(qSettlePendRes.status === 200, '19.Q Check 8: Pending settlement request created');
+
+    // (c) Pending modification (A -> B on qModDebtId)
+    const qModPendRes = await api('/api/transactions/modify-debt', 'POST', {
+      transactionId: qModDebtId,
+      actorUsername: sec19Q_userA,
+      counterpartyUsername: sec19Q_userB,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 190,
+      currency: 'USD',
+      reason: 'Live 7d test mod',
+    });
+    assert(qModPendRes.status === 200, '19.Q Check 9: Pending modification request created');
+
+    // (d) Pending extension (B -> A on qModDebtId)
+    const qExtDueDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const qExtPendRes = await api('/api/transactions/extend-debt', 'POST', {
+      transactionId: qModDebtId,
+      requestedBy: sec19Q_userB,
+      counterpartyUsername: sec19Q_userA,
+      actionType: 'REQUEST',
+      newDueDate: qExtDueDate,
+      reason: 'Live 7d test ext',
+    });
+    assert(qExtPendRes.status === 200, '19.Q Check 10: Pending extension request created');
+
+    // 3. Backdate all 4 to 6 days 23 hours (hoursAgo: 167 < 168h) -> ALL MUST STAY ALIVE!
+    for (const reqTarget of [
+      { transactionId: qPendNewId, targetKind: 'TRANSACTION' },
+      { transactionId: qPendSettleId, targetKind: 'SETTLEMENT' },
+      { transactionId: qBaseDebtId, targetKind: 'SETTLEMENT' },
+      { transactionId: qModDebtId, targetKind: 'MODIFICATION' },
+      { transactionId: qModDebtId, targetKind: 'EXTENSION' },
+    ]) {
+      const bdRes = await api('/api/test/backdate-pending-request', 'POST', {
+        ...reqTarget,
+        hoursAgo: 167,
+      });
+      assert(bdRes.status === 200 && bdRes.body?.matchedCount > 0, `19.Q Check 11: Backdated ${reqTarget.targetKind} (${reqTarget.transactionId}) to 167h`);
+    }
+
+    const qRestA_before = await api('/api/sync/restore', 'POST', { userId: sec19Q_idA, accountId: sec19Q_idA, mode: 'ONLINE' });
+    const qRestB_before = await api('/api/sync/restore', 'POST', { userId: sec19Q_idB, accountId: sec19Q_idB, mode: 'ONLINE' });
+    const qTxsA_before = qRestA_before.body?.transactions || [];
+    const qTxsB_before = qRestB_before.body?.transactions || [];
+    assert(qTxsA_before.some((t) => t.id === qPendNewId || t.originalTxId === qPendNewId), '19.Q Check 12: Pending new tx still exists on A at 167h');
+    assert(qTxsB_before.some((t) => t.id === qPendNewId || t.originalTxId === qPendNewId), '19.Q Check 13: Pending new tx still exists on B at 167h');
+    assert(qTxsA_before.some((t) => t.id === qPendSettleId || t.originalTxId === qPendSettleId), '19.Q Check 14: Pending settlement still exists on A at 167h');
+    assert(qTxsB_before.some((t) => t.id === qPendSettleId || t.originalTxId === qPendSettleId), '19.Q Check 15: Pending settlement still exists on B at 167h');
+    assert(qTxsA_before.find((t) => t.id === qModDebtId || t.originalTxId === qModDebtId)?.pendingAmountModification?.status === 'PENDING', '19.Q Check 16: Pending mod still PENDING on A at 167h');
+    assert(qTxsB_before.find((t) => t.id === qModDebtId || t.originalTxId === qModDebtId)?.pendingExtension?.status === 'PENDING', '19.Q Check 17: Pending ext still PENDING on B at 167h');
+
+    const qNotifsA_before = await api('/api/notifications/poll', 'POST', { username: sec19Q_userA, userId: sec19Q_idA });
+    const qNotifsB_before = await api('/api/notifications/poll', 'POST', { username: sec19Q_userB, userId: sec19Q_idB });
+    const qListA_before = qNotifsA_before.body?.notifications || [];
+    const qListB_before = qNotifsB_before.body?.notifications || [];
+    assert(qListB_before.some((n) => n.type === 'TRANSACTION_PENDING' && n.transactionId === qPendNewId), '19.Q Check 18: User B has TRANSACTION_PENDING notif at 167h');
+    assert(qListA_before.some((n) => n.type === 'TRANSACTION_PENDING' && n.transactionId === qPendSettleId), '19.Q Check 19: User A has settlement TRANSACTION_PENDING notif at 167h');
+    assert(qListB_before.some((n) => n.type === 'DEBT_MODIFICATION_REQUESTED'), '19.Q Check 20: User B has DEBT_MODIFICATION_REQUESTED notif at 167h');
+    assert(qListA_before.some((n) => n.type === 'DEBT_EXTENSION_REQUESTED'), '19.Q Check 21: User A has DEBT_EXTENSION_REQUESTED notif at 167h');
+
+    // 4. Backdate all 4 past 7 days (hoursAgo: 168.05) -> MUST ALL VANISH SILENTLY FROM BOTH PARTIES!
+    for (const reqTarget of [
+      { transactionId: qPendNewId, targetKind: 'TRANSACTION' },
+      { transactionId: qPendSettleId, targetKind: 'SETTLEMENT' },
+      { transactionId: qBaseDebtId, targetKind: 'SETTLEMENT' },
+      { transactionId: qModDebtId, targetKind: 'MODIFICATION' },
+      { transactionId: qModDebtId, targetKind: 'EXTENSION' },
+    ]) {
+      await api('/api/test/backdate-pending-request', 'POST', {
+        ...reqTarget,
+        hoursAgo: 168.05,
+      });
+    }
+
+    const qNotifsA_after = await api('/api/notifications/poll', 'POST', { username: sec19Q_userA, userId: sec19Q_idA });
+    const qNotifsB_after = await api('/api/notifications/poll', 'POST', { username: sec19Q_userB, userId: sec19Q_idB });
+    const qListA_after = qNotifsA_after.body?.notifications || [];
+    const qListB_after = qNotifsB_after.body?.notifications || [];
+
+    assert(qListA_after.length < qListA_before.length, '19.Q Check 22: User A notification count dropped silently after 7d');
+    assert(qListB_after.length < qListB_before.length, '19.Q Check 23: User B notification count dropped silently after 7d');
+    assert(!qListB_after.some((n) => n.type === 'TRANSACTION_PENDING' && n.transactionId === qPendNewId), '19.Q Check 24: New tx pending notif silently removed on B');
+    assert(!qListA_after.some((n) => n.type === 'TRANSACTION_PENDING' && n.transactionId === qPendSettleId), '19.Q Check 25: Settlement pending notif silently removed on A');
+    assert(!qListB_after.some((n) => n.type === 'DEBT_MODIFICATION_REQUESTED'), '19.Q Check 26: Modification pending notif silently removed on B');
+    assert(!qListA_after.some((n) => n.type === 'DEBT_EXTENSION_REQUESTED'), '19.Q Check 27: Extension pending notif silently removed on A');
+    assert((qNotifsA_after.body?.deletedIds || []).length >= 2, '19.Q Check 28: Server exposes deletedIds for A cross-device sync');
+    assert((qNotifsB_after.body?.deletedIds || []).length >= 2, '19.Q Check 29: Server exposes deletedIds for B cross-device sync');
+    assert(
+      !qListA_after.some((n) => ['TRANSACTION_REJECTED', 'DEBT_MODIFICATION_REJECTED', 'DEBT_EXTENSION_REJECTED', 'DEBT_SETTLEMENT_REJECTED'].includes(n.type)) &&
+      !qListB_after.some((n) => ['TRANSACTION_REJECTED', 'DEBT_MODIFICATION_REJECTED', 'DEBT_EXTENSION_REJECTED', 'DEBT_SETTLEMENT_REJECTED'].includes(n.type)),
+      '19.Q Check 30: ZERO rejection/expiration/disturbance notifications created for either party'
+    );
+
+    const qRestA_after = await api('/api/sync/restore', 'POST', { userId: sec19Q_idA, accountId: sec19Q_idA, mode: 'ONLINE' });
+    const qRestB_after = await api('/api/sync/restore', 'POST', { userId: sec19Q_idB, accountId: sec19Q_idB, mode: 'ONLINE' });
+    const qTxsA_after = qRestA_after.body?.transactions || [];
+    const qTxsB_after = qRestB_after.body?.transactions || [];
+
+    assert(!qTxsA_after.some((t) => t.id === qPendNewId || t.originalTxId === qPendNewId), '19.Q Check 31: Pending new tx removed from A ledger');
+    assert(!qTxsB_after.some((t) => t.id === qPendNewId || t.originalTxId === qPendNewId), '19.Q Check 32: Pending new tx removed from B ledger');
+    assert(!qTxsA_after.some((t) => t.id === qPendSettleId || t.originalTxId === qPendSettleId), '19.Q Check 33: Pending settlement removed from A ledger');
+    assert(!qTxsB_after.some((t) => t.id === qPendSettleId || t.originalTxId === qPendSettleId), '19.Q Check 34: Pending settlement removed from B ledger');
+
+    const qBaseA_after = qTxsA_after.find((t) => t.id === qBaseDebtId || t.originalTxId === qBaseDebtId);
+    const qBaseB_after = qTxsB_after.find((t) => t.id === qBaseDebtId || t.originalTxId === qBaseDebtId);
+    assert(Boolean(qBaseA_after && qBaseB_after && !qBaseA_after.pendingSettlement && !qBaseB_after.pendingSettlement), '19.Q Check 35: Base debt 1 remains intact with pendingSettlement cleared on both sides');
+    assert(!qBaseA_after.settled && (qBaseA_after.remainingAmount ?? qBaseA_after.originalAmount) === 200, '19.Q Check 36: Base debt 1 stays unsettled at full 200 USD');
+
+    const qModA_after = qTxsA_after.find((t) => t.id === qModDebtId || t.originalTxId === qModDebtId);
+    const qModB_after = qTxsB_after.find((t) => t.id === qModDebtId || t.originalTxId === qModDebtId);
+    assert(Boolean(qModA_after && qModB_after && !qModA_after.pendingAmountModification && !qModB_after.pendingAmountModification), '19.Q Check 37: pendingAmountModification cleared on both sides');
+    assert(Boolean(!qModA_after.pendingExtension && !qModB_after.pendingExtension && qModA_after.originalAmount === 150 && qModA_after.dueDate === qBaseDueDate), '19.Q Check 38: pendingExtension cleared on both sides, original amount & dueDate untouched');
+
+    // 5. Stale backup push from offline client MUST NOT resurrect expired pending request
+    const staleBackupQ = await api('/api/sync/backup', 'POST', {
+      userId: sec19Q_idA,
+      mode: 'ONLINE',
+      contacts: [],
+      transactions: [
+        {
+          id: qPendNewId,
+          contactName: sec19Q_userB,
+          targetUsername: sec19Q_userB,
+          senderUsername: sec19Q_userA,
+          signedAmount: -75,
+          originalAmount: 75,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          date: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+          serverQuotaAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      ],
+    });
+    assert(staleBackupQ.status === 200, '19.Q Check 39: Stale client backup handled without crash');
+    const qRestA_resurrect = await api('/api/sync/restore', 'POST', { userId: sec19Q_idA, accountId: sec19Q_idA, mode: 'ONLINE' });
+    assert(!(qRestA_resurrect.body?.transactions || []).some((t) => t.id === qPendNewId), '19.Q Check 40: Stale client backup did NOT resurrect 7d-expired tx');
+
+    // 6. Verify fresh modification & settlement can be re-proposed on those parent debts after 7d expiry
+    const qFreshMod = await api('/api/transactions/modify-debt', 'POST', {
+      transactionId: qModDebtId,
+      actorUsername: sec19Q_userA,
+      counterpartyUsername: sec19Q_userB,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 165,
+      currency: 'USD',
+      reason: 'Fresh request after 7d expiry',
+    });
+    assert(qFreshMod.status === 200, '19.Q Check 41: Fresh modification request allowed after 7d silent expiry');
+
+    log('✅ Section 19.Q: 7-Day Silent Pending Request Expiration Lifecycle verified 100% on live bot!');
+
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
     log(`\n--- ${currentSection} ---`);
@@ -13990,6 +14299,8 @@ export async function runLiveBotSuite(options = {}) {
       cleanAllTestUsers: true,
       timestamp: ts,
       userIds: [
+        sec19Q_idA,
+        sec19Q_idB,
         ...sec19M_userIds,
         ...sec19L_userIds,
         ...sec19I_userIds,
@@ -14022,6 +14333,8 @@ export async function runLiveBotSuite(options = {}) {
         zzRebornIdA,
       ].filter(Boolean),
       usernames: [
+        sec19Q_userA,
+        sec19Q_userB,
         sec19P_userA,
         sec19P_userB,
         sec19O_userA,

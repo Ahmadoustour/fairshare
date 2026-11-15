@@ -5,7 +5,33 @@
  */
 
 import { Contact, Transaction, CurrencyCode, Language, UserAccount, AppSyncMode } from '../types';
-import { isFriendContact } from '../utils/debtMatching';
+import { isFriendContact, pruneExpiredPendingRequests, PrunedPendingRequestsResult } from '../utils/debtMatching';
+
+type PrunedIdsSummary = Pick<
+  PrunedPendingRequestsResult,
+  'expiredPendingTxIds' | 'expiredSettleTxIds' | 'expiredModTxIds' | 'expiredExtTxIds'
+>;
+
+const lastPrunedPendingRequestsByAccount = new Map<string, PrunedIdsSummary>();
+
+function mergePrunedSummary(accountKey: string, pruned: PrunedPendingRequestsResult) {
+  const existing = lastPrunedPendingRequestsByAccount.get(accountKey);
+  if (!existing) {
+    lastPrunedPendingRequestsByAccount.set(accountKey, {
+      expiredPendingTxIds: [...pruned.expiredPendingTxIds],
+      expiredSettleTxIds: [...pruned.expiredSettleTxIds],
+      expiredModTxIds: [...pruned.expiredModTxIds],
+      expiredExtTxIds: [...pruned.expiredExtTxIds],
+    });
+    return;
+  }
+  lastPrunedPendingRequestsByAccount.set(accountKey, {
+    expiredPendingTxIds: Array.from(new Set([...existing.expiredPendingTxIds, ...pruned.expiredPendingTxIds])),
+    expiredSettleTxIds: Array.from(new Set([...existing.expiredSettleTxIds, ...pruned.expiredSettleTxIds])),
+    expiredModTxIds: Array.from(new Set([...existing.expiredModTxIds, ...pruned.expiredModTxIds])),
+    expiredExtTxIds: Array.from(new Set([...existing.expiredExtTxIds, ...pruned.expiredExtTxIds])),
+  });
+}
 
 const STORAGE_KEYS = {
   TRANSACTIONS: 'fairshare_clean_txs_v1',
@@ -762,7 +788,12 @@ export const storageService = {
           };
         });
 
-      return processed;
+      const pruned = pruneExpiredPendingRequests(processed);
+      if (pruned.changed) {
+        safeLocalStorageSet(primaryKey, JSON.stringify(pruned.transactions));
+        mergePrunedSummary(activeId, pruned);
+      }
+      return pruned.transactions;
     } catch {
       return [];
     }
@@ -1230,5 +1261,15 @@ export const storageService = {
       localStorage.removeItem('fairshare_txs_acc_current_ONLINE');
       localStorage.removeItem('fairshare_txs_acc_main_ONLINE');
     } catch {}
+  },
+
+  consumeLastPrunedPendingRequests(accountId?: string): PrunedIdsSummary | null {
+    const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
+    const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
+    const summary = lastPrunedPendingRequestsByAccount.get(activeId) || null;
+    if (summary) {
+      lastPrunedPendingRequestsByAccount.delete(activeId);
+    }
+    return summary;
   },
 };

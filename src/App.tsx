@@ -81,6 +81,7 @@ import {
   isSelfAccountName,
   evaluateEditAmountWalletSufficiency,
   evaluateIncomingDebtModificationWalletSufficiency,
+  pruneExpiredPendingRequests,
 } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -729,8 +730,12 @@ export default function App() {
           apiService.getServerNotifications(authUser.username, authUser.id),
         ]);
 
-        if (notifRes && notifRes.success && Array.isArray(notifRes.notifications)) {
-          notificationService.mergeServerNotifications(notifRes.notifications, activeAccount.id);
+        if (notifRes && notifRes.success) {
+          notificationService.mergeServerNotifications(
+            Array.isArray(notifRes.notifications) ? notifRes.notifications : [],
+            activeAccount.id,
+            notifRes.deletedIds
+          );
         }
 
         if (res && res.success) {
@@ -1544,7 +1549,12 @@ export default function App() {
                   }
                 }
               }
-              const cleanRestoredTxs = deduplicateLedgerTransactions(combinedTxs).filter(isTransactionOnline);
+              const rawRestoredTxs = deduplicateLedgerTransactions(combinedTxs).filter(isTransactionOnline);
+              const prunedRestored = pruneExpiredPendingRequests(rawRestoredTxs);
+              const cleanRestoredTxs = prunedRestored.transactions;
+              if (prunedRestored.changed) {
+                notificationService.pruneExpiredPendingRequestNotifications(prunedRestored, currentAcc.id);
+              }
               setTransactions(cleanRestoredTxs);
               transactionsRef.current = cleanRestoredTxs;
               storageService.saveTransactions(cleanRestoredTxs, currentAcc.id, currentAcc.mode);
@@ -1777,6 +1787,11 @@ export default function App() {
   useEffect(() => {
     if (activeAccount.mode !== 'ONLINE' || !authUser || !authUser.emailVerified || !isNetworkOnline) return;
 
+    const bootPruned = storageService.consumeLastPrunedPendingRequests(activeAccount.id);
+    if (bootPruned) {
+      notificationService.pruneExpiredPendingRequestNotifications(bootPruned, activeAccount.id);
+    }
+
     let isSyncing = false;
     const pollLedger = async () => {
       if (
@@ -1834,13 +1849,13 @@ export default function App() {
             const serverTxs = rawNewTxs.filter(
               (t) => !deletedTxIdsRef.current.has(t.id) && (!t.originalTxId || !deletedTxIdsRef.current.has(t.originalTxId))
             );
-            const newTxs = [...serverTxs];
+            const rawMergedPollTxs = [...serverTxs];
             for (const ctx of currentTxs) {
               const isDeleted = storageService.isTransactionDeleted(ctx.id, activeAccount.id, activeAccount.mode) ||
                                 deletedTxIdsRef.current.has(ctx.id) ||
                                 (ctx.originalTxId && (storageService.isTransactionDeleted(ctx.originalTxId, activeAccount.id, activeAccount.mode) || deletedTxIdsRef.current.has(ctx.originalTxId)));
               if (!isDeleted) {
-                const isAlreadyInNew = newTxs.some((t) => {
+                const isAlreadyInNew = rawMergedPollTxs.some((t) => {
                   if (isSettlementTransaction(t) !== isSettlementTransaction(ctx)) {
                     return t.id === ctx.id;
                   }
@@ -1852,9 +1867,18 @@ export default function App() {
                   return t.id === ctx.id || (ctx.originalTxId && t.originalTxId === ctx.originalTxId);
                 });
                 if (!isAlreadyInNew) {
-                  newTxs.push(ctx);
+                  rawMergedPollTxs.push(ctx);
                 }
               }
+            }
+            const prunedPoll = pruneExpiredPendingRequests(rawMergedPollTxs);
+            const newTxs = prunedPoll.transactions;
+            const queuedPruned = storageService.consumeLastPrunedPendingRequests(activeAccount.id);
+            if (prunedPoll.changed) {
+              notificationService.pruneExpiredPendingRequestNotifications(prunedPoll, activeAccount.id);
+            }
+            if (queuedPruned) {
+              notificationService.pruneExpiredPendingRequestNotifications(queuedPruned, activeAccount.id);
             }
             const findMatch = (target: Transaction) =>
               currentTxs.find((otx) => {

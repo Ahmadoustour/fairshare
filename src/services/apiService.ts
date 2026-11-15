@@ -2413,6 +2413,7 @@ export const apiService = {
   async getServerNotifications(username: string, userId?: string): Promise<{
     success: boolean;
     notifications: any[];
+    deletedIds?: string[];
     error?: string;
   }> {
     try {
@@ -2425,9 +2426,10 @@ export const apiService = {
       return {
         success: Boolean(data?.success),
         notifications: Array.isArray(data?.notifications) ? data.notifications : [],
+        deletedIds: Array.isArray(data?.deletedIds) ? data.deletedIds : [],
       };
     } catch (err: any) {
-      return { success: false, notifications: [], error: err?.message };
+      return { success: false, notifications: [], deletedIds: [], error: err?.message };
     }
   },
 
