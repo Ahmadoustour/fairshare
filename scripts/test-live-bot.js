@@ -4380,7 +4380,7 @@ export async function runLiveBotSuite(options = {}) {
       oldPassword: 'ResetDone#RegPass2026!',
       newPassword: 'BrandNew#Reg4Pass!',
       confirmPassword: 'BrandNew#Reg4Pass!',
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(changePassReg4.status === 200, 'Way 4: New Reg updates password independently');
 
     const changePassSub4 = await api('/api/auth/change-password', 'POST', {
@@ -4390,7 +4390,7 @@ export async function runLiveBotSuite(options = {}) {
       oldPassword: 'ResetDone#Sub3APass!',
       newPassword: 'BrandNew#Sub4Pass!',
       confirmPassword: 'BrandNew#Sub4Pass!',
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(changePassSub4.status === 200, 'Way 4: Sub-account updates password independently');
 
     // Verify old passwords strictly fail login with 401 Unauthorized
