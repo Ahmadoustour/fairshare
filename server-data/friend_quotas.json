@@ -1,1 +1,122 @@
-{}
+{
+  "bot_fr_snd_0_1_176962": {
+    "dailySentTimestamps": [
+      1794775204453
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_0_2_176962": {
+    "dailySentTimestamps": [
+      1794775204465
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_0_3_176962": {
+    "dailySentTimestamps": [
+      1794775204477
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_0_4_176962": {
+    "dailySentTimestamps": [
+      1794775204488
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_1_1_176962": {
+    "dailySentTimestamps": [
+      1794775204545
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_1_2_176962": {
+    "dailySentTimestamps": [
+      1794775204556
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_1_3_176962": {
+    "dailySentTimestamps": [
+      1794775204565
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_1_4_176962": {
+    "dailySentTimestamps": [
+      1794775204575
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_2_1_176962": {
+    "dailySentTimestamps": [
+      1794775204632
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_2_2_176962": {
+    "dailySentTimestamps": [
+      1794775204657
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_2_3_176962": {
+    "dailySentTimestamps": [
+      1794775204668
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_2_4_176962": {
+    "dailySentTimestamps": [
+      1794775204680
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_3_1_176962": {
+    "dailySentTimestamps": [
+      1794775204751
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_3_2_176962": {
+    "dailySentTimestamps": [
+      1794775204761
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_3_3_176962": {
+    "dailySentTimestamps": [
+      1794775204772
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "bot_fr_snd_3_4_176962": {
+    "dailySentTimestamps": [
+      1794775204785
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "min_live_a_176962": {
+    "dailySentTimestamps": [
+      1794775204846
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "stl_cred_176962": {
+    "dailySentTimestamps": [
+      1794775205006
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "p_cred_176962": {
+    "dailySentTimestamps": [
+      1794775205546
+    ],
+    "phantomAttemptsTimestamps": []
+  },
+  "q_expa_176962": {
+    "dailySentTimestamps": [
+      1794775205710
+    ],
+    "phantomAttemptsTimestamps": []
+  }
+}

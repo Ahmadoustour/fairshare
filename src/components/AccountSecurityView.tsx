@@ -1969,7 +1969,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             : 'text-slate-600 dark:text-slate-400'
                         }`}
                       >
-                        {isArabic ? 'بكلمة المرور القديمة' : 'With Old Password'}
+                        {isArabic ? 'عبر كلمة المرور القديمة' : 'With Old Password'}
                       </button>
                       <button
                         type="button"
@@ -1980,10 +1980,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         className={`py-1.5 rounded-lg transition-all cursor-pointer ${
                           passwordChangeTab === 'FORGOT_OTP'
                             ? 'bg-white dark:bg-[#1B2232] text-slate-900 dark:text-white shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400'
+                            : 'text-slate-600 dark:text-zinc-400'
                         }`}
                       >
-                        {isArabic ? 'نسيت كلمة المرور (كود للايميل)' : 'Forgot Password (OTP)'}
+                        {isArabic ? 'عبر الإيميل' : 'Forgot Password (OTP)'}
                       </button>
                     </div>
 

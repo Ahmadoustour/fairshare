@@ -53,7 +53,7 @@ interface ContactCardListProps {
   lang: Language;
   onQuickSettle: (contact: Contact, netBalance: NetBalance, customAmount?: number, paymentMeta?: RepaymentPaymentMeta) => void;
   onShareWhatsApp: (contact: Contact, netBalance: NetBalance) => void;
-  onOpenQuickInputForContact: (contactName: string, defaultSign: '+' | '-') => void;
+  onOpenQuickInputForContact: (contactName: string, defaultSign: '+' | '-', contactId?: string, isFriend?: boolean) => void;
   onUpdateContact: (updatedContact: Contact) => void;
   onAddContact?: (newContact: { name: string; phone?: string; notes?: string; avatarColor?: string; avatarImage?: string }) => void;
   onOpenAddContactModal?: () => void;
@@ -665,7 +665,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                     <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-200/80 dark:border-zinc-800/60 flex-wrap">
                       <div className="flex items-center gap-1.5">
                         <button
-                          onClick={() => onOpenQuickInputForContact(contact.name, '+')}
+                          onClick={() => onOpenQuickInputForContact(contact.name, '+', contact.id, isFriendContact(contact))}
                           className="py-1 px-2.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
                         >
                           <span>+</span>
@@ -673,7 +673,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         </button>
 
                         <button
-                          onClick={() => onOpenQuickInputForContact(contact.name, '-')}
+                          onClick={() => onOpenQuickInputForContact(contact.name, '-', contact.id, isFriendContact(contact))}
                           className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 border border-rose-500/25 dark:border-rose-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
                         >
                           <span>-</span>

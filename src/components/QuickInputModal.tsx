@@ -59,6 +59,8 @@ interface QuickInputModalProps {
   currencyCode: CurrencyCode;
   lang: Language;
   initialContactName?: string;
+  initialContactId?: string;
+  initialIsFriend?: boolean;
   initialSign?: '+' | '-';
   activeSyncMode?: AppSyncMode;
   acceptedFriends?: string[];
@@ -79,6 +81,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   currencyCode,
   lang,
   initialContactName = '',
+  initialContactId = '',
+  initialIsFriend,
   initialSign = '+',
   activeSyncMode = 'ONLINE',
   acceptedFriends = [],
@@ -177,18 +181,28 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
       let draftFound = false;
 
-      if (initialContactName) {
+      if (initialContactName || initialContactId) {
         setEntryMode('DEBT');
-        setContactInput(initialContactName);
+        const byIdMatch = initialContactId
+          ? contacts.find((c) => c && c.id === initialContactId) || null
+          : null;
         const matches = contacts.filter(
-          (c) => c.name.toLowerCase() === initialContactName.toLowerCase()
+          (c) => c && c.name.toLowerCase() === initialContactName.toLowerCase()
         );
-        const match = matches.find((c) => isFriendContact(c)) || matches[0] || null;
+        const byClassMatch =
+          typeof initialIsFriend === 'boolean'
+            ? matches.find((c) => (initialIsFriend ? isFriendContact(c) : isLocalContact(c))) || null
+            : matches.find((c) => isFriendContact(c)) || matches[0] || null;
+        const match = byIdMatch || byClassMatch;
         setSelectedContact(match);
-        if (match && isFriendContact(match)) {
+        const matchIsFriend = match ? isFriendContact(match) : Boolean(initialIsFriend);
+        if (matchIsFriend) {
           setOnlineDebtType('REQUEST');
+          const cleanF = (match?.username || initialContactName).replace(/^@+/, '').trim();
+          setContactInput(cleanF ? `@${cleanF}` : initialContactName);
         } else {
           setOnlineDebtType('DIRECT');
+          setContactInput(match?.name || initialContactName);
         }
         setAmountSign(initialSign);
         setRawAmountValue('');
@@ -259,7 +273,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       setIsSubmitting(false);
       setDuplicateWarning(null);
     }
-  }, [isOpen, initialContactName, initialSign, contacts, currencyCode, activeSyncMode]);
+  }, [isOpen, initialContactName, initialContactId, initialIsFriend, initialSign, contacts, currencyCode, activeSyncMode]);
 
   // Point 10: Auto-Save Draft on input change
   useEffect(() => {
@@ -491,20 +505,36 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     e.preventDefault();
     if (rawAmountValue.trim() === '' || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting) return;
 
-    const rawCleanTarget = contactInput.trim().replace(/^@+/, '').toLowerCase();
-    const isTargetFriend = Boolean(
-      (selectedContact && (selectedContact.isFriend || selectedContact.isOnlineVerified || isFriendContact(selectedContact))) ||
-      (onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === rawCleanTarget)) ||
-      (acceptedFriends?.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === rawCleanTarget)) ||
-      (contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === rawCleanTarget || cleanUsername(c.name) === rawCleanTarget)))
-    );
-
     const isRequestDebt = entryMode === 'DEBT' && activeSyncMode === 'ONLINE' && onlineDebtType === 'REQUEST';
     const isRequestCashflow = entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'REQUEST';
     const isPeerRequest = isRequestDebt || isRequestCashflow;
     const isDirectDebt = entryMode === 'DEBT' && (activeSyncMode !== 'ONLINE' || onlineDebtType === 'DIRECT');
     const isDirectCashflow = entryMode === 'DIRECT' && !isRequestCashflow;
     const isDirect = isDirectCashflow || isDirectDebt;
+
+    const rawTrimmedInput = contactInput.trim();
+    const rawCleanTarget = rawTrimmedInput.replace(/^@+/, '').toLowerCase();
+    const startsWithAt = rawTrimmedInput.startsWith('@');
+    const matchingLocalContact = !selectedContact && rawCleanTarget
+      ? contacts.find((c) => isLocalContact(c) && !c.isArchived && cleanUsername(c.name) === rawCleanTarget) || null
+      : null;
+    const matchesAcceptedFriend = Boolean(
+      rawCleanTarget &&
+      (onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === rawCleanTarget) ||
+        acceptedFriends?.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === rawCleanTarget) ||
+        contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === rawCleanTarget || cleanUsername(c.name) === rawCleanTarget)))
+    );
+
+    // Strictly distinguish Friend vs Local Contact even when sharing identical names:
+    // - In Peer Request mode, any friend match is valid (local contacts are excluded).
+    // - In Direct mode, if user chose/matches a local contact or entered a plain name (without '@'), allow Direct Contact isolation.
+    //   Only block Direct mode if the user explicitly selected a Friend contact or typed '@username' of a friend without a matching local contact.
+    const isTargetFriend = isPeerRequest
+      ? Boolean((selectedContact && isFriendContact(selectedContact)) || matchesAcceptedFriend)
+      : Boolean(
+          (selectedContact && isFriendContact(selectedContact)) ||
+          (!selectedContact && startsWithAt && !matchingLocalContact && matchesAcceptedFriend)
+        );
     const fallbackDirectName = amountSign === '+'
       ? (isArabic ? 'عوائد نقدية' : 'Cash Income')
       : (isArabic ? 'مصاريف نقدية' : 'Direct Expense');
@@ -976,6 +1006,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => {
                     setOnlineCashflowType('REQUEST');
                     setDuplicateWarning(null);
+                    if (selectedContact && !isFriendContact(selectedContact)) {
+                      setSelectedContact(null);
+                      setContactInput('');
+                    }
                   }}
                   className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border cursor-pointer ${
                     onlineCashflowType === 'REQUEST'
@@ -996,6 +1030,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => {
                     setOnlineCashflowType('LOCAL');
                     setDuplicateWarning(null);
+                    if (selectedContact && isFriendContact(selectedContact)) {
+                      setSelectedContact(null);
+                      setContactInput('');
+                    }
                   }}
                   className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border cursor-pointer ${
                     onlineCashflowType === 'LOCAL'
@@ -1091,6 +1129,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => {
                     setOnlineDebtType('DIRECT');
                     setDuplicateWarning(null);
+                    if (selectedContact && isFriendContact(selectedContact)) {
+                      setSelectedContact(null);
+                      setContactInput('');
+                    }
                   }}
                   className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border cursor-pointer ${
                     onlineDebtType === 'DIRECT'

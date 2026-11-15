@@ -68,6 +68,7 @@ import {
   MAX_PENDING_REQUESTS_PER_PEER,
   MAX_DAILY_DIRECT_TRANSACTIONS,
   MAX_ACTIVE_UNSETTLED_TRANSACTIONS,
+  MAX_DAILY_LOCAL_CONTACT_CREATIONS,
   isDuplicateDirectTransaction,
   getUnifiedLimitReachedMessage,
   isSettlementTransaction,
@@ -203,9 +204,13 @@ export default function App() {
 
   const [quickInputPrefill, setQuickInputPrefill] = useState<{
     contactName: string;
+    contactId?: string;
+    isFriend?: boolean;
     sign: '+' | '-';
   }>({
     contactName: '',
+    contactId: undefined,
+    isFriend: undefined,
     sign: '+',
   });
 
@@ -1783,7 +1788,7 @@ export default function App() {
                   localContactsMap.get(`${kindPrefix}:name:${(c.name || '').toLowerCase().trim()}`) ||
                   (c.username && localContactsMap.get(`${kindPrefix}:user:${c.username.toLowerCase().trim()}`));
                 const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
-                const shouldUseProf = isFriendContact(c) || !effectiveCustomColorSet;
+                const shouldUseProf = isFriendContact(c);
                 const userProf = shouldUseProf && (c.username || c.name) ? storageService.getUserProfile(c.username || c.name) : null;
                 const avatarImg = c.avatarImage || localMatch?.avatarImage || userProf?.avatarImage;
                 const avatarCol =
@@ -2619,6 +2624,9 @@ export default function App() {
         secondaryCurrency: effectiveSettings.secondaryCurrency || 'LBP',
       })
         .then((res) => {
+          if (res && res.success === false && res.contactQuotaExceeded) {
+            return;
+          }
           if (
             res &&
             res.success === false &&
@@ -2708,11 +2716,27 @@ export default function App() {
 
     // Protection 1c: Direct transactions in Online mode can ONLY be done with contacts (never with online friends!)
     if (isDirect && isOnline) {
+      const txCId = String(txData.contactId || '').trim();
+      const hasExplicitLocalId = Boolean(
+        txCId && (txCId.startsWith('c-online-local-') || txCId.startsWith('c-local-'))
+      );
+      const hasExplicitFriendId = Boolean(
+        txCId &&
+        txCId.startsWith('c-online-') &&
+        !txCId.startsWith('c-online-local-')
+      );
       const contactNameClean = (txData.contactName || '').trim().replace(/^@+/, '').toLowerCase();
-      const isTargetFriend =
-        Boolean(txData.contactName && txData.contactName.trim().startsWith('@')) ||
+      const startsWithAt = Boolean(txData.contactName && txData.contactName.trim().startsWith('@'));
+      const hasMatchingLocalContact = contacts.some(
+        (c) => isLocalContact(c) && cleanUsername(c.name) === contactNameClean
+      );
+      const matchesFriendUsername =
         acceptedFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === contactNameClean) ||
         contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === contactNameClean || cleanUsername(c.name) === contactNameClean));
+
+      const isTargetFriend =
+        hasExplicitFriendId ||
+        (!hasExplicitLocalId && startsWithAt && !hasMatchingLocalContact && matchesFriendUsername);
 
       if (isTargetFriend) {
         showToast(
@@ -2856,6 +2880,14 @@ export default function App() {
           (isLocalContact(c) && cleanUsername(c.name) === cleanUsername(newContactName))
       );
       if (!contactExists) {
+        const contactQuotaScopeId = authUser?.id || activeAccount.id;
+        const nowContactMs = Date.now();
+        if (
+          storageService.getDailyCreatedLocalContactCount(contactQuotaScopeId, nowContactMs) >=
+          MAX_DAILY_LOCAL_CONTACT_CREATIONS
+        ) {
+          return;
+        }
         const safeLocalId =
           txData.contactId && String(txData.contactId).startsWith('c-online-local-')
             ? txData.contactId
@@ -2878,6 +2910,7 @@ export default function App() {
         };
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
         storageService.untrackArchivedContactKey(newContact.id, activeAccount.id);
+        storageService.recordCreatedLocalContactTimestamp(contactQuotaScopeId, 1, nowContactMs);
         currentContacts.push(newContact);
         handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(newContact));
       }
@@ -2891,7 +2924,7 @@ export default function App() {
         currentContacts = currentContacts.map((c) => {
           const isMatch = txData.contactId
             ? c.id === txData.contactId
-            : c.name.toLowerCase() === targetCleanLower;
+            : isLocalContact(c) && c.name.toLowerCase() === targetCleanLower;
           if (isMatch) {
             const updatedNet = (c.netBalanceUSD || 0) + txData.signedAmount;
             const updatedGiven = txData.signedAmount > 0 ? (c.totalGivenUSD || 0) + txData.signedAmount : (c.totalGivenUSD || 0);
@@ -4913,6 +4946,20 @@ export default function App() {
     // must now have contactName: updatedContact.name AND contactId: updatedContact.id!
     const updatedTxs = transactions.map((tx) => {
       const txCId = String(tx.contactId || '').trim().toLowerCase();
+      const txIsDirectLocal = Boolean(
+        tx.isDirectDebt ||
+        (tx.isDirectCashflow && !tx.isRequestCashflow) ||
+        txCId.startsWith('c-online-local-') ||
+        txCId.startsWith('c-local-')
+      );
+      const txIsPeerRequest = Boolean(
+        tx.isRequestCashflow ||
+        Boolean(tx.targetUsername) ||
+        (txCId.startsWith('c-online-') && !txCId.startsWith('c-online-local-'))
+      );
+      if (targetIsFriend && txIsDirectLocal) return tx;
+      if (!targetIsFriend && txIsPeerRequest) return tx;
+
       const txCName = cleanUsername(tx.contactName);
       const txSender = cleanUsername(tx.senderUsername);
       const txTarget = cleanUsername(tx.targetUsername);
@@ -4920,10 +4967,10 @@ export default function App() {
       const isMatch =
         (oldId && txCId === String(oldId).trim().toLowerCase()) ||
         (updatedContact.id && txCId === String(updatedContact.id).trim().toLowerCase()) ||
-        (oldCleanName && txCName === oldCleanName) ||
-        (oldCleanUser && (txCName === oldCleanUser || txSender === oldCleanUser || txTarget === oldCleanUser)) ||
-        (newCleanName && txCName === newCleanName) ||
-        (newCleanUser && (txCName === newCleanUser || txSender === newCleanUser || txTarget === newCleanUser)) ||
+        (!txCId && oldCleanName && txCName === oldCleanName) ||
+        (targetIsFriend && oldCleanUser && (txCName === oldCleanUser || txSender === oldCleanUser || txTarget === oldCleanUser)) ||
+        (!txCId && newCleanName && txCName === newCleanName) ||
+        (targetIsFriend && newCleanUser && (txCName === newCleanUser || txSender === newCleanUser || txTarget === newCleanUser)) ||
         (oldContact && isTransactionAssociatedWithContact(tx, oldContact, authUser?.username, authUser?.id)) ||
         isTransactionAssociatedWithContact(tx, updatedContact, authUser?.username, authUser?.id);
 
@@ -4932,8 +4979,8 @@ export default function App() {
           ...tx,
           contactName: updatedContact.name,
           contactId: updatedContact.id,
-          ...(updatedContact.username && txTarget === oldCleanUser ? { targetUsername: updatedContact.username } : {}),
-          ...(updatedContact.username && txSender === oldCleanUser ? { senderUsername: updatedContact.username } : {}),
+          ...(targetIsFriend && updatedContact.username && txTarget === oldCleanUser ? { targetUsername: updatedContact.username } : {}),
+          ...(targetIsFriend && updatedContact.username && txSender === oldCleanUser ? { senderUsername: updatedContact.username } : {}),
         };
       }
       return tx;
@@ -5017,6 +5064,15 @@ export default function App() {
       return;
     }
 
+    const contactQuotaScopeId = authUser?.id || activeAccount.id;
+    const nowContactMs = Date.now();
+    if (
+      storageService.getDailyCreatedLocalContactCount(contactQuotaScopeId, nowContactMs) >=
+      MAX_DAILY_LOCAL_CONTACT_CREATIONS
+    ) {
+      return;
+    }
+
     const newContact: Contact = {
       id: `c-online-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
@@ -5039,6 +5095,7 @@ export default function App() {
 
     storageService.clearDeletedContact(newContact.id, cleanName, activeAccount.id, activeAccount.mode);
     storageService.untrackArchivedContactKey(newContact.id, activeAccount.id);
+    storageService.recordCreatedLocalContactTimestamp(contactQuotaScopeId, 1, nowContactMs);
 
     const baseContacts = contacts.filter((c) => c && c.id !== newContact.id);
     const updatedContacts = [...baseContacts, newContact];
@@ -5098,8 +5155,8 @@ export default function App() {
     contactsRef.current = updatedContacts;
     setContacts(updatedContacts);
     storageService.trackArchivedContactKey(contactId, activeAccount.id);
-    if (isFriendContact(targetContact) && targetContact.username) {
-      storageService.trackArchivedContactKey(targetContact.username, activeAccount.id);
+    if (isFriendContact(targetContact) && targetUserClean) {
+      storageService.trackArchivedContactKey(`friend-user:${targetUserClean}`, activeAccount.id);
     }
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
@@ -5141,8 +5198,8 @@ export default function App() {
     contactsRef.current = updatedContacts;
     setContacts(updatedContacts);
     storageService.untrackArchivedContactKey(contactId, activeAccount.id);
-    if (isFriendContact(targetContact) && targetContact.username) {
-      storageService.untrackArchivedContactKey(targetContact.username, activeAccount.id);
+    if (isFriendContact(targetContact) && targetUserClean) {
+      storageService.untrackArchivedContactKey(`friend-user:${targetUserClean}`, activeAccount.id);
     }
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
@@ -6521,8 +6578,13 @@ export default function App() {
     );
   };
 
-  const handleOpenQuickInputForContact = (contactName: string, defaultSign: '+' | '-') => {
-    setQuickInputPrefill({ contactName, sign: defaultSign });
+  const handleOpenQuickInputForContact = (
+    contactName: string,
+    defaultSign: '+' | '-',
+    contactId?: string,
+    isFriend?: boolean
+  ) => {
+    setQuickInputPrefill({ contactName, contactId, isFriend, sign: defaultSign });
     setIsQuickInputOpen(true);
   };
 
@@ -8489,7 +8551,7 @@ export default function App() {
               localContactsMap.get(`${kindPrefix}:name:${(c.name || '').toLowerCase().trim()}`) ||
               (c.username && localContactsMap.get(`${kindPrefix}:user:${c.username.toLowerCase().trim()}`));
             const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
-            const shouldUseProf = isFriendContact(c) || !effectiveCustomColorSet;
+            const shouldUseProf = isFriendContact(c);
             const userProf = shouldUseProf && (c.username || c.name) ? storageService.getUserProfile(c.username || c.name) : null;
             const avatarImg = c.avatarImage || localMatch?.avatarImage || userProf?.avatarImage;
             const avatarCol =
@@ -9131,6 +9193,8 @@ export default function App() {
         currencyCode={currencyCode}
         lang={lang}
         initialContactName={quickInputPrefill.contactName}
+        initialContactId={quickInputPrefill.contactId}
+        initialIsFriend={quickInputPrefill.isFriend}
         initialSign={quickInputPrefill.sign}
         activeSyncMode={activeAccount.mode}
         acceptedFriends={acceptedFriends}

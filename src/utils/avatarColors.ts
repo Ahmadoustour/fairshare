@@ -177,7 +177,7 @@ export function resolveContactAvatar(
   }
   const isFriend = isFriendContact(contact);
   const profKey = contact.username || contact.name;
-  const shouldLookupProfile = Boolean(profKey && getProfile && (isFriend || !contact.customColorSet));
+  const shouldLookupProfile = Boolean(profKey && getProfile && isFriend);
   const prof = shouldLookupProfile && profKey ? getProfile!(profKey) : null;
 
   const avatarImage = contact.avatarImage || prof?.avatarImage;
@@ -312,14 +312,12 @@ export function resolveTransactionAvatar(
     };
   }
 
-  const shouldTryProfile = Boolean(!isGenericName && rawContactName && getProfile);
-  const prof = shouldTryProfile ? getProfile!(rawContactName) : null;
   const initial = (rawContactName.replace(/^@+/, '').charAt(0) || rawContactName.charAt(0) || '?').toUpperCase();
-  const isGenericCashflow = Boolean(isCashflowTx && isGenericName && !prof?.avatarImage);
+  const isGenericCashflow = Boolean(isCashflowTx && isGenericName);
 
   return {
-    avatarImage: prof?.avatarImage || undefined,
-    avatarColor: prof?.avatarColor || DEFAULT_AVATAR_COLOR,
+    avatarImage: undefined,
+    avatarColor: DEFAULT_AVATAR_COLOR,
     initial,
     contact: null,
     isRequest: false,

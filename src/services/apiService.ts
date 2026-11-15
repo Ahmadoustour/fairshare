@@ -547,6 +547,7 @@ export interface SyncResponse {
   error?: string;
   rateLimitExceeded?: boolean;
   quotaExceeded?: boolean;
+  contactQuotaExceeded?: boolean;
   activeLimitReached?: boolean;
   duplicateBlocked?: boolean;
   payloadTooLarge?: boolean;

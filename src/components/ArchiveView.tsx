@@ -79,15 +79,12 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
   // Total archived transactions
   const totalArchivedTxsCount = useMemo(() => {
-    const contactNames = new Set(archivedContacts.map((c) => c.name.toLowerCase()));
-    const contactIds = new Set(archivedContacts.map((c) => c.id));
     return effectiveTransactions.filter(
       (tx) =>
         Boolean(tx.isArchived) ||
-        (tx.contactId && contactIds.has(tx.contactId)) ||
-        (tx.contactName && contactNames.has(tx.contactName.toLowerCase()))
+        archivedContacts.some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername))
     ).length;
-  }, [archivedContacts, effectiveTransactions]);
+  }, [archivedContacts, effectiveTransactions, currentUsername]);
 
   return (
     <div className="space-y-4 pb-24 md:pb-6 animate-in fade-in duration-200">
@@ -260,6 +257,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 isTransactionAssociatedWithContact(tx, contact, currentUsername) ||
                 Boolean(
                   friendPeerClean &&
+                    !tx.isDirectDebt &&
+                    !(tx.isDirectCashflow && !tx.isRequestCashflow) &&
+                    !String(tx.contactId || '').toLowerCase().startsWith('c-online-local-') &&
                     (cleanUsername(tx.senderUsername) === friendPeerClean ||
                       cleanUsername(tx.targetUsername) === friendPeerClean)
                 )

@@ -703,6 +703,7 @@ export interface UserFriendQuota {
 }
 
 const FRIEND_QUOTAS_FILE = path.join(path.dirname(FRIEND_REQUESTS_FILE), 'friend_quotas.json');
+const CONTACT_QUOTAS_FILE = path.join(DATA_DIR, 'contact_quotas.json');
 const NOTIFICATIONS_FILE = path.join(path.dirname(FRIEND_REQUESTS_FILE), 'notifications.json');
 const NOTIFICATION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (1 week)
 
@@ -725,10 +726,127 @@ interface ServerNotificationsStore {
 
 const memoryUserFriendQuotas = new Map<string, UserFriendQuota>();
 let friendQuotasHydratedFromDisk = false;
+const memoryContactQuotas = new Map<string, number[]>();
+let contactQuotasHydratedFromDisk = false;
 let memoryFriendRequests: FriendRequestRecord[] | null = null;
 let memoryNotificationsStore: ServerNotificationsStore | null = null;
 let lastCloudflareHydratedAt = 0;
 let localStorageMutatedUntil = 0;
+
+function ensureContactQuotasLoaded() {
+  if (contactQuotasHydratedFromDisk) return;
+  contactQuotasHydratedFromDisk = true;
+  const candidateFiles = isTest
+    ? [CONTACT_QUOTAS_FILE]
+    : Array.from(
+        new Set(
+          [
+            CONTACT_QUOTAS_FILE,
+            ROOT_SERVER_DATA ? path.join(ROOT_SERVER_DATA, 'contact_quotas.json') : '',
+            path.join(process.cwd(), 'api', 'server-data', 'contact_quotas.json'),
+            path.join(appDir, 'server-data', 'contact_quotas.json'),
+          ].filter(Boolean)
+        )
+      );
+  for (const fp of candidateFiles) {
+    try {
+      if (fs.existsSync(fp)) {
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8'));
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (Array.isArray(v)) {
+              const valid = v.filter((ms) => typeof ms === 'number' && !isNaN(ms) && isFinite(ms));
+              if (valid.length > 0) {
+                memoryContactQuotas.set(k, valid);
+              }
+            }
+          }
+        }
+        break;
+      }
+    } catch {}
+  }
+}
+
+function saveContactQuotas() {
+  localStorageMutatedUntil = Date.now() + 2500;
+  try {
+    const serialized: Record<string, number[]> = {};
+    for (const [k, v] of memoryContactQuotas.entries()) {
+      if (Array.isArray(v) && v.length > 0) {
+        serialized[k] = v;
+      }
+    }
+    const payload = JSON.stringify(serialized, null, 2);
+    const targetFiles = isTest
+      ? [CONTACT_QUOTAS_FILE]
+      : Array.from(
+          new Set(
+            [
+              CONTACT_QUOTAS_FILE,
+              ROOT_SERVER_DATA ? path.join(ROOT_SERVER_DATA, 'contact_quotas.json') : '',
+              path.join(process.cwd(), 'api', 'server-data', 'contact_quotas.json'),
+              path.join(appDir, 'server-data', 'contact_quotas.json'),
+            ].filter(Boolean)
+          )
+        );
+    for (const fp of targetFiles) {
+      try {
+        const dir = path.dirname(fp);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(fp, payload, 'utf-8');
+      } catch {}
+    }
+    if (isCloudflareConfigured()) {
+      putCloudflareKV('fairshare_contact_quotas', serialized).catch(() => {});
+    }
+  } catch {}
+}
+
+function resolveContactQuotaKey(userId?: string, username?: string): string {
+  const cleanId = String(userId || '').trim().toLowerCase();
+  const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+  try {
+    const users = getUsers();
+    const matched = users.find(
+      (u) =>
+        (cleanId && String(u.id || '').trim().toLowerCase() === cleanId) ||
+        (cleanUser && String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser)
+    );
+    if (matched?.id) {
+      return String(matched.id).trim().toLowerCase();
+    }
+  } catch {}
+  return cleanId || cleanUser;
+}
+
+function getRecentContactCreationTimestamps(quotaKey: string, nowMs: number = Date.now()): number[] {
+  ensureContactQuotasLoaded();
+  if (!quotaKey) return [];
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const raw = memoryContactQuotas.get(quotaKey) || [];
+  const pruned = raw.filter(
+    (ms) => typeof ms === 'number' && !isNaN(ms) && isFinite(ms) && nowMs - ms < ONE_DAY_MS && ms <= nowMs + 60000
+  );
+  if (pruned.length !== raw.length) {
+    if (pruned.length > 0) {
+      memoryContactQuotas.set(quotaKey, pruned);
+    } else {
+      memoryContactQuotas.delete(quotaKey);
+    }
+  }
+  return pruned;
+}
+
+function recordContactCreationTimestamps(quotaKey: string, count: number, nowMs: number = Date.now()) {
+  if (!quotaKey || count <= 0) return;
+  const recent = getRecentContactCreationTimestamps(quotaKey, nowMs);
+  for (let i = 0; i < count; i++) {
+    recent.push(nowMs);
+  }
+  memoryContactQuotas.set(quotaKey, recent);
+  saveContactQuotas();
+}
 
 function ensureFriendQuotasLoaded() {
   if (friendQuotasHydratedFromDisk) return;
@@ -1446,6 +1564,7 @@ const MAX_DAILY_ONLINE_REQUESTS_GLOBAL_SERVER = 40;
 const MAX_PENDING_REQUESTS_PER_PEER_SERVER = 5;
 const MAX_DAILY_DIRECT_TRANSACTIONS_SERVER = 75;
 const MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER = 2000;
+const MAX_DAILY_LOCAL_CONTACT_CREATIONS_SERVER = 75;
 const DIRECT_DUPLICATE_WINDOW_MS_SERVER = 10 * 1000; // 10 seconds
 
 function isDirectTxServer(t: any): boolean {
@@ -2099,6 +2218,7 @@ function getUsers(): ServerUser[] {
     pendingEmailVerifications.clear();
     pendingPasswordResets.clear();
     activeRegistrationLocks.clear();
+    memoryContactQuotas.clear();
     return [];
   }
 
@@ -2874,7 +2994,7 @@ async function hydrateCloudflareStorage(forceRefresh: boolean = false): Promise<
 
   cloudflareHydrationPromise = (async () => {
     try {
-      const [cfUsers, cfLedgers, cfRetired, cfPending, cfFriendRequests, cfNotifications, cfFriendQuotas, cfOtpRateLimits, cfSubaccountQuotas] = await Promise.all([
+      const [cfUsers, cfLedgers, cfRetired, cfPending, cfFriendRequests, cfNotifications, cfFriendQuotas, cfContactQuotas, cfOtpRateLimits, cfSubaccountQuotas] = await Promise.all([
         getCloudflareKV<ServerUser[]>('fairshare_users'),
         getCloudflareKV<Record<string, ServerLedgerEntry>>('fairshare_ledgers'),
         getCloudflareKV<RetiredEmailRecord[]>('fairshare_retired_emails'),
@@ -2882,9 +3002,20 @@ async function hydrateCloudflareStorage(forceRefresh: boolean = false): Promise<
         getCloudflareKV<FriendRequestRecord[]>('fairshare_friend_requests'),
         getCloudflareKV<ServerNotificationsStore>('fairshare_notifications'),
         getCloudflareKV<Record<string, UserFriendQuota>>('fairshare_friend_quotas'),
+        getCloudflareKV<Record<string, number[]>>('fairshare_contact_quotas'),
         getCloudflareKV<Record<string, number[]>>('fairshare_otp_rate_limits'),
         getCloudflareKV<Record<string, number[]>>('fairshare_subaccount_quotas'),
       ]);
+
+      if (cfContactQuotas && typeof cfContactQuotas === 'object') {
+        ensureContactQuotasLoaded();
+        for (const [k, v] of Object.entries(cfContactQuotas)) {
+          if (Array.isArray(v)) {
+            const mergedTs = Array.from(new Set([...(memoryContactQuotas.get(k) || []), ...v.filter((n) => typeof n === 'number' && !isNaN(n))]));
+            if (mergedTs.length > 0) memoryContactQuotas.set(k, mergedTs);
+          }
+        }
+      }
 
       // Abort merge if a local write happened while remote KV fetch was in flight
       if (forceRefresh && Date.now() < localStorageMutatedUntil) {
@@ -4628,10 +4759,16 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   memoryFriendRequests = [];
   memoryUserFriendQuotas.clear();
   friendQuotasHydratedFromDisk = true;
+  memoryContactQuotas.clear();
+  contactQuotasHydratedFromDisk = true;
   memoryNotificationsStore = { itemsByUser: {}, deletedIdsByUser: {} };
   try {
     if (isTest && fs.existsSync(FRIEND_QUOTAS_FILE)) fs.unlinkSync(FRIEND_QUOTAS_FILE);
+    if (isTest && fs.existsSync(CONTACT_QUOTAS_FILE)) fs.unlinkSync(CONTACT_QUOTAS_FILE);
     if (isTest && fs.existsSync(NOTIFICATIONS_FILE)) fs.unlinkSync(NOTIFICATIONS_FILE);
+    if (!isTest) {
+      saveContactQuotas();
+    }
   } catch {}
 
   // Reset server currency rates to standard defaults
@@ -9615,6 +9752,10 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
       activeRegistrationLocks.delete(`reg_email_${em}`);
       activeRegistrationLocks.delete(`email:${em}`);
     }
+    for (const idKey of [cleanId, targetUid, cleanUser, targetUname].filter(Boolean)) {
+      memoryContactQuotas.delete(idKey);
+    }
+    saveContactQuotas();
 
     if (remainingUsers.length === 0) {
       memoryUsers = [];
@@ -9622,6 +9763,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
       memoryRetiredEmails = new Map();
       memoryFriendRequests = [];
       memoryUserFriendQuotas.clear();
+      memoryContactQuotas.clear();
+      saveContactQuotas();
       pendingRegistrations.clear();
       pendingEmailChanges.clear();
       pendingEmailVerifications.clear();
@@ -9667,6 +9810,8 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     memoryRetiredEmails = new Map();
     memoryFriendRequests = [];
     memoryUserFriendQuotas.clear();
+    memoryContactQuotas.clear();
+    saveContactQuotas();
     memoryNotificationsStore = { itemsByUser: {}, deletedIdsByUser: {} };
     pendingRegistrations.clear();
     pendingEmailChanges.clear();
@@ -9722,6 +9867,51 @@ function isServerLocalContact(c: any): boolean {
     return true;
   }
   return false;
+}
+
+function collectNewlyCreatedServerLocalContacts(
+  incomingContacts: any[],
+  existingPool: any[],
+  deletedSet?: Set<string>
+): any[] {
+  if (!Array.isArray(incomingContacts) || incomingContacts.length === 0) return [];
+  const activeExisting = (Array.isArray(existingPool) ? existingPool : []).filter((ex) => {
+    if (!ex || !isServerLocalContact(ex)) return false;
+    const exId = String(ex.id || '').trim().toLowerCase();
+    if (deletedSet && exId && deletedSet.has(exId)) return false;
+    return true;
+  });
+  const seenBatchKeys = new Set<string>();
+  const created: any[] = [];
+
+  for (const rawC of incomingContacts) {
+    if (!rawC || typeof rawC !== 'object') continue;
+    const c = { ...rawC, mode: rawC.mode || 'ONLINE' };
+    if (!isContactOnlineServer(c) || !isServerLocalContact(c)) continue;
+    const cId = String(c.id || '').trim().toLowerCase();
+    const cNameClean = sanitizeUsername(c.name || '');
+    if (!cId && !cNameClean) continue;
+    if (deletedSet) {
+      if (cId && deletedSet.has(cId)) continue;
+      if (!cId && cNameClean && deletedSet.has(cNameClean)) continue;
+    }
+
+    const batchKey = cId ? `id:${cId}` : `name:${cNameClean}`;
+    if (seenBatchKeys.has(batchKey)) continue;
+    seenBatchKeys.add(batchKey);
+
+    const matchedExisting = activeExisting.some((ex) => {
+      const exId = String(ex.id || '').trim().toLowerCase();
+      if (cId && exId) return cId === exId;
+      const exNameClean = sanitizeUsername(ex.name || '');
+      return Boolean(cNameClean && exNameClean && cNameClean === exNameClean);
+    });
+    if (!matchedExisting) {
+      created.push(c);
+    }
+  }
+
+  return created;
 }
 
 function isContactOnlineServer(c: any): boolean {
@@ -10207,6 +10397,34 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
+    // Silent daily limit on newly created local contacts (75 / 24h rolling window)
+    const contactQuotaKey = resolveContactQuotaKey(userId, user?.username);
+    const newlyCreatedLocalContacts = collectNewlyCreatedServerLocalContacts(
+      Array.isArray(contacts) ? contacts : [],
+      serverExistingContacts,
+      deletedContactSet
+    );
+    if (newlyCreatedLocalContacts.length > 0) {
+      const isContactTestReq = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const bypassContactQuota =
+        isContactTestReq &&
+        (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
+      const enforceContactLimits =
+        (!isContactTestReq && !bypassContactQuota) ||
+        req.headers['x-check-quota'] === 'true' ||
+        req.headers['x-check-contact-limit'] === 'true' ||
+        req.headers['x-check-all-limits'] === 'true';
+      if (enforceContactLimits) {
+        const recentContactTs = getRecentContactCreationTimestamps(contactQuotaKey, Date.now());
+        if (recentContactTs.length + newlyCreatedLocalContacts.length > MAX_DAILY_LOCAL_CONTACT_CREATIONS_SERVER) {
+          return res.status(429).json({
+            success: false,
+            contactQuotaExceeded: true,
+          });
+        }
+      }
+    }
+
     const mergedIndex = buildServerTxIndex(mergedTransactions);
     for (const oldTx of serverExistingTxs) {
       if (!oldTx || !oldTx.id) continue;
@@ -10441,6 +10659,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     saveLedgers(ledgers);
 
+    if (newlyCreatedLocalContacts.length > 0 && contactQuotaKey) {
+      recordContactCreationTimestamps(contactQuotaKey, newlyCreatedLocalContacts.length, Date.now());
+    }
+
     // Also persist wallet cash and preferred currency to user profile
     if (uIdx !== -1) {
       if (currentMode === 'ONLINE') {
@@ -10601,7 +10823,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             if (c.id) {
               userArchivedContactKeys.add(String(c.id).toLowerCase());
             } else if (c.name) {
-              userArchivedContactKeys.add(String(c.name).toLowerCase().replace(/^@+/, ''));
+              const kindPrefix = isServerLocalContact(c) ? 'local' : 'friend';
+              userArchivedContactKeys.add(`${kindPrefix}:${String(c.name).toLowerCase().replace(/^@+/, '')}`);
             }
           }
         });
@@ -10647,7 +10870,15 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               const cIdClean = String(tx.contactId || '').toLowerCase();
               if ((cIdClean && userDeletedContactKeys.has(cIdClean)) || (!cIdClean && cNameClean && userDeletedContactKeys.has(cNameClean))) continue;
 
-              const isContactArchived = cIdClean ? userArchivedContactKeys.has(cIdClean) : (Boolean(cNameClean) && userArchivedContactKeys.has(cNameClean));
+              const txIsLocal = Boolean(
+                tx.isDirectDebt ||
+                (tx.isDirectCashflow && !tx.isRequestCashflow) ||
+                cIdClean.startsWith('c-online-local-') ||
+                cIdClean.startsWith('c-local-')
+              );
+              const isContactArchived = cIdClean
+                ? userArchivedContactKeys.has(cIdClean)
+                : (Boolean(cNameClean) && userArchivedContactKeys.has(`${txIsLocal ? 'local' : 'friend'}:${cNameClean}`));
               const effectiveTx = isContactArchived
                 ? { ...tx, isArchived: true, archivedAt: tx.archivedAt || new Date().toISOString() }
                 : tx;
@@ -10737,7 +10968,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               const cKey = String(c.name).toLowerCase().replace(/^@+/, '');
               const cId = String(c.id || '').toLowerCase();
               if ((cId && userDeletedContactKeys.has(cId)) || (!cId && cKey && userDeletedContactKeys.has(cKey))) continue;
-              const isArch = Boolean(c.isArchived || (cId ? userArchivedContactKeys.has(cId) : (Boolean(cKey) && userArchivedContactKeys.has(cKey))));
+              const cKind = isServerLocalContact(c) ? 'local' : 'friend';
+              const isArch = Boolean(c.isArchived || (cId ? userArchivedContactKeys.has(cId) : (Boolean(cKey) && userArchivedContactKeys.has(`${cKind}:${cKey}`))));
               const contactObj = isArch ? { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() } : c;
               const existingIdx = mergedContactsList.findIndex((x) => {
                 const xId = String(x.id || '').toLowerCase();
@@ -18241,6 +18473,34 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
       }
     }
 
+    // Silent daily limit on newly created local contacts in backup-merge (75 / 24h rolling window)
+    const mergeUserObj = getUsers().find((u) => u.id === targetId || sanitizeUsername(u.username) === sanitizeUsername(targetId));
+    const mergeContactQuotaKey = resolveContactQuotaKey(targetId, mergeUserObj?.username);
+    const newlyCreatedLocalMergeContacts = collectNewlyCreatedServerLocalContacts(
+      Array.isArray(contacts) ? contacts : [],
+      Array.isArray(userLedger.contacts) ? userLedger.contacts : []
+    );
+    if (newlyCreatedLocalMergeContacts.length > 0) {
+      const isMergeContactTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const bypassMergeContactQuota =
+        isMergeContactTest &&
+        (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
+      const enforceMergeContactLimits =
+        (!isMergeContactTest && !bypassMergeContactQuota) ||
+        req.headers['x-check-quota'] === 'true' ||
+        req.headers['x-check-contact-limit'] === 'true' ||
+        req.headers['x-check-all-limits'] === 'true';
+      if (enforceMergeContactLimits) {
+        const recentMergeContactTs = getRecentContactCreationTimestamps(mergeContactQuotaKey, Date.now());
+        if (recentMergeContactTs.length + newlyCreatedLocalMergeContacts.length > MAX_DAILY_LOCAL_CONTACT_CREATIONS_SERVER) {
+          return res.status(429).json({
+            success: false,
+            contactQuotaExceeded: true,
+          });
+        }
+      }
+    }
+
     userLedger.contacts = mergedContactsMerge;
     userLedger.transactions = mergedTransactionsMerge;
     if (typeof walletCash === 'number' && !isNaN(walletCash)) {
@@ -18251,6 +18511,10 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
     ledgers[compositeKey] = userLedger;
     ledgers[targetId] = userLedger;
     saveLedgers(ledgers);
+
+    if (newlyCreatedLocalMergeContacts.length > 0 && mergeContactQuotaKey) {
+      recordContactCreationTimestamps(mergeContactQuotaKey, newlyCreatedLocalMergeContacts.length, Date.now());
+    }
 
     return res.json({
       success: true,

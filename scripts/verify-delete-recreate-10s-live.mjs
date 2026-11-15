@@ -1,10 +1,15 @@
 /**
  * Live End-to-End Verification Script against http://localhost:3000
- * Tests real server persistence & polling across a full >= 10-second wait window:
- * 1. Delete contact Ahmad2 -> immediately re-add Ahmad2 (new ID) + -55 direct debt -> poll for 11 seconds -> assert contact & tx stay 100% intact.
- * 2. Delete archived contact -> immediately re-add same name -> assert not auto-archived & stays active.
- * 3. Delete unsettled direct debt (مباشرة) -> assert contact netBalanceUSD resets to 0 & immediate identical recreation succeeds.
+ * Tests real server persistence & polling across wait windows + strict Friends vs Contacts isolation:
+ * 1. Bulk Delete (15 Contacts, each with 2-5 transactions = 52 txs) -> Immediate Same-Name Re-Add (15 contacts + identical & new txs = 57 txs) -> Reload poll every 2s across 12s (5-15s window) -> assert zero vanish/revert/archive.
+ * 2. Delete unsettled direct debt (مباشرة) -> assert contact netBalanceUSD resets to 0 & immediate identical recreation succeeds.
+ * 3. Delete archived contact -> immediately re-add same name -> assert not auto-archived & stays active.
  * 4. Cancel/delete pending request (طلبات) -> assert counterparty copy cancelled (409 on confirm), no double-refund, no resurrection, & immediate resend succeeds.
+ * 5. Strict Friends vs Contacts Isolation (الأصدقاء vs جهات الاتصال):
+ *    - Adding local contact (even with same name as a friend or starting with @) stays strictly in CONTACTS, never FRIENDS.
+ *    - Adding direct transactions for same-named local contact vs peer request for friend never mixes balances/transactions.
+ *    - Archiving a friend never archives a same-named local contact (or places friend in CONTACTS archive), and vice versa.
+ *    - Accepting a friend request (both standard accept & mutual auto-accept) places friend strictly in FRIENDS for BOTH users and NEVER in CONTACTS.
  */
 
 const BASE_URL = 'http://localhost:3000';
@@ -40,17 +45,35 @@ function assert(cond, msg) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function isFriendContactServer(c) {
+  if (!c || typeof c !== 'object') return false;
+  if (c.isFriend === false) return false;
+  if (c.isOnlineLocal === true) return false;
+  const id = String(c.id || '');
+  if (id.startsWith('c-online-local-') || id.startsWith('c-local-') || (id.startsWith('c-') && !id.startsWith('c-online-'))) {
+    return false;
+  }
+  if (c.isFriend === true) return true;
+  if (c.isOnlineVerified === true && !c.isOnlineLocal) return true;
+  if (id.startsWith('c-online-') && !id.startsWith('c-online-local-')) return true;
+  if (c.username && !c.isOnlineLocal && c.isFriend !== false) return true;
+  if (c.name && String(c.name).trim().startsWith('@') && !c.isOnlineLocal && c.isFriend !== false) return true;
+  return false;
+}
+
 async function runLiveTest() {
   console.log('==================================================================');
-  console.log('🚀 Live Verification (Real Server localhost:3000 + >= 10s Wait)');
+  console.log('🚀 Live Verification (Real Server localhost:3000 + Bulk 10-20 & Isolation)');
   console.log('==================================================================\n');
 
   const ts = Date.now();
   const suffix = String(ts).slice(-6);
   const userA = `live_a_${suffix}`;
   const userB = `live_b_${suffix}`;
+  const userC = `live_c_${suffix}`;
+  const userD = `live_d_${suffix}`;
 
-  // 1. Register real User A & User B
+  // 1. Register real users A, B, C, D
   const regA = await req('/api/auth/register-init', 'POST', {
     username: userA,
     email: `${userA}@gmail.com`,
@@ -69,7 +92,25 @@ async function runLiveTest() {
   assert(regB.status === 200 || regB.status === 201, `Registered User B (${userB})`);
   const userBId = regB.body?.user?.id;
 
-  // Establish mutual friendship cleanly
+  const regC = await req('/api/auth/register-init', 'POST', {
+    username: userC,
+    email: `${userC}@gmail.com`,
+    password: 'Password123!',
+    name: 'Live User C',
+  }, true);
+  assert(regC.status === 200 || regC.status === 201, `Registered User C (${userC})`);
+  const userCId = regC.body?.user?.id;
+
+  const regD = await req('/api/auth/register-init', 'POST', {
+    username: userD,
+    email: `${userD}@gmail.com`,
+    password: 'Password123!',
+    name: 'Live User D',
+  }, true);
+  assert(regD.status === 200 || regD.status === 201, `Registered User D (${userD})`);
+  const userDId = regD.body?.user?.id;
+
+  // Establish mutual friendship cleanly between A & B
   const fReq = await req('/api/friends/send-request', 'POST', {
     senderUsername: userA,
     targetUsername: userB,
@@ -86,24 +127,240 @@ async function runLiveTest() {
   assert(fAcc.status === 200, 'User B accepted friend request');
 
   // =========================================================================
-  // TEST 1: Delete contact Ahmad2 -> immediately re-add Ahmad2 + -55 tx -> poll 11s
+  // TEST 1: Bulk Delete 15 Contacts (2-5 Txs each) -> Immediate Re-Add Same Contacts + Identical & New Txs -> Poll Every 2s for 12s
   // =========================================================================
-  console.log('\n--- Test 1: Delete Contact -> Immediate Same-Name Re-Add + -55 Tx -> Wait 11s ---');
-  const oldContact = {
-    id: `c-online-local-old-${ts}`,
-    name: 'Ahmad2',
-    netBalanceUSD: 0,
-    totalGivenUSD: 0,
-    totalPaidUSD: 0,
-    isOnline: true,
-    isOnlineLocal: true,
-    isOnlineVerified: false,
-    isFriend: false,
+  console.log('\n--- Test 1: Bulk Delete 15 Contacts (2-5 Txs each) -> Re-Add + Identical & New Txs -> 12s (2s Reload Poll) ---');
+  const BULK_COUNT = 15; // Within 10-20 range
+  const initialTxCountsPerContact = [2, 3, 4, 5, 2, 3, 4, 5, 2, 3, 4, 5, 3, 3, 4]; // 52 txs (2..5 each)
+  const initialContacts = [];
+  const initialTransactions = [];
+  const baseDateIso = new Date().toISOString();
+
+  for (let i = 0; i < BULK_COUNT; i++) {
+    const contactName = `BulkContact_${i + 1}`;
+    const contactId = `c-online-local-bulk-old-${ts}-${i}`;
+    const txCount = initialTxCountsPerContact[i];
+    let netBal = 0;
+    let totalGiven = 0;
+    let totalPaid = 0;
+
+    for (let j = 0; j < txCount; j++) {
+      const isDebt = j !== txCount - 1 || txCount === 2; // Mix of direct debts & direct cashflow
+      const amt = 10 + i + j * 3;
+      const isLentOrExpense = j % 2 === 0;
+      const signed = isLentOrExpense ? -amt : amt;
+      if (isDebt) {
+        netBal += signed;
+        if (signed > 0) totalGiven += signed;
+        else totalPaid += Math.abs(signed);
+      }
+      initialTransactions.push({
+        id: `tx-bulk-old-${ts}-${i}-${j}`,
+        contactId,
+        contactName,
+        signedAmount: signed,
+        originalAmount: amt,
+        originalCurrency: 'USD',
+        flowType: isDebt ? (signed < 0 ? 'YOU_PAID_THEM' : 'THEY_GAVE_YOU') : (signed < 0 ? 'EXPENSE' : 'INCOME'),
+        category: j % 2 === 0 ? 'Food & Dining' : 'General',
+        isDirectDebt: isDebt,
+        isDirectCashflow: !isDebt,
+        isRequestCashflow: false,
+        status: 'CONFIRMED',
+        settled: false,
+        mode: 'ONLINE',
+        date: baseDateIso,
+        updatedAt: baseDateIso,
+        note: `old tx ${i}-${j}`,
+      });
+    }
+
+    initialContacts.push({
+      id: contactId,
+      name: contactName,
+      netBalanceUSD: netBal,
+      totalGivenUSD: totalGiven,
+      totalPaidUSD: totalPaid,
+      isOnline: true,
+      isOnlineLocal: true,
+      isOnlineVerified: false,
+      isFriend: false,
+      mode: 'ONLINE',
+      createdAt: baseDateIso,
+    });
+  }
+
+  // Seed wallet cash = 2000 and all 15 initial contacts + 52 transactions
+  await req('/api/sync/wallet-cash', 'POST', { userId: userAId, walletCash: 2000, mode: 'ONLINE' });
+  const seedBulkRes = await req('/api/sync/backup', 'POST', {
+    userId: userAId,
+    accountId: 'acc_current',
     mode: 'ONLINE',
-    createdAt: new Date().toISOString(),
-  };
+    contacts: initialContacts,
+    transactions: initialTransactions,
+    walletCash: 2000,
+  });
+  assert(seedBulkRes.status === 200, `Seeded ${BULK_COUNT} bulk contacts and ${initialTransactions.length} transactions`);
+
+  // Simultaneously delete ALL 15 contacts and all their 52 transactions (preserving Friend userB)
+  const restoreBeforeBulkDel = await req('/api/sync/restore', 'POST', {
+    userId: userAId,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+  });
+  const preservedFriends = (restoreBeforeBulkDel.body?.contacts || []).filter(isFriendContactServer);
+  const oldDeletedContactIds = initialContacts.map((c) => c.id);
+  const oldDeletedTxIds = initialTransactions.map((t) => t.id);
+
+  const bulkDelRes = await req('/api/sync/backup', 'POST', {
+    userId: userAId,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+    contacts: preservedFriends,
+    transactions: [],
+    walletCash: 2000,
+    deletedContactIds: oldDeletedContactIds,
+    deletedTransactionIds: oldDeletedTxIds,
+  });
+  assert(bulkDelRes.status === 200, `Simultaneously deleted ${BULK_COUNT} contacts and ${oldDeletedTxIds.length} transactions`);
+
+  // Immediately re-add the EXACT SAME 15 contacts (new IDs) with BOTH identical transactions and brand new transactions (total 57 txs, 2-5 per contact)
+  const recreatedContacts = [];
+  const recreatedTransactions = [];
+  const newTxCountsPerContact = [3, 4, 5, 5, 3, 3, 4, 5, 2, 3, 4, 5, 3, 4, 4]; // 57 txs (2..5 each)
+
+  for (let i = 0; i < BULK_COUNT; i++) {
+    const contactName = `BulkContact_${i + 1}`;
+    const newId = `c-online-local-bulk-new-${ts}-${i}`;
+    const prevTxsForContact = initialTransactions.filter((t) => t.contactName === contactName);
+    const desiredCount = newTxCountsPerContact[i];
+    let netBal = 0;
+    let totalGiven = 0;
+    let totalPaid = 0;
+
+    // Include up to min(2, prevTxsForContact.length) IDENTICAL transactions (same amount, sign, category, flowType, currency)
+    const identicalCount = Math.min(2, prevTxsForContact.length);
+    for (let j = 0; j < desiredCount; j++) {
+      const isIdentical = j < identicalCount;
+      const baseIdentical = isIdentical ? prevTxsForContact[j] : null;
+      const isDebt = baseIdentical ? Boolean(baseIdentical.isDirectDebt) : j % 2 === 0;
+      const amt = baseIdentical ? baseIdentical.originalAmount : 100 + i * 5 + j * 7;
+      const signed = baseIdentical ? baseIdentical.signedAmount : (j % 2 === 0 ? -amt : amt);
+      const cat = baseIdentical ? baseIdentical.category : 'Transport & Uber';
+      const flowType = baseIdentical
+        ? baseIdentical.flowType
+        : isDebt
+          ? (signed < 0 ? 'YOU_PAID_THEM' : 'THEY_GAVE_YOU')
+          : (signed < 0 ? 'EXPENSE' : 'INCOME');
+
+      if (isDebt) {
+        netBal += signed;
+        if (signed > 0) totalGiven += signed;
+        else totalPaid += Math.abs(signed);
+      }
+
+      recreatedTransactions.push({
+        id: `tx-bulk-new-${ts}-${i}-${j}`,
+        contactId: newId,
+        contactName,
+        signedAmount: signed,
+        originalAmount: amt,
+        originalCurrency: 'USD',
+        flowType,
+        category: cat,
+        isDirectDebt: isDebt,
+        isDirectCashflow: !isDebt,
+        isRequestCashflow: false,
+        status: 'CONFIRMED',
+        settled: false,
+        mode: 'ONLINE',
+        date: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        note: isIdentical ? prevTxsForContact[j].note : `brand new tx ${i}-${j}`,
+      });
+    }
+
+    recreatedContacts.push({
+      id: newId,
+      name: contactName,
+      netBalanceUSD: netBal,
+      totalGivenUSD: totalGiven,
+      totalPaidUSD: totalPaid,
+      isOnline: true,
+      isOnlineLocal: true,
+      isOnlineVerified: false,
+      isFriend: false,
+      mode: 'ONLINE',
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  const readdBulkRes = await req('/api/sync/backup', 'POST', {
+    userId: userAId,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+    contacts: [...preservedFriends, ...recreatedContacts],
+    transactions: recreatedTransactions,
+    walletCash: 1545,
+    deletedContactIds: oldDeletedContactIds,
+    deletedTransactionIds: oldDeletedTxIds,
+  });
+  assert(
+    readdBulkRes.status === 200,
+    `Immediately re-added ${BULK_COUNT} same-named contacts with ${recreatedTransactions.length} identical + new transactions (status ${readdBulkRes.status})`
+  );
+
+  // Wait 12 seconds (between 5 and 15 seconds) while performing a real reload poll EVERY 2 seconds
+  const waitStart = Date.now();
+  const targetWaitMs = 12000;
+  let pollCount = 0;
+  while (Date.now() - waitStart < targetWaitMs) {
+    await sleep(2000);
+    pollCount++;
+    const elapsedSec = ((Date.now() - waitStart) / 1000).toFixed(1);
+    const [pollRes, friendPollRes] = await Promise.all([
+      req('/api/sync/restore', 'POST', {
+        userId: userAId,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+      }),
+      req(`/api/friends/requests?username=${userA}`, 'GET', null, true),
+    ]);
+    assert(pollRes.status === 200 && friendPollRes.status === 200, `Reload poll #${pollCount} at ${elapsedSec}s succeeded`);
+    const pContacts = pollRes.body?.contacts || [];
+    const pTxs = pollRes.body?.transactions || [];
+
+    for (const rc of recreatedContacts) {
+      const foundNew = pContacts.find((c) => c.id === rc.id);
+      assert(Boolean(foundNew), `At ${elapsedSec}s: recreated contact ${rc.name} (${rc.id}) still present`);
+      assert(!foundNew.isArchived, `At ${elapsedSec}s: recreated contact ${rc.name} is NOT archived`);
+      assert(!isFriendContactServer(foundNew), `At ${elapsedSec}s: recreated contact ${rc.name} remains strictly LOCAL (not in FRIENDS)`);
+      assert(foundNew.username === undefined, `At ${elapsedSec}s: recreated contact ${rc.name} has no synthetic username`);
+      assert(
+        Math.abs((foundNew.netBalanceUSD || 0) - rc.netBalanceUSD) < 0.01 &&
+        Math.abs((foundNew.totalGivenUSD || 0) - rc.totalGivenUSD) < 0.01 &&
+        Math.abs((foundNew.totalPaidUSD || 0) - rc.totalPaidUSD) < 0.01,
+        `At ${elapsedSec}s: recreated contact ${rc.name} balances intact (${foundNew.netBalanceUSD}/${foundNew.totalGivenUSD}/${foundNew.totalPaidUSD})`
+      );
+    }
+    for (const oldCId of oldDeletedContactIds) {
+      assert(!pContacts.some((c) => c.id === oldCId), `At ${elapsedSec}s: old deleted contact ${oldCId} remained purged`);
+    }
+    for (const rtx of recreatedTransactions) {
+      const foundTx = pTxs.find((t) => t.id === rtx.id);
+      assert(Boolean(foundTx) && foundTx.contactId === rtx.contactId, `At ${elapsedSec}s: tx ${rtx.id} intact`);
+    }
+    for (const oldTxId of oldDeletedTxIds) {
+      assert(!pTxs.some((t) => t.id === oldTxId), `At ${elapsedSec}s: old deleted tx ${oldTxId} stayed purged`);
+    }
+    assert(pollRes.body?.walletCash === 1545, `At ${elapsedSec}s: walletCash stays 1545 USD`);
+  }
+  const totalElapsedMs = Date.now() - waitStart;
+  assert(totalElapsedMs >= 10000, `Verified bulk 15-contact reload stability across ${(totalElapsedMs / 1000).toFixed(2)}s (>= 10s, 6 reload polls)`);
+
+  // Keep a single test contact reference for Test 2-4 cleanly
   const newContact = {
-    id: `c-online-local-new-${ts + 1}`,
+    id: `c-online-local-ahmad2-${ts}`,
     name: 'Ahmad2',
     netBalanceUSD: -55,
     totalGivenUSD: 0,
@@ -132,69 +389,16 @@ async function runLiveTest() {
     updatedAt: new Date().toISOString(),
   };
 
-  // Seed wallet cash = 100 and initial old Ahmad2
-  await req('/api/sync/wallet-cash', 'POST', { userId: userAId, walletCash: 100, mode: 'ONLINE' });
-  const seedRes = await req('/api/sync/backup', 'POST', {
+  await req('/api/sync/backup', 'POST', {
     userId: userAId,
     accountId: 'acc_current',
     mode: 'ONLINE',
-    contacts: [oldContact],
-    transactions: [],
-    walletCash: 100,
-  });
-  assert(seedRes.status === 200, 'Seeded initial contact Ahmad2 (old ID)');
-
-  // Delete old Ahmad2
-  const delContactRes = await req('/api/sync/backup', 'POST', {
-    userId: userAId,
-    accountId: 'acc_current',
-    mode: 'ONLINE',
-    contacts: [],
-    transactions: [],
-    walletCash: 100,
-    deletedContactIds: [oldContact.id],
-  });
-  assert(delContactRes.status === 200, 'Deleted old contact Ahmad2');
-
-  // Immediately recreate Ahmad2 with NEW ID + -55 direct debt (walletCash = 45)
-  const readdRes = await req('/api/sync/backup', 'POST', {
-    userId: userAId,
-    accountId: 'acc_current',
-    mode: 'ONLINE',
-    contacts: [newContact],
+    contacts: [...preservedFriends, newContact],
     transactions: [directDebtTx],
     walletCash: 45,
-    deletedContactIds: [oldContact.id],
+    deletedContactIds: recreatedContacts.map((c) => c.id),
+    deletedTransactionIds: recreatedTransactions.map((t) => t.id),
   });
-  assert(readdRes.status === 200, 'Immediately added new contact Ahmad2 + -55 direct debt');
-
-  // Now wait >= 10 seconds (11 seconds) while running real 1.5s restore polls
-  const waitStart = Date.now();
-  const targetWaitMs = 11000;
-  let pollCount = 0;
-  while (Date.now() - waitStart < targetWaitMs) {
-    await sleep(1500);
-    pollCount++;
-    const elapsedSec = ((Date.now() - waitStart) / 1000).toFixed(1);
-    const pollRes = await req('/api/sync/restore', 'POST', {
-      userId: userAId,
-      accountId: 'acc_current',
-      mode: 'ONLINE',
-    });
-    assert(pollRes.status === 200, `Poll #${pollCount} at ${elapsedSec}s succeeded`);
-    const pContacts = pollRes.body?.contacts || [];
-    const pTxs = pollRes.body?.transactions || [];
-    const foundNew = pContacts.find((c) => c.id === newContact.id);
-    const foundOld = pContacts.find((c) => c.id === oldContact.id);
-    const foundTx = pTxs.find((t) => t.id === directDebtTx.id);
-    assert(Boolean(foundNew) && !foundOld, `At ${elapsedSec}s: new Ahmad2 present & old Ahmad2 purged`);
-    assert(!foundNew.isArchived, `At ${elapsedSec}s: new Ahmad2 not archived`);
-    assert(foundNew.username === undefined, `At ${elapsedSec}s: local contact has no synthetic username`);
-    assert(Boolean(foundTx) && foundTx.contactId === newContact.id, `At ${elapsedSec}s: -55 transaction still linked to new Ahmad2`);
-    assert(pollRes.body?.walletCash === 45, `At ${elapsedSec}s: walletCash stays 45 USD`);
-  }
-  const totalElapsedMs = Date.now() - waitStart;
-  assert(totalElapsedMs >= 10000, `Verified stability across ${(totalElapsedMs / 1000).toFixed(2)}s (>= 10s)`);
 
   // =========================================================================
   // TEST 2: Delete unsettled direct debt (مباشرة) -> verify 0 balance & immediate recreate
@@ -229,7 +433,7 @@ async function runLiveTest() {
     userId: userAId,
     accountId: 'acc_current',
     mode: 'ONLINE',
-    contacts: [{ ...newContact, netBalanceUSD: -55 }],
+    contacts: [...preservedFriends, { ...newContact, netBalanceUSD: -55 }],
     transactions: [directDebtTx2],
     walletCash: 45,
     deletedTransactionIds: [directDebtTx.id],
@@ -241,23 +445,29 @@ async function runLiveTest() {
   // =========================================================================
   console.log('\n--- Test 3: Delete Archived Contact -> Re-Add Same Name -> Never Auto-Archived ---');
   const archOld = {
-    ...oldContact,
+    ...newContact,
     id: `c-online-local-arch-old-${ts}`,
     name: 'ArchiveSame',
+    netBalanceUSD: 0,
+    totalGivenUSD: 0,
+    totalPaidUSD: 0,
     isArchived: true,
     archivedAt: new Date().toISOString(),
   };
   const archNew = {
-    ...oldContact,
+    ...newContact,
     id: `c-online-local-arch-new-${ts}`,
     name: 'ArchiveSame',
+    netBalanceUSD: 0,
+    totalGivenUSD: 0,
+    totalPaidUSD: 0,
     isArchived: false,
   };
   await req('/api/sync/backup', 'POST', {
     userId: userAId,
     accountId: 'acc_current',
     mode: 'ONLINE',
-    contacts: [{ ...newContact, netBalanceUSD: -55 }, archOld],
+    contacts: [...preservedFriends, { ...newContact, netBalanceUSD: -55 }, archOld],
     transactions: [directDebtTx2],
     walletCash: 45,
   });
@@ -265,19 +475,19 @@ async function runLiveTest() {
     userId: userAId,
     accountId: 'acc_current',
     mode: 'ONLINE',
-    contacts: [{ ...newContact, netBalanceUSD: -55 }],
+    contacts: [...preservedFriends, { ...newContact, netBalanceUSD: -55 }],
     transactions: [directDebtTx2],
     walletCash: 45,
-    deletedContactIds: [oldContact.id, archOld.id],
+    deletedContactIds: [archOld.id],
   });
   await req('/api/sync/backup', 'POST', {
     userId: userAId,
     accountId: 'acc_current',
     mode: 'ONLINE',
-    contacts: [{ ...newContact, netBalanceUSD: -55 }, archNew],
+    contacts: [...preservedFriends, { ...newContact, netBalanceUSD: -55 }, archNew],
     transactions: [directDebtTx2],
     walletCash: 45,
-    deletedContactIds: [oldContact.id, archOld.id],
+    deletedContactIds: [archOld.id],
   });
   const archRestore = await req('/api/sync/restore', 'POST', {
     userId: userAId,
@@ -291,7 +501,6 @@ async function runLiveTest() {
   // TEST 4: Pending Request (طلبات) Cancel -> Counterparty Cancelled + No Double Refund
   // =========================================================================
   console.log('\n--- Test 4: Pending Request (طلبات) Cancel -> Counterparty Cancelled & No Double Refund ---');
-  // Sender wallet cash = 200 -> sends -50 request -> 150
   await req('/api/sync/wallet-cash', 'POST', { userId: userAId, walletCash: 150, mode: 'ONLINE' });
   const reqTx1 = {
     id: `tx-req-live-${ts}`,
@@ -317,7 +526,6 @@ async function runLiveTest() {
   });
   assert(createReqRes.status === 200 && createReqRes.body?.success, 'Created pending online request (-50)');
 
-  // Client refunds sender locally to 200, calls CANCEL with skipSenderRefund: true, and syncs deletedTransactionIds
   await req('/api/sync/wallet-cash', 'POST', { userId: userAId, walletCash: 200, mode: 'ONLINE' });
   const cancelRes = await req('/api/transactions/respond-online', 'POST', {
     responderUsername: userA,
@@ -335,7 +543,7 @@ async function runLiveTest() {
     userId: userAId,
     accountId: 'acc_current',
     mode: 'ONLINE',
-    contacts: [{ ...newContact, netBalanceUSD: -55 }, archNew],
+    contacts: [...preservedFriends, { ...newContact, netBalanceUSD: -55 }, archNew],
     transactions: [directDebtTx2],
     walletCash: 200,
     deletedTransactionIds: [reqTx1.id],
@@ -359,8 +567,211 @@ async function runLiveTest() {
   });
   assert(targetTryConfirm.status === 409, 'Counterparty trying to confirm cancelled request is blocked with 409');
 
+  // =========================================================================
+  // TEST 5: Strict Friends vs Contacts Isolation (الأصدقاء vs جهات الاتصال)
+  // =========================================================================
+  console.log('\n--- Test 5: Strict Friends vs Contacts Isolation (Live Server Verification) ---');
+
+  // 5A: User A adds a local contact with the EXACT SAME NAME as Friend userB (plus another local contact starting with '@')
+  const sameNameLocalContact = {
+    id: `c-online-local-same-${ts}`,
+    name: userB,
+    netBalanceUSD: -30,
+    totalGivenUSD: 0,
+    totalPaidUSD: 30,
+    isOnline: true,
+    isOnlineLocal: true,
+    isOnlineVerified: false,
+    isFriend: false,
+    mode: 'ONLINE',
+    createdAt: new Date().toISOString(),
+  };
+  const atPrefixedLocalContact = {
+    id: `c-online-local-at-${ts}`,
+    name: `@local_only_${suffix}`,
+    netBalanceUSD: 0,
+    totalGivenUSD: 0,
+    totalPaidUSD: 0,
+    isOnline: true,
+    isOnlineLocal: true,
+    isOnlineVerified: false,
+    isFriend: false,
+    mode: 'ONLINE',
+    createdAt: new Date().toISOString(),
+  };
+  const sameNameLocalDirectTx = {
+    id: `tx-dd-same-local-${ts}`,
+    contactId: sameNameLocalContact.id,
+    contactName: userB,
+    signedAmount: -30,
+    originalAmount: 30,
+    originalCurrency: 'USD',
+    flowType: 'YOU_PAID_THEM',
+    category: 'General',
+    isDirectDebt: true,
+    isDirectCashflow: false,
+    isRequestCashflow: false,
+    status: 'CONFIRMED',
+    settled: false,
+    mode: 'ONLINE',
+    date: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  // Archive Friend @userB while keeping Local Contact userB & its direct debt active
+  const archivedFriendB = {
+    id: `c-online-${userB}`,
+    name: `@${userB}`,
+    username: userB,
+    isOnline: true,
+    isOnlineVerified: true,
+    isFriend: true,
+    isOnlineLocal: false,
+    mode: 'ONLINE',
+    netBalanceUSD: 0,
+    totalGivenUSD: 0,
+    totalPaidUSD: 0,
+    isArchived: true,
+    archivedAt: new Date().toISOString(),
+  };
+
+  // Also send an online peer request between Friend @userB and User A so both txs coexist simultaneously
+  const friendPeerReqTx = {
+    id: `tx-peer-iso-${ts}`,
+    contactId: `c-online-${userB}`,
+    contactName: `@${userB}`,
+    senderUsername: userA,
+    targetUsername: userB,
+    signedAmount: -75,
+    originalAmount: 75,
+    originalCurrency: 'USD',
+    flowType: 'YOU_PAID_THEM',
+    category: 'Loan & Repayment',
+    date: new Date().toISOString(),
+    settled: false,
+    status: 'PENDING_APPROVAL',
+    mode: 'ONLINE',
+  };
+  const createPeerRes = await req('/api/transactions/create-online', 'POST', {
+    senderUserId: userAId,
+    senderUsername: userA,
+    targetUsername: userB,
+    transaction: friendPeerReqTx,
+  });
+  assert(createPeerRes.status === 200, 'Created peer online request to Friend @userB alongside same-named local contact');
+
+  const isoBackupRes = await req('/api/sync/backup', 'POST', {
+    userId: userAId,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+    contacts: [archivedFriendB, sameNameLocalContact, atPrefixedLocalContact],
+    transactions: [sameNameLocalDirectTx, friendPeerReqTx],
+    walletCash: 95,
+  });
+  assert(isoBackupRes.status === 200, 'Backed up same-named Archived Friend + Active Local Contact');
+
+  const isoRestoreRes = await req('/api/sync/restore', 'POST', {
+    userId: userAId,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+  });
+  assert(isoRestoreRes.status === 200, 'Restored isolation snapshot');
+
+  const isoContacts = isoRestoreRes.body?.contacts || [];
+  const isoTxs = isoRestoreRes.body?.transactions || [];
+  const resFriendB = isoContacts.find((c) => c.id === `c-online-${userB}`);
+  const resLocalB = isoContacts.find((c) => c.id === sameNameLocalContact.id);
+  const resLocalAt = isoContacts.find((c) => c.id === atPrefixedLocalContact.id);
+  const resLocalTx = isoTxs.find((t) => t.id === sameNameLocalDirectTx.id);
+  const resPeerTx = isoTxs.find((t) => t.id === friendPeerReqTx.id);
+
+  assert(Boolean(resFriendB) && isFriendContactServer(resFriendB), 'Friend @userB remains strictly in FRIENDS class');
+  assert(Boolean(resFriendB.isArchived), 'Friend @userB remains archived');
+  assert(Boolean(resLocalB) && !isFriendContactServer(resLocalB), 'Same-named local contact remains strictly in CONTACTS class');
+  assert(!resLocalB.isArchived, 'Archiving Friend @userB did NOT archive same-named local contact');
+  assert(Boolean(resLocalAt) && !isFriendContactServer(resLocalAt), '@-prefixed local contact stays strictly in CONTACTS (never FRIENDS)');
+  assert(Boolean(resLocalTx) && !resLocalTx.isArchived && resLocalTx.contactId === sameNameLocalContact.id, 'Same-named local direct tx stays unarchived & isolated by local contactId');
+  assert(Boolean(resPeerTx) && resPeerTx.contactId === `c-online-${userB}`, 'Peer request tx stays isolated to Friend @userB contactId');
+
+  // 5B: Bidirectional Friend Acceptance (C -> A accepted by A) + Mutual Auto-Accept (C <-> D):
+  // Verify accepted friend is NEVER added to CONTACTS for either user!
+  const reqCtoA = await req('/api/friends/send-request', 'POST', {
+    senderUsername: userC,
+    targetUsername: userA,
+  }, true);
+  assert(reqCtoA.status === 200, 'User C sent friend request to User A');
+  const listA = await req(`/api/friends/requests?username=${userA}`, 'GET', null, true);
+  const cToAId = listA.body?.incoming?.find((r) => r.senderUsername === userC)?.id;
+  assert(Boolean(cToAId), 'User A received incoming request from User C');
+  const accAbyA = await req('/api/friends/respond', 'POST', {
+    requestId: cToAId,
+    username: userA,
+    action: 'ACCEPT',
+  }, true);
+  assert(accAbyA.status === 200, 'User A accepted friend request from User C');
+
+  const [restoreAAfterAcc, restoreCAfterAcc] = await Promise.all([
+    req('/api/sync/restore', 'POST', { userId: userAId, accountId: userAId, mode: 'ONLINE' }),
+    req('/api/sync/restore', 'POST', { userId: userCId, accountId: userCId, mode: 'ONLINE' }),
+  ]);
+  const aFriendC = (restoreAAfterAcc.body?.contacts || []).filter((c) => (c.username || c.name || '').replace(/^@+/, '').toLowerCase() === userC);
+  const cFriendA = (restoreCAfterAcc.body?.contacts || []).filter((c) => (c.username || c.name || '').replace(/^@+/, '').toLowerCase() === userA);
+  assert(aFriendC.length === 1 && isFriendContactServer(aFriendC[0]), 'Accepter (User A) has User C ONLY in FRIENDS, zero in CONTACTS');
+  assert(cFriendA.length === 1 && isFriendContactServer(cFriendA[0]), 'Requester (User C) has User A ONLY in FRIENDS, zero in CONTACTS');
+
+  // Mutual auto-accept (C -> D, then D -> C)
+  await req('/api/friends/send-request', 'POST', { senderUsername: userC, targetUsername: userD }, true);
+  const mutualRes = await req('/api/friends/send-request', 'POST', { senderUsername: userD, targetUsername: userC }, true);
+  assert(mutualRes.status === 200 && mutualRes.body?.autoAccepted === true, 'Mutual request D -> C auto-accepted');
+  const [restoreCAuto, restoreDAuto] = await Promise.all([
+    req('/api/sync/restore', 'POST', { userId: userCId, accountId: userCId, mode: 'ONLINE' }),
+    req('/api/sync/restore', 'POST', { userId: userDId, accountId: userDId, mode: 'ONLINE' }),
+  ]);
+  const cFriendD = (restoreCAuto.body?.contacts || []).filter((c) => (c.username || c.name || '').replace(/^@+/, '').toLowerCase() === userD);
+  const dFriendC = (restoreDAuto.body?.contacts || []).filter((c) => (c.username || c.name || '').replace(/^@+/, '').toLowerCase() === userC);
+  assert(cFriendD.length === 1 && isFriendContactServer(cFriendD[0]), 'Mutual auto-accept: User C has User D ONLY in FRIENDS, zero in CONTACTS');
+  assert(dFriendC.length === 1 && isFriendContactServer(dFriendC[0]), 'Mutual auto-accept: User D has User C ONLY in FRIENDS, zero in CONTACTS');
+
+  // 5C: Reverse archive check — archive Local Contact userB while keeping Friend @userB active
+  const archivedLocalB = {
+    ...sameNameLocalContact,
+    netBalanceUSD: 0,
+    totalGivenUSD: 0,
+    totalPaidUSD: 0,
+    isArchived: true,
+    archivedAt: new Date().toISOString(),
+  };
+  const activeFriendB = {
+    ...archivedFriendB,
+    isArchived: false,
+    archivedAt: undefined,
+  };
+  await req('/api/sync/backup', 'POST', {
+    userId: userAId,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+    contacts: [activeFriendB, archivedLocalB],
+    transactions: [friendPeerReqTx],
+    walletCash: 95,
+  });
+  const revIsoRestore = await req('/api/sync/restore', 'POST', {
+    userId: userAId,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+  });
+  const revContacts = revIsoRestore.body?.contacts || [];
+  const revFriendB = revContacts.find((c) => c.id === activeFriendB.id);
+  const revLocalB = revContacts.find((c) => c.id === archivedLocalB.id);
+  assert(Boolean(revFriendB) && isFriendContactServer(revFriendB) && !revFriendB.isArchived, 'Reverse archive: archiving local contact leaves same-named Friend active in FRIENDS');
+  assert(Boolean(revLocalB) && !isFriendContactServer(revLocalB) && Boolean(revLocalB.isArchived), 'Reverse archive: archived local contact stays strictly in CONTACTS archive (never FRIENDS)');
+
+  // Cleanup temporary test accounts created by this live script
+  await req('/api/test/reset', 'POST', {
+    usernames: [userA, userB, userC, userD],
+  }, true);
+
   console.log('\n==================================================================');
-  console.log('🎉 ALL LIVE >= 10s REAL SERVER CHECKS PASSED 100%!');
+  console.log('🎉 ALL LIVE BULK 15-CONTACT & ISOLATION SERVER CHECKS PASSED 100%!');
   console.log('==================================================================');
 }
 

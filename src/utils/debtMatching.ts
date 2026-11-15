@@ -112,13 +112,36 @@ export function isTransactionForContact(
   // Ignore self-account generic placeholders
   const isGenericContactName = cName === 'حسابي' || cName === 'my account' || cName === 'حساب جديد';
 
-  // 1. Direct contact ID match
-  if (cId && tx.contactId) {
-    if (String(tx.contactId).trim().toLowerCase() === cId) {
-      return true;
-    }
-    return false;
+  // 1. Direct contact ID match (authoritative when both IDs exist; friend IDs c-online-* and local IDs c-online-local-* are disjoint)
+  const txCIdLow = String(tx.contactId || '').trim().toLowerCase();
+  if (cId && txCIdLow) {
+    return txCIdLow === cId;
   }
+
+  // Strict Class Isolation for unlinked transactions:
+  // - Friends MUST NEVER match unlinked direct local debts or local direct cashflows
+  // - Explicit local contacts MUST NEVER match bilateral peer requests
+  const contactIsFriend = isFriendContact(contact);
+  const contactIsExplicitLocal = Boolean(
+    contact.isOnlineLocal === true ||
+    contact.isFriend === false ||
+    cId.startsWith('c-online-local-') ||
+    cId.startsWith('c-local-')
+  );
+  const txIsDirectLocal = Boolean(
+    tx.isDirectDebt ||
+    (tx.isDirectCashflow && !tx.isRequestCashflow) ||
+    txCIdLow.startsWith('c-online-local-') ||
+    txCIdLow.startsWith('c-local-')
+  );
+  const txIsPeerRequest = Boolean(
+    tx.isRequestCashflow ||
+    Boolean(tx.targetUsername) ||
+    (txCIdLow.startsWith('c-online-') && !txCIdLow.startsWith('c-online-local-'))
+  );
+
+  if (contactIsFriend && txIsDirectLocal) return false;
+  if (contactIsExplicitLocal && txIsPeerRequest) return false;
 
 
 
@@ -228,14 +251,38 @@ export function isTransactionAssociatedWithContact(
 
 
 
-  // 1. Direct contact ID match
+  // 1. Direct contact ID match (authoritative when both IDs exist)
   if (cId && txContactId) {
-    if (cId === txContactId) return true;
-    return false;
+    return cId === txContactId;
   }
 
+  const txIsDirectLocal = Boolean(
+    tx.isDirectDebt ||
+    (tx.isDirectCashflow && !tx.isRequestCashflow) ||
+    txContactId.startsWith('c-online-local-') ||
+    txContactId.startsWith('c-local-')
+  );
+  const txIsPeerRequest = Boolean(
+    tx.isRequestCashflow ||
+    Boolean(tx.targetUsername) ||
+    (txContactId.startsWith('c-online-') && !txContactId.startsWith('c-online-local-'))
+  );
+  const contactIsExplicitLocal = Boolean(
+    contact.isOnlineLocal === true ||
+    contact.isFriend === false ||
+    cId.startsWith('c-online-local-') ||
+    cId.startsWith('c-local-')
+  );
+
+  if (isFriendContact(contact) && txIsDirectLocal) return false;
+  if (contactIsExplicitLocal && txIsPeerRequest) return false;
+
   // A local contact must never match bilateral online transactions created between registered peer users unless explicitly linked by contactId
-  if (isLocalContact(contact) && (tx.senderUsername || tx.targetUsername) && !txContactId) {
+  if (
+    isLocalContact(contact) &&
+    !txContactId &&
+    (tx.targetUsername || (tx.senderUsername && myUser && cleanUsername(tx.senderUsername) !== myUser))
+  ) {
     return false;
   }
 
@@ -243,7 +290,7 @@ export function isTransactionAssociatedWithContact(
   if (cName && txCName && cName === txCName) {
     return true;
   }
-  if (cUsername && txCName && cUsername === txCName) {
+  if (!isLocalContact(contact) && cUsername && txCName && cUsername === txCName) {
     return true;
   }
 
@@ -1397,6 +1444,25 @@ export const MAX_DAILY_ONLINE_REQUESTS_GLOBAL = 40;
 export const MAX_PENDING_REQUESTS_PER_PEER = 5;
 export const MAX_DAILY_DIRECT_TRANSACTIONS = 75;
 export const MAX_ACTIVE_UNSETTLED_TRANSACTIONS = 2000;
+export const MAX_DAILY_LOCAL_CONTACT_CREATIONS = 75;
+
+export function pruneRolling24hContactTimestamps(
+  timestamps: number[],
+  nowMs: number = Date.now()
+): number[] {
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  if (!Array.isArray(timestamps)) return [];
+  return timestamps.filter(
+    (ts) => typeof ts === 'number' && !isNaN(ts) && isFinite(ts) && nowMs - ts < WINDOW_MS && ts <= nowMs + 60000
+  );
+}
+
+export function countRolling24hContactCreations(
+  timestamps: number[],
+  nowMs: number = Date.now()
+): number {
+  return pruneRolling24hContactTimestamps(timestamps, nowMs).length;
+}
 
 /**
  * Counts NEW outgoing online transaction requests across ALL peers within the rolling last 24 hours
