@@ -21,6 +21,8 @@ import {
   buildUnifiedRequestNotification,
   buildUnifiedDeadlineNotification,
   buildExtensionAppliedNotification,
+  formatNotificationActorHandle,
+  isDeletedAccountActorLabel,
   RequestKind,
   DeadlineStage,
 } from '../services/notificationService';
@@ -362,8 +364,10 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         };
       }
       case 'DEBT_REDUCED': {
-        const actor = String(item.meta?.counterUsername || item.meta?.contactName || '').trim().replace(/^@+/, '');
-        const handle = actor ? `@${actor}` : (arabicMode ? 'الطرف الآخر' : 'counterparty');
+        const rawActor = item.meta?.isDeletedPeerSnapshot
+          ? (arabicMode ? 'حساب محذوف' : 'Deleted Account')
+          : (item.meta?.counterUsername || item.meta?.contactName);
+        const handle = formatNotificationActorHandle(rawActor, arabicMode);
         const curr = item.meta?.currency || 'USD';
         const oldAmt = item.meta?.previousAmount;
         const newAmt = item.meta?.amount;
@@ -419,9 +423,12 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         const amt = item.meta?.amount !== undefined ? `${item.meta.amount} ${item.meta.currency || 'USD'}` : '';
         let msg = item.message;
         if (sender && amt) {
+          const senderHandle = item.meta?.isDeletedPeerSnapshot || isDeletedAccountActorLabel(sender)
+            ? (arabicMode ? 'حساب محذوف' : 'Deleted Account')
+            : `@${sender}`;
           msg = arabicMode
-            ? `أذكركم لسداد المبلغ بقيمة ${amt} ل@${sender} في أسرع وقت ،وشكرا`
-            : `Reminder to pay the amount of ${amt} to @${sender} as soon as possible, thank you`;
+            ? `أذكركم لسداد المبلغ بقيمة ${amt} ل${senderHandle} في أسرع وقت ،وشكرا`
+            : `Reminder to pay the amount of ${amt} to ${senderHandle} as soon as possible, thank you`;
         }
         return {
           title: arabicMode ? '🔔 تذكير بموعد سداد الدين' : '🔔 Debt Payment Reminder',
@@ -457,21 +464,27 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         };
       }
       case 'FRIEND_REQUEST_RECEIVED': {
-        const sender = (item.meta?.counterUsername || item.meta?.contactName || '').replace(/^@+/, '');
+        const rawSender = item.meta?.isDeletedPeerSnapshot
+          ? (arabicMode ? 'حساب محذوف' : 'Deleted Account')
+          : String(item.meta?.counterUsername || item.meta?.contactName || '').trim().replace(/^@+/, '');
+        const senderHandle = rawSender ? formatNotificationActorHandle(rawSender, arabicMode) : '';
         return {
           title: arabicMode ? 'قام أحد بطلب صداقتك' : 'Someone sent you a friend request',
           message: arabicMode
-            ? (sender ? `قام @${sender} بطلب صداقتك` : 'قام أحد بطلب صداقتك')
-            : (sender ? `@${sender} sent you a friend request` : 'Someone sent you a friend request'),
+            ? (senderHandle ? `قام ${senderHandle} بطلب صداقتك` : 'قام أحد بطلب صداقتك')
+            : (senderHandle ? `${senderHandle} sent you a friend request` : 'Someone sent you a friend request'),
         };
       }
       case 'FRIEND_REQUEST_ACCEPTED': {
-        const sender = (item.meta?.counterUsername || item.meta?.contactName || '').replace(/^@+/, '');
+        const rawSender = item.meta?.isDeletedPeerSnapshot
+          ? (arabicMode ? 'حساب محذوف' : 'Deleted Account')
+          : String(item.meta?.counterUsername || item.meta?.contactName || '').trim().replace(/^@+/, '');
+        const senderHandle = rawSender ? formatNotificationActorHandle(rawSender, arabicMode) : '';
         return {
           title: arabicMode ? '✓ تم قبول طلب الصداقة' : '✓ Friend Request Accepted',
           message: arabicMode
-            ? (sender ? `وافق @${sender} على طلب صداقتك` : 'تم قبول طلب الصداقة')
-            : (sender ? `@${sender} accepted your friend request` : 'Friend request accepted'),
+            ? (senderHandle ? `وافق ${senderHandle} على طلب صداقتك` : 'تم قبول طلب الصداقة')
+            : (senderHandle ? `${senderHandle} accepted your friend request` : 'Friend request accepted'),
         };
       }
       case 'DEBT_MODIFICATION_REQUESTED': {

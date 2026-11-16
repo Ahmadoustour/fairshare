@@ -22,7 +22,8 @@ async function req(path, method = 'GET', body = null, options = {}) {
   };
   if (options.botAuth) {
     headers['x-fairshare-test'] = 'true';
-    headers['x-authorized-test-bot'] = 'fairshare-live-bot-token-2026';
+    headers['x-fairshare-live-bot'] = 'authorized_fairshare_live_runner';
+    headers['User-Agent'] = 'FairShare-Live-Bot/1.0';
   }
   if (options.bypassCooldown) {
     headers['x-bypass-cooldown'] = 'true';
@@ -55,6 +56,18 @@ function assert(cond, msg) {
   console.log(`✅ [PASS]: ${msg}`);
 }
 
+async function resolveOtp(otpRes, email, userId) {
+  let code = otpRes?.body?.code;
+  if (!code) {
+    const q = new URLSearchParams();
+    if (email) q.set('email', email);
+    if (userId) q.set('userId', userId);
+    const getRes = await req(`/api/test/get-otp?${q.toString()}`, 'GET', null, { botAuth: true });
+    code = getRes?.body?.otp;
+  }
+  return code;
+}
+
 async function registerVerifyAndLogin(username, email, password, name, deviceId = 'dev_primary') {
   const regRes = await req('/api/auth/register-init', 'POST', { username, email, password, name }, { botAuth: true });
   assert(regRes.status === 200 || regRes.status === 201, `Registered ${username}`);
@@ -67,12 +80,13 @@ async function registerVerifyAndLogin(username, email, password, name, deviceId 
     { userId: user.id, email: user.email, username: user.username },
     { botAuth: true, bypassCooldown: true }
   );
-  assert(otpRes.status === 200 && Boolean(otpRes.body?.code), `Issued verification OTP for ${username}`);
+  const otpCode = await resolveOtp(otpRes, user.email, user.id);
+  assert(otpRes.status === 200 && Boolean(otpCode), `Issued verification OTP for ${username}`);
 
   const confirmRes = await req(
     '/api/auth/confirm-verify-email-otp',
     'POST',
-    { userId: user.id, email: user.email, otp: otpRes.body.code },
+    { userId: user.id, email: user.email, otp: otpCode },
     { botAuth: true }
   );
   assert(confirmRes.status === 200 && confirmRes.body?.success === true, `Confirmed email verification for ${username}`);
@@ -147,9 +161,9 @@ async function runLiveSuite() {
     // -----------------------------------------------------------------------
     // 1. Register & verify users + establish mutual friendship A <-> B
     // -----------------------------------------------------------------------
-    const { user: uA } = await registerVerifyAndLogin(uAName, `${uAName}@gmail.com`, passA, 'Live A');
-    const { user: uB } = await registerVerifyAndLogin(uBName, `${uBName}@gmail.com`, passB, 'Live B');
-    const { user: uC } = await registerVerifyAndLogin(uCName, `${uCName}@gmail.com`, passC, 'Live C');
+    const { user: uA } = await registerVerifyAndLogin(uAName, `${uAName}@fairshare-test.org`, passA, 'Live A');
+    const { user: uB } = await registerVerifyAndLogin(uBName, `${uBName}@fairshare-test.org`, passB, 'Live B');
+    const { user: uC } = await registerVerifyAndLogin(uCName, `${uCName}@fairshare-test.org`, passC, 'Live C');
 
     // Pending friend request A -> C MUST block unfriend
     await req(
@@ -235,6 +249,82 @@ async function runLiveSuite() {
     const ufActiveDebtBlock = await req('/api/friends/remove', 'POST', { userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id }, { botAuth: true });
     assert(ufActiveDebtBlock.status === 400, 'Live Unfriend REJECTED (400) while EUR balance is active');
 
+    // Deletion preflight MUST ALSO reject active debt
+    const pfActiveDebt = await req('/api/auth/delete-account/preflight', 'POST', { userId: uA.id, email: uA.email, username: uA.username }, { botAuth: true });
+    assert(pfActiveDebt.status === 200 && pfActiveDebt.body?.canDelete === false && (pfActiveDebt.body?.blockerSummary?.unsettledCurrencies || []).length >= 1, 'Live Delete Preflight REJECTS while active EUR debt exists');
+
+    // Test pending modification & pending extension blockers on /api/friends/remove even if settled/zeroed on sub-record
+    const restModSeed = await req('/api/sync/restore', 'POST', { userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+    await req('/api/sync/backup', 'POST', {
+      userId: uA.id,
+      accountId: `${uA.id}_sub_pending_uf`,
+      username: uA.username,
+      mode: 'ONLINE',
+      walletCash: 500,
+      contacts: [],
+      transactions: [
+        {
+          id: `tx_live_pending_mod_${ts}`,
+          senderUsername: uA.username,
+          targetUsername: uB.username,
+          contactName: `@${uB.username}`,
+          originalAmount: 10,
+          remainingAmount: 0,
+          signedAmount: 0,
+          originalCurrency: 'USD',
+          settled: true,
+          status: 'CONFIRMED',
+          mode: 'ONLINE',
+          date: new Date().toISOString(),
+          pendingAmountModification: { status: 'PENDING', newAmount: 15 },
+        },
+      ],
+    });
+    const ufPendingModBlock = await req('/api/friends/remove', 'POST', { userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id }, { botAuth: true });
+    assert(ufPendingModBlock.status === 400, 'Live Unfriend REJECTED (400) when pendingAmountModification exists');
+
+    await req('/api/sync/backup', 'POST', {
+      userId: uA.id,
+      accountId: `${uA.id}_sub_pending_uf`,
+      username: uA.username,
+      mode: 'ONLINE',
+      walletCash: 500,
+      contacts: [],
+      transactions: [
+        {
+          id: `tx_live_pending_ext_${ts}`,
+          senderUsername: uA.username,
+          targetUsername: uB.username,
+          contactName: `@${uB.username}`,
+          originalAmount: 10,
+          remainingAmount: 0,
+          signedAmount: 0,
+          originalCurrency: 'USD',
+          settled: true,
+          status: 'CONFIRMED',
+          mode: 'ONLINE',
+          date: new Date().toISOString(),
+          pendingExtension: { status: 'PENDING', newDueDate: dueFuture },
+        },
+      ],
+      deletedTransactionIds: [`tx_live_pending_mod_${ts}`],
+    });
+    const ufPendingExtBlock = await req('/api/friends/remove', 'POST', { userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id }, { botAuth: true });
+    assert(ufPendingExtBlock.status === 400, 'Live Unfriend REJECTED (400) when pendingExtension exists');
+
+    // Clear pending mod/ext sub-account ledger
+    await req('/api/sync/backup', 'POST', {
+      userId: uA.id,
+      accountId: `${uA.id}_sub_pending_uf`,
+      username: uA.username,
+      mode: 'ONLINE',
+      walletCash: 500,
+      contacts: [],
+      transactions: [],
+      deletedTransactionIds: [`tx_live_pending_ext_${ts}`],
+    });
+    void restModSeed;
+
     // Add a same-named LOCAL contact on A before settling & unfriending
     const localBCard = {
       id: `c-online-local-${crypto.randomUUID()}`,
@@ -314,9 +404,15 @@ async function runLiveSuite() {
     const quotaBeforeUf = (await req(`/api/friends/status?username=${uA.username}&userId=${uA.id}`)).body?.remainingDailyQuota;
     const walletBeforeUf = (await req('/api/sync/restore', 'POST', { userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' })).body?.walletCash;
 
-    // Now Unfriend MUST SUCCEED
-    const ufSuccess = await req('/api/friends/remove', 'POST', { userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id }, { botAuth: true });
-    assert(ufSuccess.status === 200 && ufSuccess.body?.removed === true, 'Live Unfriend ACCEPTED (200) once all accounts and currencies are 0.00');
+    // Concurrent Promise.all on /api/friends/remove -> one 200, one 409 inProgress: true
+    const [ufRace1, ufRace2] = await Promise.all([
+      req('/api/friends/remove', 'POST', { userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id }, { botAuth: true }),
+      req('/api/friends/remove', 'POST', { userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id }, { botAuth: true }),
+    ]);
+    const ufStatuses = [ufRace1.status, ufRace2.status].sort((a, b) => a - b);
+    const ufWinner = ufRace1.status === 200 ? ufRace1 : ufRace2;
+    const ufLoser = ufRace1.status === 409 ? ufRace1 : ufRace2;
+    assert(ufStatuses[0] === 200 && ufStatuses[1] === 409 && ufWinner.body?.removed === true && ufLoser.body?.inProgress === true, 'Live Concurrent Unfriend returned one 200 (removed) and one 409 (inProgress: true)');
 
     const restAAfterUf = await req('/api/sync/restore', 'POST', { userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
     const restBAfterUf = await req('/api/sync/restore', 'POST', { userId: uB.id, accountId: uB.id, username: uB.username, mode: 'ONLINE' });
@@ -351,14 +447,11 @@ async function runLiveSuite() {
     assert(Boolean(reattachedTx) && !reattachedTx.isFormerFriendTx && reattachedTx.contactId === newCardBAtA.id, 'Historical tx auto-reattached to fresh friend card by exact userId');
 
     // -----------------------------------------------------------------------
-    // 3. Full Safe Account Deletion: Rejections, 5x Lockout, Forced Logout, Frozen Snapshot, Re-Registration
+    // 3. Full Safe Account Deletion: Rejections, 5x Lockout, Concurrency, Forced Logout, Frozen Snapshot, Re-Registration
     // -----------------------------------------------------------------------
-    // Log in A on second device
-    const { token: tokenA2 } = await registerVerifyAndLogin(uAName, `${uAName}@gmail.com`, passA, 'Live A', 'dev_second_phone').catch(async () => {
-      const l2 = await req('/api/auth/login', 'POST', { identifier: uAName, password: passA, deviceId: 'dev_second_phone' }, { botAuth: true, bypassCooldown: true, headers: { 'x-device-id': 'dev_second_phone' } });
-      assert(l2.status === 200 && Boolean(l2.body?.token), 'Logged in User A on second device');
-      return { token: l2.body.token };
-    });
+    const l2 = await req('/api/auth/login', 'POST', { identifier: uAName, password: passA, deviceId: 'dev_second_phone' }, { botAuth: true, bypassCooldown: true, headers: { 'x-device-id': 'dev_second_phone' } });
+    assert(l2.status === 200 && Boolean(l2.body?.token), 'Logged in User A on second device');
+    const tokenA2 = l2.body.token;
 
     // Clear A's outgoing pending friend request to C first, then seed unsettled bill on A to test preflight rejection
     const cReqs = await req(`/api/friends/requests?username=${uC.username}&userId=${uC.id}`, 'GET', null, { botAuth: true });
@@ -419,7 +512,8 @@ async function runLiveSuite() {
     assert(wrongPassRes.status === 401 && wrongPassRes.body?.invalidPassword === true, 'Live delete request-otp REJECTED (401) on wrong password');
 
     const otpReq1 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uA.id, password: passA }, { botAuth: true });
-    assert(otpReq1.status === 200 && Boolean(otpReq1.body?.code), 'Live delete request-otp issued 6-digit OTP');
+    const otp1Code = await resolveOtp(otpReq1, uA.email, uA.id);
+    assert(otpReq1.status === 200 && Boolean(otp1Code), 'Live delete request-otp issued 6-digit OTP');
 
     const otpCooldown = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uA.id, password: passA }, { botAuth: true });
     assert(otpCooldown.body?.success === false && otpCooldown.body?.rateLimitExceeded === true, 'Live delete request-otp enforces anti-spam cooldown');
@@ -446,19 +540,32 @@ async function runLiveSuite() {
     }, { botAuth: true, enforceVerification: true });
     assert(fifthBadOtp.status === 429 && fifthBadOtp.body?.otpLocked === true, '5th wrong deletion OTP locked out with 429 (otpLocked: true)');
 
-    // Request fresh valid OTP and execute real verified deletion
+    // Request fresh valid OTP and execute concurrent race check (one 200, one 409 inProgress)
     const otpReq2 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uA.id, password: passA }, { botAuth: true, bypassCooldown: true });
-    assert(otpReq2.status === 200 && Boolean(otpReq2.body?.code), 'Re-issued fresh deletion OTP after lockout');
+    const otp2Code = await resolveOtp(otpReq2, uA.email, uA.id);
+    assert(otpReq2.status === 200 && Boolean(otp2Code), 'Re-issued fresh deletion OTP after lockout');
 
-    const execDel = await req('/api/auth/delete-account', 'POST', {
-      userId: uA.id,
-      email: uA.email,
-      username: uA.username,
-      password: passA,
-      otp: otpReq2.body.code,
-      secureDelete: true,
-    }, { botAuth: true, enforceVerification: true });
-    assert(execDel.status === 200 && execDel.body?.success === true, 'Live Full Account Deletion SUCCEEDED (200)');
+    const [delRace1, delRace2] = await Promise.all([
+      req('/api/auth/delete-account', 'POST', {
+        userId: uA.id,
+        email: uA.email,
+        username: uA.username,
+        password: passA,
+        otp: otp2Code,
+        secureDelete: true,
+      }, { botAuth: true, enforceVerification: true }),
+      req('/api/auth/delete-account', 'POST', {
+        userId: uA.id,
+        email: uA.email,
+        username: uA.username,
+        password: passA,
+        otp: otp2Code,
+        secureDelete: true,
+      }, { botAuth: true, enforceVerification: true }),
+    ]);
+    const delStatuses = [delRace1.status, delRace2.status].sort((a, b) => a - b);
+    const delLoser = delRace1.status === 409 ? delRace1 : delRace2;
+    assert(delStatuses[0] === 200 && delStatuses[1] === 409 && delLoser.body?.inProgress === true, 'Live Full Account Deletion Concurrent Race returned one 200 and one 409 (inProgress: true)');
 
     // Second device immediately forced out across protected endpoints
     const dev2Restore = await req('/api/sync/restore', 'POST', { userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' }, { token: tokenA2 });
@@ -481,7 +588,7 @@ async function runLiveSuite() {
     assert(!JSON.stringify(bNotifs.body?.notifications || []).includes(uA.username), 'Counterparty notifications scrubbed of deleted username');
 
     // Immediate re-registration on exact same email & username succeeds as a brand-new isolated account
-    const { user: uARereg } = await registerVerifyAndLogin(uAName, `${uAName}@gmail.com`, 'FreshNewPass!9', 'Fresh A');
+    const { user: uARereg } = await registerVerifyAndLogin(uAName, `${uAName}@fairshare-test.org`, 'FreshNewPass!9', 'Fresh A');
     assert(uARereg.id !== uA.id, 'Immediate re-registration minted a distinct new userId');
     const freshRest = await req('/api/sync/restore', 'POST', { userId: uARereg.id, accountId: uARereg.id, username: uARereg.username, mode: 'ONLINE' });
     assert((freshRest.body?.transactions || []).length === 0 && (freshRest.body?.contacts || []).length === 0, 'Freshly re-registered account starts completely clean with zero old records');

@@ -1,330 +1,58 @@
 {
   "itemsByUser": {
-    "user_b_011183": [
+    "e2e_bob_504281": [
       {
-        "id": "txresp_tx-settle-claim-1794846011183_CONFIRMED",
-        "type": "TRANSACTION_CONFIRMED",
-        "title": "✅ تم قبول طلب سداد كلي",
-        "message": "وافق @user_a_011183 على طلب سداد كلي بمبلغ (100 USD).",
-        "createdAt": "2026-11-16T16:20:11.532Z",
-        "read": false,
-        "transactionId": "tx-settle-claim-1794846011183",
-        "meta": {
-          "amount": 100,
-          "currency": "USD",
-          "contactName": "@user_a_011183",
-          "counterUsername": "user_a_011183",
-          "requestKind": "FULL_SETTLEMENT"
-        }
-      },
-      {
-        "id": "freq_freq_1794846011326_z3pzln",
+        "id": "freq_freq_1794851504408_pnv2ri",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
-        "message": "قام @user_a_011183 بطلب صداقتك",
-        "createdAt": "2026-11-16T16:20:11.326Z",
+        "message": "قام حساب محذوف بطلب صداقتك",
+        "createdAt": "2026-11-16T17:51:44.408Z",
         "read": false,
         "meta": {
-          "counterUsername": "user_a_011183",
-          "contactName": "@user_a_011183"
+          "contactName": "حساب محذوف",
+          "isDeletedPeerSnapshot": true
         }
       }
     ],
-    "usr_1794846011317_2fv3": [
+    "usr_1794851504343_smkv": [
       {
-        "id": "txresp_tx-settle-claim-1794846011183_CONFIRMED",
-        "type": "TRANSACTION_CONFIRMED",
-        "title": "✅ تم قبول طلب سداد كلي",
-        "message": "وافق @user_a_011183 على طلب سداد كلي بمبلغ (100 USD).",
-        "createdAt": "2026-11-16T16:20:11.532Z",
-        "read": false,
-        "transactionId": "tx-settle-claim-1794846011183",
-        "meta": {
-          "amount": 100,
-          "currency": "USD",
-          "contactName": "@user_a_011183",
-          "counterUsername": "user_a_011183",
-          "requestKind": "FULL_SETTLEMENT"
-        }
-      },
-      {
-        "id": "freq_freq_1794846011326_z3pzln",
+        "id": "freq_freq_1794851504408_pnv2ri",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
-        "message": "قام @user_a_011183 بطلب صداقتك",
-        "createdAt": "2026-11-16T16:20:11.326Z",
+        "message": "قام حساب محذوف بطلب صداقتك",
+        "createdAt": "2026-11-16T17:51:44.408Z",
         "read": false,
         "meta": {
-          "counterUsername": "user_a_011183",
-          "contactName": "@user_a_011183"
+          "contactName": "حساب محذوف",
+          "isDeletedPeerSnapshot": true
         }
       }
     ],
-    "user_a_011183": [
+    "e2e_charlie_504281": [
       {
-        "id": "txresp_tx-peer-debt-1794846011183_CONFIRMED",
-        "type": "TRANSACTION_CONFIRMED",
-        "title": "✅ تم قبول معاملة مالية جديدة",
-        "message": "وافق @user_b_011183 على معاملة مالية جديدة بمبلغ (100 USD).",
-        "createdAt": "2026-11-16T16:20:11.447Z",
-        "read": false,
-        "transactionId": "tx-peer-debt-1794846011183",
-        "meta": {
-          "amount": 100,
-          "currency": "USD",
-          "contactName": "@user_b_011183",
-          "counterUsername": "user_b_011183",
-          "requestKind": "NEW_TRANSACTION"
-        }
-      },
-      {
-        "id": "freq_acc_freq_1794846011326_z3pzln",
-        "type": "FRIEND_REQUEST_ACCEPTED",
-        "title": "✓ تم قبول طلب الصداقة",
-        "message": "وافق @user_b_011183 على طلب صداقتك",
-        "createdAt": "2026-11-16T16:20:11.340Z",
-        "read": false,
-        "meta": {
-          "counterUsername": "user_b_011183",
-          "contactName": "@user_b_011183"
-        }
-      }
-    ],
-    "usr_1794846011298_0epq": [
-      {
-        "id": "txresp_tx-peer-debt-1794846011183_CONFIRMED",
-        "type": "TRANSACTION_CONFIRMED",
-        "title": "✅ تم قبول معاملة مالية جديدة",
-        "message": "وافق @user_b_011183 على معاملة مالية جديدة بمبلغ (100 USD).",
-        "createdAt": "2026-11-16T16:20:11.447Z",
-        "read": false,
-        "transactionId": "tx-peer-debt-1794846011183",
-        "meta": {
-          "amount": 100,
-          "currency": "USD",
-          "contactName": "@user_b_011183",
-          "counterUsername": "user_b_011183",
-          "requestKind": "NEW_TRANSACTION"
-        }
-      },
-      {
-        "id": "freq_acc_freq_1794846011326_z3pzln",
-        "type": "FRIEND_REQUEST_ACCEPTED",
-        "title": "✓ تم قبول طلب الصداقة",
-        "message": "وافق @user_b_011183 على طلب صداقتك",
-        "createdAt": "2026-11-16T16:20:11.340Z",
-        "read": false,
-        "meta": {
-          "counterUsername": "user_b_011183",
-          "contactName": "@user_b_011183"
-        }
-      }
-    ],
-    "user_b_011632": [
-      {
-        "id": "freq_freq_1794846011776_3kovla",
+        "id": "freq_freq_1794851504426_pu7pml",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
-        "message": "قام @user_a_011632 بطلب صداقتك",
-        "createdAt": "2026-11-16T16:20:11.776Z",
+        "message": "قام حساب محذوف بطلب صداقتك",
+        "createdAt": "2026-11-16T17:51:44.426Z",
         "read": false,
         "meta": {
-          "counterUsername": "user_a_011632",
-          "contactName": "@user_a_011632"
+          "contactName": "حساب محذوف",
+          "isDeletedPeerSnapshot": true
         }
       }
     ],
-    "usr_1794846011767_d3sp": [
+    "usr_1794851504379_lywv": [
       {
-        "id": "freq_freq_1794846011776_3kovla",
+        "id": "freq_freq_1794851504426_pu7pml",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
-        "message": "قام @user_a_011632 بطلب صداقتك",
-        "createdAt": "2026-11-16T16:20:11.776Z",
+        "message": "قام حساب محذوف بطلب صداقتك",
+        "createdAt": "2026-11-16T17:51:44.426Z",
         "read": false,
         "meta": {
-          "counterUsername": "user_a_011632",
-          "contactName": "@user_a_011632"
-        }
-      }
-    ],
-    "user_a_011632": [
-      {
-        "id": "mod_direct_tx-loan-1794846011632_1794846012034",
-        "type": "DEBT_MODIFICATION_ACCEPTED",
-        "title": "✅ تم قبول طلب تعديل",
-        "message": "وافق @user_b_011632 على طلب تعديل بمبلغ (60 USD).",
-        "createdAt": "2026-11-16T16:20:12.034Z",
-        "read": false,
-        "transactionId": "tx-loan-1794846011632",
-        "meta": {
-          "amount": 60,
-          "currency": "USD",
-          "contactName": "@user_b_011632",
-          "counterUsername": "user_b_011632",
-          "requestKind": "MODIFICATION"
-        }
-      },
-      {
-        "id": "txresp_tx-rev-1794846011632_CONFIRMED",
-        "type": "TRANSACTION_CONFIRMED",
-        "title": "✅ تم قبول معاملة مالية جديدة",
-        "message": "وافق @user_b_011632 على معاملة مالية جديدة بمبلغ (80 USD).",
-        "createdAt": "2026-11-16T16:20:11.985Z",
-        "read": false,
-        "transactionId": "tx-rev-1794846011632",
-        "meta": {
-          "amount": 80,
-          "currency": "USD",
-          "contactName": "@user_b_011632",
-          "counterUsername": "user_b_011632",
-          "requestKind": "NEW_TRANSACTION"
-        }
-      },
-      {
-        "id": "txresp_tx-loan-1794846011632_CONFIRMED",
-        "type": "TRANSACTION_CONFIRMED",
-        "title": "✅ تم قبول معاملة مالية جديدة",
-        "message": "وافق @user_b_011632 على معاملة مالية جديدة بمبلغ (100 USD).",
-        "createdAt": "2026-11-16T16:20:11.882Z",
-        "read": false,
-        "transactionId": "tx-loan-1794846011632",
-        "meta": {
-          "amount": 100,
-          "currency": "USD",
-          "contactName": "@user_b_011632",
-          "counterUsername": "user_b_011632",
-          "requestKind": "NEW_TRANSACTION"
-        }
-      },
-      {
-        "id": "freq_acc_freq_1794846011776_3kovla",
-        "type": "FRIEND_REQUEST_ACCEPTED",
-        "title": "✓ تم قبول طلب الصداقة",
-        "message": "وافق @user_b_011632 على طلب صداقتك",
-        "createdAt": "2026-11-16T16:20:11.794Z",
-        "read": false,
-        "meta": {
-          "counterUsername": "user_b_011632",
-          "contactName": "@user_b_011632"
-        }
-      }
-    ],
-    "usr_1794846011744_4wx1": [
-      {
-        "id": "mod_direct_tx-loan-1794846011632_1794846012034",
-        "type": "DEBT_MODIFICATION_ACCEPTED",
-        "title": "✅ تم قبول طلب تعديل",
-        "message": "وافق @user_b_011632 على طلب تعديل بمبلغ (60 USD).",
-        "createdAt": "2026-11-16T16:20:12.034Z",
-        "read": false,
-        "transactionId": "tx-loan-1794846011632",
-        "meta": {
-          "amount": 60,
-          "currency": "USD",
-          "contactName": "@user_b_011632",
-          "counterUsername": "user_b_011632",
-          "requestKind": "MODIFICATION"
-        }
-      },
-      {
-        "id": "txresp_tx-rev-1794846011632_CONFIRMED",
-        "type": "TRANSACTION_CONFIRMED",
-        "title": "✅ تم قبول معاملة مالية جديدة",
-        "message": "وافق @user_b_011632 على معاملة مالية جديدة بمبلغ (80 USD).",
-        "createdAt": "2026-11-16T16:20:11.985Z",
-        "read": false,
-        "transactionId": "tx-rev-1794846011632",
-        "meta": {
-          "amount": 80,
-          "currency": "USD",
-          "contactName": "@user_b_011632",
-          "counterUsername": "user_b_011632",
-          "requestKind": "NEW_TRANSACTION"
-        }
-      },
-      {
-        "id": "txresp_tx-loan-1794846011632_CONFIRMED",
-        "type": "TRANSACTION_CONFIRMED",
-        "title": "✅ تم قبول معاملة مالية جديدة",
-        "message": "وافق @user_b_011632 على معاملة مالية جديدة بمبلغ (100 USD).",
-        "createdAt": "2026-11-16T16:20:11.882Z",
-        "read": false,
-        "transactionId": "tx-loan-1794846011632",
-        "meta": {
-          "amount": 100,
-          "currency": "USD",
-          "contactName": "@user_b_011632",
-          "counterUsername": "user_b_011632",
-          "requestKind": "NEW_TRANSACTION"
-        }
-      },
-      {
-        "id": "freq_acc_freq_1794846011776_3kovla",
-        "type": "FRIEND_REQUEST_ACCEPTED",
-        "title": "✓ تم قبول طلب الصداقة",
-        "message": "وافق @user_b_011632 على طلب صداقتك",
-        "createdAt": "2026-11-16T16:20:11.794Z",
-        "read": false,
-        "meta": {
-          "counterUsername": "user_b_011632",
-          "contactName": "@user_b_011632"
-        }
-      }
-    ],
-    "clive_a_012149": [
-      {
-        "id": "freq_freq_1794846012436_jm98ki",
-        "type": "FRIEND_REQUEST_RECEIVED",
-        "title": "قام أحد بطلب صداقتك",
-        "message": "قام @clive_b_012149 بطلب صداقتك",
-        "createdAt": "2026-11-16T16:20:12.436Z",
-        "read": false,
-        "meta": {
-          "counterUsername": "clive_b_012149",
-          "contactName": "@clive_b_012149"
-        }
-      }
-    ],
-    "usr_1794846012275_izij": [
-      {
-        "id": "freq_freq_1794846012436_jm98ki",
-        "type": "FRIEND_REQUEST_RECEIVED",
-        "title": "قام أحد بطلب صداقتك",
-        "message": "قام @clive_b_012149 بطلب صداقتك",
-        "createdAt": "2026-11-16T16:20:12.436Z",
-        "read": false,
-        "meta": {
-          "counterUsername": "clive_b_012149",
-          "contactName": "@clive_b_012149"
-        }
-      }
-    ],
-    "clive_b_012149": [
-      {
-        "id": "freq_acc_freq_1794846012436_jm98ki",
-        "type": "FRIEND_REQUEST_ACCEPTED",
-        "title": "✓ تم قبول طلب الصداقة",
-        "message": "وافق @clive_a_012149 على طلب صداقتك",
-        "createdAt": "2026-11-16T16:20:12.448Z",
-        "read": false,
-        "meta": {
-          "counterUsername": "clive_a_012149",
-          "contactName": "@clive_a_012149"
-        }
-      }
-    ],
-    "usr_1794846012294_48f3": [
-      {
-        "id": "freq_acc_freq_1794846012436_jm98ki",
-        "type": "FRIEND_REQUEST_ACCEPTED",
-        "title": "✓ تم قبول طلب الصداقة",
-        "message": "وافق @clive_a_012149 على طلب صداقتك",
-        "createdAt": "2026-11-16T16:20:12.448Z",
-        "read": false,
-        "meta": {
-          "counterUsername": "clive_a_012149",
-          "contactName": "@clive_a_012149"
+          "contactName": "حساب محذوف",
+          "isDeletedPeerSnapshot": true
         }
       }
     ]

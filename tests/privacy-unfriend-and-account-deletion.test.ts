@@ -21,6 +21,11 @@ import { generateTransactionWhatsAppMessage } from '../src/utils/smartParser.ts'
 import { matchesContact, matchesTransaction } from '../src/utils/searchUtils.ts';
 import { buildSafePreDeleteBackupPayload } from '../src/utils/safeExport.ts';
 import { DeleteConfirmModal } from '../src/components/DeleteConfirmModal.tsx';
+import { NotificationCenterModal } from '../src/components/NotificationCenterModal.tsx';
+import {
+  buildUnifiedRequestNotification,
+  buildExtensionAppliedNotification,
+} from '../src/services/notificationService.ts';
 import { Contact, Transaction } from '../src/types/index.ts';
 
 if (typeof (global as any).localStorage === 'undefined') {
@@ -1134,6 +1139,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             signedAmount: -45,
             originalCurrency: 'USD',
             category: 'General',
+            note: '[من @deleted_peer_old] فاتورة عشاء مع @deleted_peer_old',
             date: new Date().toISOString(),
             settled: true,
             isDeletedPeerSnapshot: true,
@@ -1152,7 +1158,97 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(serialized).not.toContain('usr_deleted_secret_9');
       expect(serialized).not.toContain('usr_former_secret_8');
       expect(serialized).not.toContain('@deleted_peer_old');
+      expect(serialized).not.toContain('deleted_peer_old');
       expect(payload.transactions[0].contactName).toBe('حساب محذوف');
+
+      const forbiddenKeys = ['id', 'contactId', 'userId', 'senderUserId', 'targetUserId', 'formerFriendPeerUserId', 'deletedPeerUserId'];
+      for (const c of payload.contacts) {
+        for (const fk of forbiddenKeys) {
+          expect(Object.keys(c)).not.toContain(fk);
+        }
+      }
+      for (const tx of payload.transactions) {
+        for (const fk of forbiddenKeys) {
+          expect(Object.keys(tx)).not.toContain(fk);
+        }
+      }
+
+      // Notification helpers and NotificationCenterModal MUST never prepend @ to 'حساب محذوف' or 'Deleted Account'
+      const reqAr = buildUnifiedRequestNotification({
+        kind: 'MODIFICATION',
+        phase: 'ACCEPTED',
+        actorUsername: 'حساب محذوف',
+        amount: 25,
+        currency: 'USD',
+        isArabic: true,
+      });
+      expect(reqAr.message).toContain('حساب محذوف');
+      expect(reqAr.message).not.toContain('@حساب محذوف');
+
+      const extEn = buildExtensionAppliedNotification({
+        actorUsername: 'Deleted Account',
+        previousDueDate: '2026-11-01T10:00:00Z',
+        newDueDate: '2026-11-05T10:00:00Z',
+        amount: 25,
+        currency: 'USD',
+        isArabic: false,
+      });
+      expect(extEn.message).toContain('Deleted Account');
+      expect(extEn.message).not.toContain('@Deleted Account');
+
+      const notifModalHtml = renderToStaticMarkup(
+        React.createElement(NotificationCenterModal, {
+          isOpen: true,
+          onClose: () => {},
+          lang: 'ar',
+          onRefreshNotifications: () => {},
+          notifications: [
+            {
+              id: 'n_del_1',
+              type: 'DEBT_REDUCED',
+              title: 'تم تخفيض مبلغ المعاملة',
+              message: 'قام حساب محذوف بتخفيض مبلغ المعاملة',
+              createdAt: new Date().toISOString(),
+              read: false,
+              meta: {
+                contactName: 'حساب محذوف',
+                isDeletedPeerSnapshot: true,
+                previousAmount: 100,
+                amount: 80,
+                currency: 'USD',
+              },
+            },
+            {
+              id: 'n_del_2',
+              type: 'DEBT_REMINDER_RECEIVED',
+              title: 'تذكير',
+              message: 'تذكير',
+              createdAt: new Date().toISOString(),
+              read: false,
+              meta: {
+                contactName: 'حساب محذوف',
+                isDeletedPeerSnapshot: true,
+                amount: 50,
+                currency: 'USD',
+              },
+            },
+            {
+              id: 'n_del_3',
+              type: 'FRIEND_REQUEST_ACCEPTED',
+              title: 'طلب صداقة',
+              message: 'تم القبول',
+              createdAt: new Date().toISOString(),
+              read: false,
+              meta: {
+                contactName: 'حساب محذوف',
+                isDeletedPeerSnapshot: true,
+              },
+            },
+          ],
+        })
+      );
+      expect(notifModalHtml).toContain('حساب محذوف');
+      expect(notifModalHtml).not.toContain('@حساب محذوف');
 
       const blockedHtml = renderToStaticMarkup(
         React.createElement(DeleteConfirmModal, {
@@ -1487,12 +1583,21 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         activeUnfriendLocks.delete(pairKey);
       }
 
-      // Now execute real unfriend -> must succeed and preserve same-named local contact intact!
-      const cleanUf = await request(app)
-        .post('/api/friends/remove')
-        .send({ userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id });
-      expect(cleanUf.status).toBe(200);
-      expect(cleanUf.body.removed).toBe(true);
+      // Now execute REAL concurrent Promise.all unfriend -> one 200 (removed: true), one 409 (inProgress: true), and preserve same-named local contact intact!
+      const [ufRace1, ufRace2] = await Promise.all([
+        request(app)
+          .post('/api/friends/remove')
+          .send({ userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id }),
+        request(app)
+          .post('/api/friends/remove')
+          .send({ userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id }),
+      ]);
+      const ufStatuses = [ufRace1.status, ufRace2.status].sort((a, b) => a - b);
+      expect(ufStatuses).toEqual([200, 409]);
+      const ufWinner = ufRace1.status === 200 ? ufRace1 : ufRace2;
+      const ufLoser = ufRace1.status === 409 ? ufRace1 : ufRace2;
+      expect(ufWinner.body.removed).toBe(true);
+      expect(ufLoser.body.inProgress).toBe(true);
 
       const afterUfA = await request(app).post('/api/sync/restore').send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
       const preservedLocal = (afterUfA.body.contacts || []).find((c: any) => c.id === sameNamedLocal.id);
@@ -1557,6 +1662,22 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             mode: 'ONLINE',
             date: new Date().toISOString(),
             pendingAmountModification: { status: 'PENDING', newAmount: 55 },
+            pendingExtension: { status: 'PENDING', newDueDate: dueFuture },
+            pendingSettlement: { status: 'PENDING', amount: 40 },
+          },
+          {
+            id: `tx_sub_usd_${ts}`,
+            senderUsername: victim.username,
+            targetUsername: peer.username,
+            contactName: `@${peer.username}`,
+            originalAmount: 15,
+            remainingAmount: 15,
+            signedAmount: -15,
+            originalCurrency: 'USD',
+            settled: false,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
           },
           {
             id: `tx_sub_lbp_${ts}`,
@@ -1583,10 +1704,18 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(pfMulti.body.blockerSummary.pendingFriendRequests).toBeGreaterThanOrEqual(1);
       expect(pfMulti.body.blockerSummary.pendingTransactions).toBeGreaterThanOrEqual(1);
       const currCodes = (pfMulti.body.blockerSummary.unsettledCurrencies || []).map((c: any) => c.currency);
+      expect(currCodes).toContain('USD');
       expect(currCodes).toContain('EUR');
       expect(currCodes).toContain('LBP');
 
-      // request-otp MUST also reject with 400 when blockers remain
+      // Direct /api/auth/delete-account AND request-otp MUST ALSO reject with 400 (canDelete: false) when sub-account blockers remain
+      const directDelBlocked = await request(app)
+        .post('/api/auth/delete-account')
+        .set('x-enforce-verification', 'true')
+        .send({ userId: victim.id, email: victim.email, username: victim.username, password: victimPass, otp: '123456', secureDelete: true });
+      expect(directDelBlocked.status).toBe(400);
+      expect(directDelBlocked.body.canDelete).toBe(false);
+
       const reqOtpBlocked = await request(app)
         .post('/api/auth/delete-account/request-otp')
         .set('x-bypass-cooldown', 'true')
@@ -1613,7 +1742,27 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         walletCash: 500,
         contacts: [],
         transactions: [],
-        deletedTransactionIds: [`tx_sub_eur_${ts}`, `tx_sub_lbp_${ts}`],
+        deletedTransactionIds: [`tx_sub_eur_${ts}`, `tx_sub_usd_${ts}`, `tx_sub_lbp_${ts}`],
+      });
+
+      // Seed an extra counterparty notification mentioning @victim in message + meta.actorUsername (without counterUsername)
+      await request(app).post('/api/notifications/add').send({
+        username: peer.username,
+        userId: peer.id,
+        notification: {
+          id: `n_extra_scrub_${ts}`,
+          type: 'DEBT_REMINDER_RECEIVED',
+          title: `تذكير من @${victim.username}`,
+          message: `أرسل لك @${victim.username} تذكيراً بسداد 100 USD`,
+          createdAt: new Date().toISOString(),
+          read: false,
+          meta: {
+            actorUsername: victim.username,
+            senderUserId: victim.id,
+            amount: 100,
+            currency: 'USD',
+          },
+        },
       });
 
       // Seed peer ledger with rich settled debt containing repaymentHistory, amountModificationHistory, extensionHistory mentioning @victim, PLUS same-named local contact!
@@ -1649,6 +1798,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         note: `Loan with @${victim.username}`,
         settled: true,
         status: 'CONFIRMED',
+        confirmedBy: victim.username,
         mode: 'ONLINE',
         date: new Date().toISOString(),
         repaymentHistory: [
@@ -1847,22 +1997,39 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         activeAccountDeletionLocks.delete(victim.id.toLowerCase());
       }
 
-      // Execute final valid deletion
-      const finalDelRes = await request(app)
-        .post('/api/auth/delete-account')
-        .set('x-enforce-verification', 'true')
-        .send({
-          userId: victim.id,
-          email: victim.email,
-          username: victim.username,
-          password: victimPass,
-          otp: validOtp2,
-          secureDelete: true,
-        });
-      expect(finalDelRes.status).toBe(200);
-      expect(finalDelRes.body.success).toBe(true);
+      // Execute FINAL valid deletion with REAL concurrent Promise.all race -> one 200, one 409 (inProgress: true)
+      const [delRace1, delRace2] = await Promise.all([
+        request(app)
+          .post('/api/auth/delete-account')
+          .set('x-enforce-verification', 'true')
+          .send({
+            userId: victim.id,
+            email: victim.email,
+            username: victim.username,
+            password: victimPass,
+            otp: validOtp2,
+            secureDelete: true,
+          }),
+        request(app)
+          .post('/api/auth/delete-account')
+          .set('x-enforce-verification', 'true')
+          .send({
+            userId: victim.id,
+            email: victim.email,
+            username: victim.username,
+            password: victimPass,
+            otp: validOtp2,
+            secureDelete: true,
+          }),
+      ]);
+      const delStatuses = [delRace1.status, delRace2.status].sort((a, b) => a - b);
+      expect(delStatuses).toEqual([200, 409]);
+      const delWinner = delRace1.status === 200 ? delRace1 : delRace2;
+      const delLoser = delRace1.status === 409 ? delRace1 : delRace2;
+      expect(delWinner.body.success).toBe(true);
+      expect(delLoser.body.inProgress).toBe(true);
 
-      // Verify ALL protected endpoints reject both token1 and token2
+      // Verify ALL protected endpoints reject both token1 and token2 immediately with 401
       const sessionsAfter = await request(app)
         .get('/api/auth/sessions')
         .set('Authorization', `Bearer ${token2}`);
@@ -1875,6 +2042,20 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(validateTok1.status).toBe(401);
       expect(validateTok1.body.accountDeleted).toBe(true);
 
+      const protectedRoutesChecks = await Promise.all([
+        request(app).post('/api/sync/restore').set('Authorization', `Bearer ${token2}`).send({ userId: victim.id, mode: 'ONLINE' }),
+        request(app).post('/api/sync/backup').set('Authorization', `Bearer ${token2}`).send({ userId: victim.id, mode: 'ONLINE', contacts: [], transactions: [], walletCash: 0 }),
+        request(app).post('/api/users/update-profile').set('Authorization', `Bearer ${token1}`).send({ userId: victim.id, name: 'Hijacked' }),
+        request(app).post('/api/sync/wallet-cash').set('Authorization', `Bearer ${token2}`).send({ userId: victim.id, walletCash: 999 }),
+        request(app).post('/api/sync/accounts').set('Authorization', `Bearer ${token1}`).send({ userId: victim.id, accounts: [] }),
+        request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${token2}`).send({ senderId: victim.id, senderUsername: victim.username, targetUsername: peer.username }),
+        request(app).get(`/api/notifications?username=${victim.username}&userId=${victim.id}`).set('Authorization', `Bearer ${token1}`),
+      ]);
+      for (const r of protectedRoutesChecks) {
+        expect(r.status).toBe(401);
+        expect(r.body.accountDeleted).toBe(true);
+      }
+
       // Verify deep scrubbing on peer's ledger & notifications + preservation of peer's same-named local contact
       const peerAfter = await request(app).post('/api/sync/restore').send({ userId: peer.id, accountId: peer.id, username: peer.username, mode: 'ONLINE' });
       expect(peerAfter.status).toBe(200);
@@ -1882,6 +2063,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(scrubbedTx).toBeDefined();
       const txJson = JSON.stringify(scrubbedTx);
       expect(txJson).not.toContain(victim.username);
+      expect(scrubbedTx.confirmedBy).toBe('حساب محذوف');
       expect(scrubbedTx.repaymentHistory[0].recipientUserId).toBe('');
       expect(scrubbedTx.repaymentHistory[0].recordedBy).toBe('حساب محذوف');
       expect(JSON.stringify(scrubbedTx.repaymentHistory)).not.toContain(victim.id);
@@ -1894,6 +2076,13 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(peerNotifs.status).toBe(200);
       const notifsJson = JSON.stringify(peerNotifs.body.notifications || []);
       expect(notifsJson).not.toContain(victim.username);
+      const scrubbedExtraNotif = (peerNotifs.body.notifications || []).find((n: any) => n.id === `n_extra_scrub_${ts}`);
+      if (scrubbedExtraNotif) {
+        expect(scrubbedExtraNotif.title).toContain('حساب محذوف');
+        expect(scrubbedExtraNotif.title).not.toContain('@حساب محذوف');
+        expect(scrubbedExtraNotif.message).not.toContain(victim.username);
+        expect(scrubbedExtraNotif.meta?.actorUsername).toBeUndefined();
+      }
 
       const peerLocalKept = (peerAfter.body.contacts || []).find((c: any) => c.id === peerSameNamedLocal.id);
       expect(peerLocalKept).toBeDefined();

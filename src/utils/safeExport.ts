@@ -51,22 +51,32 @@ export function buildSafePreDeleteBackupPayload(
     createdAt: c.createdAt,
   }));
 
-  const sanitizedTxs = (transactions || []).map((t) => ({
-    contactName: t.isDeletedPeerSnapshot
-      ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
-      : t.contactName,
-    amount: t.originalAmount ?? Math.abs(t.signedAmount || 0),
-    currency: t.originalCurrency || 'USD',
-    flowType: t.flowType,
-    category: t.category,
-    note: t.note,
-    date: t.date,
-    dueDate: t.dueDate,
-    settled: Boolean(t.settled),
-    settledAt: t.settledAt,
-    isFormerFriendTx: Boolean(t.isFormerFriendTx),
-    isDeletedPeerSnapshot: Boolean(t.isDeletedPeerSnapshot),
-  }));
+  const sanitizedTxs = (transactions || []).map((t) => {
+    let safeNote = t.note;
+    if (t.isDeletedPeerSnapshot && typeof safeNote === 'string' && safeNote) {
+      const deletedLabel = isArabic ? 'حساب محذوف' : 'Deleted Account';
+      safeNote = safeNote
+        .replace(/^\[(?:من|معاملة من)\s+@?[^\]]+\]\s*/i, '')
+        .replace(/@[a-zA-Z0-9_.]+/g, deletedLabel)
+        .trim() || undefined;
+    }
+    return {
+      contactName: t.isDeletedPeerSnapshot
+        ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
+        : t.contactName,
+      amount: t.originalAmount ?? Math.abs(t.signedAmount || 0),
+      currency: t.originalCurrency || 'USD',
+      flowType: t.flowType,
+      category: t.category,
+      note: safeNote,
+      date: t.date,
+      dueDate: t.dueDate,
+      settled: Boolean(t.settled),
+      settledAt: t.settledAt,
+      isFormerFriendTx: Boolean(t.isFormerFriendTx),
+      isDeletedPeerSnapshot: Boolean(t.isDeletedPeerSnapshot),
+    };
+  });
 
   return {
     exportedAt: new Date().toISOString(),

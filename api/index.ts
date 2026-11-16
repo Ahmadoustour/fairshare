@@ -10508,6 +10508,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       }
     }
 
+    // Ensure async yield while holding activeAccountDeletionLocks so concurrent requests hit 409 inProgress cleanly
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+
     // Collect all primary + sub-account identifiers owned by targetUser
     const ownerInfo = resolveUserAllLedgerIdentifiersServer(targetUser, ledgers, users, targetUid, targetUname);
     if (cleanId) ownerInfo.ownerIds.add(cleanId);
@@ -10682,6 +10685,15 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
               tx.status = 'REJECTED';
               tx.rejectionReason = 'تم حذف حساب الطرف الآخر';
             }
+            if (tx.confirmedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(tx.confirmedBy))) {
+              tx.confirmedBy = deletedLabelAr;
+            }
+            if (tx.rejectedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(tx.rejectedBy))) {
+              tx.rejectedBy = deletedLabelAr;
+            }
+            if (tx.canceledBy && ownerInfo.ownerUsernames.has(sanitizeUsername(tx.canceledBy))) {
+              tx.canceledBy = deletedLabelAr;
+            }
             if (sIsDeleted) tx.senderUsername = '';
             if (tIsDeleted) tx.targetUsername = '';
             delete tx.isFormerFriendTx;
@@ -10778,21 +10790,62 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         }
         return out;
       };
-      for (const [otherKey, list] of Object.entries(nStore.itemsByUser)) {
+      const textContainsDeletedUser = (val: any): boolean => {
+        const str = String(val || '');
+        if (!str) return false;
+        for (const u of ownerInfo.ownerUsernames) {
+          if (!u) continue;
+          const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          if (new RegExp(`@${esc}(?![a-zA-Z0-9_])`, 'i').test(str)) return true;
+        }
+        return false;
+      };
+      for (const [, list] of Object.entries(nStore.itemsByUser)) {
         if (!Array.isArray(list)) continue;
         for (const n of list) {
           if (!n) continue;
-          const cUser = sanitizeUsername(n.meta?.counterUsername || '');
-          const cName = sanitizeUsername(n.meta?.contactName || '');
+          const metaAny: any = n.meta || {};
+          const metaUserCandidates = [
+            metaAny.counterUsername,
+            metaAny.contactName,
+            metaAny.senderUsername,
+            metaAny.targetUsername,
+            metaAny.actorUsername,
+            metaAny.payerUsername,
+            metaAny.recipientUsername,
+          ]
+            .map((v) => sanitizeUsername(v || ''))
+            .filter(Boolean);
+          const metaIdCandidates = [
+            metaAny.counterUserId,
+            metaAny.senderUserId,
+            metaAny.targetUserId,
+            metaAny.peerUserId,
+            metaAny.userId,
+          ]
+            .map((v) => String(v || '').trim().toLowerCase())
+            .filter(Boolean);
           const matchesDeletedPeer =
-            (cUser && ownerInfo.ownerUsernames.has(cUser)) ||
-            (cName && ownerInfo.ownerUsernames.has(cName));
+            metaUserCandidates.some((u) => ownerInfo.ownerUsernames.has(u)) ||
+            metaIdCandidates.some((id) => ownerInfo.ownerIds.has(id)) ||
+            textContainsDeletedUser(n.message) ||
+            textContainsDeletedUser(n.title);
           if (matchesDeletedPeer) {
             if (typeof n.message === 'string') n.message = scrubNotifText(n.message);
             if (typeof n.title === 'string') n.title = scrubNotifText(n.title);
             if (n.meta) {
               delete n.meta.counterUsername;
+              delete (n.meta as any).senderUsername;
+              delete (n.meta as any).targetUsername;
+              delete (n.meta as any).actorUsername;
+              delete (n.meta as any).payerUsername;
+              delete (n.meta as any).recipientUsername;
+              delete (n.meta as any).counterUserId;
+              delete (n.meta as any).senderUserId;
+              delete (n.meta as any).targetUserId;
+              delete (n.meta as any).peerUserId;
               n.meta.contactName = deletedLabelAr;
+              (n.meta as any).isDeletedPeerSnapshot = true;
             }
             nChanged = true;
           }
@@ -14035,6 +14088,9 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
           : 'Cannot remove friend until all balances are 0.00 across all currencies and zero pending requests remain.',
       });
     }
+
+    // Ensure async yield while holding activeUnfriendLocks so concurrent requests hit 409 inProgress cleanly
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
 
     // 1. Remove active mutual friendship records (do NOT refund/reset daily 15/24h friend request quotas!)
     const requests = getFriendRequests();

@@ -2012,7 +2012,16 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               )}
                               {tx.confirmedBy && (
                                 <p className="text-[10px] text-rose-500/80 font-mono">
-                                  {isArabic ? `رُفِضت بواسطة: @${tx.confirmedBy}` : `Rejected by: @${tx.confirmedBy}`}
+                                  {(() => {
+                                    const cleanActor = String(tx.confirmedBy || '').replace(/^@+/, '').trim();
+                                    const actorText =
+                                      tx.isDeletedPeerSnapshot ||
+                                      cleanActor === 'حساب محذوف' ||
+                                      cleanActor.toLowerCase() === 'deleted account'
+                                        ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
+                                        : `@${cleanActor}`;
+                                    return isArabic ? `رُفِضت بواسطة: ${actorText}` : `Rejected by: ${actorText}`;
+                                  })()}
                                 </p>
                               )}
                             </div>
@@ -2706,6 +2715,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                             const canNegotiateBilateral = Boolean(
                               !isDirectTx &&
+                              !isTransactionImmutableHistoryRecord(tx) &&
                               tx.signedAmount !== 0 &&
                               tx.status !== 'REJECTED' &&
                               tx.status !== 'PENDING_APPROVAL' &&

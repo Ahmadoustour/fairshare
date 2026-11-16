@@ -77,6 +77,32 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     return categoryList.filter((c) => matchesContact(c, searchQuery));
   }, [archivedContacts, viewCategory, searchQuery]);
 
+  const orphanArchivedDeletedPeerTxs = useMemo(() => {
+    return effectiveTransactions.filter(
+      (tx) =>
+        Boolean(tx.isArchived) &&
+        Boolean(tx.isDeletedPeerSnapshot) &&
+        !archivedContacts.some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername))
+    );
+  }, [archivedContacts, effectiveTransactions, currentUsername]);
+
+  const showOrphanDeletedCard = useMemo(() => {
+    if (viewCategory !== 'FRIENDS' || orphanArchivedDeletedPeerTxs.length === 0) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    const labelAr = 'حساب محذوف';
+    const labelEn = 'deleted account';
+    return (
+      labelAr.includes(q) ||
+      labelEn.includes(q) ||
+      orphanArchivedDeletedPeerTxs.some(
+        (tx) =>
+          String(tx.note || '').toLowerCase().includes(q) ||
+          String(tx.category || '').toLowerCase().includes(q)
+      )
+    );
+  }, [viewCategory, orphanArchivedDeletedPeerTxs, searchQuery]);
+
   // Total archived transactions
   const totalArchivedTxsCount = useMemo(() => {
     return effectiveTransactions.filter(
@@ -211,8 +237,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       </div>
 
       {/* Archived Contacts List */}
-      <div className={filteredContacts.length === 0 ? '' : 'grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3.5 items-start'}>
-        {filteredContacts.length === 0 ? (
+      <div className={filteredContacts.length === 0 && !showOrphanDeletedCard ? '' : 'grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3.5 items-start'}>
+        {filteredContacts.length === 0 && !showOrphanDeletedCard ? (
           <div className="p-8 sm:p-12 text-center rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 space-y-3 shadow-xs">
             <div
               className={`w-16 h-16 rounded-3xl flex items-center justify-center mx-auto border ${
@@ -247,7 +273,91 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             </p>
           </div>
         ) : (
-          filteredContacts.map((contact) => {
+          <>
+          {showOrphanDeletedCard && (
+            <div
+              key="archive_deleted_peer_snapshot"
+              className="rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121622] shadow-xs overflow-hidden transition-all"
+            >
+              <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-2xl flex items-center justify-center bg-slate-500 text-white font-black text-base shadow-xs flex-shrink-0">
+                    ؟
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                        {isArabic ? 'حساب محذوف' : 'Deleted Account'}
+                      </h4>
+                      <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-500/15 text-slate-700 dark:text-zinc-300 border border-slate-400/30 flex-shrink-0">
+                        {isArabic ? 'مؤرشف • مقفل' : 'Archived • Locked'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                      <span className="font-mono">
+                        {orphanArchivedDeletedPeerTxs.length} {isArabic ? 'معاملة' : 'txs'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedContactId(
+                      expandedContactId === 'archive_deleted_peer_snapshot' ? null : 'archive_deleted_peer_snapshot'
+                    )
+                  }
+                  className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                >
+                  {expandedContactId === 'archive_deleted_peer_snapshot' ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </button>
+              </div>
+              {expandedContactId === 'archive_deleted_peer_snapshot' && (
+                <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
+                    <span>{isArabic ? 'سجلات مؤرشفة لحساب محذوف:' : 'Archived deleted-account records:'}</span>
+                    <span className="font-mono">{orphanArchivedDeletedPeerTxs.length}</span>
+                  </div>
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                    {orphanArchivedDeletedPeerTxs.map((tx) => {
+                      const isCredit = tx.signedAmount >= 0;
+                      return (
+                        <div
+                          key={tx.id}
+                          className="p-2.5 rounded-xl bg-white dark:bg-[#12151E] border border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                              {translateCategory(tx.category, lang)}
+                              <span className="text-[10px] font-bold text-slate-500 ms-1.5">
+                                ({getTransactionCounterpartyDisplayName(tx, isArabic)})
+                              </span>
+                              {tx.note && <span className="text-slate-400 font-normal"> - {tx.note}</span>}
+                            </div>
+                            <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
+                              <Clock className="w-2.5 h-2.5" />
+                              <span>{formatLocalDate(tx.date, isArabic)}</span>
+                            </div>
+                          </div>
+                          <span
+                            className={`font-mono font-bold text-xs tabular-nums ${
+                              isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {isCredit ? '+' : '-'}
+                            {tx.originalAmount && tx.originalCurrency
+                              ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
+                              : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {filteredContacts.map((contact) => {
             const isExpanded = expandedContactId === contact.id;
             const friendPeerClean = isFriendContact(contact)
               ? cleanUsername(contact.username || contact.name)
@@ -485,7 +595,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 )}
               </div>
             );
-          })
+          })}
+          </>
         )}
       </div>
     </div>

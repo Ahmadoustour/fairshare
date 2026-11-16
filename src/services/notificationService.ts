@@ -113,6 +113,22 @@ export function getRequestKindLabel(kind: RequestKind, isArabic: boolean = true)
   return isArabic ? REQUEST_LABELS_AR[kind] : REQUEST_LABELS_EN[kind];
 }
 
+export function isDeletedAccountActorLabel(actor?: string | null): boolean {
+  const clean = String(actor || '').trim().replace(/^@+/, '');
+  return clean === 'حساب محذوف' || clean.toLowerCase() === 'deleted account';
+}
+
+export function formatNotificationActorHandle(actor?: string | null, isArabic: boolean = true): string {
+  const cleanActor = String(actor || '').trim().replace(/^@+/, '');
+  if (!cleanActor) {
+    return isArabic ? 'الطرف الآخر' : 'counterparty';
+  }
+  if (isDeletedAccountActorLabel(cleanActor)) {
+    return isArabic ? 'حساب محذوف' : 'Deleted Account';
+  }
+  return `@${cleanActor}`;
+}
+
 export function buildUnifiedRequestNotification(params: {
   kind: RequestKind;
   phase: 'INCOMING' | 'ACCEPTED' | 'REJECTED';
@@ -122,8 +138,7 @@ export function buildUnifiedRequestNotification(params: {
   isArabic?: boolean;
 }): { title: string; message: string } {
   const isArabic = params.isArabic ?? true;
-  const cleanActor = String(params.actorUsername || '').trim().replace(/^@+/, '');
-  const handle = cleanActor ? `@${cleanActor}` : (isArabic ? 'الطرف الآخر' : 'counterparty');
+  const handle = formatNotificationActorHandle(params.actorUsername, isArabic);
   const label = getRequestKindLabel(params.kind, isArabic);
   const curr = params.currency || 'USD';
   const hasAmt = params.amount !== undefined && params.amount !== null && params.amount !== '' && !isNaN(Number(params.amount));
@@ -177,8 +192,7 @@ export function buildExtensionAppliedNotification(params: {
   isArabic?: boolean;
 }): { title: string; message: string } {
   const isArabic = params.isArabic ?? true;
-  const cleanActor = String(params.actorUsername || '').trim().replace(/^@+/, '');
-  const handle = cleanActor ? `@${cleanActor}` : (isArabic ? 'الطرف الآخر' : 'counterparty');
+  const handle = formatNotificationActorHandle(params.actorUsername, isArabic);
   const oldStr = formatNotificationDateTime(params.previousDueDate, isArabic);
   const newStr = formatNotificationDateTime(params.newDueDate, isArabic);
   const curr = params.currency || 'USD';
@@ -617,11 +631,16 @@ class NotificationService {
             existing.title !== sItem.title ||
             existing.createdAt !== sItem.createdAt ||
             existing.meta?.amount !== sItem.meta?.amount);
+        const metaChanged =
+          existing.meta?.contactName !== sItem.meta?.contactName ||
+          existing.meta?.counterUsername !== sItem.meta?.counterUsername ||
+          Boolean(existing.meta?.isDeletedPeerSnapshot) !== Boolean(sItem.meta?.isDeletedPeerSnapshot);
         if (
           existing.message !== sItem.message ||
           existing.title !== sItem.title ||
           existing.createdAt !== sItem.createdAt ||
           existing.meta?.amount !== sItem.meta?.amount ||
+          metaChanged ||
           (sItem.read && !existing.read) ||
           serverUnreadReset
         ) {

@@ -241,6 +241,7 @@ export interface AppNotification {
     txKindLabel?: string;
     isDirect?: boolean;
     isWaiverReduction?: boolean;
+    isDeletedPeerSnapshot?: boolean;
     role?: 'CREDITOR' | 'DEBTOR';
   };
 }
