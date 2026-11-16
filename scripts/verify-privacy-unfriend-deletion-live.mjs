@@ -453,6 +453,10 @@ async function runLiveSuite() {
     assert(l2.status === 200 && Boolean(l2.body?.token), 'Logged in User A on second device');
     const tokenA2 = l2.body.token;
 
+    // Pending friend request A -> C MUST also block account deletion preflight before we clear it
+    const pfBlockedPendingFr = await req('/api/auth/delete-account/preflight', 'POST', { userId: uA.id, email: uA.email, username: uA.username }, { botAuth: true });
+    assert(pfBlockedPendingFr.status === 200 && pfBlockedPendingFr.body?.canDelete === false && (pfBlockedPendingFr.body?.blockerSummary?.pendingFriendRequests || 0) >= 1, 'Live Preflight REJECTS deletion when pending friend request exists');
+
     // Clear A's outgoing pending friend request to C first, then seed unsettled bill on A to test preflight rejection
     const cReqs = await req(`/api/friends/requests?username=${uC.username}&userId=${uC.id}`, 'GET', null, { botAuth: true });
     const aToC = (cReqs.body?.incoming || []).find((r) => String(r.senderUsername).toLowerCase() === uA.username);

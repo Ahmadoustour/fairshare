@@ -1,61 +1,2462 @@
 {
   "itemsByUser": {
-    "e2e_bob_504281": [
+    "bot_w1d_389896": [
       {
-        "id": "freq_freq_1794851504408_pnv2ri",
-        "type": "FRIEND_REQUEST_RECEIVED",
-        "title": "قام أحد بطلب صداقتك",
-        "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-16T17:51:44.408Z",
+        "id": "mod_acc_bot_screenshot_mod_0_1794854389896_1794854415451",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w1c_389896 على طلب تعديل بمبلغ (5000 IQD).",
+        "createdAt": "2026-11-16T18:40:15.451Z",
         "read": false,
+        "transactionId": "bot_screenshot_mod_0_1794854389896",
         "meta": {
-          "contactName": "حساب محذوف",
-          "isDeletedPeerSnapshot": true
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w1c_389896",
+          "counterUsername": "bot_w1c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txpend_bot_screenshot_mod_0_1794854389896",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @bot_w1c_389896 معاملة مالية جديدة بمبلغ (50 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.420Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_0_1794854389896",
+        "meta": {
+          "amount": 50,
+          "currency": "IQD",
+          "contactName": "@bot_w1c_389896",
+          "counterUsername": "bot_w1c_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "mod_acc_bot_c3_noedit_acc_1794854389896_1794854414793",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w1c_389896 على طلب تعديل بمبلغ (200 USD).",
+        "createdAt": "2026-11-16T18:40:14.793Z",
+        "read": false,
+        "transactionId": "bot_c3_noedit_acc_1794854389896",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_w1c_389896",
+          "counterUsername": "bot_w1c_389896",
+          "requestKind": "MODIFICATION"
         }
       }
     ],
-    "usr_1794851504343_smkv": [
+    "usr_1794854412205_394x": [
       {
-        "id": "freq_freq_1794851504408_pnv2ri",
-        "type": "FRIEND_REQUEST_RECEIVED",
-        "title": "قام أحد بطلب صداقتك",
-        "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-16T17:51:44.408Z",
+        "id": "mod_acc_bot_screenshot_mod_0_1794854389896_1794854415451",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w1c_389896 على طلب تعديل بمبلغ (5000 IQD).",
+        "createdAt": "2026-11-16T18:40:15.451Z",
         "read": false,
+        "transactionId": "bot_screenshot_mod_0_1794854389896",
         "meta": {
-          "contactName": "حساب محذوف",
-          "isDeletedPeerSnapshot": true
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w1c_389896",
+          "counterUsername": "bot_w1c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txpend_bot_screenshot_mod_0_1794854389896",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @bot_w1c_389896 معاملة مالية جديدة بمبلغ (50 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.420Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_0_1794854389896",
+        "meta": {
+          "amount": 50,
+          "currency": "IQD",
+          "contactName": "@bot_w1c_389896",
+          "counterUsername": "bot_w1c_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "mod_acc_bot_c3_noedit_acc_1794854389896_1794854414793",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w1c_389896 على طلب تعديل بمبلغ (200 USD).",
+        "createdAt": "2026-11-16T18:40:14.793Z",
+        "read": false,
+        "transactionId": "bot_c3_noedit_acc_1794854389896",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_w1c_389896",
+          "counterUsername": "bot_w1c_389896",
+          "requestKind": "MODIFICATION"
         }
       }
     ],
-    "e2e_charlie_504281": [
+    "bot_w1c_389896": [
       {
-        "id": "freq_freq_1794851504426_pu7pml",
-        "type": "FRIEND_REQUEST_RECEIVED",
-        "title": "قام أحد بطلب صداقتك",
-        "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-16T17:51:44.426Z",
+        "id": "mod_req_bot_screenshot_mod_0_1794854389896",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w1d_389896 طلب تعديل بمبلغ (5000 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.430Z",
         "read": false,
+        "transactionId": "bot_screenshot_mod_0_1794854389896",
         "meta": {
-          "contactName": "حساب محذوف",
-          "isDeletedPeerSnapshot": true
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txresp_bot_c4_float_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (10000000 LBP).",
+        "createdAt": "2026-11-16T18:40:15.380Z",
+        "read": false,
+        "transactionId": "bot_c4_float_1794854389896",
+        "meta": {
+          "amount": 10000000,
+          "currency": "LBP",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c4_part_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (100 EUR).",
+        "createdAt": "2026-11-16T18:40:15.283Z",
+        "read": false,
+        "transactionId": "bot_c4_part_1794854389896",
+        "meta": {
+          "amount": 100,
+          "currency": "EUR",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "mod_req_tx_mirror_1794854414699_uhbq",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w1d_389896 طلب تعديل بمبلغ (200 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:14.785Z",
+        "read": false,
+        "transactionId": "tx_mirror_1794854414699_uhbq",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txresp_bot_c3_noedit_acc_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (300 USD).",
+        "createdAt": "2026-11-16T18:40:14.774Z",
+        "read": false,
+        "transactionId": "bot_c3_noedit_acc_1794854389896",
+        "meta": {
+          "amount": 300,
+          "currency": "USD",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_rej_0_1794854389896_REJECTED",
+        "type": "TRANSACTION_REJECTED",
+        "title": "❌ تم رفض معاملة مالية جديدة",
+        "message": "رفض @bot_w1d_389896 معاملة مالية جديدة بمبلغ (210 AED).",
+        "createdAt": "2026-11-16T18:40:14.097Z",
+        "read": false,
+        "transactionId": "bot_c2_rej_0_1794854389896",
+        "meta": {
+          "amount": 210,
+          "currency": "AED",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_appr_0_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (190 EUR).",
+        "createdAt": "2026-11-16T18:40:13.323Z",
+        "read": false,
+        "transactionId": "bot_c2_appr_0_1794854389896",
+        "meta": {
+          "amount": 190,
+          "currency": "EUR",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_due_0_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (220 SAR).",
+        "createdAt": "2026-11-16T18:40:12.742Z",
+        "read": false,
+        "transactionId": "bot_c1_due_0_1794854389896",
+        "meta": {
+          "amount": 220,
+          "currency": "SAR",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_nodue_0_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (180 USD).",
+        "createdAt": "2026-11-16T18:40:12.296Z",
+        "read": false,
+        "transactionId": "bot_c1_nodue_0_1794854389896",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
         }
       }
     ],
-    "usr_1794851504379_lywv": [
+    "usr_1794854412201_z4su": [
       {
-        "id": "freq_freq_1794851504426_pu7pml",
+        "id": "mod_req_bot_screenshot_mod_0_1794854389896",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w1d_389896 طلب تعديل بمبلغ (5000 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.430Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_0_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txresp_bot_c4_float_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (10000000 LBP).",
+        "createdAt": "2026-11-16T18:40:15.380Z",
+        "read": false,
+        "transactionId": "bot_c4_float_1794854389896",
+        "meta": {
+          "amount": 10000000,
+          "currency": "LBP",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c4_part_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (100 EUR).",
+        "createdAt": "2026-11-16T18:40:15.283Z",
+        "read": false,
+        "transactionId": "bot_c4_part_1794854389896",
+        "meta": {
+          "amount": 100,
+          "currency": "EUR",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "mod_req_tx_mirror_1794854414699_uhbq",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w1d_389896 طلب تعديل بمبلغ (200 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:14.785Z",
+        "read": false,
+        "transactionId": "tx_mirror_1794854414699_uhbq",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txresp_bot_c3_noedit_acc_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (300 USD).",
+        "createdAt": "2026-11-16T18:40:14.774Z",
+        "read": false,
+        "transactionId": "bot_c3_noedit_acc_1794854389896",
+        "meta": {
+          "amount": 300,
+          "currency": "USD",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_rej_0_1794854389896_REJECTED",
+        "type": "TRANSACTION_REJECTED",
+        "title": "❌ تم رفض معاملة مالية جديدة",
+        "message": "رفض @bot_w1d_389896 معاملة مالية جديدة بمبلغ (210 AED).",
+        "createdAt": "2026-11-16T18:40:14.097Z",
+        "read": false,
+        "transactionId": "bot_c2_rej_0_1794854389896",
+        "meta": {
+          "amount": 210,
+          "currency": "AED",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_appr_0_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (190 EUR).",
+        "createdAt": "2026-11-16T18:40:13.323Z",
+        "read": false,
+        "transactionId": "bot_c2_appr_0_1794854389896",
+        "meta": {
+          "amount": 190,
+          "currency": "EUR",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_due_0_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (220 SAR).",
+        "createdAt": "2026-11-16T18:40:12.742Z",
+        "read": false,
+        "transactionId": "bot_c1_due_0_1794854389896",
+        "meta": {
+          "amount": 220,
+          "currency": "SAR",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_nodue_0_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w1d_389896 على معاملة مالية جديدة بمبلغ (180 USD).",
+        "createdAt": "2026-11-16T18:40:12.296Z",
+        "read": false,
+        "transactionId": "bot_c1_nodue_0_1794854389896",
+        "meta": {
+          "amount": 180,
+          "currency": "USD",
+          "contactName": "@bot_w1d_389896",
+          "counterUsername": "bot_w1d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "bot_w2d_389896": [
+      {
+        "id": "mod_acc_bot_screenshot_mod_1_1794854389896_1794854415499",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w2c_389896 على طلب تعديل بمبلغ (5000 IQD).",
+        "createdAt": "2026-11-16T18:40:15.499Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_1_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w2c_389896",
+          "counterUsername": "bot_w2c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txpend_bot_screenshot_mod_1_1794854389896",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @bot_w2c_389896 معاملة مالية جديدة بمبلغ (50 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.473Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_1_1794854389896",
+        "meta": {
+          "amount": 50,
+          "currency": "IQD",
+          "contactName": "@bot_w2c_389896",
+          "counterUsername": "bot_w2c_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "mod_rej_bot_c3_noedit_rej_1794854389896_1794854414884",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "❌ تم رفض طلب تعديل",
+        "message": "رفض @bot_w2c_389896 طلب تعديل بمبلغ (350 USD).",
+        "createdAt": "2026-11-16T18:40:14.885Z",
+        "read": false,
+        "transactionId": "bot_c3_noedit_rej_1794854389896",
+        "meta": {
+          "amount": 350,
+          "currency": "USD",
+          "contactName": "@bot_w2c_389896",
+          "counterUsername": "bot_w2c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      }
+    ],
+    "usr_1794854412212_i1xo": [
+      {
+        "id": "mod_acc_bot_screenshot_mod_1_1794854389896_1794854415499",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w2c_389896 على طلب تعديل بمبلغ (5000 IQD).",
+        "createdAt": "2026-11-16T18:40:15.500Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_1_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w2c_389896",
+          "counterUsername": "bot_w2c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txpend_bot_screenshot_mod_1_1794854389896",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @bot_w2c_389896 معاملة مالية جديدة بمبلغ (50 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.473Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_1_1794854389896",
+        "meta": {
+          "amount": 50,
+          "currency": "IQD",
+          "contactName": "@bot_w2c_389896",
+          "counterUsername": "bot_w2c_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "mod_rej_bot_c3_noedit_rej_1794854389896_1794854414884",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "❌ تم رفض طلب تعديل",
+        "message": "رفض @bot_w2c_389896 طلب تعديل بمبلغ (350 USD).",
+        "createdAt": "2026-11-16T18:40:14.885Z",
+        "read": false,
+        "transactionId": "bot_c3_noedit_rej_1794854389896",
+        "meta": {
+          "amount": 350,
+          "currency": "USD",
+          "contactName": "@bot_w2c_389896",
+          "counterUsername": "bot_w2c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      }
+    ],
+    "bot_w2c_389896": [
+      {
+        "id": "mod_req_bot_screenshot_mod_1_1794854389896",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w2d_389896 طلب تعديل بمبلغ (5000 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.483Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_1_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "mod_req_tx_mirror_1794854414798_sj8e",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w2d_389896 طلب تعديل بمبلغ (350 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:14.877Z",
+        "read": false,
+        "transactionId": "tx_mirror_1794854414798_sj8e",
+        "meta": {
+          "amount": 350,
+          "currency": "USD",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txresp_bot_c3_noedit_rej_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w2d_389896 على معاملة مالية جديدة بمبلغ (500 USD).",
+        "createdAt": "2026-11-16T18:40:14.870Z",
+        "read": false,
+        "transactionId": "bot_c3_noedit_rej_1794854389896",
+        "meta": {
+          "amount": 500,
+          "currency": "USD",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_rej_1_1794854389896_REJECTED",
+        "type": "TRANSACTION_REJECTED",
+        "title": "❌ تم رفض معاملة مالية جديدة",
+        "message": "رفض @bot_w2d_389896 معاملة مالية جديدة بمبلغ (235 TRY).",
+        "createdAt": "2026-11-16T18:40:14.292Z",
+        "read": false,
+        "transactionId": "bot_c2_rej_1_1794854389896",
+        "meta": {
+          "amount": 235,
+          "currency": "TRY",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_appr_1_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w2d_389896 على معاملة مالية جديدة بمبلغ (210 GBP).",
+        "createdAt": "2026-11-16T18:40:13.519Z",
+        "read": false,
+        "transactionId": "bot_c2_appr_1_1794854389896",
+        "meta": {
+          "amount": 210,
+          "currency": "GBP",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_due_1_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w2d_389896 على معاملة مالية جديدة بمبلغ (250 AED).",
+        "createdAt": "2026-11-16T18:40:12.857Z",
+        "read": false,
+        "transactionId": "bot_c1_due_1_1794854389896",
+        "meta": {
+          "amount": 250,
+          "currency": "AED",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_nodue_1_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w2d_389896 على معاملة مالية جديدة بمبلغ (6000000 LBP).",
+        "createdAt": "2026-11-16T18:40:12.405Z",
+        "read": false,
+        "transactionId": "bot_c1_nodue_1_1794854389896",
+        "meta": {
+          "amount": 6000000,
+          "currency": "LBP",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "usr_1794854412208_4rul": [
+      {
+        "id": "mod_req_bot_screenshot_mod_1_1794854389896",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w2d_389896 طلب تعديل بمبلغ (5000 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.483Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_1_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "mod_req_tx_mirror_1794854414798_sj8e",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w2d_389896 طلب تعديل بمبلغ (350 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:14.877Z",
+        "read": false,
+        "transactionId": "tx_mirror_1794854414798_sj8e",
+        "meta": {
+          "amount": 350,
+          "currency": "USD",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txresp_bot_c3_noedit_rej_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w2d_389896 على معاملة مالية جديدة بمبلغ (500 USD).",
+        "createdAt": "2026-11-16T18:40:14.870Z",
+        "read": false,
+        "transactionId": "bot_c3_noedit_rej_1794854389896",
+        "meta": {
+          "amount": 500,
+          "currency": "USD",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_rej_1_1794854389896_REJECTED",
+        "type": "TRANSACTION_REJECTED",
+        "title": "❌ تم رفض معاملة مالية جديدة",
+        "message": "رفض @bot_w2d_389896 معاملة مالية جديدة بمبلغ (235 TRY).",
+        "createdAt": "2026-11-16T18:40:14.292Z",
+        "read": false,
+        "transactionId": "bot_c2_rej_1_1794854389896",
+        "meta": {
+          "amount": 235,
+          "currency": "TRY",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_appr_1_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w2d_389896 على معاملة مالية جديدة بمبلغ (210 GBP).",
+        "createdAt": "2026-11-16T18:40:13.519Z",
+        "read": false,
+        "transactionId": "bot_c2_appr_1_1794854389896",
+        "meta": {
+          "amount": 210,
+          "currency": "GBP",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_due_1_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w2d_389896 على معاملة مالية جديدة بمبلغ (250 AED).",
+        "createdAt": "2026-11-16T18:40:12.857Z",
+        "read": false,
+        "transactionId": "bot_c1_due_1_1794854389896",
+        "meta": {
+          "amount": 250,
+          "currency": "AED",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_nodue_1_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w2d_389896 على معاملة مالية جديدة بمبلغ (6000000 LBP).",
+        "createdAt": "2026-11-16T18:40:12.405Z",
+        "read": false,
+        "transactionId": "bot_c1_nodue_1_1794854389896",
+        "meta": {
+          "amount": 6000000,
+          "currency": "LBP",
+          "contactName": "@bot_w2d_389896",
+          "counterUsername": "bot_w2d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "bot_w3d_389896": [
+      {
+        "id": "mod_acc_bot_screenshot_mod_2_1794854389896_1794854415550",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w3c_389896 على طلب تعديل بمبلغ (5000 IQD).",
+        "createdAt": "2026-11-16T18:40:15.550Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_2_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w3c_389896",
+          "counterUsername": "bot_w3c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txpend_bot_screenshot_mod_2_1794854389896",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @bot_w3c_389896 معاملة مالية جديدة بمبلغ (50 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.523Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_2_1794854389896",
+        "meta": {
+          "amount": 50,
+          "currency": "IQD",
+          "contactName": "@bot_w3c_389896",
+          "counterUsername": "bot_w3c_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "mod_acc_bot_c3_edit_acc_1794854389896_1794854415046",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w3c_389896 على طلب تعديل بمبلغ (12000000 LBP).",
+        "createdAt": "2026-11-16T18:40:15.046Z",
+        "read": false,
+        "transactionId": "bot_c3_edit_acc_1794854389896",
+        "meta": {
+          "amount": 12000000,
+          "currency": "LBP",
+          "contactName": "@bot_w3c_389896",
+          "counterUsername": "bot_w3c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      }
+    ],
+    "usr_1794854412220_2w3q": [
+      {
+        "id": "mod_acc_bot_screenshot_mod_2_1794854389896_1794854415550",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w3c_389896 على طلب تعديل بمبلغ (5000 IQD).",
+        "createdAt": "2026-11-16T18:40:15.550Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_2_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w3c_389896",
+          "counterUsername": "bot_w3c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txpend_bot_screenshot_mod_2_1794854389896",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @bot_w3c_389896 معاملة مالية جديدة بمبلغ (50 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.524Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_2_1794854389896",
+        "meta": {
+          "amount": 50,
+          "currency": "IQD",
+          "contactName": "@bot_w3c_389896",
+          "counterUsername": "bot_w3c_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "mod_acc_bot_c3_edit_acc_1794854389896_1794854415046",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w3c_389896 على طلب تعديل بمبلغ (12000000 LBP).",
+        "createdAt": "2026-11-16T18:40:15.046Z",
+        "read": false,
+        "transactionId": "bot_c3_edit_acc_1794854389896",
+        "meta": {
+          "amount": 12000000,
+          "currency": "LBP",
+          "contactName": "@bot_w3c_389896",
+          "counterUsername": "bot_w3c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      }
+    ],
+    "bot_w3c_389896": [
+      {
+        "id": "mod_req_bot_screenshot_mod_2_1794854389896",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w3d_389896 طلب تعديل بمبلغ (5000 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.535Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_2_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "mod_req_tx_mirror_1794854414890_z589",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w3d_389896 طلب تعديل بمبلغ (12000000 LBP) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.036Z",
+        "read": false,
+        "transactionId": "tx_mirror_1794854414890_z589",
+        "meta": {
+          "amount": 12000000,
+          "currency": "LBP",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txresp_bot_c3_edit_acc_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w3d_389896 على معاملة مالية جديدة بمبلغ (15000000 LBP).",
+        "createdAt": "2026-11-16T18:40:15.024Z",
+        "read": false,
+        "transactionId": "bot_c3_edit_acc_1794854389896",
+        "meta": {
+          "amount": 15000000,
+          "currency": "LBP",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_rej_2_1794854389896_REJECTED",
+        "type": "TRANSACTION_REJECTED",
+        "title": "❌ تم رفض معاملة مالية جديدة",
+        "message": "رفض @bot_w3d_389896 معاملة مالية جديدة بمبلغ (260 EGP).",
+        "createdAt": "2026-11-16T18:40:14.491Z",
+        "read": false,
+        "transactionId": "bot_c2_rej_2_1794854389896",
+        "meta": {
+          "amount": 260,
+          "currency": "EGP",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_appr_2_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w3d_389896 على معاملة مالية جديدة بمبلغ (230 SAR).",
+        "createdAt": "2026-11-16T18:40:13.706Z",
+        "read": false,
+        "transactionId": "bot_c2_appr_2_1794854389896",
+        "meta": {
+          "amount": 230,
+          "currency": "SAR",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_due_2_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w3d_389896 على معاملة مالية جديدة بمبلغ (280 TRY).",
+        "createdAt": "2026-11-16T18:40:12.973Z",
+        "read": false,
+        "transactionId": "bot_c1_due_2_1794854389896",
+        "meta": {
+          "amount": 280,
+          "currency": "TRY",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_nodue_2_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w3d_389896 على معاملة مالية جديدة بمبلغ (220 EUR).",
+        "createdAt": "2026-11-16T18:40:12.517Z",
+        "read": false,
+        "transactionId": "bot_c1_nodue_2_1794854389896",
+        "meta": {
+          "amount": 220,
+          "currency": "EUR",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "usr_1794854412216_nnh2": [
+      {
+        "id": "mod_req_bot_screenshot_mod_2_1794854389896",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w3d_389896 طلب تعديل بمبلغ (5000 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.535Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_2_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "mod_req_tx_mirror_1794854414890_z589",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w3d_389896 طلب تعديل بمبلغ (12000000 LBP) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.036Z",
+        "read": false,
+        "transactionId": "tx_mirror_1794854414890_z589",
+        "meta": {
+          "amount": 12000000,
+          "currency": "LBP",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txresp_bot_c3_edit_acc_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w3d_389896 على معاملة مالية جديدة بمبلغ (15000000 LBP).",
+        "createdAt": "2026-11-16T18:40:15.024Z",
+        "read": false,
+        "transactionId": "bot_c3_edit_acc_1794854389896",
+        "meta": {
+          "amount": 15000000,
+          "currency": "LBP",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_rej_2_1794854389896_REJECTED",
+        "type": "TRANSACTION_REJECTED",
+        "title": "❌ تم رفض معاملة مالية جديدة",
+        "message": "رفض @bot_w3d_389896 معاملة مالية جديدة بمبلغ (260 EGP).",
+        "createdAt": "2026-11-16T18:40:14.491Z",
+        "read": false,
+        "transactionId": "bot_c2_rej_2_1794854389896",
+        "meta": {
+          "amount": 260,
+          "currency": "EGP",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_appr_2_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w3d_389896 على معاملة مالية جديدة بمبلغ (230 SAR).",
+        "createdAt": "2026-11-16T18:40:13.706Z",
+        "read": false,
+        "transactionId": "bot_c2_appr_2_1794854389896",
+        "meta": {
+          "amount": 230,
+          "currency": "SAR",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_due_2_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w3d_389896 على معاملة مالية جديدة بمبلغ (280 TRY).",
+        "createdAt": "2026-11-16T18:40:12.973Z",
+        "read": false,
+        "transactionId": "bot_c1_due_2_1794854389896",
+        "meta": {
+          "amount": 280,
+          "currency": "TRY",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_nodue_2_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w3d_389896 على معاملة مالية جديدة بمبلغ (220 EUR).",
+        "createdAt": "2026-11-16T18:40:12.517Z",
+        "read": false,
+        "transactionId": "bot_c1_nodue_2_1794854389896",
+        "meta": {
+          "amount": 220,
+          "currency": "EUR",
+          "contactName": "@bot_w3d_389896",
+          "counterUsername": "bot_w3d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "bot_w4d_389896": [
+      {
+        "id": "mod_acc_bot_screenshot_mod_3_1794854389896_1794854415602",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w4c_389896 على طلب تعديل بمبلغ (5000 IQD).",
+        "createdAt": "2026-11-16T18:40:15.602Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_3_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w4c_389896",
+          "counterUsername": "bot_w4c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txpend_bot_screenshot_mod_3_1794854389896",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @bot_w4c_389896 معاملة مالية جديدة بمبلغ (50 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.573Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_3_1794854389896",
+        "meta": {
+          "amount": 50,
+          "currency": "IQD",
+          "contactName": "@bot_w4c_389896",
+          "counterUsername": "bot_w4c_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "mod_rej_bot_c3_edit_rej_1794854389896_1794854415206",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "❌ تم رفض طلب تعديل",
+        "message": "رفض @bot_w4c_389896 طلب تعديل بمبلغ (300 SAR).",
+        "createdAt": "2026-11-16T18:40:15.206Z",
+        "read": false,
+        "transactionId": "bot_c3_edit_rej_1794854389896",
+        "meta": {
+          "amount": 300,
+          "currency": "SAR",
+          "contactName": "@bot_w4c_389896",
+          "counterUsername": "bot_w4c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      }
+    ],
+    "usr_1794854412229_rq21": [
+      {
+        "id": "mod_acc_bot_screenshot_mod_3_1794854389896_1794854415602",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @bot_w4c_389896 على طلب تعديل بمبلغ (5000 IQD).",
+        "createdAt": "2026-11-16T18:40:15.602Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_3_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w4c_389896",
+          "counterUsername": "bot_w4c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txpend_bot_screenshot_mod_3_1794854389896",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @bot_w4c_389896 معاملة مالية جديدة بمبلغ (50 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.573Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_3_1794854389896",
+        "meta": {
+          "amount": 50,
+          "currency": "IQD",
+          "contactName": "@bot_w4c_389896",
+          "counterUsername": "bot_w4c_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "mod_rej_bot_c3_edit_rej_1794854389896_1794854415206",
+        "type": "DEBT_MODIFICATION_REJECTED",
+        "title": "❌ تم رفض طلب تعديل",
+        "message": "رفض @bot_w4c_389896 طلب تعديل بمبلغ (300 SAR).",
+        "createdAt": "2026-11-16T18:40:15.206Z",
+        "read": false,
+        "transactionId": "bot_c3_edit_rej_1794854389896",
+        "meta": {
+          "amount": 300,
+          "currency": "SAR",
+          "contactName": "@bot_w4c_389896",
+          "counterUsername": "bot_w4c_389896",
+          "requestKind": "MODIFICATION"
+        }
+      }
+    ],
+    "bot_w4c_389896": [
+      {
+        "id": "mod_req_bot_screenshot_mod_3_1794854389896",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w4d_389896 طلب تعديل بمبلغ (5000 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.583Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_3_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "mod_req_tx_mirror_1794854415052_ze6d",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w4d_389896 طلب تعديل بمبلغ (300 SAR) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.196Z",
+        "read": false,
+        "transactionId": "tx_mirror_1794854415052_ze6d",
+        "meta": {
+          "amount": 300,
+          "currency": "SAR",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txresp_bot_c3_edit_rej_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w4d_389896 على معاملة مالية جديدة بمبلغ (450 SAR).",
+        "createdAt": "2026-11-16T18:40:15.187Z",
+        "read": false,
+        "transactionId": "bot_c3_edit_rej_1794854389896",
+        "meta": {
+          "amount": 450,
+          "currency": "SAR",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_rej_3_1794854389896_REJECTED",
+        "type": "TRANSACTION_REJECTED",
+        "title": "❌ تم رفض معاملة مالية جديدة",
+        "message": "رفض @bot_w4d_389896 معاملة مالية جديدة بمبلغ (285 JOD).",
+        "createdAt": "2026-11-16T18:40:14.692Z",
+        "read": false,
+        "transactionId": "bot_c2_rej_3_1794854389896",
+        "meta": {
+          "amount": 285,
+          "currency": "JOD",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_appr_3_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w4d_389896 على معاملة مالية جديدة بمبلغ (250 AED).",
+        "createdAt": "2026-11-16T18:40:13.902Z",
+        "read": false,
+        "transactionId": "bot_c2_appr_3_1794854389896",
+        "meta": {
+          "amount": 250,
+          "currency": "AED",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_due_3_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w4d_389896 على معاملة مالية جديدة بمبلغ (310 EGP).",
+        "createdAt": "2026-11-16T18:40:13.087Z",
+        "read": false,
+        "transactionId": "bot_c1_due_3_1794854389896",
+        "meta": {
+          "amount": 310,
+          "currency": "EGP",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_nodue_3_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w4d_389896 على معاملة مالية جديدة بمبلغ (240 GBP).",
+        "createdAt": "2026-11-16T18:40:12.630Z",
+        "read": false,
+        "transactionId": "bot_c1_nodue_3_1794854389896",
+        "meta": {
+          "amount": 240,
+          "currency": "GBP",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "usr_1794854412223_sg8x": [
+      {
+        "id": "mod_req_bot_screenshot_mod_3_1794854389896",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w4d_389896 طلب تعديل بمبلغ (5000 IQD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.583Z",
+        "read": false,
+        "transactionId": "bot_screenshot_mod_3_1794854389896",
+        "meta": {
+          "amount": 5000,
+          "currency": "IQD",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "mod_req_tx_mirror_1794854415052_ze6d",
+        "type": "DEBT_MODIFICATION_REQUESTED",
+        "title": "📩 لديك طلب تعديل جديد",
+        "message": "أرسل لك @bot_w4d_389896 طلب تعديل بمبلغ (300 SAR) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:15.196Z",
+        "read": false,
+        "transactionId": "tx_mirror_1794854415052_ze6d",
+        "meta": {
+          "amount": 300,
+          "currency": "SAR",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "txresp_bot_c3_edit_rej_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w4d_389896 على معاملة مالية جديدة بمبلغ (450 SAR).",
+        "createdAt": "2026-11-16T18:40:15.187Z",
+        "read": false,
+        "transactionId": "bot_c3_edit_rej_1794854389896",
+        "meta": {
+          "amount": 450,
+          "currency": "SAR",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_rej_3_1794854389896_REJECTED",
+        "type": "TRANSACTION_REJECTED",
+        "title": "❌ تم رفض معاملة مالية جديدة",
+        "message": "رفض @bot_w4d_389896 معاملة مالية جديدة بمبلغ (285 JOD).",
+        "createdAt": "2026-11-16T18:40:14.692Z",
+        "read": false,
+        "transactionId": "bot_c2_rej_3_1794854389896",
+        "meta": {
+          "amount": 285,
+          "currency": "JOD",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c2_appr_3_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w4d_389896 على معاملة مالية جديدة بمبلغ (250 AED).",
+        "createdAt": "2026-11-16T18:40:13.902Z",
+        "read": false,
+        "transactionId": "bot_c2_appr_3_1794854389896",
+        "meta": {
+          "amount": 250,
+          "currency": "AED",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_due_3_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w4d_389896 على معاملة مالية جديدة بمبلغ (310 EGP).",
+        "createdAt": "2026-11-16T18:40:13.087Z",
+        "read": false,
+        "transactionId": "bot_c1_due_3_1794854389896",
+        "meta": {
+          "amount": 310,
+          "currency": "EGP",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_bot_c1_nodue_3_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @bot_w4d_389896 على معاملة مالية جديدة بمبلغ (240 GBP).",
+        "createdAt": "2026-11-16T18:40:12.630Z",
+        "read": false,
+        "transactionId": "bot_c1_nodue_3_1794854389896",
+        "meta": {
+          "amount": 240,
+          "currency": "GBP",
+          "contactName": "@bot_w4d_389896",
+          "counterUsername": "bot_w4d_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "bot_fr_target_0_389896": [
+      {
+        "id": "freq_freq_1794854415655_a8yzr8",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
-        "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-16T17:51:44.426Z",
+        "message": "قام @bot_fr_snd_0_4_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.655Z",
         "read": false,
         "meta": {
-          "contactName": "حساب محذوف",
-          "isDeletedPeerSnapshot": true
+          "counterUsername": "bot_fr_snd_0_4_389896",
+          "contactName": "@bot_fr_snd_0_4_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415646_xjc7pm",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_0_3_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.646Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_0_3_389896",
+          "contactName": "@bot_fr_snd_0_3_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415636_14now4",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_0_2_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.636Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_0_2_389896",
+          "contactName": "@bot_fr_snd_0_2_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415624_ipta08",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_0_1_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.624Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_0_1_389896",
+          "contactName": "@bot_fr_snd_0_1_389896"
+        }
+      }
+    ],
+    "usr_1794854415616_jsay": [
+      {
+        "id": "freq_freq_1794854415655_a8yzr8",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_0_4_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.655Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_0_4_389896",
+          "contactName": "@bot_fr_snd_0_4_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415646_xjc7pm",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_0_3_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.646Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_0_3_389896",
+          "contactName": "@bot_fr_snd_0_3_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415636_14now4",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_0_2_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.636Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_0_2_389896",
+          "contactName": "@bot_fr_snd_0_2_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415624_ipta08",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_0_1_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.624Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_0_1_389896",
+          "contactName": "@bot_fr_snd_0_1_389896"
+        }
+      }
+    ],
+    "bot_fr_snd_0_4_389896": [
+      {
+        "id": "freq_acc_freq_1794854415655_a8yzr8",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @bot_fr_target_0_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.684Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_target_0_389896",
+          "contactName": "@bot_fr_target_0_389896"
+        }
+      }
+    ],
+    "usr_1794854415651_qqla": [
+      {
+        "id": "freq_acc_freq_1794854415655_a8yzr8",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @bot_fr_target_0_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.684Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_target_0_389896",
+          "contactName": "@bot_fr_target_0_389896"
+        }
+      }
+    ],
+    "bot_fr_target_1_389896": [
+      {
+        "id": "freq_freq_1794854415745_wvgj69",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_1_4_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.745Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_1_4_389896",
+          "contactName": "@bot_fr_snd_1_4_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415735_jvxcq4",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_1_3_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.735Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_1_3_389896",
+          "contactName": "@bot_fr_snd_1_3_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415722_vhm6pv",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_1_2_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.722Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_1_2_389896",
+          "contactName": "@bot_fr_snd_1_2_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415709_z514g7",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_1_1_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.709Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_1_1_389896",
+          "contactName": "@bot_fr_snd_1_1_389896"
+        }
+      }
+    ],
+    "usr_1794854415700_24qq": [
+      {
+        "id": "freq_freq_1794854415745_wvgj69",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_1_4_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.745Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_1_4_389896",
+          "contactName": "@bot_fr_snd_1_4_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415735_jvxcq4",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_1_3_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.735Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_1_3_389896",
+          "contactName": "@bot_fr_snd_1_3_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415722_vhm6pv",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_1_2_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.722Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_1_2_389896",
+          "contactName": "@bot_fr_snd_1_2_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415709_z514g7",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_1_1_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.709Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_1_1_389896",
+          "contactName": "@bot_fr_snd_1_1_389896"
+        }
+      }
+    ],
+    "bot_fr_snd_1_4_389896": [
+      {
+        "id": "freq_acc_freq_1794854415745_wvgj69",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @bot_fr_target_1_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.774Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_target_1_389896",
+          "contactName": "@bot_fr_target_1_389896"
+        }
+      }
+    ],
+    "usr_1794854415741_04pi": [
+      {
+        "id": "freq_acc_freq_1794854415745_wvgj69",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @bot_fr_target_1_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.774Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_target_1_389896",
+          "contactName": "@bot_fr_target_1_389896"
+        }
+      }
+    ],
+    "bot_fr_target_2_389896": [
+      {
+        "id": "freq_freq_1794854415833_xtdy6k",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_2_4_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.833Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_2_4_389896",
+          "contactName": "@bot_fr_snd_2_4_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415821_8yepj0",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_2_3_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.821Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_2_3_389896",
+          "contactName": "@bot_fr_snd_2_3_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415810_7tcumg",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_2_2_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.810Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_2_2_389896",
+          "contactName": "@bot_fr_snd_2_2_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415800_9rhaps",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_2_1_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.800Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_2_1_389896",
+          "contactName": "@bot_fr_snd_2_1_389896"
+        }
+      }
+    ],
+    "usr_1794854415790_r11f": [
+      {
+        "id": "freq_freq_1794854415833_xtdy6k",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_2_4_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.833Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_2_4_389896",
+          "contactName": "@bot_fr_snd_2_4_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415821_8yepj0",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_2_3_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.821Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_2_3_389896",
+          "contactName": "@bot_fr_snd_2_3_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415810_7tcumg",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_2_2_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.810Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_2_2_389896",
+          "contactName": "@bot_fr_snd_2_2_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415800_9rhaps",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_2_1_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.800Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_2_1_389896",
+          "contactName": "@bot_fr_snd_2_1_389896"
+        }
+      }
+    ],
+    "bot_fr_snd_2_4_389896": [
+      {
+        "id": "freq_acc_freq_1794854415833_xtdy6k",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @bot_fr_target_2_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.855Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_target_2_389896",
+          "contactName": "@bot_fr_target_2_389896"
+        }
+      }
+    ],
+    "usr_1794854415828_j4q8": [
+      {
+        "id": "freq_acc_freq_1794854415833_xtdy6k",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @bot_fr_target_2_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.855Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_target_2_389896",
+          "contactName": "@bot_fr_target_2_389896"
+        }
+      }
+    ],
+    "bot_fr_target_3_389896": [
+      {
+        "id": "freq_freq_1794854415917_r0ov6c",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_3_4_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.917Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_3_4_389896",
+          "contactName": "@bot_fr_snd_3_4_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415904_695269",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_3_3_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.904Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_3_3_389896",
+          "contactName": "@bot_fr_snd_3_3_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415894_6qqegp",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_3_2_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.894Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_3_2_389896",
+          "contactName": "@bot_fr_snd_3_2_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415884_509ymi",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_3_1_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.884Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_3_1_389896",
+          "contactName": "@bot_fr_snd_3_1_389896"
+        }
+      }
+    ],
+    "usr_1794854415870_27vs": [
+      {
+        "id": "freq_freq_1794854415917_r0ov6c",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_3_4_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.917Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_3_4_389896",
+          "contactName": "@bot_fr_snd_3_4_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415904_695269",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_3_3_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.904Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_3_3_389896",
+          "contactName": "@bot_fr_snd_3_3_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415894_6qqegp",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_3_2_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.894Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_3_2_389896",
+          "contactName": "@bot_fr_snd_3_2_389896"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415884_509ymi",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @bot_fr_snd_3_1_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.884Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_snd_3_1_389896",
+          "contactName": "@bot_fr_snd_3_1_389896"
+        }
+      }
+    ],
+    "bot_fr_snd_3_4_389896": [
+      {
+        "id": "freq_acc_freq_1794854415917_r0ov6c",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @bot_fr_target_3_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.950Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_target_3_389896",
+          "contactName": "@bot_fr_target_3_389896"
+        }
+      }
+    ],
+    "usr_1794854415911_80xw": [
+      {
+        "id": "freq_acc_freq_1794854415917_r0ov6c",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @bot_fr_target_3_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.950Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "bot_fr_target_3_389896",
+          "contactName": "@bot_fr_target_3_389896"
+        }
+      }
+    ],
+    "min_live_b_389896": [
+      {
+        "id": "txpend_tx_live_debt_1794854416016",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @min_live_a_389896 معاملة مالية جديدة بمبلغ (20 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:16.031Z",
+        "read": false,
+        "transactionId": "tx_live_debt_1794854416016",
+        "meta": {
+          "amount": 20,
+          "currency": "USD",
+          "contactName": "@min_live_a_389896",
+          "counterUsername": "min_live_a_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_live_005_1794854416001",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @min_live_a_389896 معاملة مالية جديدة بمبلغ (0.05 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:16.014Z",
+        "read": false,
+        "transactionId": "tx_live_005_1794854416001",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@min_live_a_389896",
+          "counterUsername": "min_live_a_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415977_72nxzk",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @min_live_a_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.977Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "min_live_a_389896",
+          "contactName": "@min_live_a_389896"
+        }
+      }
+    ],
+    "usr_1794854415972_sx1f": [
+      {
+        "id": "txpend_tx_live_debt_1794854416016",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @min_live_a_389896 معاملة مالية جديدة بمبلغ (20 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:16.031Z",
+        "read": false,
+        "transactionId": "tx_live_debt_1794854416016",
+        "meta": {
+          "amount": 20,
+          "currency": "USD",
+          "contactName": "@min_live_a_389896",
+          "counterUsername": "min_live_a_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_live_005_1794854416001",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @min_live_a_389896 معاملة مالية جديدة بمبلغ (0.05 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T18:40:16.014Z",
+        "read": false,
+        "transactionId": "tx_live_005_1794854416001",
+        "meta": {
+          "amount": 0.05,
+          "currency": "USD",
+          "contactName": "@min_live_a_389896",
+          "counterUsername": "min_live_a_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "freq_freq_1794854415977_72nxzk",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @min_live_a_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.977Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "min_live_a_389896",
+          "contactName": "@min_live_a_389896"
+        }
+      }
+    ],
+    "min_live_a_389896": [
+      {
+        "id": "freq_acc_freq_1794854415977_72nxzk",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @min_live_b_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.987Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "min_live_b_389896",
+          "contactName": "@min_live_b_389896"
+        }
+      }
+    ],
+    "usr_1794854415965_betz": [
+      {
+        "id": "freq_acc_freq_1794854415977_72nxzk",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @min_live_b_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:15.987Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "min_live_b_389896",
+          "contactName": "@min_live_b_389896"
+        }
+      }
+    ],
+    "stl_deb_389896": [
+      {
+        "id": "txresp_tx-settle-claim-multi-99-1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول طلب سداد كلي",
+        "message": "وافق @stl_cred_389896 على طلب سداد كلي بمبلغ (99 USD).",
+        "createdAt": "2026-11-16T18:40:16.592Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-multi-99-1794854389896",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@stl_cred_389896",
+          "counterUsername": "stl_cred_389896",
+          "requestKind": "FULL_SETTLEMENT"
+        }
+      },
+      {
+        "id": "txresp_tx-settle-claim-99-1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول طلب سداد كلي",
+        "message": "وافق @stl_cred_389896 على طلب سداد كلي بمبلغ (99 USD).",
+        "createdAt": "2026-11-16T18:40:16.318Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-99-1794854389896",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@stl_cred_389896",
+          "counterUsername": "stl_cred_389896",
+          "requestKind": "FULL_SETTLEMENT"
+        }
+      },
+      {
+        "id": "freq_freq_1794854416121_t5409w",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @stl_cred_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:16.121Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "stl_cred_389896",
+          "contactName": "@stl_cred_389896"
+        }
+      }
+    ],
+    "usr_1794854416113_2gm8": [
+      {
+        "id": "txresp_tx-settle-claim-multi-99-1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول طلب سداد كلي",
+        "message": "وافق @stl_cred_389896 على طلب سداد كلي بمبلغ (99 USD).",
+        "createdAt": "2026-11-16T18:40:16.592Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-multi-99-1794854389896",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@stl_cred_389896",
+          "counterUsername": "stl_cred_389896",
+          "requestKind": "FULL_SETTLEMENT"
+        }
+      },
+      {
+        "id": "txresp_tx-settle-claim-99-1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول طلب سداد كلي",
+        "message": "وافق @stl_cred_389896 على طلب سداد كلي بمبلغ (99 USD).",
+        "createdAt": "2026-11-16T18:40:16.318Z",
+        "read": false,
+        "transactionId": "tx-settle-claim-99-1794854389896",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@stl_cred_389896",
+          "counterUsername": "stl_cred_389896",
+          "requestKind": "FULL_SETTLEMENT"
+        }
+      },
+      {
+        "id": "freq_freq_1794854416121_t5409w",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @stl_cred_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:16.121Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "stl_cred_389896",
+          "contactName": "@stl_cred_389896"
+        }
+      }
+    ],
+    "stl_cred_389896": [
+      {
+        "id": "txresp_tx_multi_50_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @stl_deb_389896 على معاملة مالية جديدة بمبلغ (50 USD).",
+        "createdAt": "2026-11-16T18:40:16.496Z",
+        "read": false,
+        "transactionId": "tx_multi_50_1794854389896",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@stl_deb_389896",
+          "counterUsername": "stl_deb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_tx_multi_99_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @stl_deb_389896 على معاملة مالية جديدة بمبلغ (99 USD).",
+        "createdAt": "2026-11-16T18:40:16.411Z",
+        "read": false,
+        "transactionId": "tx_multi_99_1794854389896",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@stl_deb_389896",
+          "counterUsername": "stl_deb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_tx_stl_99_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @stl_deb_389896 على معاملة مالية جديدة بمبلغ (99 USD).",
+        "createdAt": "2026-11-16T18:40:16.215Z",
+        "read": false,
+        "transactionId": "tx_stl_99_1794854389896",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@stl_deb_389896",
+          "counterUsername": "stl_deb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "freq_acc_freq_1794854416121_t5409w",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @stl_deb_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:16.130Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "stl_deb_389896",
+          "contactName": "@stl_deb_389896"
+        }
+      }
+    ],
+    "usr_1794854416107_2o4m": [
+      {
+        "id": "txresp_tx_multi_50_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @stl_deb_389896 على معاملة مالية جديدة بمبلغ (50 USD).",
+        "createdAt": "2026-11-16T18:40:16.496Z",
+        "read": false,
+        "transactionId": "tx_multi_50_1794854389896",
+        "meta": {
+          "amount": 50,
+          "currency": "USD",
+          "contactName": "@stl_deb_389896",
+          "counterUsername": "stl_deb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_tx_multi_99_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @stl_deb_389896 على معاملة مالية جديدة بمبلغ (99 USD).",
+        "createdAt": "2026-11-16T18:40:16.411Z",
+        "read": false,
+        "transactionId": "tx_multi_99_1794854389896",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@stl_deb_389896",
+          "counterUsername": "stl_deb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_tx_stl_99_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @stl_deb_389896 على معاملة مالية جديدة بمبلغ (99 USD).",
+        "createdAt": "2026-11-16T18:40:16.215Z",
+        "read": false,
+        "transactionId": "tx_stl_99_1794854389896",
+        "meta": {
+          "amount": 99,
+          "currency": "USD",
+          "contactName": "@stl_deb_389896",
+          "counterUsername": "stl_deb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "freq_acc_freq_1794854416121_t5409w",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @stl_deb_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:16.130Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "stl_deb_389896",
+          "contactName": "@stl_deb_389896"
+        }
+      }
+    ],
+    "p_deb_389896": [
+      {
+        "id": "mod_direct_tx_p_110_1794854389896_1794854416750",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @p_cred_389896 على طلب تعديل بمبلغ (90 USD).",
+        "createdAt": "2026-11-16T18:40:16.750Z",
+        "read": false,
+        "transactionId": "tx_p_110_1794854389896",
+        "meta": {
+          "amount": 90,
+          "currency": "USD",
+          "contactName": "@p_cred_389896",
+          "counterUsername": "p_cred_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "freq_freq_1794854416618_msoa4h",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @p_cred_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:16.618Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "p_cred_389896",
+          "contactName": "@p_cred_389896"
+        }
+      }
+    ],
+    "usr_1794854416613_8j7c": [
+      {
+        "id": "mod_direct_tx_p_110_1794854389896_1794854416750",
+        "type": "DEBT_MODIFICATION_ACCEPTED",
+        "title": "✅ تم قبول طلب تعديل",
+        "message": "وافق @p_cred_389896 على طلب تعديل بمبلغ (90 USD).",
+        "createdAt": "2026-11-16T18:40:16.750Z",
+        "read": false,
+        "transactionId": "tx_p_110_1794854389896",
+        "meta": {
+          "amount": 90,
+          "currency": "USD",
+          "contactName": "@p_cred_389896",
+          "counterUsername": "p_cred_389896",
+          "requestKind": "MODIFICATION"
+        }
+      },
+      {
+        "id": "freq_freq_1794854416618_msoa4h",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @p_cred_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:16.618Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "p_cred_389896",
+          "contactName": "@p_cred_389896"
+        }
+      }
+    ],
+    "p_cred_389896": [
+      {
+        "id": "txresp_tx_p_110_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @p_deb_389896 على معاملة مالية جديدة بمبلغ (110 USD).",
+        "createdAt": "2026-11-16T18:40:16.704Z",
+        "read": false,
+        "transactionId": "tx_p_110_1794854389896",
+        "meta": {
+          "amount": 110,
+          "currency": "USD",
+          "contactName": "@p_deb_389896",
+          "counterUsername": "p_deb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "usr_1794854416607_0qb9": [
+      {
+        "id": "txresp_tx_p_110_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @p_deb_389896 على معاملة مالية جديدة بمبلغ (110 USD).",
+        "createdAt": "2026-11-16T18:40:16.704Z",
+        "read": false,
+        "transactionId": "tx_p_110_1794854389896",
+        "meta": {
+          "amount": 110,
+          "currency": "USD",
+          "contactName": "@p_deb_389896",
+          "counterUsername": "p_deb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "q_expb_389896": [
+      {
+        "id": "freq_freq_1794854416775_rgce8v",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @q_expa_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:16.775Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "q_expa_389896",
+          "contactName": "@q_expa_389896"
+        }
+      }
+    ],
+    "usr_1794854416770_zbws": [
+      {
+        "id": "freq_freq_1794854416775_rgce8v",
+        "type": "FRIEND_REQUEST_RECEIVED",
+        "title": "قام أحد بطلب صداقتك",
+        "message": "قام @q_expa_389896 بطلب صداقتك",
+        "createdAt": "2026-11-16T18:40:16.775Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "q_expa_389896",
+          "contactName": "@q_expa_389896"
+        }
+      }
+    ],
+    "q_expa_389896": [
+      {
+        "id": "txresp_tx_q_moddebt_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @q_expb_389896 على معاملة مالية جديدة بمبلغ (150 USD).",
+        "createdAt": "2026-11-16T18:40:16.966Z",
+        "read": false,
+        "transactionId": "tx_q_moddebt_1794854389896",
+        "meta": {
+          "amount": 150,
+          "currency": "USD",
+          "contactName": "@q_expb_389896",
+          "counterUsername": "q_expb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_tx_q_base_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @q_expb_389896 على معاملة مالية جديدة بمبلغ (200 USD).",
+        "createdAt": "2026-11-16T18:40:16.878Z",
+        "read": false,
+        "transactionId": "tx_q_base_1794854389896",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@q_expb_389896",
+          "counterUsername": "q_expb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "freq_acc_freq_1794854416775_rgce8v",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @q_expb_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:16.785Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "q_expb_389896",
+          "contactName": "@q_expb_389896"
+        }
+      }
+    ],
+    "usr_1794854416763_ztyg": [
+      {
+        "id": "txresp_tx_q_moddebt_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @q_expb_389896 على معاملة مالية جديدة بمبلغ (150 USD).",
+        "createdAt": "2026-11-16T18:40:16.966Z",
+        "read": false,
+        "transactionId": "tx_q_moddebt_1794854389896",
+        "meta": {
+          "amount": 150,
+          "currency": "USD",
+          "contactName": "@q_expb_389896",
+          "counterUsername": "q_expb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txresp_tx_q_base_1794854389896_CONFIRMED",
+        "type": "TRANSACTION_CONFIRMED",
+        "title": "✅ تم قبول معاملة مالية جديدة",
+        "message": "وافق @q_expb_389896 على معاملة مالية جديدة بمبلغ (200 USD).",
+        "createdAt": "2026-11-16T18:40:16.878Z",
+        "read": false,
+        "transactionId": "tx_q_base_1794854389896",
+        "meta": {
+          "amount": 200,
+          "currency": "USD",
+          "contactName": "@q_expb_389896",
+          "counterUsername": "q_expb_389896",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "freq_acc_freq_1794854416775_rgce8v",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @q_expb_389896 على طلب صداقتك",
+        "createdAt": "2026-11-16T18:40:16.785Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "q_expb_389896",
+          "contactName": "@q_expb_389896"
         }
       }
     ]
   },
-  "deletedIdsByUser": {}
+  "deletedIdsByUser": {
+    "q_expb_389896": {
+      "txpend_tx_q_new_1794854389896": 1794854417139,
+      "mod_req_tx_q_moddebt_1794854389896": 1794854417180
+    },
+    "usr_1794854416770_zbws": {
+      "txpend_tx_q_new_1794854389896": 1794854417139,
+      "mod_req_tx_q_moddebt_1794854389896": 1794854417180
+    },
+    "q_expa_389896": {
+      "txpend_tx-settle-q-1794854389896": 1794854417156,
+      "ext_tx_q_moddebt_1794854389896_REQUEST_1794854417040": 1794854417197
+    },
+    "usr_1794854416763_ztyg": {
+      "txpend_tx-settle-q-1794854389896": 1794854417156,
+      "ext_tx_q_moddebt_1794854389896_REQUEST_1794854417040": 1794854417197
+    }
+  }
 }

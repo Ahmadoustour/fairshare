@@ -632,8 +632,10 @@ class NotificationService {
             existing.createdAt !== sItem.createdAt ||
             existing.meta?.amount !== sItem.meta?.amount);
         const metaChanged =
+          existing.id !== sItem.id ||
           existing.meta?.contactName !== sItem.meta?.contactName ||
           existing.meta?.counterUsername !== sItem.meta?.counterUsername ||
+          existing.meta?.reason !== sItem.meta?.reason ||
           Boolean(existing.meta?.isDeletedPeerSnapshot) !== Boolean(sItem.meta?.isDeletedPeerSnapshot);
         if (
           existing.message !== sItem.message ||
@@ -644,7 +646,10 @@ class NotificationService {
           (sItem.read && !existing.read) ||
           serverUnreadReset
         ) {
-          byId.set(matchedKey, {
+          if (matchedKey !== sItem.id) {
+            byId.delete(matchedKey);
+          }
+          byId.set(sItem.id, {
             ...existing,
             id: sItem.id,
             title: sItem.title || existing.title,

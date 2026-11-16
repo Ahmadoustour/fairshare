@@ -987,7 +987,7 @@ function resolveAllNotificationKeys(username?: string, userId?: string): string[
   return Array.from(keys).filter(Boolean);
 }
 
-function pushServerNotification(targetIdentifier: string, notif: Omit<ServerStoredNotification, 'createdAt' | 'read'> & { createdAt?: string; read?: boolean }) {
+export function pushServerNotification(targetIdentifier: string, notif: Omit<ServerStoredNotification, 'createdAt' | 'read'> & { createdAt?: string; read?: boolean }) {
   const clean = String(targetIdentifier || '').trim().toLowerCase().replace(/^@+/, '');
   if (!clean || !notif.id) return;
 
@@ -10596,6 +10596,18 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         }
       }
 
+      // Clean any unfriendedPeers references to the deleted user in OTHER users' ledgers
+      if (Array.isArray(entry.unfriendedPeers) && entry.unfriendedPeers.length > 0) {
+        const beforeUnf = entry.unfriendedPeers.length;
+        entry.unfriendedPeers = entry.unfriendedPeers.filter(
+          (p: any) => !ownerInfo.ownerUsernames.has(sanitizeUsername(p))
+        );
+        if (entry.unfriendedPeers.length !== beforeUnf) {
+          ledgersChanged = true;
+          entry.updatedAt = frozenNowIso;
+        }
+      }
+
       // Freeze every transaction on counterparty ledgers that references the deleted user
       if (Array.isArray(entry.transactions)) {
         let txMod = false;
@@ -10604,6 +10616,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           const sUser = sanitizeUsername(tx.senderUsername);
           const tUser = sanitizeUsername(tx.targetUsername);
           const cUser = sanitizeUsername(tx.contactName);
+          const fUser = sanitizeUsername(tx.formerFriendUsername);
           const sId = String(tx.senderUserId || '').trim().toLowerCase();
           const tId = String(tx.targetUserId || '').trim().toLowerCase();
           const fId = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
@@ -10615,6 +10628,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             (tId && ownerInfo.ownerIds.has(tId)) ||
             (tUser && ownerInfo.ownerUsernames.has(tUser) && tUser !== ownerOwnUsername);
           const fIsDeleted = Boolean(fId && ownerInfo.ownerIds.has(fId));
+          const fUIsDeleted = Boolean(fUser && ownerInfo.ownerUsernames.has(fUser) && fUser !== ownerOwnUsername);
           const cIsDeleted = Boolean(
             !tx.isDirectCashflow &&
             !tx.isDirectDebt &&
@@ -10624,7 +10638,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             (Boolean(tx.isFormerFriendTx) || Boolean(tx.senderUsername || tx.targetUsername))
           );
 
-          if (sIsDeleted || tIsDeleted || fIsDeleted || cIsDeleted) {
+          if (sIsDeleted || tIsDeleted || fIsDeleted || fUIsDeleted || cIsDeleted) {
             const scrubDeletedUserText = (val: any): string => {
               let out = String(val || '');
               for (const u of ownerInfo.ownerUsernames) {
@@ -10632,6 +10646,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
                 const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
                 out = out.replace(new RegExp(`^\\[(?:من|معاملة من)\\s+@?${esc}\\]\\s*`, 'i'), '');
                 out = out.replace(new RegExp(`@${esc}(?![a-zA-Z0-9_])`, 'gi'), deletedLabelAr);
+                if (u.length >= 3) {
+                  out = out.replace(new RegExp(`(?<![a-zA-Z0-9_@.])${esc}(?![a-zA-Z0-9_])`, 'gi'), deletedLabelAr);
+                }
               }
               return out.trim();
             };
@@ -10652,6 +10669,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
                 if (!r) continue;
                 if (typeof r.note === 'string' && r.note) r.note = scrubDeletedUserText(r.note);
                 if (r.recordedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(r.recordedBy))) r.recordedBy = deletedLabelAr;
+                if (r.recordedByUserId && ownerInfo.ownerIds.has(String(r.recordedByUserId).trim().toLowerCase())) r.recordedByUserId = '';
+                if (r.userId && ownerInfo.ownerIds.has(String(r.userId).trim().toLowerCase())) r.userId = '';
                 if (r.payerUsername && ownerInfo.ownerUsernames.has(sanitizeUsername(r.payerUsername))) r.payerUsername = '';
                 if (r.recipientUsername && ownerInfo.ownerUsernames.has(sanitizeUsername(r.recipientUsername))) r.recipientUsername = '';
                 if (r.payerUserId && ownerInfo.ownerIds.has(String(r.payerUserId).trim().toLowerCase())) r.payerUserId = '';
@@ -10665,6 +10684,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
                 if (m.respondedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(m.respondedBy))) m.respondedBy = deletedLabelAr;
                 if (m.modifiedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(m.modifiedBy))) m.modifiedBy = deletedLabelAr;
                 if (m.requestedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(m.requestedBy))) m.requestedBy = deletedLabelAr;
+                if (m.proposerUserId && ownerInfo.ownerIds.has(String(m.proposerUserId).trim().toLowerCase())) m.proposerUserId = '';
+                if (m.responderUserId && ownerInfo.ownerIds.has(String(m.responderUserId).trim().toLowerCase())) m.responderUserId = '';
+                if (m.userId && ownerInfo.ownerIds.has(String(m.userId).trim().toLowerCase())) m.userId = '';
                 if (typeof m.previousNote === 'string' && m.previousNote) m.previousNote = scrubDeletedUserText(m.previousNote);
                 if (typeof m.newNote === 'string' && m.newNote) m.newNote = scrubDeletedUserText(m.newNote);
                 if (typeof m.reason === 'string' && m.reason) m.reason = scrubDeletedUserText(m.reason);
@@ -10678,6 +10700,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
                 if (ex.extendedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(ex.extendedBy))) ex.extendedBy = deletedLabelAr;
                 if (ex.modifiedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(ex.modifiedBy))) ex.modifiedBy = deletedLabelAr;
                 if (ex.requestedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(ex.requestedBy))) ex.requestedBy = deletedLabelAr;
+                if (ex.proposerUserId && ownerInfo.ownerIds.has(String(ex.proposerUserId).trim().toLowerCase())) ex.proposerUserId = '';
+                if (ex.responderUserId && ownerInfo.ownerIds.has(String(ex.responderUserId).trim().toLowerCase())) ex.responderUserId = '';
+                if (ex.userId && ownerInfo.ownerIds.has(String(ex.userId).trim().toLowerCase())) ex.userId = '';
                 if (typeof ex.reason === 'string' && ex.reason) ex.reason = scrubDeletedUserText(ex.reason);
               }
             }
@@ -10694,8 +10719,14 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             if (tx.canceledBy && ownerInfo.ownerUsernames.has(sanitizeUsername(tx.canceledBy))) {
               tx.canceledBy = deletedLabelAr;
             }
-            if (sIsDeleted) tx.senderUsername = '';
-            if (tIsDeleted) tx.targetUsername = '';
+            if (sIsDeleted) {
+              tx.senderUsername = '';
+              delete tx.senderUserId;
+            }
+            if (tIsDeleted) {
+              tx.targetUsername = '';
+              delete tx.targetUserId;
+            }
             delete tx.isFormerFriendTx;
             delete tx.formerFriendUsername;
             delete tx.formerFriendPeerUserId;
@@ -10787,6 +10818,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           if (!u) continue;
           const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           out = out.replace(new RegExp(`@${esc}(?![a-zA-Z0-9_])`, 'gi'), deletedLabelAr);
+          if (u.length >= 3) {
+            out = out.replace(new RegExp(`(?<![a-zA-Z0-9_@.])${esc}(?![a-zA-Z0-9_])`, 'gi'), deletedLabelAr);
+          }
         }
         return out;
       };
@@ -10797,10 +10831,11 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           if (!u) continue;
           const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           if (new RegExp(`@${esc}(?![a-zA-Z0-9_])`, 'i').test(str)) return true;
+          if (u.length >= 3 && new RegExp(`(?<![a-zA-Z0-9_@.])${esc}(?![a-zA-Z0-9_])`, 'i').test(str)) return true;
         }
         return false;
       };
-      for (const [, list] of Object.entries(nStore.itemsByUser)) {
+      for (const [peerStoreKey, list] of Object.entries(nStore.itemsByUser)) {
         if (!Array.isArray(list)) continue;
         for (const n of list) {
           if (!n) continue;
@@ -10813,6 +10848,15 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             metaAny.actorUsername,
             metaAny.payerUsername,
             metaAny.recipientUsername,
+            metaAny.proposerUsername,
+            metaAny.respondedBy,
+            metaAny.modifiedBy,
+            metaAny.requestedBy,
+            metaAny.extendedBy,
+            metaAny.recordedBy,
+            metaAny.confirmedBy,
+            metaAny.rejectedBy,
+            metaAny.canceledBy,
           ]
             .map((v) => sanitizeUsername(v || ''))
             .filter(Boolean);
@@ -10822,15 +10866,32 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             metaAny.targetUserId,
             metaAny.peerUserId,
             metaAny.userId,
+            metaAny.proposerUserId,
+            metaAny.responderUserId,
+            metaAny.payerUserId,
+            metaAny.recipientUserId,
           ]
             .map((v) => String(v || '').trim().toLowerCase())
             .filter(Boolean);
+          const idLow = typeof n.id === 'string' ? n.id.toLowerCase() : '';
+          const idMentionsDeletedUser =
+            Boolean(idLow) &&
+            (Array.from(ownerInfo.ownerUsernames).some((u) => u && idLow.includes(u)) ||
+              Array.from(ownerInfo.ownerIds).some((uid) => uid && idLow.includes(uid)));
           const matchesDeletedPeer =
+            idMentionsDeletedUser ||
             metaUserCandidates.some((u) => ownerInfo.ownerUsernames.has(u)) ||
             metaIdCandidates.some((id) => ownerInfo.ownerIds.has(id)) ||
             textContainsDeletedUser(n.message) ||
-            textContainsDeletedUser(n.title);
+            textContainsDeletedUser(n.title) ||
+            textContainsDeletedUser(metaAny.reason) ||
+            textContainsDeletedUser(metaAny.note);
           if (matchesDeletedPeer) {
+            if (typeof n.id === 'string' && idMentionsDeletedUser) {
+              if (!nStore.deletedIdsByUser[peerStoreKey]) nStore.deletedIdsByUser[peerStoreKey] = {};
+              nStore.deletedIdsByUser[peerStoreKey][n.id] = Date.now();
+              n.id = `notif_scrubbed_${crypto.randomBytes(6).toString('hex')}`;
+            }
             if (typeof n.message === 'string') n.message = scrubNotifText(n.message);
             if (typeof n.title === 'string') n.title = scrubNotifText(n.title);
             if (n.meta) {
@@ -10840,10 +10901,32 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
               delete (n.meta as any).actorUsername;
               delete (n.meta as any).payerUsername;
               delete (n.meta as any).recipientUsername;
+              delete (n.meta as any).proposerUsername;
+              delete (n.meta as any).respondedBy;
+              delete (n.meta as any).modifiedBy;
+              delete (n.meta as any).requestedBy;
+              delete (n.meta as any).extendedBy;
+              delete (n.meta as any).recordedBy;
+              delete (n.meta as any).confirmedBy;
+              delete (n.meta as any).rejectedBy;
+              delete (n.meta as any).canceledBy;
               delete (n.meta as any).counterUserId;
               delete (n.meta as any).senderUserId;
               delete (n.meta as any).targetUserId;
               delete (n.meta as any).peerUserId;
+              delete (n.meta as any).proposerUserId;
+              delete (n.meta as any).responderUserId;
+              delete (n.meta as any).payerUserId;
+              delete (n.meta as any).recipientUserId;
+              if (n.meta.userId && ownerInfo.ownerIds.has(String(n.meta.userId).trim().toLowerCase())) {
+                delete (n.meta as any).userId;
+              }
+              if (typeof (n.meta as any).reason === 'string') {
+                (n.meta as any).reason = scrubNotifText((n.meta as any).reason);
+              }
+              if (typeof (n.meta as any).note === 'string') {
+                (n.meta as any).note = scrubNotifText((n.meta as any).note);
+              }
               n.meta.contactName = deletedLabelAr;
               (n.meta as any).isDeletedPeerSnapshot = true;
             }
@@ -16891,7 +16974,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       const remAmt = Math.abs(Number(amount || matchedTargetTx?.remainingAmount || matchedTargetTx?.originalAmount || 0));
       const remCurr = currency || matchedTargetTx?.originalCurrency || 'USD';
       pushServerNotification(cleanTarget, {
-        id: `rem_${transactionId || cleanSender}_${Date.now()}`,
+        id: `rem_${transactionId ? String(transactionId) : 'direct'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         type: 'DEBT_REMINDER_RECEIVED',
         title: '🔔 تذكير بموعد سداد الدين',
         message: `أذكركم لسداد المبلغ بقيمة ${remAmt} ${remCurr} ل@${cleanSender} في أسرع وقت ،وشكرا`,

@@ -8652,7 +8652,7 @@ export default function App() {
   const handleDeleteAccount = async (
     id: string,
     credentials?: { password?: string; otp?: string }
-  ): Promise<{ success: boolean; error?: string }> => {
+  ): Promise<{ success: boolean; error?: string; otpLocked?: boolean; otpExpired?: boolean }> => {
     const targetToDelete = accounts.find((a) => a.id === id) || (activeAccount?.id === id ? activeAccount : undefined);
     const targetEmail = targetToDelete?.email || (authUser?.id === id || activeAccount?.id === id ? authUser?.email : '');
     const targetUsername = targetToDelete?.username || (authUser?.id === id || activeAccount?.id === id ? authUser?.username : '');
@@ -8675,7 +8675,12 @@ export default function App() {
           lang
         );
         showToast(errMsg);
-        return { success: false, error: errMsg };
+        return {
+          success: false,
+          error: errMsg,
+          otpLocked: Boolean(delRes?.otpLocked),
+          otpExpired: Boolean(delRes?.otpExpired),
+        };
       }
     }
 
@@ -8689,13 +8694,29 @@ export default function App() {
 
     notificationService.clearAccountNotifications(id);
     storageService.purgeOnlineVault(id);
+    // Also clean any duplicate local entries sharing the same deleted user identity
+    const cleanTargetUser = cleanUsername(targetUsername || '');
+    for (const acc of storageService.getAccounts()) {
+      if (!acc || acc.id === id) continue;
+      const accUserClean = cleanUsername(acc.username || '');
+      const sameUser = Boolean(cleanTargetUser && accUserClean === cleanTargetUser);
+      const sameEmail = Boolean(targetEmail && acc.email && areEmailsEqual(acc.email, targetEmail));
+      if (sameUser || sameEmail) {
+        notificationService.clearAccountNotifications(acc.id);
+        storageService.purgeOnlineVault(acc.id);
+        storageService.deleteAccount(acc.id);
+      }
+    }
     const nextActive = storageService.deleteAccount(id);
     setActiveAccount(nextActive);
     const updatedAccountsList = storageService.getAccounts();
     setAccounts(updatedAccountsList);
 
     if (authUser && (authUser.id === id || authUser.id === serverUserId || activeAccount?.id === id)) {
-      if (nextActive && nextActive.id !== id && (nextActive.username || nextActive.email) && nextActive.id !== 'acc_current' && nextActive.id !== 'acc_main') {
+      const nextSameUser =
+        Boolean(cleanTargetUser && nextActive?.username && cleanUsername(nextActive.username) === cleanTargetUser) ||
+        Boolean(targetEmail && nextActive?.email && areEmailsEqual(nextActive.email, targetEmail));
+      if (!nextSameUser && nextActive && nextActive.id !== id && (nextActive.username || nextActive.email) && nextActive.id !== 'acc_current' && nextActive.id !== 'acc_main') {
         syncUserAccounts(updatedAccountsList, nextActive.id);
         loadAccountLedger(nextActive);
         setNotifications(notificationService.getNotifications(nextActive.id));

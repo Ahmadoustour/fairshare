@@ -19,10 +19,28 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 
 const require = createRequire(import.meta.url);
-const { chromium } = require('/root/.npm/_npx/e41f203b7505f1fb/node_modules/playwright');
+function loadChromium() {
+  const candidates = [
+    'playwright',
+    'playwright-core',
+    '/usr/local/share/bun-global/node_modules/playwright',
+    '/usr/local/share/bun-global/node_modules/playwright-core',
+    '/root/.npm/_npx/e41f203b7505f1fb/node_modules/playwright',
+  ];
+  for (const candidate of candidates) {
+    try {
+      const mod = require(candidate);
+      if (mod?.chromium) return mod.chromium;
+    } catch {}
+  }
+  throw new Error('Could not locate playwright or playwright-core module');
+}
+const chromium = loadChromium();
 
 const BASE_URL = 'http://localhost:3000';
-const CHROMIUM_EXECUTABLE = '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell';
+const CHROMIUM_EXECUTABLE = fs.existsSync('/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell')
+  ? '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell'
+  : undefined;
 
 function assert(cond, msg) {
   if (!cond) {
@@ -446,31 +464,19 @@ async function main() {
     const dueFuture = new Date(Date.now() + 86400000 * 4).toISOString();
     const newDueDate = new Date(Date.now() + 86400000 * 7).toISOString();
 
-    // Seed a reminder notification from Alice -> Charlie before account deletion
-    await apiReq(
-      '/api/notifications/add',
+    // Trigger a real reminder notification from Alice -> Charlie before account deletion
+    const remSeed = await apiReq(
+      '/api/transactions/send-debt-reminder',
       'POST',
       {
-        username: charlie.user.username,
-        userId: charlie.user.id,
-        notification: {
-          id: `notif-e2e-rem-${suffix}`,
-          type: 'DEBT_REMINDER_RECEIVED',
-          title: `تذكير بسداد دين من @${alice.user.username}`,
-          message: `أرسل @${alice.user.username} تذكيراً بوديّة لمتابعة المبلغ`,
-          transactionId: debtIdAliceCharlieActive,
-          read: false,
-          createdAt: new Date().toISOString(),
-          meta: {
-            contactName: `@${alice.user.username}`,
-            counterUsername: alice.user.username,
-            senderUsername: alice.user.username,
-            senderUserId: alice.user.id,
-          },
-        },
+        senderUsername: alice.user.username,
+        targetUsername: charlie.user.username,
+        amount: 30,
+        currency: 'USD',
       },
-      { token: alice.token }
+      { token: alice.token, bypassCooldown: true }
     );
+    assert(remSeed.status === 200 && remSeed.body?.success, 'Dispatched real reminder notification from Alice to Charlie');
 
     // Seed Charlie's ledger with both:
     // (a) Settled tx containing extensionHistory + amountModificationHistory + confirmedBy mentioning @alice

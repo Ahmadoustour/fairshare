@@ -6,6 +6,7 @@ import {
   activeAccountDeletionLocks,
   activeUnfriendLocks,
   pendingAccountDeletions,
+  pushServerNotification,
 } from '../api/index.ts';
 import {
   generateRandomFriendContactId,
@@ -22,9 +23,11 @@ import { matchesContact, matchesTransaction } from '../src/utils/searchUtils.ts'
 import { buildSafePreDeleteBackupPayload } from '../src/utils/safeExport.ts';
 import { DeleteConfirmModal } from '../src/components/DeleteConfirmModal.tsx';
 import { NotificationCenterModal } from '../src/components/NotificationCenterModal.tsx';
+import { ArchiveView } from '../src/components/ArchiveView.tsx';
 import {
   buildUnifiedRequestNotification,
   buildExtensionAppliedNotification,
+  notificationService,
 } from '../src/services/notificationService.ts';
 import { Contact, Transaction } from '../src/types/index.ts';
 
@@ -1745,25 +1748,24 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         deletedTransactionIds: [`tx_sub_eur_${ts}`, `tx_sub_usd_${ts}`, `tx_sub_lbp_${ts}`],
       });
 
-      // Seed an extra counterparty notification mentioning @victim in message + meta.actorUsername (without counterUsername)
-      await request(app).post('/api/notifications/add').send({
-        username: peer.username,
-        userId: peer.id,
-        notification: {
-          id: `n_extra_scrub_${ts}`,
-          type: 'DEBT_REMINDER_RECEIVED',
-          title: `تذكير من @${victim.username}`,
-          message: `أرسل لك @${victim.username} تذكيراً بسداد 100 USD`,
-          createdAt: new Date().toISOString(),
-          read: false,
-          meta: {
-            actorUsername: victim.username,
-            senderUserId: victim.id,
-            amount: 100,
-            currency: 'USD',
-          },
-        },
-      });
+      // Trigger a real counterparty DEBT_REMINDER_RECEIVED notification mentioning @victim in message + meta.counterUsername
+      const remSeedRes = await request(app)
+        .post('/api/transactions/send-debt-reminder')
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUsername: victim.username,
+          targetUsername: peer.username,
+          amount: 100,
+          currency: 'USD',
+        });
+      expect(remSeedRes.status).toBe(200);
+      expect(remSeedRes.body.success).toBe(true);
+
+      const peerNotifsBefore = await request(app).get(`/api/notifications?username=${peer.username}&userId=${peer.id}`);
+      expect(peerNotifsBefore.status).toBe(200);
+      const preDeleteReminder = (peerNotifsBefore.body.notifications || []).find((n: any) => n.type === 'DEBT_REMINDER_RECEIVED');
+      expect(preDeleteReminder).toBeDefined();
+      expect(preDeleteReminder.meta?.counterUsername).toBe(victim.username);
 
       // Seed peer ledger with rich settled debt containing repaymentHistory, amountModificationHistory, extensionHistory mentioning @victim, PLUS same-named local contact!
       const resPeerInit = await request(app).post('/api/sync/restore').send({ userId: peer.id, accountId: peer.id, username: peer.username, mode: 'ONLINE' });
@@ -1795,7 +1797,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         remainingAmount: 0,
         signedAmount: 100,
         originalCurrency: 'USD',
-        note: `Loan with @${victim.username}`,
+        note: `Loan with @${victim.username} and bare ${victim.username}`,
         settled: true,
         status: 'CONFIRMED',
         confirmedBy: victim.username,
@@ -1810,7 +1812,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             recordedBy: victim.username,
             payerUserId: peer.id,
             recipientUserId: victim.id,
-            note: `Paid to @${victim.username}`,
+            note: `Paid to ${victim.username}`,
           },
         ],
         amountModificationHistory: [
@@ -1824,8 +1826,8 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             modifiedBy: `@${victim.username}`,
             requestedBy: victim.username,
             previousNote: `Note by @${victim.username}`,
-            newNote: `Updated by @${victim.username}`,
-            reason: `Requested by @${victim.username}`,
+            newNote: `Updated by ${victim.username}`,
+            reason: `Requested by ${victim.username}`,
             status: 'ACCEPTED',
             modifiedAt: new Date().toISOString(),
           },
@@ -1838,7 +1840,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             extendedBy: `@${victim.username}`,
             modifiedBy: victim.username,
             requestedBy: `@${victim.username}`,
-            reason: `Extended by @${victim.username}`,
+            reason: `Extended by ${victim.username}`,
             status: 'ACCEPTED',
             extendedAt: new Date().toISOString(),
           },
@@ -1853,6 +1855,20 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         walletCash: 400,
         contacts: [victimCardAtPeer, peerSameNamedLocal],
         transactions: [peerRichSettledTx],
+      });
+
+      const leakyNotifId = `notif_${victim.username}_${ts}`;
+      pushServerNotification(peer.username, {
+        id: leakyNotifId,
+        type: 'FRIEND_REQUEST_ACCEPTED',
+        title: `وافق @${victim.username}`,
+        message: `وافق ${victim.username} على طلبك`,
+        meta: {
+          contactName: victim.username,
+          counterUsername: victim.username,
+          senderUserId: victim.id,
+          reason: `Reason mentioning ${victim.username}`,
+        },
       });
 
       // Verify preflight is clean now
@@ -2063,12 +2079,15 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(scrubbedTx).toBeDefined();
       const txJson = JSON.stringify(scrubbedTx);
       expect(txJson).not.toContain(victim.username);
+      expect(scrubbedTx.senderUserId).toBeUndefined();
       expect(scrubbedTx.confirmedBy).toBe('حساب محذوف');
       expect(scrubbedTx.repaymentHistory[0].recipientUserId).toBe('');
       expect(scrubbedTx.repaymentHistory[0].recordedBy).toBe('حساب محذوف');
+      expect(scrubbedTx.repaymentHistory[0].note).toContain('حساب محذوف');
       expect(JSON.stringify(scrubbedTx.repaymentHistory)).not.toContain(victim.id);
       expect(scrubbedTx.amountModificationHistory[0].modifiedBy).toBe('حساب محذوف');
       expect(scrubbedTx.amountModificationHistory[0].requestedBy).toBe('حساب محذوف');
+      expect(scrubbedTx.amountModificationHistory[0].reason).toContain('حساب محذوف');
       expect(scrubbedTx.extensionHistory[0].extendedBy).toBe('حساب محذوف');
       expect(scrubbedTx.extensionHistory[0].requestedBy).toBe('حساب محذوف');
 
@@ -2076,17 +2095,106 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(peerNotifs.status).toBe(200);
       const notifsJson = JSON.stringify(peerNotifs.body.notifications || []);
       expect(notifsJson).not.toContain(victim.username);
-      const scrubbedExtraNotif = (peerNotifs.body.notifications || []).find((n: any) => n.id === `n_extra_scrub_${ts}`);
-      if (scrubbedExtraNotif) {
-        expect(scrubbedExtraNotif.title).toContain('حساب محذوف');
-        expect(scrubbedExtraNotif.title).not.toContain('@حساب محذوف');
-        expect(scrubbedExtraNotif.message).not.toContain(victim.username);
-        expect(scrubbedExtraNotif.meta?.actorUsername).toBeUndefined();
-      }
+      expect(notifsJson).not.toContain(victim.id);
+      expect(Array.isArray(peerNotifs.body.deletedIds)).toBe(true);
+      expect(peerNotifs.body.deletedIds).toContain(leakyNotifId);
+      const scrubbedReminderNotif = (peerNotifs.body.notifications || []).find((n: any) => n.type === 'DEBT_REMINDER_RECEIVED');
+      expect(scrubbedReminderNotif).toBeDefined();
+      expect(scrubbedReminderNotif.message).toContain('حساب محذوف');
+      expect(scrubbedReminderNotif.message).not.toContain('@حساب محذوف');
+      expect(scrubbedReminderNotif.message).not.toContain(victim.username);
+      expect(scrubbedReminderNotif.meta?.counterUsername).toBeUndefined();
+      expect(scrubbedReminderNotif.meta?.contactName).toBe('حساب محذوف');
+      expect(scrubbedReminderNotif.meta?.isDeletedPeerSnapshot).toBe(true);
 
       const peerLocalKept = (peerAfter.body.contacts || []).find((c: any) => c.id === peerSameNamedLocal.id);
       expect(peerLocalKept).toBeDefined();
       expect(isLocalContact(peerLocalKept)).toBe(true);
+
+      // Client mergeServerNotifications must immediately drop the pre-cached leaky notification using deletedIds
+      notificationService.clearAccountNotifications(peer.id);
+      notificationService.addNotification(
+        {
+          id: leakyNotifId,
+          type: 'FRIEND_REQUEST_ACCEPTED',
+          title: `وافق @${victim.username}`,
+          message: `وافق @${victim.username} على طلبك`,
+          meta: { contactName: `@${victim.username}`, counterUsername: victim.username },
+        },
+        peer.id
+      );
+      notificationService.mergeServerNotifications(peerNotifs.body.notifications, peer.id, peerNotifs.body.deletedIds);
+      const mergedPeerClientNotifs = notificationService.getNotifications(peer.id);
+      expect(mergedPeerClientNotifs.some((n) => n.id === leakyNotifId)).toBe(false);
+      expect(JSON.stringify(mergedPeerClientNotifs)).not.toContain(victim.username);
+
+      // English mode NotificationCenterModal must translate 'حساب محذوف' cleanly on cancel and deadline notifications
+      localStorage.setItem('fairshare_archive_view_tab_v1', 'FRIENDS');
+      const enNotifHtml = renderToStaticMarkup(
+        React.createElement(NotificationCenterModal, {
+          isOpen: true,
+          onClose: () => {},
+          lang: 'en',
+          accountId: peer.id,
+          notifications: [
+            {
+              id: 'en_cancel_del',
+              type: 'TRANSACTION_REJECTED',
+              title: '✕ تم إلغاء المعاملة',
+              message: 'تم إلغاء المعاملة المالية مع حساب محذوف.',
+              createdAt: new Date().toISOString(),
+              read: false,
+              meta: { contactName: 'حساب محذوف', isDeletedPeerSnapshot: true },
+            },
+            {
+              id: 'en_deadline_del',
+              type: 'DEBT_EXPIRED',
+              title: 'تنبيه موعد سداد',
+              message: 'حان موعد سداد الدين 50 USD مع حساب محذوف',
+              createdAt: new Date().toISOString(),
+              read: false,
+              meta: { contactName: 'حساب محذوف', amount: 50, currency: 'USD', deadlineStage: 'EXPIRED', isDeletedPeerSnapshot: true },
+            },
+          ],
+          onRefreshNotifications: () => {},
+        })
+      );
+      expect(enNotifHtml).toContain('Deleted Account');
+      expect(enNotifHtml).not.toContain('حساب محذوف');
+      expect(enNotifHtml).not.toContain('@Deleted Account');
+
+      // ArchiveView must retain archived Former-Friend transactions even after mutual unfriend deletes the Contact card
+      const archiveFormerHtml = renderToStaticMarkup(
+        React.createElement(ArchiveView, {
+          archivedContacts: [],
+          transactions: [
+            {
+              id: `tx_arch_former_${ts}`,
+              contactName: '@ex_bestie',
+              formerFriendUsername: 'ex_bestie',
+              senderUsername: 'peer',
+              targetUsername: 'ex_bestie',
+              signedAmount: -120,
+              originalAmount: 120,
+              originalCurrency: 'USD',
+              category: 'Other',
+              note: 'Settled archived loan before unfriend',
+              date: new Date().toISOString(),
+              settled: true,
+              isArchived: true,
+              isFormerFriendTx: true,
+              isImmutable: true,
+              status: 'CONFIRMED',
+              mode: 'ONLINE',
+            } as Transaction,
+          ],
+          currencyCode: 'USD',
+          lang: 'en',
+          onRestoreContact: () => {},
+        })
+      );
+      expect(archiveFormerHtml).toContain('@ex_bestie');
+      expect(archiveFormerHtml).toContain('Former Friend • Archived &amp; Locked');
     });
   });
 });

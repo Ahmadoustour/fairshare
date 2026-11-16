@@ -2711,6 +2711,8 @@ export const apiService = {
     email?: string;
     otp?: string;
     requiresPassword?: boolean;
+    rateLimitExceeded?: boolean;
+    invalidPassword?: boolean;
     blockers?: any;
     message?: string;
     error?: string;
@@ -2746,6 +2748,11 @@ export const apiService = {
     accountDeleted?: boolean;
     blockers?: any;
     requires2FA?: boolean;
+    otpLocked?: boolean;
+    otpExpired?: boolean;
+    otpRequired?: boolean;
+    invalidOtp?: boolean;
+    invalidPassword?: boolean;
     message?: string;
     error?: string;
   }> {

@@ -26,7 +26,7 @@ import {
   Download,
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
-import { SecurityConfig } from '../services/storageService';
+import { SecurityConfig, storageService } from '../services/storageService';
 import { AuthUser, apiService, saveRegisteredUser, freeEmailFromLocalRegistries } from '../services/apiService';
 
 import { areEmailsEqual } from '../utils/canonicalEmail';
@@ -63,7 +63,7 @@ interface AccountSecurityViewProps {
   onDeleteAccount: (
     id: string,
     credentials?: { password?: string; otp?: string }
-  ) => Promise<{ success: boolean; error?: string } | void> | void;
+  ) => Promise<{ success: boolean; error?: string; otpLocked?: boolean; otpExpired?: boolean } | void> | void;
   security: SecurityConfig;
   onSaveSecurity: (updatedSecurity: SecurityConfig) => void;
   onLockNow: () => void;
@@ -186,11 +186,24 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   const handleExportSafeBackupBeforeDelete = () => {
     try {
+      const targetAccId = accountToDelete?.id;
+      const isActiveTarget = !targetAccId || targetAccId === activeAccount.id;
+      const exportWalletCash = isActiveTarget
+        ? walletCash
+        : (storageService.getWalletCash(targetAccId, 'ONLINE') ??
+            storageService.getSettings(targetAccId, 'ONLINE').currentWalletCashUSD ??
+            0);
+      const exportContacts = isActiveTarget
+        ? contacts
+        : storageService.getContacts(targetAccId, 'ONLINE');
+      const exportTransactions = isActiveTarget
+        ? transactions
+        : storageService.getTransactions(targetAccId, 'ONLINE');
       const exportPayload = buildSafePreDeleteBackupPayload(
         accountToDelete,
-        walletCash,
-        contacts,
-        transactions,
+        exportWalletCash,
+        exportContacts,
+        exportTransactions,
         isArabic
       );
       const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
@@ -2681,6 +2694,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           otp: delOtp || undefined,
                         });
                         if (res && res.success === false) {
+                          if (res.otpLocked) {
+                            setDelOtpSent(false);
+                            setDelOtp('');
+                          }
                           setDelError(res.error || (isArabic ? 'تعذر إتمام حذف الحساب' : 'Failed to delete account'));
                         } else {
                           setAccountToDelete(null);

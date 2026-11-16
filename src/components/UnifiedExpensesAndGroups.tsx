@@ -2351,8 +2351,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                             </div>
                                             {cleanExtActor && !isDirectTxForLog && (
                                               <span className="font-semibold text-slate-600 dark:text-zinc-400">
-                                                {cleanExtActor === 'حساب محذوف' || cleanExtActor === 'Deleted Account'
-                                                  ? cleanExtActor
+                                                {(cleanExtActor === 'حساب محذوف' || cleanExtActor.toLowerCase() === 'deleted account')
+                                                  ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
                                                   : `@${cleanExtActor}`}
                                               </span>
                                             )}
@@ -2465,8 +2465,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           </div>
                                           {cleanActor && !isDirectEditItem && (
                                             <span className="font-semibold text-slate-600 dark:text-zinc-400">
-                                              {cleanActor === 'حساب محذوف' || cleanActor === 'Deleted Account'
-                                                ? cleanActor
+                                              {(cleanActor === 'حساب محذوف' || cleanActor.toLowerCase() === 'deleted account')
+                                                ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
                                                 : `@${cleanActor}`}
                                             </span>
                                           )}
@@ -2900,7 +2900,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           }
         }}
         lang={lang}
-        itemTitle={txToDelete ? `${txToDelete.contactName} (${formatTransactionInCurrency(txToDelete, currencyCode, isArabic)})` : undefined}
+        itemTitle={txToDelete ? `${getTransactionCounterpartyDisplayName(txToDelete, isArabic)} (${formatTransactionInCurrency(txToDelete, currencyCode, isArabic)})` : undefined}
         customTitle={
           // 1. REJECTED TRANSACTIONS
           txToDelete?.status === 'REJECTED'

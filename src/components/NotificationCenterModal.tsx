@@ -260,7 +260,10 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         };
       }
       case 'TRANSACTION_REJECTED': {
-        const cName = item.meta?.contactName || '';
+        const rawCName = item.meta?.contactName || '';
+        const cName = (item.meta?.isDeletedPeerSnapshot || isDeletedAccountActorLabel(rawCName))
+          ? (arabicMode ? 'حساب محذوف' : 'Deleted Account')
+          : rawCName;
         const isCancel = Boolean(
           item.title?.includes('إلغاء') ||
           item.title?.toLowerCase().includes('cancel') ||
@@ -271,7 +274,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           return {
             title: arabicMode ? '✕ تم إلغاء المعاملة' : '✕ Transaction Cancelled',
             message: arabicMode
-              ? item.message || (cName ? `تم إلغاء المعاملة المالية مع ${cName}.` : 'المعاملة ملغاة.')
+              ? ((item.meta?.isDeletedPeerSnapshot && cName) ? `تم إلغاء المعاملة المالية مع ${cName}.` : (item.message || (cName ? `تم إلغاء المعاملة المالية مع ${cName}.` : 'المعاملة ملغاة.')))
               : (cName ? `Pending transaction with ${cName} was cancelled.` : 'Transaction cancelled.'),
           };
         }
@@ -441,6 +444,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         if (arabicMode && item.title && item.message) {
           return { title: item.title, message: item.message };
         }
+        const deadlineContactName = (item.meta?.isDeletedPeerSnapshot || isDeletedAccountActorLabel(item.meta?.contactName))
+          ? (arabicMode ? 'حساب محذوف' : 'Deleted Account')
+          : item.meta?.contactName;
         if (item.meta?.amount !== undefined) {
           const isCred = item.meta?.role === 'CREDITOR' || item.message?.includes('استحقاق الدين');
           const isExp = item.message?.includes('سداد المصروف');
@@ -451,8 +457,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
             stage,
             txKindLabelAr,
             txKindLabelEn,
-            contactName: item.meta?.contactName,
-            includeParty: Boolean(item.meta?.contactName),
+            contactName: deadlineContactName,
+            includeParty: Boolean(deadlineContactName),
             amount: item.meta.amount,
             currency: item.meta?.currency || 'USD',
             isArabic: arabicMode,

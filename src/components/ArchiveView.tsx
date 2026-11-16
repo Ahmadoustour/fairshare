@@ -61,22 +61,6 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     return (transactions || []).filter(isTransactionOnline);
   }, [transactions]);
 
-  const friendsCount = useMemo(() => {
-    return archivedContacts.filter(isFriendContact).length;
-  }, [archivedContacts]);
-
-  const localContactsCount = useMemo(() => {
-    return archivedContacts.filter(isLocalContact).length;
-  }, [archivedContacts]);
-
-  const filteredContacts = useMemo(() => {
-    const categoryList = archivedContacts.filter((c) =>
-      viewCategory === 'FRIENDS' ? isFriendContact(c) : isLocalContact(c)
-    );
-    if (!searchQuery.trim()) return categoryList;
-    return categoryList.filter((c) => matchesContact(c, searchQuery));
-  }, [archivedContacts, viewCategory, searchQuery]);
-
   const orphanArchivedDeletedPeerTxs = useMemo(() => {
     return effectiveTransactions.filter(
       (tx) =>
@@ -102,6 +86,72 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       )
     );
   }, [viewCategory, orphanArchivedDeletedPeerTxs, searchQuery]);
+
+  const orphanArchivedFormerFriendGroups = useMemo(() => {
+    const groups = new Map<string, { peerKey: string; peerHandle: string; txs: Transaction[] }>();
+    for (const tx of effectiveTransactions) {
+      if (!tx.isArchived || !tx.isFormerFriendTx || tx.isDeletedPeerSnapshot) continue;
+      if (archivedContacts.some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername))) continue;
+      const peerKey = cleanUsername(tx.formerFriendUsername || tx.targetUsername || tx.senderUsername || tx.contactName) || 'former_friend';
+      const existing = groups.get(peerKey);
+      if (existing) {
+        existing.txs.push(tx);
+      } else {
+        groups.set(peerKey, {
+          peerKey,
+          peerHandle: peerKey === 'former_friend' ? (isArabic ? 'صديق سابق' : 'Former Friend') : `@${peerKey}`,
+          txs: [tx],
+        });
+      }
+    }
+    return Array.from(groups.values());
+  }, [archivedContacts, effectiveTransactions, currentUsername, isArabic]);
+
+  const filteredOrphanFormerGroups = useMemo(() => {
+    if (viewCategory !== 'FRIENDS') return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return orphanArchivedFormerFriendGroups;
+    return orphanArchivedFormerFriendGroups.filter(
+      (g) =>
+        g.peerHandle.toLowerCase().includes(q) ||
+        g.peerKey.toLowerCase().includes(q) ||
+        'صديق سابق'.includes(q) ||
+        'former friend'.includes(q) ||
+        g.txs.some(
+          (tx) =>
+            String(tx.note || '').toLowerCase().includes(q) ||
+            String(tx.category || '').toLowerCase().includes(q)
+        )
+    );
+  }, [viewCategory, orphanArchivedFormerFriendGroups, searchQuery]);
+
+  const friendsCount = useMemo(() => {
+    return (
+      archivedContacts.filter(isFriendContact).length +
+      (orphanArchivedDeletedPeerTxs.length > 0 ? 1 : 0) +
+      orphanArchivedFormerFriendGroups.length
+    );
+  }, [archivedContacts, orphanArchivedDeletedPeerTxs.length, orphanArchivedFormerFriendGroups.length]);
+
+  const localContactsCount = useMemo(() => {
+    return archivedContacts.filter(isLocalContact).length;
+  }, [archivedContacts]);
+
+  const filteredContacts = useMemo(() => {
+    const categoryList = archivedContacts.filter((c) =>
+      viewCategory === 'FRIENDS' ? isFriendContact(c) : isLocalContact(c)
+    );
+    if (!searchQuery.trim()) return categoryList;
+    return categoryList.filter((c) => matchesContact(c, searchQuery));
+  }, [archivedContacts, viewCategory, searchQuery]);
+
+  const totalArchivedPersonsCount = useMemo(() => {
+    return (
+      archivedContacts.length +
+      (orphanArchivedDeletedPeerTxs.length > 0 ? 1 : 0) +
+      orphanArchivedFormerFriendGroups.length
+    );
+  }, [archivedContacts.length, orphanArchivedDeletedPeerTxs.length, orphanArchivedFormerFriendGroups.length]);
 
   // Total archived transactions
   const totalArchivedTxsCount = useMemo(() => {
@@ -141,7 +191,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               {isArabic ? 'الأشخاص المؤرشفون' : 'Archived Persons'}
             </span>
             <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 dark:text-white tabular-nums">
-              {archivedContacts.length}
+              {totalArchivedPersonsCount}
             </span>
           </div>
 
@@ -237,8 +287,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       </div>
 
       {/* Archived Contacts List */}
-      <div className={filteredContacts.length === 0 && !showOrphanDeletedCard ? '' : 'grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3.5 items-start'}>
-        {filteredContacts.length === 0 && !showOrphanDeletedCard ? (
+      <div className={filteredContacts.length === 0 && !showOrphanDeletedCard && filteredOrphanFormerGroups.length === 0 ? '' : 'grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3.5 items-start'}>
+        {filteredContacts.length === 0 && !showOrphanDeletedCard && filteredOrphanFormerGroups.length === 0 ? (
           <div className="p-8 sm:p-12 text-center rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 space-y-3 shadow-xs">
             <div
               className={`w-16 h-16 rounded-3xl flex items-center justify-center mx-auto border ${
@@ -357,6 +407,89 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               )}
             </div>
           )}
+          {filteredOrphanFormerGroups.map((group) => {
+            const cardId = `archive_former_friend_${group.peerKey}`;
+            const isGroupExpanded = expandedContactId === cardId;
+            return (
+              <div
+                key={cardId}
+                className="rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121622] shadow-xs overflow-hidden transition-all"
+              >
+                <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-2xl flex items-center justify-center bg-slate-600 text-white font-black text-base shadow-xs flex-shrink-0">
+                      {group.peerKey.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                          {group.peerHandle}
+                        </h4>
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-500/15 text-slate-700 dark:text-zinc-300 border border-slate-400/30 flex-shrink-0">
+                          {isArabic ? 'صديق سابق • مؤرشف ومقفل' : 'Former Friend • Archived & Locked'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                        <span className="font-mono">
+                          {group.txs.length} {isArabic ? 'معاملة' : 'txs'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedContactId(isGroupExpanded ? null : cardId)}
+                    className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                  >
+                    {isGroupExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  </button>
+                </div>
+                {isGroupExpanded && (
+                  <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
+                    <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
+                      <span>{isArabic ? 'سجلات مؤرشفة لصديق سابق:' : 'Archived former-friend records:'}</span>
+                      <span className="font-mono">{group.txs.length}</span>
+                    </div>
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                      {group.txs.map((tx) => {
+                        const isCredit = tx.signedAmount >= 0;
+                        return (
+                          <div
+                            key={tx.id}
+                            className="p-2.5 rounded-xl bg-white dark:bg-[#12151E] border border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                                {translateCategory(tx.category, lang)}
+                                <span className="text-[10px] font-bold text-slate-500 ms-1.5">
+                                  ({isArabic ? 'صديق سابق' : 'Former Friend'})
+                                </span>
+                                {tx.note && <span className="text-slate-400 font-normal"> - {tx.note}</span>}
+                              </div>
+                              <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
+                                <Clock className="w-2.5 h-2.5" />
+                                <span>{formatLocalDate(tx.date, isArabic)}</span>
+                              </div>
+                            </div>
+                            <span
+                              className={`font-mono font-bold text-xs tabular-nums ${
+                                isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {isCredit ? '+' : '-'}
+                              {tx.originalAmount && tx.originalCurrency
+                                ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
+                                : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
           {filteredContacts.map((contact) => {
             const isExpanded = expandedContactId === contact.id;
             const friendPeerClean = isFriendContact(contact)
