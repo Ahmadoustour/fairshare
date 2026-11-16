@@ -139,24 +139,30 @@ export function matchesTransaction(
   const normQ = normalizeSearchString(rawQ);
   const cleanQ = cleanUsername(normQ);
 
-  // 1. Match against contactName
-  if (tx.contactName && matchesQueryTokens(tx.contactName, query)) return true;
+  if (tx.isDeletedPeerSnapshot) {
+    const labelAr = tx.deletedPeerDisplayLabel || 'حساب محذوف';
+    const labelEn = 'Deleted Account';
+    if (matchesQueryTokens(labelAr, query) || matchesQueryTokens(labelEn, query)) return true;
+  } else {
+    // 1. Match against contactName
+    if (tx.contactName && matchesQueryTokens(tx.contactName, query)) return true;
 
-  // 2. Match against targetUsername and senderUsername
-  if (tx.targetUsername) {
-    if (matchesQueryTokens(tx.targetUsername, query)) return true;
-    if (matchesQueryTokens(`@${tx.targetUsername}`, query)) return true;
-    const cleanTarget = cleanUsername(tx.targetUsername);
-    if (cleanQ && cleanTarget) {
-      if (hasTrailingSpace ? cleanTarget === cleanQ : cleanTarget.startsWith(cleanQ)) return true;
+    // 2. Match against targetUsername and senderUsername
+    if (tx.targetUsername) {
+      if (matchesQueryTokens(tx.targetUsername, query)) return true;
+      if (matchesQueryTokens(`@${tx.targetUsername}`, query)) return true;
+      const cleanTarget = cleanUsername(tx.targetUsername);
+      if (cleanQ && cleanTarget) {
+        if (hasTrailingSpace ? cleanTarget === cleanQ : cleanTarget.startsWith(cleanQ)) return true;
+      }
     }
-  }
-  if (tx.senderUsername) {
-    if (matchesQueryTokens(tx.senderUsername, query)) return true;
-    if (matchesQueryTokens(`@${tx.senderUsername}`, query)) return true;
-    const cleanSender = cleanUsername(tx.senderUsername);
-    if (cleanQ && cleanSender) {
-      if (hasTrailingSpace ? cleanSender === cleanQ : cleanSender.startsWith(cleanQ)) return true;
+    if (tx.senderUsername) {
+      if (matchesQueryTokens(tx.senderUsername, query)) return true;
+      if (matchesQueryTokens(`@${tx.senderUsername}`, query)) return true;
+      const cleanSender = cleanUsername(tx.senderUsername);
+      if (cleanQ && cleanSender) {
+        if (hasTrailingSpace ? cleanSender === cleanQ : cleanSender.startsWith(cleanQ)) return true;
+      }
     }
   }
 

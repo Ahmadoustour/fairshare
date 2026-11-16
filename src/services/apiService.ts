@@ -2486,15 +2486,30 @@ export const apiService = {
     success: boolean;
     notifications: any[];
     deletedIds?: string[];
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
     error?: string;
   }> {
     try {
+      const token = this.getCurrentSession()?.token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
       const res = await fetch(`/api/notifications?${query.toString()}`, {
         method: 'GET',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
       });
       const data = await res.json();
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          notifications: [],
+          deletedIds: [],
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
       return {
         success: Boolean(data?.success),
         notifications: Array.isArray(data?.notifications) ? data.notifications : [],
@@ -2614,6 +2629,13 @@ export const apiService = {
       pendingTransactions?: number;
       pendingFriendRequests?: number;
     };
+    blockerSummary?: {
+      unsettledDebts?: number;
+      unsettledCurrencies?: { currency: string; netAmount: number }[];
+      unsettledCashflows?: number;
+      pendingTransactions?: number;
+      pendingFriendRequests?: number;
+    };
     error?: string;
   }> {
     try {
@@ -2625,7 +2647,50 @@ export const apiService = {
         headers,
         body: JSON.stringify(params),
       });
-      return await res.json();
+      const data = await res.json();
+      let summary = data?.blockerSummary;
+      if (!summary && data?.blockers && !Array.isArray(data.blockers)) {
+        summary = data.blockers;
+      } else if (!summary && Array.isArray(data?.blockers)) {
+        const currMap = new Map<string, number>();
+        let unsettledDebts = 0;
+        let unsettledCashflows = 0;
+        let pendingTransactions = 0;
+        let pendingFriendRequests = 0;
+        for (const b of data.blockers) {
+          if (!b) continue;
+          if (b.type === 'UNSETTLED_DEBT') {
+            unsettledDebts++;
+            const c = String(b.currency || 'USD').toUpperCase();
+            currMap.set(c, (currMap.get(c) || 0) + Number(b.remainingAmount || 0));
+          } else if (b.type === 'UNSETTLED_CASHFLOW') {
+            unsettledCashflows++;
+            const c = String(b.currency || 'USD').toUpperCase();
+            currMap.set(c, (currMap.get(c) || 0) + Number(b.remainingAmount || 0));
+          } else if (
+            b.type === 'PENDING_APPROVAL' ||
+            b.type === 'PENDING_SETTLEMENT' ||
+            b.type === 'PENDING_MODIFICATION' ||
+            b.type === 'PENDING_EXTENSION'
+          ) {
+            pendingTransactions++;
+          } else if (b.type === 'PENDING_FRIEND_REQUEST') {
+            pendingFriendRequests++;
+          }
+        }
+        summary = {
+          unsettledDebts,
+          unsettledCurrencies: Array.from(currMap.entries()).map(([currency, netAmount]) => ({ currency, netAmount })),
+          unsettledCashflows,
+          pendingTransactions,
+          pendingFriendRequests,
+        };
+      }
+      return {
+        ...data,
+        blockers: summary,
+        blockerSummary: summary,
+      };
     } catch (err: any) {
       return { success: false, canDelete: false, error: err?.message || 'تعذر فحص متطلبات حذف الحساب' };
     }

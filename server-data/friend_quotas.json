@@ -1,23 +1,19 @@
 {
-  "clive_b_409452": {
+  "user_a_011183": {
     "dailySentTimestamps": [
-      1794832409710
+      1794846011326
     ],
     "phantomAttemptsTimestamps": []
   },
-  "acc_u1_2828948": {
+  "user_a_011632": {
     "dailySentTimestamps": [
-      1794842829023,
-      1794842829066
+      1794846011776
     ],
-    "phantomAttemptsTimestamps": [
-      1794842829023,
-      1794842829066
-    ]
+    "phantomAttemptsTimestamps": []
   },
-  "acc_u3_2828948": {
+  "clive_b_012149": {
     "dailySentTimestamps": [
-      1794842829073
+      1794846012436
     ],
     "phantomAttemptsTimestamps": []
   }

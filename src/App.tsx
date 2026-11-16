@@ -759,8 +759,11 @@ export default function App() {
           apiService.getServerNotifications(authUser.username, authUser.id),
         ]);
 
-        if (res && (res.accountDeleted || res.sessionRevoked)) {
-          forcedLogoutHandlerRef.current(res.error);
+        if (
+          (res && (res.accountDeleted || res.sessionRevoked)) ||
+          (notifRes && (notifRes.accountDeleted || notifRes.sessionRevoked))
+        ) {
+          forcedLogoutHandlerRef.current((res?.accountDeleted || res?.sessionRevoked) ? res?.error : notifRes?.error);
           return;
         }
 
@@ -8601,13 +8604,17 @@ export default function App() {
       const sU = cleanUsername(t.senderUsername);
       const tU = cleanUsername(t.targetUsername);
       const cN = cleanUsername(t.contactName);
-      const matchesByContact = !t.isDirectCashflow && !t.isDirectDebt && (
-        t.contactId === contact.id ||
-        isTransactionAssociatedWithContact(t, contact, myClean, myUid) ||
-        sU === cleanPeer ||
-        tU === cleanPeer ||
-        cN === cleanPeer
-      );
+      const matchesByContact =
+        !t.isDirectCashflow &&
+        !t.isDirectDebt &&
+        !String(t.contactId || '').toLowerCase().startsWith('c-online-local-') &&
+        (
+          t.contactId === contact.id ||
+          isTransactionAssociatedWithContact(t, contact, myClean, myUid) ||
+          sU === cleanPeer ||
+          tU === cleanPeer ||
+          cN === cleanPeer
+        );
       if (!matchesByContact) return t;
       const updated: Transaction = {
         ...t,
@@ -8855,8 +8862,17 @@ export default function App() {
        (typeof restored.walletCash === 'number' && restored.walletCash !== 0))
     );
 
+    if (Array.isArray(restored.unfriendedPeers)) {
+      const cleanUnfRestore = Array.from(new Set(restored.unfriendedPeers.map((u) => cleanUsername(u)).filter(Boolean)));
+      unfriendedPeersRef.current = cleanUnfRestore;
+      setUnfriendedPeers(cleanUnfRestore);
+    }
+
     if (restored.success && (restored.hasData || (restored.contacts && restored.contacts.length > 0) || (restored.transactions && restored.transactions.length > 0) || typeof restored.walletCash === 'number')) {
       if (restored.contacts && restored.contacts.length > 0) {
+        const restoredUnfriendedSet = new Set(
+          (Array.isArray(restored.unfriendedPeers) ? restored.unfriendedPeers : []).map((u) => cleanUsername(u)).filter(Boolean)
+        );
         const localContacts = storageService.getContacts(targetAcc.id, targetAcc.mode);
         const localContactsMap = new Map<string, Contact>();
         for (const lc of localContacts) {
@@ -8869,7 +8885,14 @@ export default function App() {
           if (uName) localContactsMap.set(`${kindPrefix}:user:${uName}`, lc);
         }
         const filteredContacts = restored.contacts
-          .filter(isContactOnline)
+          .filter((c) => {
+            if (!isContactOnline(c)) return false;
+            if (isFriendContact(c) && !isLocalContact(c) && !c.isOnlineLocal) {
+              const peerHandle = cleanUsername(c.username || c.name);
+              if (peerHandle && restoredUnfriendedSet.has(peerHandle)) return false;
+            }
+            return true;
+          })
           .map((c) => {
             const kindPrefix = isFriendContact(c) ? 'friend' : 'local';
             const localMatch = (c.id && localContactsMap.get(c.id)) ||
@@ -9612,6 +9635,39 @@ export default function App() {
                 return next;
               });
               storageService.clearDeletedContact(targetFriendId, cleanFriendUser, activeAccount.id, activeAccount.mode);
+            }
+            // Re-attach locked former-friend transactions immediately when re-friending the exact same userId
+            const acceptedPeerUid = String(friendContact.userId || '').trim().toLowerCase();
+            if (acceptedPeerUid) {
+              setTransactions((prevTxs) => {
+                let txUpdated = false;
+                const nextTxs = prevTxs.map((tx) => {
+                  if (!tx || !tx.isFormerFriendTx || tx.isDeletedPeerSnapshot) return tx;
+                  const fUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+                  const sUid = String(tx.senderUserId || '').trim().toLowerCase();
+                  const tUid = String(tx.targetUserId || '').trim().toLowerCase();
+                  const isExactSamePeer =
+                    fUid === acceptedPeerUid ||
+                    (!fUid && (sUid === acceptedPeerUid || tUid === acceptedPeerUid));
+                  if (!isExactSamePeer) return tx;
+                  txUpdated = true;
+                  const restoredTx: Transaction = {
+                    ...tx,
+                    contactId: targetFriendId,
+                    updatedAt: new Date().toISOString(),
+                  };
+                  delete restoredTx.isFormerFriendTx;
+                  delete restoredTx.formerFriendUsername;
+                  delete restoredTx.formerFriendPeerUserId;
+                  return restoredTx;
+                });
+                if (txUpdated) {
+                  transactionsRef.current = nextTxs;
+                  storageService.saveTransactions(nextTxs, activeAccount.id, activeAccount.mode);
+                  return nextTxs;
+                }
+                return prevTxs;
+              });
             }
             const newC: Contact = {
               id: targetFriendId,

@@ -618,9 +618,21 @@ async function runLiveTest() {
     updatedAt: new Date().toISOString(),
   };
 
+  // Resolve User A's authoritative c-online-friend-<UUIDv4> card ID for @userB
+  const aFriendsRestore = await req('/api/sync/restore', 'POST', {
+    userId: userAId,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+  });
+  const existingFriendB = (aFriendsRestore.body?.contacts || []).find(
+    (c) => isFriendContactServer(c) && String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '') === userB
+  );
+  assert(Boolean(existingFriendB) && String(existingFriendB.id || '').startsWith('c-online-friend-'), 'Friend @userB has independent c-online-friend-<UUIDv4> card ID');
+  const friendBId = existingFriendB.id;
+
   // Archive Friend @userB while keeping Local Contact userB & its direct debt active
   const archivedFriendB = {
-    id: `c-online-${userB}`,
+    id: friendBId,
     name: `@${userB}`,
     username: userB,
     isOnline: true,
@@ -638,7 +650,7 @@ async function runLiveTest() {
   // Also send an online peer request between Friend @userB and User A so both txs coexist simultaneously
   const friendPeerReqTx = {
     id: `tx-peer-iso-${ts}`,
-    contactId: `c-online-${userB}`,
+    contactId: friendBId,
     contactName: `@${userB}`,
     senderUsername: userA,
     targetUsername: userB,
@@ -679,7 +691,7 @@ async function runLiveTest() {
 
   const isoContacts = isoRestoreRes.body?.contacts || [];
   const isoTxs = isoRestoreRes.body?.transactions || [];
-  const resFriendB = isoContacts.find((c) => c.id === `c-online-${userB}`);
+  const resFriendB = isoContacts.find((c) => c.id === friendBId);
   const resLocalB = isoContacts.find((c) => c.id === sameNameLocalContact.id);
   const resLocalAt = isoContacts.find((c) => c.id === atPrefixedLocalContact.id);
   const resLocalTx = isoTxs.find((t) => t.id === sameNameLocalDirectTx.id);
@@ -691,7 +703,7 @@ async function runLiveTest() {
   assert(!resLocalB.isArchived, 'Archiving Friend @userB did NOT archive same-named local contact');
   assert(Boolean(resLocalAt) && !isFriendContactServer(resLocalAt), '@-prefixed local contact stays strictly in CONTACTS (never FRIENDS)');
   assert(Boolean(resLocalTx) && !resLocalTx.isArchived && resLocalTx.contactId === sameNameLocalContact.id, 'Same-named local direct tx stays unarchived & isolated by local contactId');
-  assert(Boolean(resPeerTx) && resPeerTx.contactId === `c-online-${userB}`, 'Peer request tx stays isolated to Friend @userB contactId');
+  assert(Boolean(resPeerTx) && resPeerTx.contactId === friendBId, 'Peer request tx stays isolated to Friend @userB contactId');
 
   // 5B: Bidirectional Friend Acceptance (C -> A accepted by A) + Mutual Auto-Accept (C <-> D):
   // Verify accepted friend is NEVER added to CONTACTS for either user!

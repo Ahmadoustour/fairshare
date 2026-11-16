@@ -2342,7 +2342,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                             </div>
                                             {cleanExtActor && !isDirectTxForLog && (
                                               <span className="font-semibold text-slate-600 dark:text-zinc-400">
-                                                @{cleanExtActor}
+                                                {cleanExtActor === 'حساب محذوف' || cleanExtActor === 'Deleted Account'
+                                                  ? cleanExtActor
+                                                  : `@${cleanExtActor}`}
                                               </span>
                                             )}
                                             {h.reason && !h.reason.includes('مرفوض') && (
@@ -2454,7 +2456,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           </div>
                                           {cleanActor && !isDirectEditItem && (
                                             <span className="font-semibold text-slate-600 dark:text-zinc-400">
-                                              @{cleanActor}
+                                              {cleanActor === 'حساب محذوف' || cleanActor === 'Deleted Account'
+                                                ? cleanActor
+                                                : `@${cleanActor}`}
                                             </span>
                                           )}
                                           {noteChanged && (

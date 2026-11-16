@@ -1,5 +1,12 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
-import { app } from '../api/index.ts';
+import {
+  app,
+  activeAccountDeletionLocks,
+  activeUnfriendLocks,
+  pendingAccountDeletions,
+} from '../api/index.ts';
 import {
   generateRandomFriendContactId,
   generateRandomLocalContactId,
@@ -12,6 +19,8 @@ import {
 } from '../src/utils/debtMatching.ts';
 import { generateTransactionWhatsAppMessage } from '../src/utils/smartParser.ts';
 import { matchesContact, matchesTransaction } from '../src/utils/searchUtils.ts';
+import { buildSafePreDeleteBackupPayload } from '../src/utils/safeExport.ts';
+import { DeleteConfirmModal } from '../src/components/DeleteConfirmModal.tsx';
 import { Contact, Transaction } from '../src/types/index.ts';
 
 if (typeof (global as any).localStorage === 'undefined') {
@@ -234,6 +243,51 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       const bProfile = (frA.body.friendsProfiles || []).find((p: any) => String(p.username || '').toLowerCase() === uB.username);
       expect(bProfile).toBeDefined();
       expect(JSON.stringify(bProfile)).not.toContain(cardAAtB.id);
+
+      // Sending an online request must NEVER leak sender's internal card ID (cardBAtA.id) onto peer's mirrored tx
+      await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: uA.id,
+        username: uA.username,
+        mode: 'ONLINE',
+        contacts: [cardBAtA],
+        transactions: [],
+        walletCash: 500,
+      });
+      const createMirrorCheck = await request(app)
+        .post('/api/transactions/create-online')
+        .send({
+          senderUserId: uA.id,
+          senderUsername: uA.username,
+          targetUsername: uB.username,
+          transaction: {
+            id: `tx_mirror_privacy_${ts}`,
+            contactId: cardBAtA.id,
+            contactName: `@${uB.username}`,
+            senderUsername: uA.username,
+            targetUsername: uB.username,
+            signedAmount: -25,
+            originalAmount: 25,
+            originalCurrency: 'USD',
+            flowType: 'YOU_PAID_THEM',
+            category: 'Loan & Repayment',
+            date: new Date().toISOString(),
+            status: 'PENDING_APPROVAL',
+            settled: false,
+            mode: 'ONLINE',
+          },
+        });
+      expect(createMirrorCheck.status).toBe(200);
+
+      const restoreBAfterMirror = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: uB.id, accountId: uB.id, username: uB.username, mode: 'ONLINE' });
+      const mirroredAtB = (restoreBAfterMirror.body.transactions || []).find(
+        (t: any) => t.originalTxId === `tx_mirror_privacy_${ts}` || t.id === `tx_mirror_privacy_${ts}`
+      );
+      expect(mirroredAtB).toBeDefined();
+      expect(mirroredAtB.contactId).toBe(cardAAtB.id);
+      expect(JSON.stringify(mirroredAtB)).not.toContain(cardBAtA.id);
     });
   });
 
@@ -772,6 +826,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(preflightBlocked1.body.canDelete).toBe(false);
       expect(Array.isArray(preflightBlocked1.body.blockers)).toBe(true);
       expect(preflightBlocked1.body.blockers.length).toBeGreaterThan(0);
+      expect(preflightBlocked1.body.blockerSummary?.pendingTransactions).toBeGreaterThan(0);
 
       // Peer accepts then settles the debt
       const accPeer = await request(app).post('/api/transactions/respond-online').send({
@@ -792,6 +847,55 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(settlePeer.status).toBe(200);
       expect(settlePeer.body.isSettled).toBe(true);
 
+      // Unsettled dated direct cashflow/invoice MUST also block account deletion
+      await request(app).post('/api/sync/backup').send({
+        userId: victim.id,
+        accountId: victim.id,
+        username: victim.username,
+        mode: 'ONLINE',
+        walletCash: 1000,
+        contacts: [],
+        transactions: [
+          {
+            id: `tx_dated_cashflow_${ts}`,
+            contactId: 'local_cf',
+            contactName: 'Electricity Bill',
+            signedAmount: -40,
+            originalAmount: 40,
+            remainingAmount: 40,
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            dueDate: dueFuture,
+            settled: false,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+      const preflightBlockedCf = await request(app)
+        .post('/api/auth/delete-account/preflight')
+        .send({ userId: victim.id, email: victim.email, username: victim.username });
+      expect(preflightBlockedCf.status).toBe(200);
+      expect(preflightBlockedCf.body.canDelete).toBe(false);
+      expect(preflightBlockedCf.body.blockerSummary?.unsettledCashflows).toBe(1);
+      expect(preflightBlockedCf.body.blockerSummary?.unsettledCurrencies).toEqual([
+        { currency: 'USD', netAmount: 40 },
+      ]);
+
+      // Settle / clear the dated cashflow so preflight passes
+      await request(app).post('/api/sync/backup').send({
+        userId: victim.id,
+        accountId: victim.id,
+        username: victim.username,
+        mode: 'ONLINE',
+        walletCash: 960,
+        contacts: [],
+        transactions: [],
+        deletedTransactionIds: [`tx_dated_cashflow_${ts}`],
+      });
+
       // Preflight now passes!
       const preflightClean = await request(app)
         .post('/api/auth/delete-account/preflight')
@@ -799,6 +903,13 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(preflightClean.status).toBe(200);
       expect(preflightClean.body.canDelete).toBe(true);
       expect(preflightClean.body.blockers).toEqual([]);
+      expect(preflightClean.body.blockerSummary).toEqual({
+        unsettledDebts: 0,
+        unsettledCurrencies: [],
+        unsettledCashflows: 0,
+        pendingTransactions: 0,
+        pendingFriendRequests: 0,
+      });
 
       // Wrong password rejected on request-otp
       const wrongPassOtp = await request(app)
@@ -896,13 +1007,18 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(frozenTx.isImmutable).toBe(true);
       expect(frozenTx.deletedPeerUserId).toBe(victim.id);
       expect(frozenTx.deletedPeerDisplayLabel).toBe('حساب محذوف');
+      expect(frozenTx.formerFriendUsername).toBeUndefined();
+      expect(frozenTx.isFormerFriendTx).toBeUndefined();
       expect(getTransactionCounterpartyDisplayName(frozenTx, true)).toBe('حساب محذوف');
       expect(isTransactionImmutableHistoryRecord(frozenTx)).toBe(true);
+      expect(matchesTransaction(frozenTx, 'حساب محذوف', 'ar')).toBe(true);
+      expect(matchesTransaction(frozenTx, targetUsername, 'ar')).toBe(false);
 
       // WhatsApp message shows "حساب محذوف" and zero internal userIds
       const waSnapshot = generateTransactionWhatsAppMessage(frozenTx, undefined, true);
       expect(waSnapshot).toContain('حساب محذوف');
       expect(waSnapshot).not.toContain(victim.id);
+      expect(waSnapshot).not.toContain(targetUsername);
 
       // Peer CANNOT delete, modify, extend, or send reminder for frozen snapshot
       const peerDelFrozen = await request(app)
@@ -966,4 +1082,823 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(isTransactionForContact(frozenTx, newOwnerCardAtPeer, peer.username, peer.id)).toBe(false);
     });
   });
+
+  // =========================================================================
+  // PILLAR 5: Deep Edge-Case Rejection & Acceptance Matrix (Locks, Sub-Accounts, Multi-Currency, 5x OTP Lockout, Scrubbing & Safe Export UI)
+  // =========================================================================
+  describe('5. Deep Edge-Case Matrix: Safe Export, UI Modals, Concurrency Locks, Multi-Currency/Sub-Account Guards & 5x OTP Lockout', () => {
+    it('5.1 Safe pre-delete export strips all internal IDs/userIds and DeleteConfirmModal renders blocked vs unblocked unfriend states cleanly', () => {
+      const fId = generateRandomFriendContactId();
+      const lId = generateRandomLocalContactId();
+      const payload = buildSafePreDeleteBackupPayload(
+        { id: 'usr_owner_secret_1', name: 'Owner', username: 'owner_u', email: 'owner@gmail.com' },
+        250,
+        [
+          {
+            id: fId,
+            userId: 'usr_friend_secret_2',
+            name: '@friend_u',
+            username: 'friend_u',
+            isFriend: true,
+            isOnline: true,
+            isOnlineLocal: false,
+            mode: 'ONLINE',
+            createdAt: new Date().toISOString(),
+            netBalanceUSD: 0,
+            totalGivenUSD: 0,
+            totalPaidUSD: 0,
+          },
+          {
+            id: lId,
+            name: 'Local Ali',
+            isFriend: false,
+            isOnline: true,
+            isOnlineLocal: true,
+            mode: 'ONLINE',
+            createdAt: new Date().toISOString(),
+            netBalanceUSD: 0,
+            totalGivenUSD: 0,
+            totalPaidUSD: 0,
+          },
+        ],
+        [
+          {
+            id: 'tx_secret_1',
+            contactId: fId,
+            contactName: '@deleted_peer_old',
+            senderUserId: 'usr_owner_secret_1',
+            targetUserId: 'usr_deleted_secret_9',
+            formerFriendPeerUserId: 'usr_former_secret_8',
+            deletedPeerUserId: 'usr_deleted_secret_9',
+            originalAmount: 45,
+            signedAmount: -45,
+            originalCurrency: 'USD',
+            category: 'General',
+            date: new Date().toISOString(),
+            settled: true,
+            isDeletedPeerSnapshot: true,
+            isImmutable: true,
+          },
+        ],
+        true
+      );
+
+      const serialized = JSON.stringify(payload);
+      expect(payload.format).toBe('FAIRSHARE_USER_BACKUP_V1');
+      expect(serialized).not.toContain(fId);
+      expect(serialized).not.toContain(lId);
+      expect(serialized).not.toContain('usr_owner_secret_1');
+      expect(serialized).not.toContain('usr_friend_secret_2');
+      expect(serialized).not.toContain('usr_deleted_secret_9');
+      expect(serialized).not.toContain('usr_former_secret_8');
+      expect(serialized).not.toContain('@deleted_peer_old');
+      expect(payload.transactions[0].contactName).toBe('حساب محذوف');
+
+      const blockedHtml = renderToStaticMarkup(
+        React.createElement(DeleteConfirmModal, {
+          isOpen: true,
+          onClose: () => {},
+          onConfirm: () => {},
+          lang: 'ar',
+          isBlocked: true,
+          blockedReason: 'لا يمكن حذف الصديق قبل تصفية الأرصدة (0.00)',
+          confirmBtnText: 'حذف الصديق',
+        })
+      );
+      expect(blockedHtml).toContain('لا يمكن حذف الصديق قبل تصفية الأرصدة');
+      expect(blockedHtml).toContain('فهمت ذلك (إغلاق)');
+      expect(blockedHtml).not.toContain('حذف الصديق</button>');
+
+      const allowedHtml = renderToStaticMarkup(
+        React.createElement(DeleteConfirmModal, {
+          isOpen: true,
+          onClose: () => {},
+          onConfirm: () => {},
+          lang: 'ar',
+          isBlocked: false,
+          confirmBtnText: 'حذف الصديق',
+        })
+      );
+      expect(allowedHtml).toContain('حذف الصديق');
+    });
+
+    it('5.2 Mutual unfriend rejects PENDING friend request, pending mod/ext/settlement, actor sub-account, multi-currency LBP, and concurrent lock (409), while preserving same-named local contact', async () => {
+      const ts = Date.now();
+      const { user: uA } = await registerAndVerifyUser(`uf2_a_${ts}`, `uf2_a_${ts}@gmail.com`, 'Pass123!@#', 'Unfriend2 A');
+      const { user: uB } = await registerAndVerifyUser(`uf2_b_${ts}`, `uf2_b_${ts}@gmail.com`, 'Pass123!@#', 'Unfriend2 B');
+      const { user: uC } = await registerAndVerifyUser(`uf2_c_${ts}`, `uf2_c_${ts}@gmail.com`, 'Pass123!@#', 'Unfriend2 C');
+
+      // 1) Pending friend request blocks unfriend (400 PENDING_FRIEND_REQUEST)
+      const sendPendingRes = await request(app).post('/api/friends/send-request').send({
+        senderUsername: uA.username,
+        senderId: uA.id,
+        senderName: uA.name,
+        targetUsername: uC.username,
+      });
+      expect(sendPendingRes.status).toBe(200);
+      const ufBlockedByPendingReq = await request(app)
+        .post('/api/friends/remove')
+        .send({ userId: uA.id, username: uA.username, friendUsername: uC.username, friendUserId: uC.id });
+      expect(ufBlockedByPendingReq.status).toBe(400);
+      expect(ufBlockedByPendingReq.body.blockers.some((b: any) => b.type === 'PENDING_FRIEND_REQUEST')).toBe(true);
+
+      // Establish A <-> B friendship
+      await becomeMutualFriends(uA, uB);
+      const resA = await request(app).post('/api/sync/restore').send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      const friendCardB = (resA.body.contacts || []).find((c: any) => String(c.username).toLowerCase() === uB.username);
+      expect(friendCardB).toBeDefined();
+
+      // Add a same-named LOCAL contact on A's ledger (must NOT be removed or turned into former friend)
+      const sameNamedLocal: Contact = {
+        id: generateRandomLocalContactId([friendCardB.id]),
+        name: uB.username,
+        isOnline: true,
+        isOnlineVerified: false,
+        isFriend: false,
+        isOnlineLocal: true,
+        mode: 'ONLINE',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+      const localTxSameName: Transaction = {
+        id: `tx_local_same_${ts}`,
+        contactId: sameNamedLocal.id,
+        contactName: uB.username,
+        signedAmount: -15,
+        originalAmount: 15,
+        originalCurrency: 'USD',
+        category: 'General',
+        isDirectDebt: true,
+        settled: false,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        date: new Date().toISOString(),
+      };
+
+      // 2) Pending amount modification / extension / settlement blocks unfriend even if USD debt appears settled or zero
+      const dueFuture = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+      await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: uA.id,
+        username: uA.username,
+        mode: 'ONLINE',
+        walletCash: 1000,
+        contacts: [friendCardB, sameNamedLocal],
+        transactions: [
+          localTxSameName,
+          {
+            id: `tx_mod_block_${ts}`,
+            contactId: friendCardB.id,
+            contactName: `@${uB.username}`,
+            senderUsername: uA.username,
+            senderUserId: uA.id,
+            targetUsername: uB.username,
+            targetUserId: uB.id,
+            originalAmount: 50,
+            signedAmount: -50,
+            remainingAmount: 50,
+            originalCurrency: 'USD',
+            settled: false,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+            pendingAmountModification: { status: 'PENDING', newAmount: 60 },
+            pendingExtension: { status: 'PENDING', newDueDate: dueFuture },
+            pendingSettlement: { status: 'PENDING', amount: 50 },
+          },
+          // Also add a second currency LBP unsettled debt while USD could be 0
+          {
+            id: `tx_lbp_block_${ts}`,
+            contactId: friendCardB.id,
+            contactName: `@${uB.username}`,
+            senderUsername: uA.username,
+            senderUserId: uA.id,
+            targetUsername: uB.username,
+            targetUserId: uB.id,
+            originalAmount: 500000,
+            signedAmount: -6,
+            remainingAmount: 500000,
+            originalCurrency: 'LBP',
+            settled: false,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+
+      const ufBlockedMulti = await request(app)
+        .post('/api/friends/remove')
+        .send({ userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id });
+      expect(ufBlockedMulti.status).toBe(400);
+      const blockerTypes = (ufBlockedMulti.body.blockers || []).map((b: any) => b.type);
+      expect(blockerTypes).toContain('PENDING_MODIFICATION');
+      expect(blockerTypes).toContain('PENDING_EXTENSION');
+      expect(blockerTypes).toContain('PENDING_SETTLEMENT');
+      expect(ufBlockedMulti.body.blockers.some((b: any) => b.currency === 'LBP')).toBe(true);
+
+      // Clear primary USD & pending items, keep ONLY USD=0 and LBP unsettled -> MUST STILL BLOCK!
+      await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: uA.id,
+        username: uA.username,
+        mode: 'ONLINE',
+        walletCash: 1000,
+        contacts: [friendCardB, sameNamedLocal],
+        transactions: [
+          localTxSameName,
+          {
+            id: `tx_mod_block_${ts}`,
+            contactId: friendCardB.id,
+            contactName: `@${uB.username}`,
+            senderUsername: uA.username,
+            senderUserId: uA.id,
+            targetUsername: uB.username,
+            targetUserId: uB.id,
+            originalAmount: 50,
+            signedAmount: -50,
+            remainingAmount: 0,
+            originalCurrency: 'USD',
+            settled: true,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+          {
+            id: `tx_lbp_block_${ts}`,
+            contactId: friendCardB.id,
+            contactName: `@${uB.username}`,
+            senderUsername: uA.username,
+            senderUserId: uA.id,
+            targetUsername: uB.username,
+            targetUserId: uB.id,
+            originalAmount: 500000,
+            signedAmount: -6,
+            remainingAmount: 500000,
+            originalCurrency: 'LBP',
+            settled: false,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+      const ufBlockedLbpOnly = await request(app)
+        .post('/api/friends/remove')
+        .send({ userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id });
+      expect(ufBlockedLbpOnly.status).toBe(400);
+      expect(ufBlockedLbpOnly.body.blockers.some((b: any) => b.currency === 'LBP')).toBe(true);
+
+      // Settle LBP on primary, BUT add unsettled debt on ACTOR uA's secondary sub-account -> MUST BLOCK!
+      await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: uA.id,
+        username: uA.username,
+        mode: 'ONLINE',
+        walletCash: 1000,
+        contacts: [friendCardB, sameNamedLocal],
+        transactions: [
+          localTxSameName,
+          {
+            id: `tx_mod_block_${ts}`,
+            contactId: friendCardB.id,
+            contactName: `@${uB.username}`,
+            senderUsername: uA.username,
+            senderUserId: uA.id,
+            targetUsername: uB.username,
+            targetUserId: uB.id,
+            originalAmount: 50,
+            signedAmount: -50,
+            remainingAmount: 0,
+            originalCurrency: 'USD',
+            settled: true,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+          {
+            id: `tx_lbp_block_${ts}`,
+            contactId: friendCardB.id,
+            contactName: `@${uB.username}`,
+            senderUsername: uA.username,
+            senderUserId: uA.id,
+            targetUsername: uB.username,
+            targetUserId: uB.id,
+            originalAmount: 500000,
+            signedAmount: -6,
+            remainingAmount: 0,
+            originalCurrency: 'LBP',
+            settled: true,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+      await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: `${uA.id}_sub_actor`,
+        username: uA.username,
+        mode: 'ONLINE',
+        walletCash: 200,
+        contacts: [],
+        transactions: [
+          {
+            id: `tx_actor_sub_${ts}`,
+            senderUsername: uA.username,
+            targetUsername: uB.username,
+            contactName: `@${uB.username}`,
+            originalAmount: 30,
+            signedAmount: -30,
+            remainingAmount: 30,
+            originalCurrency: 'USD',
+            settled: false,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+
+      const ufBlockedByActorSub = await request(app)
+        .post('/api/friends/remove')
+        .send({ userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id });
+      expect(ufBlockedByActorSub.status).toBe(400);
+
+      // Settle actor's sub-account debt cleanly
+      await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: `${uA.id}_sub_actor`,
+        username: uA.username,
+        mode: 'ONLINE',
+        walletCash: 230,
+        contacts: [],
+        transactions: [
+          {
+            id: `tx_actor_sub_${ts}`,
+            senderUsername: uA.username,
+            targetUsername: uB.username,
+            contactName: `@${uB.username}`,
+            originalAmount: 30,
+            signedAmount: -30,
+            remainingAmount: 0,
+            originalCurrency: 'USD',
+            settled: true,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+
+      // 3) Concurrency lock: activeUnfriendLocks triggers 409 on remove and 403 on create-online
+      const pairKey = [uA.username, uB.username].sort().join('::');
+      activeUnfriendLocks.add(pairKey);
+      try {
+        const lockUnfriendRes = await request(app)
+          .post('/api/friends/remove')
+          .send({ userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id });
+        expect(lockUnfriendRes.status).toBe(409);
+        expect(lockUnfriendRes.body.inProgress).toBe(true);
+
+        const blockedDuringUnfriend = await request(app)
+          .post('/api/transactions/create-online')
+          .send({
+            senderUserId: uA.id,
+            senderUsername: uA.username,
+            targetUsername: uB.username,
+            transaction: {
+              id: `tx_during_uf_${ts}`,
+              contactId: friendCardB.id,
+              contactName: `@${uB.username}`,
+              senderUsername: uA.username,
+              targetUsername: uB.username,
+              originalAmount: 10,
+              signedAmount: -10,
+              originalCurrency: 'USD',
+              mode: 'ONLINE',
+              date: new Date().toISOString(),
+            },
+          });
+        expect(blockedDuringUnfriend.status).toBe(403);
+      } finally {
+        activeUnfriendLocks.delete(pairKey);
+      }
+
+      // Now execute real unfriend -> must succeed and preserve same-named local contact intact!
+      const cleanUf = await request(app)
+        .post('/api/friends/remove')
+        .send({ userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id });
+      expect(cleanUf.status).toBe(200);
+      expect(cleanUf.body.removed).toBe(true);
+
+      const afterUfA = await request(app).post('/api/sync/restore').send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      const preservedLocal = (afterUfA.body.contacts || []).find((c: any) => c.id === sameNamedLocal.id);
+      const preservedLocalTx = (afterUfA.body.transactions || []).find((t: any) => t.id === localTxSameName.id);
+      expect(preservedLocal).toBeDefined();
+      expect(isLocalContact(preservedLocal)).toBe(true);
+      expect(preservedLocalTx).toBeDefined();
+      expect(preservedLocalTx.isFormerFriendTx).toBeUndefined();
+      expect(preservedLocalTx.contactId).toBe(sameNamedLocal.id);
+    });
+
+    it('5.3 Account deletion rejects sub-account/multi-currency/pending-friend blockers, enforces OTP cooldown/expiry/missing/5x-lockout & concurrency 409, scrubs peer histories & notifications, and revokes all protected endpoints', async () => {
+      const ts = Date.now();
+      const victimUsername = `del2_v_${ts}`;
+      const victimEmail = `del2_v_${ts}@gmail.com`;
+      const victimPass = 'Victim2Pass!@#';
+
+      const { user: victim, token: token1 } = await registerAndVerifyUser(victimUsername, victimEmail, victimPass, 'Victim 2');
+      const dev2Login = await request(app)
+        .post('/api/auth/login')
+        .set('x-bypass-cooldown', 'true')
+        .set('x-device-id', 'dev2_tablet_edge')
+        .send({ identifier: victimUsername, password: victimPass, deviceId: 'dev2_tablet_edge' });
+      expect(dev2Login.status).toBe(200);
+      const token2 = dev2Login.body.token as string;
+
+      const { user: peer } = await registerAndVerifyUser(`del2_p_${ts}`, `del2_p_${ts}@gmail.com`, 'Peer2Pass!@#', 'Peer 2');
+      const { user: stranger } = await registerAndVerifyUser(`del2_s_${ts}`, `del2_s_${ts}@gmail.com`, 'Stranger2!@#', 'Stranger 2');
+
+      // Peer receives notification mentioning @victim when friend request is accepted
+      await becomeMutualFriends(victim, peer);
+
+      // Pending friend request to stranger MUST block preflight (pendingFriendRequests >= 1)
+      await request(app).post('/api/friends/send-request').send({
+        senderUsername: victim.username,
+        senderId: victim.id,
+        senderName: victim.name,
+        targetUsername: stranger.username,
+      });
+
+      // Multi-currency debts + pending mod/ext/settlement in secondary sub-account of victim
+      const dueFuture = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
+      await request(app).post('/api/sync/backup').send({
+        userId: victim.id,
+        accountId: `${victim.id}_sub_edge`,
+        username: victim.username,
+        mode: 'ONLINE',
+        walletCash: 500,
+        contacts: [],
+        transactions: [
+          {
+            id: `tx_sub_eur_${ts}`,
+            senderUsername: victim.username,
+            targetUsername: peer.username,
+            contactName: `@${peer.username}`,
+            originalAmount: 40,
+            remainingAmount: 40,
+            signedAmount: -44,
+            originalCurrency: 'EUR',
+            settled: false,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+            pendingAmountModification: { status: 'PENDING', newAmount: 55 },
+          },
+          {
+            id: `tx_sub_lbp_${ts}`,
+            senderUsername: victim.username,
+            targetUsername: peer.username,
+            contactName: `@${peer.username}`,
+            originalAmount: 250000,
+            remainingAmount: 250000,
+            signedAmount: -3,
+            originalCurrency: 'LBP',
+            settled: false,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+
+      const pfMulti = await request(app)
+        .post('/api/auth/delete-account/preflight')
+        .send({ userId: victim.id, email: victim.email, username: victim.username });
+      expect(pfMulti.status).toBe(200);
+      expect(pfMulti.body.canDelete).toBe(false);
+      expect(pfMulti.body.blockerSummary.pendingFriendRequests).toBeGreaterThanOrEqual(1);
+      expect(pfMulti.body.blockerSummary.pendingTransactions).toBeGreaterThanOrEqual(1);
+      const currCodes = (pfMulti.body.blockerSummary.unsettledCurrencies || []).map((c: any) => c.currency);
+      expect(currCodes).toContain('EUR');
+      expect(currCodes).toContain('LBP');
+
+      // request-otp MUST also reject with 400 when blockers remain
+      const reqOtpBlocked = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: victim.id, password: victimPass });
+      expect(reqOtpBlocked.status).toBe(400);
+      expect(reqOtpBlocked.body.canDelete).toBe(false);
+
+      // Cancel/clear pending friend request + clear sub-account debts
+      const strangerReqs = await request(app).get(`/api/friends/requests?username=${stranger.username}&userId=${stranger.id}`);
+      const pendingVtoS = (strangerReqs.body.incoming || []).find((r: any) => String(r.senderUsername).toLowerCase() === victim.username);
+      expect(pendingVtoS).toBeDefined();
+      await request(app).post('/api/friends/respond').send({
+        requestId: pendingVtoS.id,
+        action: 'REJECT',
+        username: stranger.username,
+        userId: stranger.id,
+      });
+
+      await request(app).post('/api/sync/backup').send({
+        userId: victim.id,
+        accountId: `${victim.id}_sub_edge`,
+        username: victim.username,
+        mode: 'ONLINE',
+        walletCash: 500,
+        contacts: [],
+        transactions: [],
+        deletedTransactionIds: [`tx_sub_eur_${ts}`, `tx_sub_lbp_${ts}`],
+      });
+
+      // Seed peer ledger with rich settled debt containing repaymentHistory, amountModificationHistory, extensionHistory mentioning @victim, PLUS same-named local contact!
+      const resPeerInit = await request(app).post('/api/sync/restore').send({ userId: peer.id, accountId: peer.id, username: peer.username, mode: 'ONLINE' });
+      const victimCardAtPeer = (resPeerInit.body.contacts || []).find((c: any) => String(c.username).toLowerCase() === victim.username);
+      expect(victimCardAtPeer).toBeDefined();
+
+      const peerSameNamedLocal: Contact = {
+        id: generateRandomLocalContactId([victimCardAtPeer.id]),
+        name: victim.username,
+        isOnline: true,
+        isOnlineVerified: false,
+        isFriend: false,
+        isOnlineLocal: true,
+        mode: 'ONLINE',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+      const peerRichSettledTx: any = {
+        id: `tx_rich_scrub_${ts}`,
+        contactId: victimCardAtPeer.id,
+        contactName: `@${victim.username}`,
+        senderUsername: victim.username,
+        senderUserId: victim.id,
+        targetUsername: peer.username,
+        targetUserId: peer.id,
+        originalAmount: 100,
+        remainingAmount: 0,
+        signedAmount: 100,
+        originalCurrency: 'USD',
+        note: `Loan with @${victim.username}`,
+        settled: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        date: new Date().toISOString(),
+        repaymentHistory: [
+          {
+            id: `rep_${ts}`,
+            amount: 100,
+            currency: 'USD',
+            date: new Date().toISOString(),
+            recordedBy: victim.username,
+            payerUserId: peer.id,
+            recipientUserId: victim.id,
+            note: `Paid to @${victim.username}`,
+          },
+        ],
+        amountModificationHistory: [
+          {
+            modId: `mod_${ts}`,
+            previousAmount: 80,
+            newAmount: 100,
+            currency: 'USD',
+            proposerUsername: victim.username,
+            respondedBy: peer.username,
+            modifiedBy: `@${victim.username}`,
+            requestedBy: victim.username,
+            previousNote: `Note by @${victim.username}`,
+            newNote: `Updated by @${victim.username}`,
+            reason: `Requested by @${victim.username}`,
+            status: 'ACCEPTED',
+            modifiedAt: new Date().toISOString(),
+          },
+        ],
+        extensionHistory: [
+          {
+            newDueDate: dueFuture,
+            proposerUsername: victim.username,
+            respondedBy: peer.username,
+            extendedBy: `@${victim.username}`,
+            modifiedBy: victim.username,
+            requestedBy: `@${victim.username}`,
+            reason: `Extended by @${victim.username}`,
+            status: 'ACCEPTED',
+            extendedAt: new Date().toISOString(),
+          },
+        ],
+      };
+
+      await request(app).post('/api/sync/backup').send({
+        userId: peer.id,
+        accountId: peer.id,
+        username: peer.username,
+        mode: 'ONLINE',
+        walletCash: 400,
+        contacts: [victimCardAtPeer, peerSameNamedLocal],
+        transactions: [peerRichSettledTx],
+      });
+
+      // Verify preflight is clean now
+      const pfReady = await request(app)
+        .post('/api/auth/delete-account/preflight')
+        .send({ userId: victim.id, email: victim.email, username: victim.username });
+      expect(pfReady.status).toBe(200);
+      expect(pfReady.body.canDelete).toBe(true);
+
+      // Cooldown test on request-otp (first without bypass succeeds, immediate second without bypass gets rateLimitExceeded: true)
+      const otpFirst = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .send({ userId: victim.id, password: victimPass });
+      expect(otpFirst.status).toBe(200);
+      expect(otpFirst.body.success).toBe(true);
+      const validOtp1 = otpFirst.body.code as string;
+
+      const otpCooldown = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .send({ userId: victim.id, password: victimPass });
+      expect(otpCooldown.body.success).toBe(false);
+      expect(otpCooldown.body.rateLimitExceeded).toBe(true);
+
+      // Missing OTP -> 400 otpRequired: true
+      const missingOtpDel = await request(app)
+        .post('/api/auth/delete-account')
+        .set('x-enforce-verification', 'true')
+        .send({ userId: victim.id, email: victim.email, username: victim.username, password: victimPass, secureDelete: true });
+      expect(missingOtpDel.status).toBe(400);
+      expect(missingOtpDel.body.otpRequired).toBe(true);
+
+      // 5 wrong OTP attempts -> first 4 return 401 invalidOtp, 5th returns 429 otpLocked & clears pending OTP!
+      for (let i = 1; i <= 4; i++) {
+        const badAttempt = await request(app)
+          .post('/api/auth/delete-account')
+          .set('x-enforce-verification', 'true')
+          .send({
+            userId: victim.id,
+            email: victim.email,
+            username: victim.username,
+            password: victimPass,
+            otp: `99990${i}`,
+            secureDelete: true,
+          });
+        expect(badAttempt.status).toBe(401);
+        expect(badAttempt.body.invalidOtp).toBe(true);
+      }
+      const fifthAttempt = await request(app)
+        .post('/api/auth/delete-account')
+        .set('x-enforce-verification', 'true')
+        .send({
+          userId: victim.id,
+          email: victim.email,
+          username: victim.username,
+          password: victimPass,
+          otp: '999905',
+          secureDelete: true,
+        });
+      expect(fifthAttempt.status).toBe(429);
+      expect(fifthAttempt.body.otpLocked).toBe(true);
+
+      // Even the old valid OTP is rejected now because pending OTP was purged
+      const afterLockOldOtp = await request(app)
+        .post('/api/auth/delete-account')
+        .set('x-enforce-verification', 'true')
+        .send({
+          userId: victim.id,
+          email: victim.email,
+          username: victim.username,
+          password: victimPass,
+          otp: validOtp1,
+          secureDelete: true,
+        });
+      expect(afterLockOldOtp.status).toBe(400);
+      expect(afterLockOldOtp.body.otpRequired).toBe(true);
+
+      // Request a fresh OTP and verify expired OTP guard (otpExpired: true)
+      const otpFreshRes = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: victim.id, password: victimPass });
+      expect(otpFreshRes.status).toBe(200);
+      const validOtp2 = otpFreshRes.body.code as string;
+
+      const pendingEntry = pendingAccountDeletions.get(victim.id.toLowerCase());
+      expect(pendingEntry).toBeDefined();
+      const origExp = pendingEntry!.expiresAt;
+      pendingEntry!.expiresAt = Date.now() - 1000;
+      const expiredDelRes = await request(app)
+        .post('/api/auth/delete-account')
+        .set('x-enforce-verification', 'true')
+        .send({
+          userId: victim.id,
+          email: victim.email,
+          username: victim.username,
+          password: victimPass,
+          otp: validOtp2,
+          secureDelete: true,
+        });
+      expect(expiredDelRes.status).toBe(400);
+      expect(expiredDelRes.body.otpExpired).toBe(true);
+      pendingEntry!.expiresAt = origExp;
+
+      // Concurrency lock test: activeAccountDeletionLocks -> 409 on delete-account & 403 on create-online
+      activeAccountDeletionLocks.add(victim.id.toLowerCase());
+      try {
+        const lockDelRes = await request(app)
+          .post('/api/auth/delete-account')
+          .set('x-enforce-verification', 'true')
+          .send({
+            userId: victim.id,
+            email: victim.email,
+            username: victim.username,
+            password: victimPass,
+            otp: validOtp2,
+            secureDelete: true,
+          });
+        expect(lockDelRes.status).toBe(409);
+        expect(lockDelRes.body.inProgress).toBe(true);
+
+        const txWhileDeleting = await request(app)
+          .post('/api/transactions/create-online')
+          .send({
+            senderUserId: peer.id,
+            senderUsername: peer.username,
+            targetUsername: victim.username,
+            transaction: {
+              id: `tx_while_del_${ts}`,
+              contactId: victimCardAtPeer.id,
+              contactName: `@${victim.username}`,
+              senderUsername: peer.username,
+              targetUsername: victim.username,
+              originalAmount: 10,
+              signedAmount: -10,
+              originalCurrency: 'USD',
+              mode: 'ONLINE',
+              date: new Date().toISOString(),
+            },
+          });
+        expect(txWhileDeleting.status).toBe(403);
+      } finally {
+        activeAccountDeletionLocks.delete(victim.id.toLowerCase());
+      }
+
+      // Execute final valid deletion
+      const finalDelRes = await request(app)
+        .post('/api/auth/delete-account')
+        .set('x-enforce-verification', 'true')
+        .send({
+          userId: victim.id,
+          email: victim.email,
+          username: victim.username,
+          password: victimPass,
+          otp: validOtp2,
+          secureDelete: true,
+        });
+      expect(finalDelRes.status).toBe(200);
+      expect(finalDelRes.body.success).toBe(true);
+
+      // Verify ALL protected endpoints reject both token1 and token2
+      const sessionsAfter = await request(app)
+        .get('/api/auth/sessions')
+        .set('Authorization', `Bearer ${token2}`);
+      expect(sessionsAfter.status).toBe(401);
+
+      const validateTok1 = await request(app)
+        .post('/api/auth/validate-session')
+        .set('Authorization', `Bearer ${token1}`)
+        .send({ userId: victim.id, token: token1 });
+      expect(validateTok1.status).toBe(401);
+      expect(validateTok1.body.accountDeleted).toBe(true);
+
+      // Verify deep scrubbing on peer's ledger & notifications + preservation of peer's same-named local contact
+      const peerAfter = await request(app).post('/api/sync/restore').send({ userId: peer.id, accountId: peer.id, username: peer.username, mode: 'ONLINE' });
+      expect(peerAfter.status).toBe(200);
+      const scrubbedTx = (peerAfter.body.transactions || []).find((t: any) => t.id === peerRichSettledTx.id);
+      expect(scrubbedTx).toBeDefined();
+      const txJson = JSON.stringify(scrubbedTx);
+      expect(txJson).not.toContain(victim.username);
+      expect(scrubbedTx.repaymentHistory[0].recipientUserId).toBe('');
+      expect(scrubbedTx.repaymentHistory[0].recordedBy).toBe('حساب محذوف');
+      expect(JSON.stringify(scrubbedTx.repaymentHistory)).not.toContain(victim.id);
+      expect(scrubbedTx.amountModificationHistory[0].modifiedBy).toBe('حساب محذوف');
+      expect(scrubbedTx.amountModificationHistory[0].requestedBy).toBe('حساب محذوف');
+      expect(scrubbedTx.extensionHistory[0].extendedBy).toBe('حساب محذوف');
+      expect(scrubbedTx.extensionHistory[0].requestedBy).toBe('حساب محذوف');
+
+      const peerNotifs = await request(app).get(`/api/notifications?username=${peer.username}&userId=${peer.id}`);
+      expect(peerNotifs.status).toBe(200);
+      const notifsJson = JSON.stringify(peerNotifs.body.notifications || []);
+      expect(notifsJson).not.toContain(victim.username);
+
+      const peerLocalKept = (peerAfter.body.contacts || []).find((c: any) => c.id === peerSameNamedLocal.id);
+      expect(peerLocalKept).toBeDefined();
+      expect(isLocalContact(peerLocalKept)).toBe(true);
+    });
+  });
 });
+

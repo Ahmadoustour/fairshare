@@ -5899,15 +5899,23 @@ export async function runLiveBotSuite(options = {}) {
     assert(pWay1DeleteBlocked.status === 400 && pWay1DeleteBlocked.body?.canDelete === false, 'Way 1 Case 4: Deleting contact with non-zero balance (50.00) strictly rejected with 400 Bad Request');
     assert(pWay1DeleteBlocked.body?.error?.includes('يمنع النظام منعاً باتاً حذف جهة اتصال مرتبطة برصيد'), 'Way 1 Case 4: Correct error message returned prohibiting deletion');
 
-    // In Online mode: Contact deletion is strictly blocked and replaced by Archive Room
-    const pWay1OnlineDeleteBlocked = await api('/api/contacts/validate-delete', 'POST', {
+    // In Online mode: Mutual unfriend blocked with 400 if pending/unsettled, allowed at 0.00 with mutualUnfriend: true
+    const pWay1OnlinePendingBlocked = await api('/api/contacts/validate-delete', 'POST', {
+      contactId: 'cnt_test_way1',
+      contactName: secRegB.username,
+      netBalanceUSD: 0.00,
+      mode: 'ONLINE',
+      hasPendingRequests: true,
+    });
+    assert(pWay1OnlinePendingBlocked.status === 400 && pWay1OnlinePendingBlocked.body?.canDelete === false, 'Way 1 Case 4: Online friend deletion blocked with 400 when pending requests exist');
+
+    const pWay1OnlineUnfriendAllowed = await api('/api/contacts/validate-delete', 'POST', {
       contactId: 'cnt_test_way1',
       contactName: secRegB.username,
       netBalanceUSD: 0.00,
       mode: 'ONLINE',
     });
-    assert(pWay1OnlineDeleteBlocked.status === 400 && pWay1OnlineDeleteBlocked.body?.canDelete === false, 'Way 1 Case 4: Online contact deletion is strictly blocked and replaced by Archive Room');
-    assert(pWay1OnlineDeleteBlocked.body?.error?.includes('تم استبدال الحذف بغرفة الأرشيف'), 'Way 1 Case 4: Server confirms contact deletion is replaced by Archive Room');
+    assert(pWay1OnlineUnfriendAllowed.status === 200 && pWay1OnlineUnfriendAllowed.body?.canDelete === true && pWay1OnlineUnfriendAllowed.body?.mutualUnfriend === true, 'Way 1 Case 4: Settled online friend at 0.00 validates for mutual unfriend');
 
     // In local mode: Settled contact (0.00) confirmed safe for deletion
     const pWay1DeleteAllowed = await api('/api/contacts/validate-delete', 'POST', {
@@ -6996,8 +7004,9 @@ export async function runLiveBotSuite(options = {}) {
       contactName: secRegB.username,
       netBalanceUSD: 0,
       mode: 'ONLINE',
+      hasUnsettledDebts: true,
     });
-    assert(onlDelCheckW1.status === 400 && onlDelCheckW1.body?.canDelete === false, 'Section 18.H WAY 1: Online contact deletion is strictly blocked and replaced by Archive Room');
+    assert(onlDelCheckW1.status === 400 && onlDelCheckW1.body?.canDelete === false, 'Section 18.H WAY 1: Online friend deletion is strictly blocked when unsettled debts exist');
     const offDelCheckW1 = await api('/api/contacts/validate-delete', 'POST', {
       contactId: 'cnt_w1_local_guard',
       contactName: 'local Friend Zero',
@@ -7048,8 +7057,9 @@ export async function runLiveBotSuite(options = {}) {
       contactName: 'Reg Debtor Settled',
       netBalanceUSD: 0,
       mode: 'ONLINE',
+      hasPendingRequests: true,
     });
-    assert(onlDelCheckW4.status === 400 && onlDelCheckW4.body?.canDelete === false, 'Section 18.H WAY 4: Online contact deletion is strictly blocked and replaced by Archive Room');
+    assert(onlDelCheckW4.status === 400 && onlDelCheckW4.body?.canDelete === false, 'Section 18.H WAY 4: Online friend deletion is strictly blocked when pending requests exist');
 
     // -------------------------------------------------------------------------
     // SECTION 18.I: Universal 4-Way Extended Matrix
@@ -7338,15 +7348,22 @@ export async function runLiveBotSuite(options = {}) {
     const archW1ContactId = `cnt_arch_w1_${ts}`;
     const archW1TxId = `tx_arch_w1_${ts}`;
 
-    // 1. Guard: Cannot delete online contact - replaced by Archive Room
+    // 1. Guard: Cannot unfriend online contact while unsettled/pending; allowed at 0.00
     const archW1DeleteBlocked = await api('/api/contacts/validate-delete', 'POST', {
       contactId: archW1ContactId,
       contactName: secRegB.username,
       netBalanceUSD: 0,
       mode: 'ONLINE',
+      hasPendingRequests: true,
     });
-    assert(archW1DeleteBlocked.status === 400 && archW1DeleteBlocked.body?.canDelete === false, 'WAY 1 Archive: Online contact deletion blocked (replaced by Archive Room)');
-    assert(archW1DeleteBlocked.body?.error?.includes('تم استبدال الحذف بغرفة الأرشيف'), 'WAY 1 Archive: Error explicitly directs to Archive Room');
+    assert(archW1DeleteBlocked.status === 400 && archW1DeleteBlocked.body?.canDelete === false, 'WAY 1 Archive: Online friend deletion blocked while pending requests remain');
+    const archW1UnfriendClean = await api('/api/contacts/validate-delete', 'POST', {
+      contactId: archW1ContactId,
+      contactName: secRegB.username,
+      netBalanceUSD: 0,
+      mode: 'ONLINE',
+    });
+    assert(archW1UnfriendClean.status === 200 && archW1UnfriendClean.body?.canDelete === true && archW1UnfriendClean.body?.mutualUnfriend === true, 'WAY 1 Archive: Online friend deletion validates for mutual unfriend at 0.00');
 
     // 2. Non-zero balance cannot be archived
     const archW1NonZero = { netBalanceUSD: 150 };

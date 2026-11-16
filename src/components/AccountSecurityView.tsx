@@ -32,6 +32,7 @@ import { AuthUser, apiService, saveRegisteredUser, freeEmailFromLocalRegistries 
 import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
 import { notificationService } from '../services/notificationService';
+import { buildSafePreDeleteBackupPayload } from '../utils/safeExport';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
 import { LogoutConfirmModal } from './LogoutConfirmModal';
@@ -162,7 +163,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           canDelete: Boolean(res?.canDelete),
           hasPassword: res?.hasPassword,
           hasVerifiedEmail: res?.hasVerifiedEmail,
-          blockers: res?.blockers,
+          blockers: res?.blockerSummary || res?.blockers,
           error: res?.error,
         });
       })
@@ -185,45 +186,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   const handleExportSafeBackupBeforeDelete = () => {
     try {
-      const sanitizedContacts = (contacts || []).map((c) => ({
-        name: c.name,
-        username: c.username,
-        phone: c.phone,
-        notes: c.notes || c.note,
-        isFriend: Boolean(c.isFriend && !c.isOnlineLocal),
-        isArchived: Boolean(c.isArchived),
-        createdAt: c.createdAt,
-      }));
-      const sanitizedTxs = (transactions || []).map((t) => ({
-        contactName: t.isDeletedPeerSnapshot
-          ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
-          : t.contactName,
-        amount: t.originalAmount ?? Math.abs(t.signedAmount || 0),
-        currency: t.originalCurrency || 'USD',
-        flowType: t.flowType,
-        category: t.category,
-        note: t.note,
-        date: t.date,
-        dueDate: t.dueDate,
-        settled: Boolean(t.settled),
-        settledAt: t.settledAt,
-        isFormerFriendTx: Boolean(t.isFormerFriendTx),
-        isDeletedPeerSnapshot: Boolean(t.isDeletedPeerSnapshot),
-      }));
-      const exportPayload = {
-        exportedAt: new Date().toISOString(),
-        format: 'FAIRSHARE_USER_BACKUP_V1',
-        account: accountToDelete
-          ? {
-              name: accountToDelete.name,
-              username: accountToDelete.username,
-              email: accountToDelete.email,
-            }
-          : null,
+      const exportPayload = buildSafePreDeleteBackupPayload(
+        accountToDelete,
         walletCash,
-        contacts: sanitizedContacts,
-        transactions: sanitizedTxs,
-      };
+        contacts,
+        transactions,
+        isArabic
+      );
       const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

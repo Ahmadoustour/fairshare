@@ -2144,12 +2144,83 @@ interface ServerLedgerEntry {
   updatedAt: string;
 }
 
+const REVOKED_DELETIONS_FILE = path.join(DATA_DIR, 'revoked_deletions.json');
 const revokedDeletedUserIds = new Set<string>();
 const revokedSessionTokens = new Set<string>();
-const activeAccountDeletionLocks = new Set<string>();
-const activeUnfriendLocks = new Set<string>();
+let revokedDeletionsHydratedFromDisk = false;
+export const activeAccountDeletionLocks = new Set<string>();
+export const activeUnfriendLocks = new Set<string>();
 
-interface PendingAccountDeletion {
+function ensureRevokedDeletionsLoaded() {
+  if (revokedDeletionsHydratedFromDisk) return;
+  revokedDeletionsHydratedFromDisk = true;
+  const candidateFiles = isTest
+    ? [REVOKED_DELETIONS_FILE]
+    : Array.from(
+        new Set(
+          [
+            REVOKED_DELETIONS_FILE,
+            ROOT_SERVER_DATA ? path.join(ROOT_SERVER_DATA, 'revoked_deletions.json') : '',
+            path.join(process.cwd(), 'api', 'server-data', 'revoked_deletions.json'),
+            path.join(appDir, 'server-data', 'revoked_deletions.json'),
+          ].filter(Boolean)
+        )
+      );
+  for (const filePath of candidateFiles) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+        if (parsed && typeof parsed === 'object') {
+          if (Array.isArray(parsed.deletedUserIds)) {
+            for (const id of parsed.deletedUserIds) {
+              const clean = String(id || '').trim().toLowerCase();
+              if (clean) revokedDeletedUserIds.add(clean);
+            }
+          }
+          if (Array.isArray(parsed.revokedTokens)) {
+            for (const tok of parsed.revokedTokens) {
+              const clean = String(tok || '').trim();
+              if (clean) revokedSessionTokens.add(clean);
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+}
+
+function saveRevokedDeletions() {
+  revokedDeletionsHydratedFromDisk = true;
+  const payload = JSON.stringify(
+    {
+      deletedUserIds: Array.from(revokedDeletedUserIds),
+      revokedTokens: Array.from(revokedSessionTokens).slice(-5000),
+    },
+    null,
+    2
+  );
+  const targets = isTest
+    ? [REVOKED_DELETIONS_FILE]
+    : Array.from(
+        new Set(
+          [
+            REVOKED_DELETIONS_FILE,
+            ROOT_SERVER_DATA ? path.join(ROOT_SERVER_DATA, 'revoked_deletions.json') : '',
+            path.join(process.cwd(), 'api', 'server-data', 'revoked_deletions.json'),
+            path.join(appDir, 'server-data', 'revoked_deletions.json'),
+          ].filter(Boolean)
+        )
+      );
+  for (const filePath of targets) {
+    try {
+      const dir = path.dirname(filePath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(filePath, payload, 'utf-8');
+    } catch {}
+  }
+}
+
+export interface PendingAccountDeletion {
   userId: string;
   username: string;
   email: string;
@@ -2157,7 +2228,7 @@ interface PendingAccountDeletion {
   expiresAt: number;
   failedAttempts?: number;
 }
-const pendingAccountDeletions = new Map<string, PendingAccountDeletion>();
+export const pendingAccountDeletions = new Map<string, PendingAccountDeletion>();
 
 function generateServerFriendContactId(): string {
   try {
@@ -2300,6 +2371,15 @@ function inspectPairFinancialClearanceServer(
       if (!entry || !Array.isArray(entry.transactions)) continue;
       for (const tx of entry.transactions) {
         if (!tx || tx.isDeletedPeerSnapshot || tx.isFormerFriendTx) continue;
+        const txCidLow = String(tx.contactId || '').trim().toLowerCase();
+        if (
+          tx.isDirectDebt ||
+          (tx.isDirectCashflow && !tx.isRequestCashflow) ||
+          txCidLow.startsWith('c-online-local-') ||
+          txCidLow.startsWith('c-local-')
+        ) {
+          continue;
+        }
         if (tx.status === 'REJECTED' || tx.status === 'CANCELLED' || tx.canceledBy) continue;
         if (String(tx.id || '').startsWith('tx-settle-') && tx.status === 'CONFIRMED') continue;
 
@@ -2343,20 +2423,31 @@ function inspectPairFinancialClearanceServer(
           blockers.push({ type: 'PENDING_EXTENSION', txId: entityKey, ledgerKey: key });
         }
 
-        const isCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
-        const isDatedRequest = Boolean(tx.isRequestCashflow && tx.dueDate);
-        if ((isCashflow && !isDatedRequest) || (tx.isRequestCashflow && !tx.dueDate)) continue;
+        const isCashflow = Boolean(
+          tx.isDirectCashflow ||
+          tx.isRequestCashflow ||
+          tx.flowType === 'INCOME' ||
+          tx.flowType === 'EXPENSE'
+        );
+        const hasDatedInvoice = Boolean(tx.dueDate);
+        if (isCashflow && !hasDatedInvoice) continue;
 
         const curr = String(tx.originalCurrency || tx.currency || 'USD').toUpperCase();
         const eps = ['LBP', 'IRR', 'JPY', 'IQD'].includes(curr) ? 1 : 0.01;
         const origAmt = Number(tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
         const remAmt = tx.remainingAmount !== undefined ? Number(tx.remainingAmount) : origAmt;
         if (!tx.settled && remAmt > eps) {
-          blockers.push({ type: 'UNSETTLED_DEBT', txId: entityKey, currency: curr, remainingAmount: remAmt, ledgerKey: key });
+          blockers.push({
+            type: isCashflow ? 'UNSETTLED_CASHFLOW' : 'UNSETTLED_DEBT',
+            txId: entityKey,
+            currency: curr,
+            remainingAmount: remAmt,
+            ledgerKey: key,
+          });
         }
 
         // Normalize balance strictly from A's perspective to ensure zero phantom residual
-        if (perspectiveClean === cleanA && !tx.settled && remAmt > 0) {
+        if (perspectiveClean === cleanA && !tx.settled && remAmt > 0 && (!isCashflow || Boolean(tx.isRequestCashflow && hasDatedInvoice))) {
           const isMirror = String(tx.id || '').startsWith('tx_mirror_');
           const rawSigned = Number(tx.signedAmount || 0);
           let signedForA = rawSigned;
@@ -2412,8 +2503,19 @@ function inspectUserFinancialClearanceServer(
   targetUser: ServerUser | undefined,
   fallbackId?: string,
   fallbackUsername?: string
-): { canDelete: boolean; blockers: any[]; totalLedgersChecked: number } {
-  const { ownerUsernames, ledgerKeys } = resolveUserAllLedgerIdentifiersServer(targetUser, ledgers, allUsers, fallbackId, fallbackUsername);
+): {
+  canDelete: boolean;
+  blockers: any[];
+  blockerSummary: {
+    unsettledDebts: number;
+    unsettledCurrencies: { currency: string; netAmount: number }[];
+    unsettledCashflows: number;
+    pendingTransactions: number;
+    pendingFriendRequests: number;
+  };
+  totalLedgersChecked: number;
+} {
+  const { ownerIds, ownerUsernames, ledgerKeys } = resolveUserAllLedgerIdentifiersServer(targetUser, ledgers, allUsers, fallbackId, fallbackUsername);
   const blockers: any[] = [];
   const seenEntity = new Set<string>();
 
@@ -2425,9 +2527,9 @@ function inspectUserFinancialClearanceServer(
       if (tx.status === 'REJECTED' || tx.status === 'CANCELLED' || tx.canceledBy) continue;
       if (String(tx.id || '').startsWith('tx-settle-') && tx.status === 'CONFIRMED') continue;
 
-      const entityKey = `${key}::${tx.originalTxId || tx.id}`;
-      if (seenEntity.has(entityKey)) continue;
-      seenEntity.add(entityKey);
+      const entityKey = (isServerSettlementTx(tx) ? String(tx.id || '') : String(tx.originalTxId || tx.id || '')).trim();
+      if (entityKey && seenEntity.has(entityKey)) continue;
+      if (entityKey) seenEntity.add(entityKey);
 
       if (tx.status === 'PENDING_APPROVAL') {
         blockers.push({ type: 'PENDING_APPROVAL', txId: tx.id, ledgerKey: key, contactName: tx.contactName });
@@ -2443,9 +2545,14 @@ function inspectUserFinancialClearanceServer(
         blockers.push({ type: 'PENDING_EXTENSION', txId: tx.id, ledgerKey: key, contactName: tx.contactName });
       }
 
-      const isCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
-      const isDatedRequest = Boolean(tx.isRequestCashflow && tx.dueDate);
-      if ((isCashflow && !isDatedRequest) || (tx.isRequestCashflow && !tx.dueDate)) continue;
+      const isCashflow = Boolean(
+        tx.isDirectCashflow ||
+        tx.isRequestCashflow ||
+        tx.flowType === 'INCOME' ||
+        tx.flowType === 'EXPENSE'
+      );
+      const hasDatedInvoice = Boolean(tx.dueDate);
+      if (isCashflow && !hasDatedInvoice) continue;
 
       const curr = String(tx.originalCurrency || tx.currency || 'USD').toUpperCase();
       const eps = ['LBP', 'IRR', 'JPY', 'IQD'].includes(curr) ? 1 : 0.01;
@@ -2453,7 +2560,7 @@ function inspectUserFinancialClearanceServer(
       const remAmt = tx.remainingAmount !== undefined ? Number(tx.remainingAmount) : origAmt;
       if (!tx.settled && remAmt > eps) {
         blockers.push({
-          type: 'UNSETTLED_DEBT',
+          type: isCashflow ? 'UNSETTLED_CASHFLOW' : 'UNSETTLED_DEBT',
           txId: tx.id,
           currency: curr,
           remainingAmount: remAmt,
@@ -2464,9 +2571,56 @@ function inspectUserFinancialClearanceServer(
     }
   }
 
+  try {
+    const allFriendReqs = getFriendRequests();
+    for (const r of allFriendReqs) {
+      if (!r || r.status !== 'PENDING') continue;
+      const rs = sanitizeUsername(r.senderUsername);
+      const rt = sanitizeUsername(r.targetUsername);
+      const rSid = String(r.senderId || '').trim().toLowerCase();
+      const rTid = String(r.targetUserId || '').trim().toLowerCase();
+      const involvesUser =
+        (rs && ownerUsernames.has(rs)) ||
+        (rt && ownerUsernames.has(rt)) ||
+        (rSid && ownerIds.has(rSid)) ||
+        (rTid && ownerIds.has(rTid));
+      if (involvesUser) {
+        blockers.push({ type: 'PENDING_FRIEND_REQUEST', requestId: r.id });
+      }
+    }
+  } catch {}
+
+  const currencyMap = new Map<string, number>();
+  let unsettledDebts = 0;
+  let unsettledCashflows = 0;
+  let pendingTransactions = 0;
+  let pendingFriendRequests = 0;
+  for (const b of blockers) {
+    if (b.type === 'UNSETTLED_DEBT') {
+      unsettledDebts++;
+      const c = String(b.currency || 'USD').toUpperCase();
+      currencyMap.set(c, roundServerCurrency((currencyMap.get(c) || 0) + Number(b.remainingAmount || 0), c));
+    } else if (b.type === 'UNSETTLED_CASHFLOW') {
+      unsettledCashflows++;
+      const c = String(b.currency || 'USD').toUpperCase();
+      currencyMap.set(c, roundServerCurrency((currencyMap.get(c) || 0) + Number(b.remainingAmount || 0), c));
+    } else if (b.type === 'PENDING_APPROVAL' || b.type === 'PENDING_SETTLEMENT' || b.type === 'PENDING_MODIFICATION' || b.type === 'PENDING_EXTENSION') {
+      pendingTransactions++;
+    } else if (b.type === 'PENDING_FRIEND_REQUEST') {
+      pendingFriendRequests++;
+    }
+  }
+
   return {
     canDelete: blockers.length === 0,
     blockers,
+    blockerSummary: {
+      unsettledDebts,
+      unsettledCurrencies: Array.from(currencyMap.entries()).map(([currency, netAmount]) => ({ currency, netAmount })),
+      unsettledCashflows,
+      pendingTransactions,
+      pendingFriendRequests,
+    },
     totalLedgersChecked: ledgerKeys.size,
   };
 }
@@ -5085,6 +5239,7 @@ app.use((req, res, next) => {
     return next();
   }
 
+  ensureRevokedDeletionsLoaded();
   const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
   const rawCookie = String(req.headers['cookie'] || '');
   const cookieMatch = rawCookie.match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
@@ -5135,6 +5290,7 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   pendingAccountDeletions.clear();
   revokedDeletedUserIds.clear();
   revokedSessionTokens.clear();
+  revokedDeletionsHydratedFromDisk = true;
   loginFailedAttempts.clear();
   threatStore.clear();
   txWriteRateLimitStore.clear();
@@ -5158,8 +5314,10 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
     if (isTest && fs.existsSync(FRIEND_QUOTAS_FILE)) fs.unlinkSync(FRIEND_QUOTAS_FILE);
     if (isTest && fs.existsSync(CONTACT_QUOTAS_FILE)) fs.unlinkSync(CONTACT_QUOTAS_FILE);
     if (isTest && fs.existsSync(NOTIFICATIONS_FILE)) fs.unlinkSync(NOTIFICATIONS_FILE);
+    if (isTest && fs.existsSync(REVOKED_DELETIONS_FILE)) fs.unlinkSync(REVOKED_DELETIONS_FILE);
     if (!isTest) {
       saveContactQuotas();
+      saveRevokedDeletions();
     }
   } catch {}
 
@@ -10094,6 +10252,7 @@ app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'
       success: true,
       canDelete: check.canDelete,
       blockers: check.blockers,
+      blockerSummary: check.blockerSummary,
       totalAccountsChecked: check.totalLedgersChecked,
       hasVerifiedEmail: Boolean(targetUser?.email && targetUser?.emailVerified),
       hasPassword: Boolean(targetUser?.passwordHash),
@@ -10151,6 +10310,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
         success: false,
         canDelete: false,
         blockers: clearance.blockers,
+        blockerSummary: clearance.blockerSummary,
         error: isAr
           ? 'لا يمكن إرسال رمز الحذف لوجود ديون أو طلبات معلقة لم تُصفَّ بعد.'
           : 'Cannot request account deletion OTP while unsettled debts or pending requests remain.',
@@ -10285,6 +10445,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           success: false,
           canDelete: false,
           blockers: clearance.blockers,
+          blockerSummary: clearance.blockerSummary,
           error: isAr
             ? 'لا يمكن حذف الحساب لوجود أرصدة غير مصفّاة أو معاملات أو طلبات معلقة (بما فيها الحسابات الفرعية).'
             : 'Cannot delete account while unsettled balances or pending requests remain across your accounts.',
@@ -10324,6 +10485,20 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         }
         if (delPending.otp !== cleanOtp) {
           delPending.failedAttempts = (delPending.failedAttempts || 0) + 1;
+          if (delPending.failedAttempts >= 5) {
+            if (targetUid) pendingAccountDeletions.delete(targetUid);
+            if (targetUemail) {
+              pendingAccountDeletions.delete(targetUemail);
+              pendingAccountDeletions.delete(canonicalizeEmail(targetUemail));
+            }
+            return res.status(429).json({
+              success: false,
+              otpLocked: true,
+              error: isAr
+                ? 'تم تجاوز الحد الأقصى لمحاولات التحقق. يرجى طلب رمز حذف جديد.'
+                : 'Maximum verification attempts exceeded. Please request a new deletion OTP.',
+            });
+          }
           return res.status(401).json({
             success: false,
             invalidOtp: true,
@@ -10360,6 +10535,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     }
     if (targetUid) revokedDeletedUserIds.add(targetUid);
     if (cleanId) revokedDeletedUserIds.add(cleanId);
+    saveRevokedDeletions();
 
     // Clear OTP pending records for deletion
     if (targetUid) pendingAccountDeletions.delete(targetUid);
@@ -10446,6 +10622,16 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           );
 
           if (sIsDeleted || tIsDeleted || fIsDeleted || cIsDeleted) {
+            const scrubDeletedUserText = (val: any): string => {
+              let out = String(val || '');
+              for (const u of ownerInfo.ownerUsernames) {
+                if (!u) continue;
+                const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                out = out.replace(new RegExp(`^\\[(?:من|معاملة من)\\s+@?${esc}\\]\\s*`, 'i'), '');
+                out = out.replace(new RegExp(`@${esc}(?![a-zA-Z0-9_])`, 'gi'), deletedLabelAr);
+              }
+              return out.trim();
+            };
             tx.isDeletedPeerSnapshot = true;
             tx.deletedPeerUserId = targetUid || fId || sId || tId || undefined;
             tx.deletedPeerDisplayLabel = deletedLabelAr;
@@ -10454,12 +10640,53 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             tx.settled = true;
             tx.remainingAmount = 0;
             tx.isImmutable = true;
+            if (typeof tx.note === 'string' && tx.note) {
+              const cleanedNote = scrubDeletedUserText(tx.note);
+              tx.note = cleanedNote || undefined;
+            }
+            if (Array.isArray(tx.repaymentHistory)) {
+              for (const r of tx.repaymentHistory) {
+                if (!r) continue;
+                if (typeof r.note === 'string' && r.note) r.note = scrubDeletedUserText(r.note);
+                if (r.recordedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(r.recordedBy))) r.recordedBy = deletedLabelAr;
+                if (r.payerUsername && ownerInfo.ownerUsernames.has(sanitizeUsername(r.payerUsername))) r.payerUsername = '';
+                if (r.recipientUsername && ownerInfo.ownerUsernames.has(sanitizeUsername(r.recipientUsername))) r.recipientUsername = '';
+                if (r.payerUserId && ownerInfo.ownerIds.has(String(r.payerUserId).trim().toLowerCase())) r.payerUserId = '';
+                if (r.recipientUserId && ownerInfo.ownerIds.has(String(r.recipientUserId).trim().toLowerCase())) r.recipientUserId = '';
+              }
+            }
+            if (Array.isArray(tx.amountModificationHistory)) {
+              for (const m of tx.amountModificationHistory) {
+                if (!m) continue;
+                if (m.proposerUsername && ownerInfo.ownerUsernames.has(sanitizeUsername(m.proposerUsername))) m.proposerUsername = deletedLabelAr;
+                if (m.respondedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(m.respondedBy))) m.respondedBy = deletedLabelAr;
+                if (m.modifiedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(m.modifiedBy))) m.modifiedBy = deletedLabelAr;
+                if (m.requestedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(m.requestedBy))) m.requestedBy = deletedLabelAr;
+                if (typeof m.previousNote === 'string' && m.previousNote) m.previousNote = scrubDeletedUserText(m.previousNote);
+                if (typeof m.newNote === 'string' && m.newNote) m.newNote = scrubDeletedUserText(m.newNote);
+                if (typeof m.reason === 'string' && m.reason) m.reason = scrubDeletedUserText(m.reason);
+              }
+            }
+            if (Array.isArray(tx.extensionHistory)) {
+              for (const ex of tx.extensionHistory) {
+                if (!ex) continue;
+                if (ex.proposerUsername && ownerInfo.ownerUsernames.has(sanitizeUsername(ex.proposerUsername))) ex.proposerUsername = deletedLabelAr;
+                if (ex.respondedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(ex.respondedBy))) ex.respondedBy = deletedLabelAr;
+                if (ex.extendedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(ex.extendedBy))) ex.extendedBy = deletedLabelAr;
+                if (ex.modifiedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(ex.modifiedBy))) ex.modifiedBy = deletedLabelAr;
+                if (ex.requestedBy && ownerInfo.ownerUsernames.has(sanitizeUsername(ex.requestedBy))) ex.requestedBy = deletedLabelAr;
+                if (typeof ex.reason === 'string' && ex.reason) ex.reason = scrubDeletedUserText(ex.reason);
+              }
+            }
             if (tx.status === 'PENDING_APPROVAL') {
               tx.status = 'REJECTED';
               tx.rejectionReason = 'تم حذف حساب الطرف الآخر';
             }
             if (sIsDeleted) tx.senderUsername = '';
             if (tIsDeleted) tx.targetUsername = '';
+            delete tx.isFormerFriendTx;
+            delete tx.formerFriendUsername;
+            delete tx.formerFriendPeerUserId;
             delete tx.pendingSettlement;
             delete tx.pendingAmountModification;
             delete tx.pendingExtension;
@@ -10528,7 +10755,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       saveFriendQuotas();
     } catch {}
 
-    // Purge notifications belonging to the deleted user
+    // Purge notifications belonging to the deleted user & scrub deleted username from counterparty notifications
     try {
       const nStore = getNotificationsStore();
       let nChanged = false;
@@ -10540,6 +10767,35 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         if (nStore.deletedIdsByUser[k]) {
           delete nStore.deletedIdsByUser[k];
           nChanged = true;
+        }
+      }
+      const scrubNotifText = (val: any): string => {
+        let out = String(val || '');
+        for (const u of ownerInfo.ownerUsernames) {
+          if (!u) continue;
+          const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          out = out.replace(new RegExp(`@${esc}(?![a-zA-Z0-9_])`, 'gi'), deletedLabelAr);
+        }
+        return out;
+      };
+      for (const [otherKey, list] of Object.entries(nStore.itemsByUser)) {
+        if (!Array.isArray(list)) continue;
+        for (const n of list) {
+          if (!n) continue;
+          const cUser = sanitizeUsername(n.meta?.counterUsername || '');
+          const cName = sanitizeUsername(n.meta?.contactName || '');
+          const matchesDeletedPeer =
+            (cUser && ownerInfo.ownerUsernames.has(cUser)) ||
+            (cName && ownerInfo.ownerUsernames.has(cName));
+          if (matchesDeletedPeer) {
+            if (typeof n.message === 'string') n.message = scrubNotifText(n.message);
+            if (typeof n.title === 'string') n.title = scrubNotifText(n.title);
+            if (n.meta) {
+              delete n.meta.counterUsername;
+              n.meta.contactName = deletedLabelAr;
+            }
+            nChanged = true;
+          }
         }
       }
       if (nChanged) saveNotificationsStore(nStore);
@@ -10698,6 +10954,7 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     pendingAccountDeletions.clear();
     revokedDeletedUserIds.clear();
     revokedSessionTokens.clear();
+    saveRevokedDeletions();
     activeRegistrationLocks.clear();
     checkAvailBotStrikes.clear();
     registrationHandshakeTokens.clear();
@@ -13226,7 +13483,14 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
             const peerUidForRestore = String(peerUserObj?.id || '').trim().toLowerCase();
             if (peerUidForRestore && Array.isArray(entry.transactions)) {
               for (const tx of entry.transactions) {
-                if (tx && tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && String(tx.formerFriendPeerUserId || '').trim().toLowerCase() === peerUidForRestore) {
+                if (!tx || !tx.isFormerFriendTx || tx.isDeletedPeerSnapshot) continue;
+                const txFId = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+                const txSId = String(tx.senderUserId || '').trim().toLowerCase();
+                const txTId = String(tx.targetUserId || '').trim().toLowerCase();
+                const sameExactPeerId =
+                  txFId === peerUidForRestore ||
+                  (!txFId && (txSId === peerUidForRestore || txTId === peerUidForRestore));
+                if (sameExactPeerId) {
                   delete tx.isFormerFriendTx;
                   delete tx.formerFriendUsername;
                   delete tx.formerFriendPeerUserId;
@@ -13630,7 +13894,14 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             const peerUidForRestore = String(friendObj?.id || '').trim().toLowerCase();
             if (peerUidForRestore && Array.isArray(entry.transactions)) {
               for (const tx of entry.transactions) {
-                if (tx && tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && String(tx.formerFriendPeerUserId || '').trim().toLowerCase() === peerUidForRestore) {
+                if (!tx || !tx.isFormerFriendTx || tx.isDeletedPeerSnapshot) continue;
+                const txFId = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+                const txSId = String(tx.senderUserId || '').trim().toLowerCase();
+                const txTId = String(tx.targetUserId || '').trim().toLowerCase();
+                const sameExactPeerId =
+                  txFId === peerUidForRestore ||
+                  (!txFId && (txSId === peerUidForRestore || txTId === peerUidForRestore));
+                if (sameExactPeerId) {
                   delete tx.isFormerFriendTx;
                   delete tx.formerFriendUsername;
                   delete tx.formerFriendPeerUserId;
@@ -13819,6 +14090,15 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
         if (Array.isArray(entry.transactions)) {
           for (const tx of entry.transactions) {
             if (!tx || tx.isDeletedPeerSnapshot) continue;
+            const txCidLow = String(tx.contactId || '').trim().toLowerCase();
+            if (
+              tx.isDirectDebt ||
+              (tx.isDirectCashflow && !tx.isRequestCashflow) ||
+              txCidLow.startsWith('c-online-local-') ||
+              txCidLow.startsWith('c-local-')
+            ) {
+              continue;
+            }
             const s = sanitizeUsername(tx.senderUsername);
             const t = sanitizeUsername(tx.targetUsername);
             const c = sanitizeUsername(tx.contactName);
@@ -14614,11 +14894,34 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       const isGenericSenderName = !senderName || senderName === 'حسابي' || senderName.toLowerCase() === 'my account' || senderName === 'حساب جديد';
       const safePeerDisplayName = isGenericSenderName ? `@${cleanSenderUser}` : senderName;
 
-      // Invert signed amount and cashflow flowType for the counterparty
+      // Determine ONE consistent target-side c-online-friend-<UUIDv4> card ID (never reuse sender's contactId!)
+      let canonicalTargetFriendId = '';
+      for (const tk of targetKeys) {
+        const tContacts = Array.isArray(ledgers[tk]?.contacts) ? ledgers[tk].contacts : [];
+        const match = tContacts.find((c: any) => {
+          if (!c || isServerLocalContact(c)) return false;
+          const cUser = String(c.username || extractLegacyOnlineFriendUsernameServer(c.id)).toLowerCase().replace(/^@+/, '');
+          return (
+            (sender?.id && c.userId && String(c.userId).toLowerCase() === String(sender.id).toLowerCase()) ||
+            (cUser && cUser === cleanSenderUser)
+          );
+        });
+        if (match?.id && String(match.id).startsWith('c-online-friend-')) {
+          canonicalTargetFriendId = match.id;
+          break;
+        }
+      }
+      if (!canonicalTargetFriendId) {
+        canonicalTargetFriendId = generateServerFriendContactId();
+      }
+
+      // Strip sender's internal contactId before mirroring to counterparty, then invert signed amount and cashflow flowType
+      const { contactId: _strippedSenderContactId, ...safeTxForMirror } = transaction;
       const mirroredTx = {
-        ...transaction,
+        ...safeTxForMirror,
         id: `tx_mirror_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         originalTxId: transaction.id,
+        contactId: canonicalTargetFriendId,
         contactName: safePeerDisplayName,
         senderUsername: cleanSenderUser,
         targetUsername: cleanTargetUser,
@@ -14677,7 +14980,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
         if (!existingContact) {
           targetEntry.contacts.push({
-            id: generateServerFriendContactId(),
+            id: canonicalTargetFriendId,
             ...(sender?.id ? { userId: sender.id } : {}),
             name: safePeerDisplayName,
             username: cleanSenderUser,
@@ -14695,6 +14998,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             mode: 'ONLINE',
           });
         } else {
+          if (!String(existingContact.id || '').startsWith('c-online-friend-')) {
+            existingContact.id = canonicalTargetFriendId;
+          }
           if (sender?.id && !existingContact.userId) existingContact.userId = sender.id;
           existingContact.username = cleanSenderUser;
           existingContact.isOnline = true;
@@ -14707,7 +15013,10 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
         // Avoid duplicate mirrored txs
         if (!targetEntry.transactions.some((t: any) => t.id === mirroredTx.id || t.originalTxId === transaction.id)) {
-          targetEntry.transactions.unshift(mirroredTx);
+          targetEntry.transactions.unshift({
+            ...mirroredTx,
+            contactId: existingContact?.id || canonicalTargetFriendId,
+          });
         }
         targetEntry.updatedAt = nowIso;
         ledgers[targetKey] = targetEntry;
@@ -20562,6 +20871,7 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
     const tokenTimestamp = Number(parts[parts.length - 1]);
     const cleanUid = userId ? userId.toLowerCase() : '';
 
+    ensureRevokedDeletionsLoaded();
     if (revokedSessionTokens.has(token) || (cleanUid && revokedDeletedUserIds.has(cleanUid))) {
       return res.status(401).json({
         success: false,
@@ -20611,6 +20921,8 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
       return res.status(401).json({
         success: false,
         sessionRevoked: true,
+        forceLogout: true,
+        ...(cleanUid && revokedDeletedUserIds.has(cleanUid) ? { accountDeleted: true } : {}),
         error: 'جلسة الدخول غير صالحة أو المستخدم غير موجود (HTTP 401 Unauthorized)',
       });
     }
