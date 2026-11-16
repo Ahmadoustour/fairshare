@@ -2146,6 +2146,8 @@ interface ServerLedgerEntry {
 
 const revokedDeletedUserIds = new Set<string>();
 const revokedSessionTokens = new Set<string>();
+const activeAccountDeletionLocks = new Set<string>();
+const activeUnfriendLocks = new Set<string>();
 
 interface PendingAccountDeletion {
   userId: string;
@@ -2178,6 +2180,20 @@ function extractLegacyOnlineFriendUsernameServer(id?: any): string {
     return '';
   }
   return raw.slice('c-online-'.length).trim().toLowerCase().replace(/^@+/, '');
+}
+
+function isSameServerFriendCard(a: any, b: any): boolean {
+  if (!a || !b) return false;
+  if (isServerLocalContact(a) || isServerLocalContact(b)) return false;
+  const aId = String(a.id || '').trim().toLowerCase();
+  const bId = String(b.id || '').trim().toLowerCase();
+  if (aId && bId && aId === bId) return true;
+  const aUid = String(a.userId || a.peerUserId || '').trim().toLowerCase();
+  const bUid = String(b.userId || b.peerUserId || '').trim().toLowerCase();
+  if (aUid && bUid && aUid === bUid) return true;
+  const aUser = sanitizeUsername(a.username || extractLegacyOnlineFriendUsernameServer(a.id) || a.name);
+  const bUser = sanitizeUsername(b.username || extractLegacyOnlineFriendUsernameServer(b.id) || b.name);
+  return Boolean(aUser && bUser && aUser === bUser);
 }
 
 function extractUserIdFromSessionToken(token?: any): string {
@@ -2363,6 +2379,25 @@ function inspectPairFinancialClearanceServer(
       blockers.push({ type: 'NON_ZERO_BALANCE', currency: curr, amount: roundServerCurrency(val, curr) });
     }
   }
+
+  // Ensure no unhealed PENDING friend request exists between this pair
+  try {
+    const allReqs = getFriendRequests();
+    for (const r of allReqs) {
+      if (!r || r.status !== 'PENDING') continue;
+      const rs = sanitizeUsername(r.senderUsername);
+      const rt = sanitizeUsername(r.targetUsername);
+      const rSid = String(r.senderId || '').trim().toLowerCase();
+      const rTid = String(r.targetUserId || '').trim().toLowerCase();
+      const aMatchS = (rs && infoA.ownerUsernames.has(rs)) || (rSid && infoA.ownerIds.has(rSid));
+      const bMatchT = (rt && infoB.ownerUsernames.has(rt)) || (rTid && infoB.ownerIds.has(rTid));
+      const bMatchS = (rs && infoB.ownerUsernames.has(rs)) || (rSid && infoB.ownerIds.has(rSid));
+      const aMatchT = (rt && infoA.ownerUsernames.has(rt)) || (rTid && infoA.ownerIds.has(rTid));
+      if ((aMatchS && bMatchT) || (bMatchS && aMatchT)) {
+        blockers.push({ type: 'PENDING_FRIEND_REQUEST', requestId: r.id });
+      }
+    }
+  } catch {}
 
   return {
     canRemove: blockers.length === 0,
@@ -10193,6 +10228,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
 
 // DELETE ACCOUNT FROM SERVER (Multi-device forced logout + Counterparty immutable snapshot preservation + Full identity wipe)
 app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) => {
+  const acquiredDelLocks: string[] = [];
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username, password, otp, secureDelete } = req.body || {};
@@ -10218,6 +10254,19 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     const targetUid = targetUser ? String(targetUser.id || '').toLowerCase() : cleanId;
     const targetUname = targetUser ? String(targetUser.username || '').toLowerCase().replace(/^@+/, '') : cleanUser;
     const targetUemail = targetUser ? String(targetUser.email || '').toLowerCase() : cleanEmail;
+
+    const delLockKey = targetUid || targetUname || targetUemail;
+    if (delLockKey) {
+      if (activeAccountDeletionLocks.has(delLockKey)) {
+        return res.status(409).json({
+          success: false,
+          inProgress: true,
+          error: isAr ? 'عملية حذف الحساب قيد التنفيذ حالياً، يرجى الانتظار.' : 'Account deletion is already in progress.',
+        });
+      }
+      activeAccountDeletionLocks.add(delLockKey);
+      acquiredDelLocks.push(delLockKey);
+    }
 
     const isTestEnvCleanup =
       (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') &&
@@ -10621,6 +10670,10 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في السيرفر' });
+  } finally {
+    for (const lk of acquiredDelLocks) {
+      activeAccountDeletionLocks.delete(lk);
+    }
   }
 });
 
@@ -10982,14 +11035,22 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           if (!sc || !sc.name || !isContactOnlineServer(sc)) continue;
           const scIdClean = String(sc.id || '').trim().toLowerCase();
           const scNameClean = String(sc.name || '').trim().toLowerCase().replace(/^@+/, '');
-          const alreadyListed = serverExistingContacts.some((x) => {
+          const scIsLocal = isServerLocalContact(sc);
+          const existingIdx = serverExistingContacts.findIndex((x) => {
+            if (isServerLocalContact(x) !== scIsLocal) return false;
+            if (!scIsLocal && isSameServerFriendCard(x, sc)) return true;
             const xIdClean = String(x.id || '').trim().toLowerCase();
             if (scIdClean && xIdClean) return scIdClean === xIdClean;
-            if (isServerLocalContact(x) !== isServerLocalContact(sc)) return false;
             return String(x.name || '').trim().toLowerCase().replace(/^@+/, '') === scNameClean;
           });
-          if (!alreadyListed) {
+          if (existingIdx === -1) {
             serverExistingContacts.push(sc);
+          } else if (!scIsLocal && String(sc.id || '').startsWith('c-online-friend-') && !String(serverExistingContacts[existingIdx]?.id || '').startsWith('c-online-friend-')) {
+            serverExistingContacts[existingIdx] = {
+              ...serverExistingContacts[existingIdx],
+              id: sc.id,
+              userId: serverExistingContacts[existingIdx].userId || sc.userId,
+            };
           }
         }
       }
@@ -11324,8 +11385,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     for (const oldTx of serverExistingTxs) {
       if (!oldTx || !oldTx.id) continue;
 
-      // Direct cashflow and debts are preserved unless explicitly in deletedTxSet
-      if (deletedTxSet.has(oldTx.id) || (oldTx.originalTxId && deletedTxSet.has(oldTx.originalTxId))) continue;
+      // Direct cashflow and debts are preserved unless explicitly in deletedTxSet (immutable deleted snapshots & former-friend records can NEVER be deleted)
+      if (!oldTx.isDeletedPeerSnapshot && !oldTx.isFormerFriendTx && (deletedTxSet.has(oldTx.id) || (oldTx.originalTxId && deletedTxSet.has(oldTx.originalTxId)))) continue;
 
       // 4. Rejected / Cancelled transactions that client omitted: user cleared them from history! Never resurrect!
       if (oldTx.status === 'REJECTED' || oldTx.status === 'CANCELLED') continue;
@@ -11346,9 +11407,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     };
 
     // Ensure all deletedTxIds are thoroughly purged from mergedTransactions and across all ledger entries for this user
+    // (EXCEPT immutable deleted-peer snapshots and immutable former-friend historical records)
     if (deletedTxSet.size > 0) {
       mergedTransactions = mergedTransactions.filter(
-        (t) => !deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId))
+        (t) => Boolean(t?.isDeletedPeerSnapshot || t?.isFormerFriendTx) || (!deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId)))
       );
       for (const [k, lEntry] of Object.entries(ledgers)) {
         if (
@@ -11356,7 +11418,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           Array.isArray(lEntry?.transactions)
         ) {
           lEntry.transactions = lEntry.transactions.filter(
-            (t: any) => t && !deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId))
+            (t: any) => t && (Boolean(t.isDeletedPeerSnapshot || t.isFormerFriendTx) || (!deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId))))
           );
         }
       }
@@ -11455,6 +11517,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         if (scIsLocal && deletedContactSet.has(scName) && !activeMergedNames.has(scName)) continue;
         const clientMatch = mergedContacts.find(
           (c: any) =>
+            (!scIsLocal && !isServerLocalContact(c) && isSameServerFriendCard(c, sc)) ||
             (c?.id && sc?.id && String(c.id).toLowerCase() === String(sc.id).toLowerCase()) ||
             (isServerLocalContact(c) === scIsLocal &&
               ((!c?.id && !sc?.id && String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName) ||
@@ -11465,6 +11528,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         } else {
           if (String(sc.id || '').startsWith('c-online-friend-') && !String(clientMatch.id || '').startsWith('c-online-friend-')) {
             clientMatch.id = sc.id;
+          }
+          if (!clientMatch.userId && sc.userId) {
+            clientMatch.userId = sc.userId;
           }
           if (!clientMatch.avatarImage && sc.avatarImage) {
             clientMatch.avatarImage = sc.avatarImage;
@@ -11477,12 +11543,19 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
+    const immutableTxIdsSet = new Set<string>();
+    for (const t of [...serverExistingTxs, ...mergedTransactions]) {
+      if (isServerImmutableHistoryTx(t)) {
+        if (t?.id) immutableTxIdsSet.add(String(t.id).trim());
+        if (t?.originalTxId) immutableTxIdsSet.add(String(t.originalTxId).trim());
+      }
+    }
     const combinedDeletedTxIds = Array.from(
       new Set([
         ...deletedTxIds,
         ...(Array.isArray(existingSameMode?.deletedTransactionIds) ? existingSameMode.deletedTransactionIds : []),
       ])
-    );
+    ).filter((id) => !immutableTxIdsSet.has(String(id).trim()));
     const prevDeletedContactIds = (Array.isArray(existingSameMode?.deletedContactIds) ? existingSameMode.deletedContactIds : [])
       .filter((k: any) => {
         const cleanK = String(k || '').trim().toLowerCase().replace(/^@+/, '');
@@ -11787,10 +11860,10 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               if (!tx || !tx.id) continue;
               const isTxOnline = tx.mode === 'ONLINE' || k.endsWith('_ONLINE') || isTransactionOnlineServer(tx);
               if (!isTxOnline) continue;
-              if (userDeletedTxIds.has(tx.id) || (tx.originalTxId && userDeletedTxIds.has(tx.originalTxId))) continue;
+              if (!isServerImmutableHistoryTx(tx) && (userDeletedTxIds.has(tx.id) || (tx.originalTxId && userDeletedTxIds.has(tx.originalTxId)))) continue;
               const cNameClean = String(tx.contactName || '').toLowerCase().replace(/^@+/, '');
               const cIdClean = String(tx.contactId || '').toLowerCase();
-              if ((cIdClean && userDeletedContactKeys.has(cIdClean)) || (!cIdClean && cNameClean && userDeletedContactKeys.has(cNameClean))) continue;
+              if (!isServerImmutableHistoryTx(tx) && ((cIdClean && userDeletedContactKeys.has(cIdClean)) || (!cIdClean && cNameClean && userDeletedContactKeys.has(cNameClean)))) continue;
 
               const txIsLocal = Boolean(
                 tx.isDirectDebt ||
@@ -11894,6 +11967,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               const isArch = Boolean(c.isArchived || (cId ? userArchivedContactKeys.has(cId) : (Boolean(cKey) && userArchivedContactKeys.has(`${cKind}:${cKey}`))));
               const contactObj = isArch ? { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() } : c;
               const existingIdx = mergedContactsList.findIndex((x) => {
+                if (!isServerLocalContact(x) && !isServerLocalContact(contactObj) && isSameServerFriendCard(x, contactObj)) {
+                  return true;
+                }
                 const xId = String(x.id || '').toLowerCase();
                 if (xId && cId) return xId === cId;
                 if (isServerLocalContact(x) !== isServerLocalContact(contactObj)) return false;
@@ -11903,9 +11979,17 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                 mergedContactsList.push(contactObj);
               } else {
                 const prev = mergedContactsList[existingIdx];
+                const preferredFriendId =
+                  !isServerLocalContact(prev) || !isServerLocalContact(contactObj)
+                    ? (String(contactObj.id || '').startsWith('c-online-friend-')
+                        ? contactObj.id
+                        : (String(prev.id || '').startsWith('c-online-friend-') ? prev.id : (contactObj.id || prev.id)))
+                    : (contactObj.id || prev.id);
                 mergedContactsList[existingIdx] = {
                   ...prev,
                   ...contactObj,
+                  id: preferredFriendId,
+                  userId: contactObj.userId || prev.userId,
                   avatarImage: contactObj.avatarImage || prev.avatarImage,
                   avatarColor: (contactObj.customColorSet ? contactObj.avatarColor : undefined) || contactObj.avatarColor || prev.avatarColor,
                   customColorSet: Boolean(contactObj.customColorSet || prev.customColorSet),
@@ -13044,12 +13128,14 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       saveFriendQuotas();
 
       // Ensure mutual contacts exist in server ledgers upon mutual auto-accept
+      let senderAutoFriendContact: any = null;
       try {
         const ledgers = getLedgers();
         const nowIso = new Date().toISOString();
-        const ensureAutoAcceptContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string, friendAvatarImage?: string) => {
-          if (!owner) return;
+        const ensureAutoAcceptContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string, friendAvatarImage?: string): any => {
+          if (!owner) return null;
           const cleanFriendUser = sanitizeUsername(friendUsername);
+          const peerUserObj = users.find((u) => sanitizeUsername(u.username) === cleanFriendUser);
           const ownerKeys = new Set<string>([
             `${owner.id}_${owner.id}_ONLINE`,
             `${owner.id}_acc_current_ONLINE`,
@@ -13060,6 +13146,20 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
               ownerKeys.add(k);
             }
           }
+          // Share ONE consistent c-online-friend-<UUIDv4> card ID across all primary ledger keys of THIS owner
+          let ownerFriendCardId = '';
+          for (const key of ownerKeys) {
+            const ex = ledgers[key]?.contacts?.find((c: any) => !isServerLocalContact(c) && sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name) === cleanFriendUser);
+            if (ex?.id && String(ex.id).startsWith('c-online-friend-')) {
+              ownerFriendCardId = ex.id;
+              break;
+            }
+          }
+          if (!ownerFriendCardId) {
+            ownerFriendCardId = generateServerFriendContactId();
+          }
+
+          let builtCard: any = null;
           for (const key of ownerKeys) {
             if (!ledgers[key]) {
               ledgers[key] = {
@@ -13076,12 +13176,11 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
             if (!Array.isArray(entry.contacts)) entry.contacts = [];
             const existingFriend = entry.contacts.find((c: any) => {
               if (!c || isServerLocalContact(c)) return false;
-              return sanitizeUsername(c.username || c.name) === cleanFriendUser;
+              return sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name) === cleanFriendUser;
             });
             if (!existingFriend) {
-              const peerUserObj = users.find((u) => sanitizeUsername(u.username) === cleanFriendUser);
-              entry.contacts.push({
-                id: generateServerFriendContactId(),
+              const cardObj = {
+                id: ownerFriendCardId,
                 userId: peerUserObj?.id,
                 name: `@${cleanFriendUser}`,
                 username: cleanFriendUser,
@@ -13098,10 +13197,18 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
                 isFriend: true,
                 isOnlineLocal: false,
                 mode: 'ONLINE',
-              });
+              };
+              entry.contacts.push(cardObj);
+              if (!builtCard) builtCard = cardObj;
               entry.updatedAt = nowIso;
             } else {
+              if (!String(existingFriend.id || '').startsWith('c-online-friend-')) {
+                existingFriend.id = ownerFriendCardId;
+              } else {
+                ownerFriendCardId = existingFriend.id;
+              }
               existingFriend.username = cleanFriendUser;
+              if (peerUserObj?.id && !existingFriend.userId) existingFriend.userId = peerUserObj.id;
               existingFriend.isOnline = true;
               existingFriend.isOnlineVerified = true;
               existingFriend.isFriend = true;
@@ -13109,31 +13216,32 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
               existingFriend.mode = 'ONLINE';
               if (friendAvatarImage !== undefined) existingFriend.avatarImage = friendAvatarImage;
               if (friendColor) existingFriend.avatarColor = friendColor;
+              if (!builtCard) builtCard = existingFriend;
               entry.updatedAt = nowIso;
             }
             if (Array.isArray(entry.unfriendedPeers)) {
               entry.unfriendedPeers = entry.unfriendedPeers.filter((p: any) => sanitizeUsername(p) !== cleanFriendUser);
             }
             // Restore old former-friend transactions ONLY when re-friending the EXACT SAME account userId
-            const peerUidForRestore = String(users.find((u) => sanitizeUsername(u.username) === cleanFriendUser)?.id || '').trim().toLowerCase();
+            const peerUidForRestore = String(peerUserObj?.id || '').trim().toLowerCase();
             if (peerUidForRestore && Array.isArray(entry.transactions)) {
-              const activeCard = entry.contacts.find((c: any) => !isServerLocalContact(c) && sanitizeUsername(c.username || c.name) === cleanFriendUser);
               for (const tx of entry.transactions) {
                 if (tx && tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && String(tx.formerFriendPeerUserId || '').trim().toLowerCase() === peerUidForRestore) {
                   delete tx.isFormerFriendTx;
                   delete tx.formerFriendUsername;
                   delete tx.formerFriendPeerUserId;
-                  if (activeCard?.id) tx.contactId = activeCard.id;
+                  tx.contactId = ownerFriendCardId;
                   tx.updatedAt = nowIso;
                 }
               }
             }
           }
+          return builtCard;
         };
 
         const senderUser = users.find((u) => sanitizeUsername(u.username) === cleanSender);
         ensureAutoAcceptContact(targetUser, cleanSender, senderUser?.phone || '', senderAvatar || senderUser?.avatarColor || 'bg-emerald-500', senderUser?.avatarImage);
-        ensureAutoAcceptContact(senderUser, cleanTarget, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500', targetUser?.avatarImage);
+        senderAutoFriendContact = ensureAutoAcceptContact(senderUser, cleanTarget, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500', targetUser?.avatarImage);
         await saveLedgers(ledgers);
       } catch {}
 
@@ -13154,6 +13262,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
           ? `تم قبول طلب الصداقة المتبادل مع @${cleanTarget} بنجاح!`
           : `Mutual friend request with @${cleanTarget} accepted!`,
         request: reversePending,
+        ...(senderAutoFriendContact ? { friendContact: senderAutoFriendContact } : {}),
       });
     }
 
@@ -13443,6 +13552,20 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
               ownerKeys.add(k);
             }
           }
+          // Share ONE consistent c-online-friend-<UUIDv4> card ID across all primary ledger keys of THIS owner
+          let ownerCardId = '';
+          for (const key of ownerKeys) {
+            const ex = ledgers[key]?.contacts?.find((c: any) => !isServerLocalContact(c) && sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name) === cleanFriendUser);
+            if (ex?.id && String(ex.id).startsWith('c-online-friend-')) {
+              ownerCardId = ex.id;
+              break;
+            }
+          }
+          if (!ownerCardId) {
+            ownerCardId = isResponderLedger ? acceptedResponderCardId : generateServerFriendContactId();
+          }
+          if (isResponderLedger) acceptedResponderCardId = ownerCardId;
+
           for (const key of ownerKeys) {
             if (!ledgers[key]) {
               ledgers[key] = {
@@ -13459,12 +13582,11 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             if (!Array.isArray(entry.contacts)) entry.contacts = [];
             const existingFriend = entry.contacts.find((c: any) => {
               if (!c || isServerLocalContact(c)) return false;
-              return sanitizeUsername(c.username || c.name) === cleanFriendUser;
+              return sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name) === cleanFriendUser;
             });
             if (!existingFriend) {
-              const mintedId = isResponderLedger ? acceptedResponderCardId : generateServerFriendContactId();
               entry.contacts.push({
-                id: mintedId,
+                id: ownerCardId,
                 userId: friendObj?.id,
                 name: `@${friendUsername}`,
                 username: friendUsername,
@@ -13484,7 +13606,12 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
               });
               entry.updatedAt = nowIso;
             } else {
-              if (isResponderLedger && existingFriend.id) acceptedResponderCardId = existingFriend.id;
+              if (!String(existingFriend.id || '').startsWith('c-online-friend-')) {
+                existingFriend.id = ownerCardId;
+              } else {
+                ownerCardId = existingFriend.id;
+              }
+              if (isResponderLedger) acceptedResponderCardId = ownerCardId;
               existingFriend.username = existingFriend.username || cleanFriendUser;
               if (friendObj?.id && !existingFriend.userId) existingFriend.userId = friendObj.id;
               existingFriend.isOnline = true;
@@ -13502,13 +13629,12 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             // Restore old former-friend transactions ONLY when re-friending the EXACT SAME account userId
             const peerUidForRestore = String(friendObj?.id || '').trim().toLowerCase();
             if (peerUidForRestore && Array.isArray(entry.transactions)) {
-              const activeCard = entry.contacts.find((c: any) => !isServerLocalContact(c) && sanitizeUsername(c.username || c.name) === cleanFriendUser);
               for (const tx of entry.transactions) {
                 if (tx && tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && String(tx.formerFriendPeerUserId || '').trim().toLowerCase() === peerUidForRestore) {
                   delete tx.isFormerFriendTx;
                   delete tx.formerFriendUsername;
                   delete tx.formerFriendPeerUserId;
-                  if (activeCard?.id) tx.contactId = activeCard.id;
+                  tx.contactId = ownerCardId;
                   tx.updatedAt = nowIso;
                 }
               }
@@ -13581,6 +13707,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
 
 // MUTUAL FRIEND REMOVAL (Requires 0.00 balances & 0 pending across all accounts of both peers; keeps immutable locked history)
 app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/friends/unfriend'], async (req, res) => {
+  let acquiredPairLock = '';
   try {
     const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
     const { userId, username, friendUsername, friendUserId, targetUsername } = req.body || {};
@@ -13592,7 +13719,7 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     if ((!cleanActorId && !cleanActorUser) || (!cleanPeerUser && !cleanPeerId)) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'معرف المستخدم والصديق مطلوبان لإلغاء الصداقة' : 'User and friend identifiers are required',
+        error: isAr ? 'معرف المستخدم والصديق مطلوبان لإللغاء الصداقة' : 'User and friend identifiers are required',
       });
     }
 
@@ -13610,6 +13737,20 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
 
     const effActorUser = sanitizeUsername(actorUser?.username || cleanActorUser);
     const effPeerUser = sanitizeUsername(peerUser?.username || cleanPeerUser);
+
+    const pairLockKey = [effActorUser || cleanActorId, effPeerUser || cleanPeerId].filter(Boolean).sort().join('::');
+    if (pairLockKey) {
+      if (activeUnfriendLocks.has(pairLockKey)) {
+        return res.status(409).json({
+          success: false,
+          inProgress: true,
+          error: isAr ? 'جاري تنفيذ إلغاء الصداقة، يرجى الانتظار.' : 'Unfriend operation is already in progress.',
+        });
+      }
+      activeUnfriendLocks.add(pairLockKey);
+      acquiredPairLock = pairLockKey;
+    }
+
     const ledgers = getLedgers();
 
     const clearance = inspectPairFinancialClearanceServer(ledgers, users, actorUser, peerUser, effActorUser, effPeerUser);
@@ -13663,9 +13804,6 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
           entry.unfriendedPeers.push(canonicalPeerUsername);
         }
         if (!Array.isArray(entry.deletedContactIds)) entry.deletedContactIds = [];
-        if (canonicalPeerUsername && !entry.deletedContactIds.includes(canonicalPeerUsername)) {
-          entry.deletedContactIds.push(canonicalPeerUsername);
-        }
         if (Array.isArray(entry.contacts)) {
           entry.contacts = entry.contacts.filter((c: any) => {
             if (!c || isServerLocalContact(c)) return true;
@@ -13720,6 +13858,8 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في حذف الصديق' });
+  } finally {
+    if (acquiredPairLock) activeUnfriendLocks.delete(acquiredPairLock);
   }
 });
 
@@ -14118,12 +14258,16 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     }
 
     const targetUserDeleted = Boolean(
-      targetUser?.id && revokedDeletedUserIds.has(String(targetUser.id).trim().toLowerCase())
+      (targetUser?.id && revokedDeletedUserIds.has(String(targetUser.id).trim().toLowerCase())) ||
+      (targetUser?.id && activeAccountDeletionLocks.has(String(targetUser.id).trim().toLowerCase())) ||
+      (sender?.id && activeAccountDeletionLocks.has(String(sender.id).trim().toLowerCase()))
     );
+    const createPairKey = [cleanSenderUser, cleanTargetUser].filter(Boolean).sort().join('::');
     if (
       transaction.isDeletedPeerSnapshot ||
       transaction.isFormerFriendTx ||
-      targetUserDeleted
+      targetUserDeleted ||
+      (createPairKey && activeUnfriendLocks.has(createPairKey))
     ) {
       return res.status(403).json({
         success: false,
@@ -20126,7 +20270,10 @@ app.all(['/api/export-backup', '/export-backup', '/api/export-data', '/export-da
     }
 
     const ledgers = getLedgers();
-    const ledger = ledgers[String(userId)] || { contacts: [], transactions: [], walletCash: 0 };
+    const ledger =
+      ledgers[String(userId)] ||
+      ledgers[`${userId}_${userId}_ONLINE`] ||
+      { contacts: [], transactions: [], walletCash: 0 };
 
     return res.json({
       success: true,
@@ -20414,6 +20561,16 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
       : (parts.length > 2 ? parts.slice(1, -1).join('_') : parts[1] || '');
     const tokenTimestamp = Number(parts[parts.length - 1]);
     const cleanUid = userId ? userId.toLowerCase() : '';
+
+    if (revokedSessionTokens.has(token) || (cleanUid && revokedDeletedUserIds.has(cleanUid))) {
+      return res.status(401).json({
+        success: false,
+        sessionRevoked: true,
+        accountDeleted: true,
+        forceLogout: true,
+        error: 'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة.',
+      });
+    }
 
     if (cleanUid && purgedUserIds.has(cleanUid)) {
       return res.status(401).json({

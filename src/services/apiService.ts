@@ -552,6 +552,10 @@ export interface SyncResponse {
   duplicateBlocked?: boolean;
   payloadTooLarge?: boolean;
   retryAfter?: number;
+  accountDeleted?: boolean;
+  sessionRevoked?: boolean;
+  forceLogout?: boolean;
+  unfriendedPeers?: string[];
 }
 
 const AUTH_STORAGE_KEY = 'fairshare_auth_session_v1';
@@ -1661,13 +1665,26 @@ export const apiService = {
     const prior = backupSyncQueues.get(queueKey) || Promise.resolve();
     const runTask = async (): Promise<SyncResponse> => {
       try {
+        const token = this.getCurrentSession()?.token;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
         const res = await fetch('/api/sync/backup', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify(params),
           keepalive: true,
         });
-        return await res.json();
+        const data = await res.json();
+        if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+          return {
+            ...data,
+            success: false,
+            accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+            sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+            forceLogout: Boolean(data?.forceLogout || data?.accountDeleted),
+          };
+        }
+        return data;
       } catch (err: any) {
         return { success: false, error: 'تعذر مزامنة السجلات مع السيرفر' };
       }
@@ -1695,9 +1712,12 @@ export const apiService = {
     mode?: AppSyncMode;
   }): Promise<boolean> {
     try {
+      const token = this.getCurrentSession()?.token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch('/api/sync/wallet-cash', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(params),
         keepalive: true,
       });
@@ -1714,12 +1734,24 @@ export const apiService = {
     mode: AppSyncMode;
   }): Promise<SyncResponse> {
     try {
+      const token = this.getCurrentSession()?.token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch('/api/sync/restore', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(params),
       });
       const data = await res.json();
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          ...data,
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          forceLogout: Boolean(data?.forceLogout || data?.accountDeleted),
+        };
+      }
       if (data && data.success && data.hasData) {
         return data;
       }
@@ -2098,9 +2130,14 @@ export const apiService = {
         body: JSON.stringify({ token: activeToken }),
       });
       const data = await res.json();
-      if (res.status === 401 && data?.sessionRevoked) {
+      if (res.status === 401 && (data?.sessionRevoked || data?.accountDeleted || data?.forceLogout)) {
         this.clearSession();
-        return { valid: false, sessionRevoked: true, error: data?.error ? safeString(data.error) : undefined };
+        return {
+          valid: false,
+          sessionRevoked: true,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
       }
       return { valid: Boolean(data?.valid !== false), error: data?.error ? safeString(data.error) : undefined };
     } catch {
@@ -2342,21 +2379,40 @@ export const apiService = {
     outgoing: any[];
     friends: string[];
     friendsProfiles?: any[];
+    unfriendedPeers?: string[];
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
     error?: string;
   }> {
     try {
+      const token = this.getCurrentSession()?.token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
       const res = await fetch(`/api/friends/requests?${query.toString()}`, {
         method: 'GET',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
       });
       const data = await res.json();
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          incoming: [],
+          outgoing: [],
+          friends: [],
+          friendsProfiles: [],
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
       return {
         success: Boolean(data?.success),
         incoming: data?.incoming || [],
         outgoing: data?.outgoing || [],
         friends: data?.friends || [],
         friendsProfiles: data?.friendsProfiles || [],
+        unfriendedPeers: Array.isArray(data?.unfriendedPeers) ? data.unfriendedPeers : undefined,
       };
     } catch (err: any) {
       return { success: false, incoming: [], outgoing: [], friends: [], friendsProfiles: [], error: err?.message };
@@ -2490,6 +2546,156 @@ export const apiService = {
       return { success: Boolean(data?.success) };
     } catch {
       return { success: false };
+    }
+  },
+
+  /**
+   * Mutual Unfriend: Atomically enforces 0.00 balance & zero pending items across all sub-accounts,
+   * removes friend card mutually, and locks verified historical transactions as former-friend snapshots.
+   */
+  async unfriendPeer(params: {
+    userId?: string;
+    username: string;
+    friendUsername: string;
+    friendUserId?: string;
+    lang?: string;
+  }): Promise<{
+    success: boolean;
+    removed?: boolean;
+    canRemove?: boolean;
+    unfriendedUsername?: string;
+    blockers?: any;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
+    message?: string;
+    error?: string;
+  }> {
+    try {
+      const token = this.getCurrentSession()?.token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/friends/remove', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params),
+      });
+      const data = await res.json();
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
+      return data;
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر إلغاء الصداقة' };
+    }
+  },
+
+  /**
+   * Account Deletion Preflight: Inspects all online sub-accounts & currencies for active debts or pending items.
+   */
+  async checkAccountDeletionPreflight(params: {
+    userId?: string;
+    email?: string;
+    username?: string;
+    lang?: string;
+  }): Promise<{
+    success: boolean;
+    canDelete: boolean;
+    hasPassword?: boolean;
+    hasVerifiedEmail?: boolean;
+    blockers?: {
+      unsettledDebts?: number;
+      unsettledCurrencies?: { currency: string; netAmount: number }[];
+      unsettledCashflows?: number;
+      pendingTransactions?: number;
+      pendingFriendRequests?: number;
+    };
+    error?: string;
+  }> {
+    try {
+      const token = this.getCurrentSession()?.token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/auth/delete-account/preflight', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, canDelete: false, error: err?.message || 'تعذر فحص متطلبات حذف الحساب' };
+    }
+  },
+
+  /**
+   * Requests 2FA Email OTP for Secure Account Deletion (verifies password first on server).
+   */
+  async requestAccountDeletionOtp(params: {
+    userId?: string;
+    email?: string;
+    username?: string;
+    password?: string;
+    lang?: string;
+  }): Promise<{
+    success: boolean;
+    otpSent?: boolean;
+    email?: string;
+    otp?: string;
+    requiresPassword?: boolean;
+    blockers?: any;
+    message?: string;
+    error?: string;
+  }> {
+    try {
+      const token = this.getCurrentSession()?.token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/auth/delete-account/request-otp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر إرسال رمز التحقق لحذف الحساب' };
+    }
+  },
+
+  /**
+   * Executes Permanent Account Deletion with Password + Email OTP + Multi-Device Forced Logout.
+   */
+  async deleteAccountSecurely(params: {
+    userId?: string;
+    email?: string;
+    username?: string;
+    password?: string;
+    otp?: string;
+    secureDelete?: boolean;
+    lang?: string;
+  }): Promise<{
+    success: boolean;
+    accountDeleted?: boolean;
+    blockers?: any;
+    requires2FA?: boolean;
+    message?: string;
+    error?: string;
+  }> {
+    try {
+      const token = this.getCurrentSession()?.token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/auth/delete-account', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...params, secureDelete: true }),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر حذف الحساب من الخادم' };
     }
   },
 };

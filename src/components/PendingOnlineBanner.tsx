@@ -18,7 +18,7 @@ import { formatTransactionInCurrency, formatRawInCurrency } from '../utils/curre
 import { Language, translateCategory } from '../utils/translations';
 import { AuthUser } from '../services/apiService';
 import { storageService } from '../services/storageService';
-import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, evaluateIncomingDebtModificationWalletSufficiency } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, evaluateIncomingDebtModificationWalletSufficiency, isTransactionImmutableHistoryRecord } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 
 interface PendingOnlineBannerProps {
@@ -197,7 +197,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
   const allPendingItems: PendingItem[] = [];
 
   for (const tx of transactions) {
-    if (!tx || tx.isArchived || (tx.isDirectCashflow && !tx.isRequestCashflow) || tx.status === 'REJECTED' || (tx.settled && tx.status !== 'PENDING_APPROVAL')) continue;
+    if (!tx || tx.isArchived || isTransactionImmutableHistoryRecord(tx) || (tx.isDirectCashflow && !tx.isRequestCashflow) || tx.status === 'REJECTED' || (tx.settled && tx.status !== 'PENDING_APPROVAL')) continue;
     if (isTxClaimed(tx)) continue;
 
     // 1. Debt amount modification / negotiation request

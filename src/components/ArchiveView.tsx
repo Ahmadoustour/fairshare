@@ -15,7 +15,7 @@ import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates
 import { formatLocalDate } from '../utils/dateUtils';
 import { Language, translateCategory } from '../utils/translations';
 import { matchesContact } from '../utils/searchUtils';
-import { isTransactionOnline, isFriendContact, isLocalContact, isTransactionAssociatedWithContact, cleanUsername } from '../utils/debtMatching';
+import { isTransactionOnline, isFriendContact, isLocalContact, isTransactionAssociatedWithContact, cleanUsername, getTransactionCounterpartyDisplayName } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
 
@@ -442,6 +442,16 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                               <div className="min-w-0">
                                 <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
                                   {translateCategory(tx.category, lang)}
+                                  {tx.isDeletedPeerSnapshot && (
+                                    <span className="text-[10px] font-bold text-slate-500 ms-1.5">
+                                      ({getTransactionCounterpartyDisplayName(tx, isArabic)})
+                                    </span>
+                                  )}
+                                  {tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && (
+                                    <span className="text-[10px] font-bold text-slate-500 ms-1.5">
+                                      ({isArabic ? 'صديق سابق' : 'Former Friend'})
+                                    </span>
+                                  )}
                                   {tx.note && <span className="text-slate-400 font-normal"> - {tx.note}</span>}
                                 </div>
                                 <div className="my-1">

@@ -110,6 +110,14 @@
     "tests/two-stage-settlement-and-networth-zero.test.ts": "حزمة اختبارات Jest للتسوية ثنائية المرحلة وضمان تصفير صافي الثروة والديون دون رواسب.",
     "tests/unified-modifications-and-payments-log.test.ts": "حزمة اختبارات Jest لدورة حياة «سجل التعديلات والدفعات» الموحد.",
     "tests/unified-notifications-and-pending-edit-limit.test.ts": "حزمة اختبارات Jest للإشعارات الموحدة والحد الصامت لتعديل الطلبات المعلقة (3 تعديلات/24 ساعة).",
-    "tests/all-limits-verification.test.ts": "حزمة اختبارات Jest شاملة لكافة الحدود اليومية ومعدلات التقييد (OTP، كلمات المرور، المفاوضات، التعديلات المعلقة، الصداقات، الانقضاء الصامت خلال 7 أيام)."
+    "tests/all-limits-verification.test.ts": "حزمة اختبارات Jest شاملة لكافة الحدود اليومية ومعدلات التقييد (OTP، كلمات المرور، المفاوضات، التعديلات المعلقة، الصداقات، الانقضاء الصامت خلال 7 أيام).",
+    "api/server-data/contact_quotas.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (contact_quotas) على الخادم.",
+    "scripts/verify-contact-daily-limit-live.mjs": "سكريبت تشغيلي لأتمتة مهام التطوير والفحص والبناء (verify-contact-daily-limit-live.mjs).",
+    "scripts/verify-delete-recreate-10s-live.mjs": "سكريبت تشغيلي لأتمتة مهام التطوير والفحص والبناء (verify-delete-recreate-10s-live.mjs).",
+    "server-data/contact_quotas.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (contact_quotas) على الخادم.",
+    "tests/contact-creation-isolation.test.ts": "حزمة اختبارات وتحقق مؤتمتة (contact-creation-isolation.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/contact-daily-limit-75.test.ts": "حزمة اختبارات وتحقق مؤتمتة (contact-daily-limit-75.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/friends-vs-contacts-isolation.test.ts": "حزمة اختبارات وتحقق مؤتمتة (friends-vs-contacts-isolation.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/privacy-unfriend-and-account-deletion.test.ts": "حزمة اختبارات وتحقق مؤتمتة (privacy-unfriend-and-account-deletion.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
   }
 }

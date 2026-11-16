@@ -55,6 +55,254 @@
           "contactName": "@clive_a_409452"
         }
       }
+    ],
+    "alllim_t_1794842828875": [
+      {
+        "id": "txpend_tx_al_6_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (16 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:09.049Z",
+        "read": false,
+        "transactionId": "tx_al_6_1794842828875",
+        "meta": {
+          "amount": 16,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_al_5_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (15 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:09.013Z",
+        "read": false,
+        "transactionId": "tx_al_5_1794842828875",
+        "meta": {
+          "amount": 15,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_al_4_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (14 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:08.995Z",
+        "read": false,
+        "transactionId": "tx_al_4_1794842828875",
+        "meta": {
+          "amount": 14,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_al_3_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (13 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:08.981Z",
+        "read": false,
+        "transactionId": "tx_al_3_1794842828875",
+        "meta": {
+          "amount": 13,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_al_2_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (12 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:08.963Z",
+        "read": false,
+        "transactionId": "tx_al_2_1794842828875",
+        "meta": {
+          "amount": 12,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_al_1_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (11 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:08.949Z",
+        "read": false,
+        "transactionId": "tx_al_1_1794842828875",
+        "meta": {
+          "amount": 11,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "usr_1794842828892_hvok": [
+      {
+        "id": "txpend_tx_al_6_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (16 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:09.049Z",
+        "read": false,
+        "transactionId": "tx_al_6_1794842828875",
+        "meta": {
+          "amount": 16,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_al_5_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (15 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:09.013Z",
+        "read": false,
+        "transactionId": "tx_al_5_1794842828875",
+        "meta": {
+          "amount": 15,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_al_4_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (14 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:08.995Z",
+        "read": false,
+        "transactionId": "tx_al_4_1794842828875",
+        "meta": {
+          "amount": 14,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_al_3_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (13 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:08.981Z",
+        "read": false,
+        "transactionId": "tx_al_3_1794842828875",
+        "meta": {
+          "amount": 13,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_al_2_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (12 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:08.963Z",
+        "read": false,
+        "transactionId": "tx_al_2_1794842828875",
+        "meta": {
+          "amount": 12,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      },
+      {
+        "id": "txpend_tx_al_1_1794842828875",
+        "type": "TRANSACTION_PENDING",
+        "title": "📩 لديك معاملة مالية جديدة",
+        "message": "أرسل لك @alllim_s_1794842828875 معاملة مالية جديدة بمبلغ (11 USD) بانتظار موافقتك.",
+        "createdAt": "2026-11-16T15:27:08.949Z",
+        "read": false,
+        "transactionId": "tx_al_1_1794842828875",
+        "meta": {
+          "amount": 11,
+          "currency": "USD",
+          "contactName": "@alllim_s_1794842828875",
+          "counterUsername": "alllim_s_1794842828875",
+          "requestKind": "NEW_TRANSACTION"
+        }
+      }
+    ],
+    "acc_u1_2828948": [
+      {
+        "id": "freq_acc_fr_phantom_1794842829066_r966u",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @acc_u3_2828948 على طلب صداقتك",
+        "createdAt": "2026-11-16T15:27:09.079Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "acc_u3_2828948",
+          "contactName": "@acc_u3_2828948"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1794842829023_r7mhr",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @acc_u2_2828948 على طلب صداقتك",
+        "createdAt": "2026-11-16T15:27:09.051Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "acc_u2_2828948",
+          "contactName": "@acc_u2_2828948"
+        }
+      }
+    ],
+    "usr_1794842828977_lurp": [
+      {
+        "id": "freq_acc_fr_phantom_1794842829066_r966u",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @acc_u3_2828948 على طلب صداقتك",
+        "createdAt": "2026-11-16T15:27:09.079Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "acc_u3_2828948",
+          "contactName": "@acc_u3_2828948"
+        }
+      },
+      {
+        "id": "freq_acc_fr_phantom_1794842829023_r7mhr",
+        "type": "FRIEND_REQUEST_ACCEPTED",
+        "title": "✓ تم قبول طلب الصداقة",
+        "message": "وافق @acc_u2_2828948 على طلب صداقتك",
+        "createdAt": "2026-11-16T15:27:09.051Z",
+        "read": false,
+        "meta": {
+          "counterUsername": "acc_u2_2828948",
+          "contactName": "@acc_u2_2828948"
+        }
+      }
     ]
   },
   "deletedIdsByUser": {}

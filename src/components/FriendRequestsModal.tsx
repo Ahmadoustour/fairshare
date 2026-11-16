@@ -14,7 +14,7 @@ import { FriendRequest } from '../types';
 import { Language, TRANSLATIONS, translateServerMessage } from '../utils/translations';
 import { apiService } from '../services/apiService';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass } from '../utils/avatarColors';
-import { getUnifiedLimitReachedMessage } from '../utils/debtMatching';
+import { getUnifiedLimitReachedMessage, generateRandomFriendContactId } from '../utils/debtMatching';
 
 interface FriendRequestsModalProps {
   isOpen: boolean;
@@ -321,17 +321,20 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
         onShowToast?.(localizedMsg);
         fetchRequestsAndStatus(true);
         if (res.autoAccepted && res.request) {
+          const fc = (res as any).friendContact;
           onFriendAccepted?.({
-            id: `c-online-${cleanTarget}`,
-            name: `@${cleanTarget}`,
-            avatarColor: DEFAULT_AVATAR_COLOR,
+            id: fc?.id || generateRandomFriendContactId(),
+            name: fc?.name || `@${cleanTarget}`,
+            avatarColor: fc?.avatarColor || DEFAULT_AVATAR_COLOR,
+            avatarImage: fc?.avatarImage,
             notes: isArabic ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
             isOnline: true,
             isOnlineVerified: true,
             isFriend: true,
             isOnlineLocal: false,
             mode: 'ONLINE',
-            username: cleanTarget,
+            username: fc?.username || cleanTarget,
+            ...(fc?.userId ? { userId: fc.userId } : {}),
           });
         }
       } else {

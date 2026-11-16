@@ -10,5 +10,27 @@
     "createdAt": "2026-11-16T12:33:29.710Z",
     "expiresAt": "2026-11-18T12:33:29.710Z",
     "status": "ACCEPTED"
+  },
+  {
+    "id": "fr_phantom_1794842829023_r7mhr",
+    "senderId": "",
+    "senderUsername": "acc_u1_2828948",
+    "senderName": "acc_u1_2828948",
+    "targetUsername": "acc_u2_2828948",
+    "createdAt": "2026-11-16T15:27:09.023Z",
+    "expiresAt": "2026-11-18T15:27:09.023Z",
+    "status": "ACCEPTED",
+    "isPhantom": true
+  },
+  {
+    "id": "fr_phantom_1794842829066_r966u",
+    "senderId": "",
+    "senderUsername": "acc_u1_2828948",
+    "senderName": "acc_u1_2828948",
+    "targetUsername": "acc_u3_2828948",
+    "createdAt": "2026-11-16T15:27:09.066Z",
+    "expiresAt": "2026-11-18T15:27:09.066Z",
+    "status": "ACCEPTED",
+    "isPhantom": true
   }
 ]

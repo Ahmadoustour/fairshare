@@ -23,6 +23,7 @@ import {
   RefreshCw,
   RotateCcw,
   Loader2,
+  Download,
 } from 'lucide-react';
 import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
 import { SecurityConfig } from '../services/storageService';
@@ -58,7 +59,10 @@ interface AccountSecurityViewProps {
   onSwitchAccount: (id: string) => void;
   onCreateAccount?: (data: Partial<UserAccount> & { name: string; avatarColor: string; mode: AppSyncMode }) => void;
   onOpenAddAccount?: (mode?: 'LOGIN' | 'REGISTER') => void;
-  onDeleteAccount: (id: string) => void;
+  onDeleteAccount: (
+    id: string,
+    credentials?: { password?: string; otp?: string }
+  ) => Promise<{ success: boolean; error?: string } | void> | void;
   security: SecurityConfig;
   onSaveSecurity: (updatedSecurity: SecurityConfig) => void;
   onLockNow: () => void;
@@ -100,6 +104,143 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Profile Edit State
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [accountToDelete, setAccountToDelete] = useState<UserAccount | null>(null);
+  const [delPreflightLoading, setDelPreflightLoading] = useState(false);
+  const [delPreflight, setDelPreflight] = useState<{
+    canDelete: boolean;
+    hasPassword?: boolean;
+    hasVerifiedEmail?: boolean;
+    blockers?: {
+      unsettledDebts?: number;
+      unsettledCurrencies?: { currency: string; netAmount: number }[];
+      unsettledCashflows?: number;
+      pendingTransactions?: number;
+      pendingFriendRequests?: number;
+    };
+    error?: string;
+  } | null>(null);
+  const [delPassword, setDelPassword] = useState('');
+  const [delShowPassword, setDelShowPassword] = useState(false);
+  const [delOtpSent, setDelOtpSent] = useState(false);
+  const [delOtp, setDelOtp] = useState('');
+  const [delOtpLoading, setDelOtpLoading] = useState(false);
+  const [delSubmitting, setDelSubmitting] = useState(false);
+  const [delError, setDelError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDelPassword('');
+    setDelShowPassword(false);
+    setDelOtpSent(false);
+    setDelOtp('');
+    setDelOtpLoading(false);
+    setDelSubmitting(false);
+    setDelError(null);
+    setDelPreflight(null);
+
+    if (!accountToDelete) return;
+    const isServerBacked = Boolean(
+      accountToDelete.username ||
+      accountToDelete.email ||
+      (accountToDelete.id && accountToDelete.id !== 'acc_current' && accountToDelete.id !== 'acc_main')
+    );
+    if (!isServerBacked) {
+      setDelPreflight({ canDelete: true, hasPassword: false, hasVerifiedEmail: false });
+      return;
+    }
+
+    let cancelled = false;
+    setDelPreflightLoading(true);
+    apiService
+      .checkAccountDeletionPreflight({
+        userId: accountToDelete.id,
+        email: accountToDelete.email,
+        username: accountToDelete.username,
+        lang,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setDelPreflight({
+          canDelete: Boolean(res?.canDelete),
+          hasPassword: res?.hasPassword,
+          hasVerifiedEmail: res?.hasVerifiedEmail,
+          blockers: res?.blockers,
+          error: res?.error,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDelPreflight({
+            canDelete: false,
+            error: isArabic ? 'تعذر فحص حالة الحساب مع السيرفر' : 'Could not verify account deletion eligibility',
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDelPreflightLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [accountToDelete, lang]);
+
+  const handleExportSafeBackupBeforeDelete = () => {
+    try {
+      const sanitizedContacts = (contacts || []).map((c) => ({
+        name: c.name,
+        username: c.username,
+        phone: c.phone,
+        notes: c.notes || c.note,
+        isFriend: Boolean(c.isFriend && !c.isOnlineLocal),
+        isArchived: Boolean(c.isArchived),
+        createdAt: c.createdAt,
+      }));
+      const sanitizedTxs = (transactions || []).map((t) => ({
+        contactName: t.isDeletedPeerSnapshot
+          ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
+          : t.contactName,
+        amount: t.originalAmount ?? Math.abs(t.signedAmount || 0),
+        currency: t.originalCurrency || 'USD',
+        flowType: t.flowType,
+        category: t.category,
+        note: t.note,
+        date: t.date,
+        dueDate: t.dueDate,
+        settled: Boolean(t.settled),
+        settledAt: t.settledAt,
+        isFormerFriendTx: Boolean(t.isFormerFriendTx),
+        isDeletedPeerSnapshot: Boolean(t.isDeletedPeerSnapshot),
+      }));
+      const exportPayload = {
+        exportedAt: new Date().toISOString(),
+        format: 'FAIRSHARE_USER_BACKUP_V1',
+        account: accountToDelete
+          ? {
+              name: accountToDelete.name,
+              username: accountToDelete.username,
+              email: accountToDelete.email,
+            }
+          : null,
+        walletCash,
+        contacts: sanitizedContacts,
+        transactions: sanitizedTxs,
+      };
+      const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeSlug = String(accountToDelete?.username || accountToDelete?.name || 'account')
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 32);
+      a.download = `fairshare-backup-${safeSlug}-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      onShowToast(isArabic ? '✓ تم تصدير نسخة احتياطية للسجل بنجاح' : '✓ Backup exported successfully');
+    } catch {
+      onShowToast(isArabic ? 'تعذر تصدير النسخة الاحتياطية' : 'Could not export backup');
+    }
+  };
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [name, setName] = useState(activeAccount.name || '');
   const [phone, setPhone] = useState(activeAccount.phone || '');
@@ -2371,44 +2512,219 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
             })}
           </div>
 
-          {/* Account Deletion Confirmation Modal */}
+          {/* Account Deletion Confirmation Modal (Preflight + Backup Export + 2FA Password & Email OTP) */}
           {accountToDelete && (
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
               <div
                 dir={isArabic ? 'rtl' : 'ltr'}
-                className="w-full max-w-sm p-6 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl text-center space-y-4 animate-in fade-in zoom-in-95 duration-150"
+                className="w-full max-w-md p-6 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150"
               >
                 <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-500 flex items-center justify-center mx-auto">
                   <Trash2 className="w-6 h-6" />
                 </div>
-                <div>
+                <div className="text-center space-y-1.5">
                   <h4 className="text-base font-bold text-slate-900 dark:text-white">
-                    {isArabic ? 'تأكيد حذف الحساب' : 'Confirm Delete Account'}
+                    {isArabic ? 'الحذف النهائي والآمن للحساب' : 'Permanent & Secure Account Deletion'}
                   </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                     {isArabic
-                      ? `هل أنت متأكد من حذف الحساب "${accountToDelete.name}"؟ سيتم حذف جميع بيانات وسجلات هذا الحساب.`
-                      : `Are you sure you want to delete "${accountToDelete.name}"? All records for this account will be removed.`}
+                      ? `سيتم حذف حساب "${accountToDelete.name}" بالكامل من السيرفر وكافة الأجهزة وإبطال الجلسات فوراً. لن يتم الاحتفاظ بأي أرشيف لك، بينما ستبقى معاملاتك عند الطرف الآخر مقفلة باسم «حساب محذوف».`
+                      : `Permanently deletes "${accountToDelete.name}" from servers & all devices with immediate logout. No personal archive is kept; counterparty records remain frozen as «Deleted Account».`}
                   </p>
                 </div>
+
+                {/* Export Backup Before Deletion */}
+                <button
+                  type="button"
+                  onClick={handleExportSafeBackupBeforeDelete}
+                  className="w-full py-2 px-3 rounded-xl bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isArabic ? 'تصدير نسخة احتياطية للسجل قبل الحذف (JSON)' : 'Export Backup Before Deletion (JSON)'}</span>
+                </button>
+
+                {delPreflightLoading ? (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>{isArabic ? 'جارٍ فحص الديون والطلبات عبر كافة الحسابات الفرعية...' : 'Checking balances & pending requests across all sub-accounts...'}</span>
+                  </div>
+                ) : delPreflight && !delPreflight.canDelete ? (
+                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-1.5 text-start">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                      <span>{isArabic ? 'يتعذر حذف الحساب حالياً لوجود التزامات مفتوحة:' : 'Cannot delete account yet due to open items:'}</span>
+                    </div>
+                    {delPreflight.error && <p>{delPreflight.error}</p>}
+                    {delPreflight.blockers && (
+                      <ul className="list-disc ps-5 space-y-0.5 text-[11px]">
+                        {Array.isArray(delPreflight.blockers.unsettledCurrencies) &&
+                          delPreflight.blockers.unsettledCurrencies.length > 0 && (
+                            <li>
+                              {isArabic ? 'أرصدة غير مسواة: ' : 'Unsettled balances: '}
+                              {delPreflight.blockers.unsettledCurrencies
+                                .map((c) => `${c.netAmount} ${c.currency}`)
+                                .join(' | ')}
+                            </li>
+                          )}
+                        {Boolean(delPreflight.blockers.unsettledCashflows) && (
+                          <li>
+                            {isArabic
+                              ? `فواتير/تدفقات مؤجلة غير مسواة: ${delPreflight.blockers.unsettledCashflows}`
+                              : `Unsettled dated cashflows: ${delPreflight.blockers.unsettledCashflows}`}
+                          </li>
+                        )}
+                        {Boolean(delPreflight.blockers.pendingTransactions) && (
+                          <li>
+                            {isArabic
+                              ? `معاملات أو طلبات تعديل/تسوية معلقة: ${delPreflight.blockers.pendingTransactions}`
+                              : `Pending transactions/modifications: ${delPreflight.blockers.pendingTransactions}`}
+                          </li>
+                        )}
+                        {Boolean(delPreflight.blockers.pendingFriendRequests) && (
+                          <li>
+                            {isArabic
+                              ? `طلبات صداقة معلقة: ${delPreflight.blockers.pendingFriendRequests}`
+                              : `Pending friend requests: ${delPreflight.blockers.pendingFriendRequests}`}
+                          </li>
+                        )}
+                      </ul>
+                    )}
+                  </div>
+                ) : delPreflight && delPreflight.canDelete ? (
+                  <div className="space-y-3 text-start">
+                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+                      <span>{isArabic ? '✓ الحساب مصفّى بالكامل (0.00 بكل العملات و0 طلبات معلقة)' : '✓ All balances settled (0.00 across currencies, 0 pending)'}</span>
+                    </div>
+
+                    {delPreflight.hasPassword !== false && (
+                      <div className="space-y-1">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {isArabic ? 'كلمة المرور الحالية' : 'Current Password'}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={delShowPassword ? 'text' : 'password'}
+                            value={delPassword}
+                            onChange={(e) => setDelPassword(e.target.value)}
+                            placeholder={isArabic ? 'أدخل كلمة المرور للتأكيد' : 'Enter password to confirm'}
+                            className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setDelShowPassword((p) => !p)}
+                            className="absolute inset-y-0 end-2 flex items-center text-slate-400 hover:text-slate-600"
+                          >
+                            {delShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {delPreflight.hasVerifiedEmail && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            {isArabic ? 'رمز التحقق عبر البريد الإلكتروني (OTP)' : 'Email Verification Code (OTP)'}
+                          </label>
+                          <button
+                            type="button"
+                            disabled={delOtpLoading || (delPreflight.hasPassword !== false && !delPassword)}
+                            onClick={async () => {
+                              setDelOtpLoading(true);
+                              setDelError(null);
+                              try {
+                                const otpRes = await apiService.requestAccountDeletionOtp({
+                                  userId: accountToDelete.id,
+                                  email: accountToDelete.email,
+                                  username: accountToDelete.username,
+                                  password: delPassword,
+                                  lang,
+                                });
+                                if (otpRes.success) {
+                                  setDelOtpSent(true);
+                                  onShowToast(
+                                    otpRes.otp
+                                      ? `${isArabic ? 'تم إرسال رمز الحذف: ' : 'Deletion OTP: '}${otpRes.otp}`
+                                      : (otpRes.message || (isArabic ? 'تم إرسال رمز التحقق لبريدك الإلكتروني' : 'Verification OTP sent to your email'))
+                                  );
+                                } else {
+                                  setDelError(otpRes.error || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Could not send verification OTP'));
+                                }
+                              } finally {
+                                setDelOtpLoading(false);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 disabled:opacity-50 text-blue-700 dark:text-blue-300 border border-blue-500/30 text-[11px] font-bold cursor-pointer"
+                          >
+                            {delOtpLoading
+                              ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
+                              : delOtpSent
+                              ? (isArabic ? 'إعادة إرسال الرمز' : 'Resend OTP')
+                              : (isArabic ? 'إرسال رمز التحقق' : 'Send OTP')}
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={delOtp}
+                          onChange={(e) => setDelOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder={isArabic ? 'أدخل رمز OTP المكون من 6 أرقام' : 'Enter 6-digit email OTP'}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tracking-widest text-center text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+
+                {delError && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-start">
+                    {delError}
+                  </div>
+                )}
+
                 <div className="flex gap-2 pt-2">
                   <button
                     type="button"
+                    disabled={delSubmitting}
                     onClick={() => setAccountToDelete(null)}
-                    className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                    className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                   >
                     {isArabic ? 'إلغاء' : 'Cancel'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
+                    disabled={
+                      delSubmitting ||
+                      delPreflightLoading ||
+                      !delPreflight?.canDelete ||
+                      (delPreflight?.hasPassword !== false && !delPassword) ||
+                      (Boolean(delPreflight?.hasVerifiedEmail) && delOtp.length < 6)
+                    }
+                    onClick={async () => {
                       const id = accountToDelete.id;
-                      setAccountToDelete(null);
-                      onDeleteAccount(id);
+                      setDelSubmitting(true);
+                      setDelError(null);
+                      try {
+                        const res = await onDeleteAccount(id, {
+                          password: delPassword || undefined,
+                          otp: delOtp || undefined,
+                        });
+                        if (res && res.success === false) {
+                          setDelError(res.error || (isArabic ? 'تعذر إتمام حذف الحساب' : 'Failed to delete account'));
+                        } else {
+                          setAccountToDelete(null);
+                        }
+                      } finally {
+                        setDelSubmitting(false);
+                      }
                     }}
-                    className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm transition-colors"
+                    className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white shadow-sm transition-colors cursor-pointer"
                   >
-                    {isArabic ? 'نعم، حذف الحساب' : 'Delete Account'}
+                    {delSubmitting
+                      ? (isArabic ? 'جارٍ الحذف...' : 'Deleting...')
+                      : (isArabic ? 'حذف الحساب نهائياً' : 'Delete Permanently')}
                   </button>
                 </div>
               </div>

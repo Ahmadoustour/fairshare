@@ -431,8 +431,9 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
       accountId: 'acc_current',
       mode: 'ONLINE',
     });
-    const friendEntry = (restoreAfterFriend.body.contacts || []).find((c: any) => c.id === `c-online-${u2}`);
+    const friendEntry = (restoreAfterFriend.body.contacts || []).find((c: any) => c.username === u2 && c.isFriend === true);
     expect(friendEntry).toBeTruthy();
+    expect(friendEntry.id).toMatch(/^c-online-friend-[0-9a-f-]{36}$/i);
 
     const backupWithFriend = await request(app)
       .post('/api/sync/backup')

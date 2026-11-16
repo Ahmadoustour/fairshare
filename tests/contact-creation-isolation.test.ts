@@ -105,7 +105,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const restoredContacts: Contact[] = restoreRes.body.contacts || [];
     const restoredLocal = restoredContacts.find((c) => c.id === localContact.id);
-    const restoredFriend = restoredContacts.find((c) => c.id === `c-online-${peerUsername}`);
+    const restoredFriend = restoredContacts.find((c) => c.isFriend === true && c.username === peerUsername);
 
     expect(restoredLocal).toBeDefined();
     expect(restoredLocal!.isOnlineLocal).toBe(true);
@@ -114,12 +114,13 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     expect(isFriendContact(restoredLocal!)).toBe(false);
 
     expect(restoredFriend).toBeDefined();
+    expect(restoredFriend!.id).toMatch(/^c-online-friend-[0-9a-f-]{36}$/i);
     expect(isFriendContact(restoredFriend!)).toBe(true);
     expect(isLocalContact(restoredFriend!)).toBe(false);
 
     const deduped = deduplicateContactsForCategory(restoredContacts, [], ownerUsername);
     expect(filterContactsForTab(deduped, 'CONTACTS').map((c) => c.id)).toEqual([localContact.id]);
-    expect(filterContactsForTab(deduped, 'FRIENDS').map((c) => c.id)).toEqual([`c-online-${peerUsername}`]);
+    expect(filterContactsForTab(deduped, 'FRIENDS').map((c) => c.id)).toEqual([restoredFriend!.id]);
   });
 
   test('2. Receiving an online tx or backup-merge from a sender sharing a local contact name NEVER converts local contact into a friend', async () => {
@@ -229,7 +230,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const contacts: Contact[] = restoreRes.body.contacts || [];
     const localAfter = contacts.find((c) => c.id === personalContact.id);
-    const friendAfter = contacts.find((c) => c.id === `c-online-${senderUsername}`);
+    const friendAfter = contacts.find((c) => c.isFriend === true && c.username === senderUsername);
 
     expect(localAfter).toBeDefined();
     expect(localAfter!.username).toBeUndefined();
@@ -239,6 +240,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     expect(isFriendContact(localAfter!)).toBe(false);
 
     expect(friendAfter).toBeDefined();
+    expect(friendAfter!.id).toMatch(/^c-online-friend-[0-9a-f-]{36}$/i);
     expect(isFriendContact(friendAfter!)).toBe(true);
   });
 
@@ -351,26 +353,29 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     expect(restoreAccepter.status).toBe(200);
 
     const senderContacts: Contact[] = restoreSender.body.contacts || [];
-    const senderFriendCard = senderContacts.find((c) => c.id === `c-online-${accepterUsername}`);
+    const senderFriendCard = senderContacts.find((c) => c.isFriend === true && c.username === accepterUsername);
     expect(senderFriendCard).toBeDefined();
+    expect(senderFriendCard!.id).toMatch(/^c-online-friend-[0-9a-f-]{36}$/i);
     expect(senderFriendCard!.isFriend).toBe(true);
     expect(senderFriendCard!.isOnlineLocal).toBe(false);
     expect(isFriendContact(senderFriendCard!)).toBe(true);
     expect(isLocalContact(senderFriendCard!)).toBe(false);
 
     const senderDeduped = deduplicateContactsForCategory(senderContacts, [], senderUsername);
-    expect(filterContactsForTab(senderDeduped, 'FRIENDS').map((c) => c.id)).toContain(`c-online-${accepterUsername}`);
-    expect(filterContactsForTab(senderDeduped, 'CONTACTS').map((c) => c.id)).not.toContain(`c-online-${accepterUsername}`);
+    expect(filterContactsForTab(senderDeduped, 'FRIENDS').map((c) => c.id)).toContain(senderFriendCard!.id);
+    expect(filterContactsForTab(senderDeduped, 'CONTACTS').map((c) => c.id)).not.toContain(senderFriendCard!.id);
 
     const accepterContacts: Contact[] = restoreAccepter.body.contacts || [];
-    const accepterFriendCard = accepterContacts.find((c) => c.id === `c-online-${senderUsername}`);
+    const accepterFriendCard = accepterContacts.find((c) => c.isFriend === true && c.username === senderUsername);
     expect(accepterFriendCard).toBeDefined();
+    expect(accepterFriendCard!.id).toMatch(/^c-online-friend-[0-9a-f-]{36}$/i);
+    expect(accepterFriendCard!.id).not.toBe(senderFriendCard!.id);
     expect(accepterFriendCard!.isFriend).toBe(true);
     expect(accepterFriendCard!.isOnlineLocal).toBe(false);
     expect(isFriendContact(accepterFriendCard!)).toBe(true);
 
     const accepterDeduped = deduplicateContactsForCategory(accepterContacts, [], accepterUsername);
-    expect(filterContactsForTab(accepterDeduped, 'FRIENDS').map((c) => c.id)).toEqual([`c-online-${senderUsername}`]);
+    expect(filterContactsForTab(accepterDeduped, 'FRIENDS').map((c) => c.id)).toEqual([accepterFriendCard!.id]);
     expect(filterContactsForTab(accepterDeduped, 'CONTACTS').map((c) => c.id)).toEqual([accepterLocal.id]);
   });
 
@@ -424,14 +429,19 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const aFriends = filterContactsForTab(deduplicateContactsForCategory(resA.body.contacts || [], [], userA), 'FRIENDS');
     const aContacts = filterContactsForTab(deduplicateContactsForCategory(resA.body.contacts || [], [], userA), 'CONTACTS');
-    expect(aFriends.map((c) => c.id)).toEqual([`c-online-${userB}`]);
+    expect(aFriends).toHaveLength(1);
+    expect(aFriends[0].id).toMatch(/^c-online-friend-[0-9a-f-]{36}$/i);
+    expect(aFriends[0].username).toBe(userB);
     expect(aFriends[0].isFriend).toBe(true);
     expect(aFriends[0].isOnlineLocal).toBe(false);
     expect(aContacts.map((c) => c.id)).toEqual([`c-online-local-a-${ts}`]);
 
     const bFriends = filterContactsForTab(deduplicateContactsForCategory(resB.body.contacts || [], [], userB), 'FRIENDS');
     const bContacts = filterContactsForTab(deduplicateContactsForCategory(resB.body.contacts || [], [], userB), 'CONTACTS');
-    expect(bFriends.map((c) => c.id)).toEqual([`c-online-${userA}`]);
+    expect(bFriends).toHaveLength(1);
+    expect(bFriends[0].id).toMatch(/^c-online-friend-[0-9a-f-]{36}$/i);
+    expect(bFriends[0].id).not.toBe(aFriends[0].id);
+    expect(bFriends[0].username).toBe(userA);
     expect(bFriends[0].isFriend).toBe(true);
     expect(bFriends[0].isOnlineLocal).toBe(false);
     expect(bContacts.map((c) => c.id)).toEqual([`c-online-local-b-${ts}`]);

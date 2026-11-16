@@ -433,7 +433,7 @@ export const storageService = {
       clean.startsWith('friend-user:') ||
       clean.startsWith('friend:') ||
       clean.startsWith('cnt_peer_') ||
-      (clean.startsWith('c-online-') && !clean.startsWith('c-online-local-'));
+      (clean.startsWith('c-online-') && !clean.startsWith('c-online-local-') && !clean.startsWith('c-online-friend-'));
     const friendPeer = isFriendArchiveKey
       ? clean.replace(/^(friend-user:|friend:|c-online-|cnt_peer_)/, '')
       : '';
@@ -553,7 +553,7 @@ export const storageService = {
       clean.startsWith('friend-user:') ||
       clean.startsWith('friend:') ||
       clean.startsWith('cnt_peer_') ||
-      (clean.startsWith('c-online-') && !clean.startsWith('c-online-local-'));
+      (clean.startsWith('c-online-') && !clean.startsWith('c-online-local-') && !clean.startsWith('c-online-friend-'));
     const friendPeer = isFriendArchiveKey
       ? clean.replace(/^(friend-user:|friend:|c-online-|cnt_peer_)/, '')
       : '';
@@ -803,7 +803,7 @@ export const storageService = {
    * User Profiles Cache: Stores peer usernames, avatar images, avatar colors and display names
    * so avatars are consistently rendered across all friend interactions and accounts
    */
-  getUserProfile(username: string): { username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string } | null {
+  getUserProfile(username: string): { id?: string; username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string } | null {
     if (!username) return null;
     const clean = username.toLowerCase().replace(/^@+/, '').trim();
     const raw = safeLocalStorageGet('fairshare_user_profiles_cache');
@@ -816,7 +816,7 @@ export const storageService = {
     }
   },
 
-  saveUserProfile(profile: { username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string }): void {
+  saveUserProfile(profile: { id?: string; username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string }): void {
     if (!profile?.username) return;
     const clean = profile.username.toLowerCase().replace(/^@+/, '').trim();
     const raw = safeLocalStorageGet('fairshare_user_profiles_cache');
@@ -832,7 +832,7 @@ export const storageService = {
     safeLocalStorageSet('fairshare_user_profiles_cache', JSON.stringify(map));
   },
 
-  saveUserProfiles(profiles: Array<{ username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string }>): void {
+  saveUserProfiles(profiles: Array<{ id?: string; username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string }>): void {
     if (!Array.isArray(profiles) || profiles.length === 0) return;
     const raw = safeLocalStorageGet('fairshare_user_profiles_cache');
     let map: Record<string, any> = {};

@@ -43,7 +43,7 @@ import {
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
-import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency, getTotalRepaidInDebtCurrency } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency, getTotalRepaidInDebtCurrency, isTransactionImmutableHistoryRecord, getTransactionCounterpartyDisplayName } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
@@ -1483,7 +1483,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   {resolvedAvatar.avatarImage ? (
                                     <img
                                       src={resolvedAvatar.avatarImage}
-                                      alt={tx.contactName}
+                                      alt={getTransactionCounterpartyDisplayName(tx, isArabic)}
                                       className="w-full h-full object-cover"
                                     />
                                   ) : (
@@ -1496,8 +1496,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <div className="min-w-0 flex-1">
                               <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
                                 <span className="text-sm font-bold text-slate-900 dark:text-zinc-100 break-words">
-                                  <bdi>{tx.contactName}</bdi>
+                                  <bdi>{getTransactionCounterpartyDisplayName(tx, isArabic)}</bdi>
                                 </span>
+                                {tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && (
+                                  <span className="text-[10px] font-bold text-slate-500 dark:text-zinc-400">
+                                    ({isArabic ? 'صديق سابق' : 'Former Friend'})
+                                  </span>
+                                )}
                               </div>
 
                               {tx.note && !isExpanded && (
@@ -1591,7 +1596,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const isDirectDebt = !!tx.isDirectDebt;
                             const isRequestCashflow = !!tx.isRequestCashflow;
                             const hasTargetUser = Boolean(tx.targetUsername && tx.targetUsername.trim().length > 0);
-                            const isFriend = !isDirectCashflow && !isDirectDebt && (hasTargetUser || isRequestCashflow || (tx.contactName && tx.contactName.startsWith('@')));
+                            const isFriend = !isDirectCashflow && !isDirectDebt && (hasTargetUser || isRequestCashflow || Boolean(tx.isFormerFriendTx) || Boolean(tx.isDeletedPeerSnapshot) || (tx.contactName && tx.contactName.startsWith('@')));
 
                             const isIncome = tx.flowType === 'INCOME' || (isDirectCashflow && tx.signedAmount > 0);
                             const isExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && tx.signedAmount < 0);
@@ -1711,6 +1716,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <span>{isArabic ? 'طلب متبادل (غير دين)' : 'Peer Request'}</span>
                                 </span>
                               )}
+                              {tx.isDeletedPeerSnapshot && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 dark:text-zinc-300 bg-slate-500/15 border border-slate-400/30 px-2 py-0.5 rounded-md">
+                                  <ShieldCheck className="w-2.5 h-2.5" />
+                                  <span>{isArabic ? '«حساب محذوف» • موثق مقفل' : '«Deleted Account» • Locked'}</span>
+                                </span>
+                              )}
+                              {tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 dark:text-zinc-300 bg-slate-500/15 border border-slate-400/30 px-2 py-0.5 rounded-md">
+                                  <ShieldCheck className="w-2.5 h-2.5" />
+                                  <span>{isArabic ? 'صديق سابق • سجل مقفل' : 'Former Friend • Locked'}</span>
+                                </span>
+                              )}
                             </>
                           )}
 
@@ -1795,7 +1812,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
 
                       {/* PENDING DEBT EXTENSION ACTION BANNER */}
-                      {!tx.isDirectCashflow && tx.pendingExtension?.status === 'PENDING' && !tx.settled && (() => {
+                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && tx.pendingExtension?.status === 'PENDING' && !tx.settled && (() => {
                         const isCreditor = tx.isRequestCashflow
                           ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
                           : tx.signedAmount < 0; // they owe you -> YOU are the creditor
@@ -1856,7 +1873,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                       })()}
 
                       {/* PENDING DEBT AMOUNT MODIFICATION ACTION BANNER */}
-                      {!tx.isDirectCashflow && tx.pendingAmountModification?.status === 'PENDING' && !tx.settled && (() => {
+                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && tx.pendingAmountModification?.status === 'PENDING' && !tx.settled && (() => {
                         const pm = tx.pendingAmountModification!;
                         const cleanMyUser = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
                         const cleanRequester = (pm.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
@@ -2073,7 +2090,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               )}
 
                               {/* Debt Action Buttons: Extend Time & Professional Reminder & Creditor Actions */}
-                              {!tx.settled && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
+                              {!isTransactionImmutableHistoryRecord(tx) && !tx.settled && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
                                 const isBilateralDatedRequest = Boolean(
                                   tx.isRequestCashflow &&
                                   tx.dueDate &&
@@ -2481,7 +2498,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
 
                           {/* Settle Debt Button or Pending Settlement Status for this transaction */}
-                          {(!tx.isDirectCashflow || hasDueDate(tx)) && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (
+                          {!isTransactionImmutableHistoryRecord(tx) && (!tx.isDirectCashflow || hasDueDate(tx)) && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (
                             <div className="pt-1">
                               {tx.pendingSettlement?.status === 'PENDING' ? (
                                 <div className="w-full py-2.5 px-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs">
@@ -2542,7 +2559,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
 
                           {/* Extend Deadline Button for ALL Transactions (placed between Confirm Settlement and Edit Transaction) */}
-                          {(!tx.isDirectCashflow || hasDueDate(tx)) && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
+                          {!isTransactionImmutableHistoryRecord(tx) && (!tx.isDirectCashflow || hasDueDate(tx)) && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
                             const isBilateralDatedRequest = Boolean(
                               tx.isRequestCashflow &&
                               tx.dueDate &&
@@ -2593,8 +2610,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             );
                           })()}
 
-                          {/* Edit / Request Edit Button for ALL Transactions (Hidden permanently after full settlement, or if confirmed undated request) */}
+                          {/* Edit / Request Edit Button for ALL Transactions (Hidden permanently after full settlement, or if confirmed undated request or immutable history) */}
                           {(() => {
+                            if (isTransactionImmutableHistoryRecord(tx)) return null;
                             const isFullySettled = Boolean(
                               tx.settled === true || (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0)
                             );
@@ -2747,9 +2765,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const isIncomingPending = isPending && !isSenderOfPending;
                             const isConfirmedBilateralOnlineDebt = !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && Boolean(tx.targetUsername) && tx.status === 'CONFIRMED';
                             const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && !tx.settled && tx.status === 'CONFIRMED' && !tx.canceledBy;
-                            const isDeleteDisabled = isDebtUnsettled || isConfirmedBilateralOnlineDebt || isConfirmedRequest || isIncomingPending;
+                            const isImmutableHistory = isTransactionImmutableHistoryRecord(tx);
+                            const isDeleteDisabled = isImmutableHistory || isDebtUnsettled || isConfirmedBilateralOnlineDebt || isConfirmedRequest || isIncomingPending;
 
-                            const deleteTooltip = isConfirmedRequest
+                            const deleteTooltip = tx.isDeletedPeerSnapshot
+                              ? (isArabic ? 'سجل موثق لحساب محذوف ومقفل نهائياً عن الحذف والتعديل' : 'Locked historical snapshot for a deleted account')
+                              : tx.isFormerFriendTx
+                              ? (isArabic ? 'سجل موثق لصديق سابق ومقفل نهائياً عن الحذف والتعديل' : 'Locked historical record for a former friend')
+                              : isConfirmedRequest
                               ? (isArabic ? 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر' : 'Confirmed request transactions cannot be deleted')
                               : isConfirmedBilateralOnlineDebt
                               ? (isArabic ? 'لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق' : 'Bilateral online debts cannot be deleted')
@@ -2771,7 +2794,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   {!isTxPending(tx) && (
                                     <>
                                       <a
-                                        href={generateTransactionWhatsAppUrl(tx, currencyCode, isArabic)}
+                                        href={generateTransactionWhatsAppUrl(tx, getTransactionCounterpartyDisplayName(tx, isArabic), isArabic)}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         onClick={(e) => e.stopPropagation()}

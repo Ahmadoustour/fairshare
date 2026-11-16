@@ -230,6 +230,10 @@ export function isTransactionForContact(
   // Ignore self-account generic placeholders
   const isGenericContactName = cName === 'حسابي' || cName === 'my account' || cName === 'حساب جديد';
 
+  const contactIsExplicitFriend = Boolean(
+    contact.isFriend === true ||
+    (cId.startsWith('c-online-') && !cId.startsWith('c-online-local-') && !cId.startsWith('c-local-'))
+  );
   const contactIsFriend = isFriendContact(contact);
   const contactIsExplicitLocal = Boolean(
     contact.isOnlineLocal === true ||
@@ -250,9 +254,6 @@ export function isTransactionForContact(
     (txCIdLow.startsWith('c-online-') && !txCIdLow.startsWith('c-online-local-'))
   );
 
-  if (contactIsFriend && txIsDirectLocal) return false;
-  if (contactIsExplicitLocal && txIsPeerRequest) return false;
-
   // UserId safety guard for friend contacts: if both carry explicit userIds and they differ, never match
   const txPeerUid = getTxPeerUserIdForContactMatch(tx, myId, myUsername);
   if (contactIsFriend && cUserId && txPeerUid && cUserId !== txPeerUid) {
@@ -260,13 +261,20 @@ export function isTransactionForContact(
   }
 
   // 1. Authoritative direct contact ID match:
-  // - For local contacts or local txs: IDs must match strictly (so duplicate names never collide).
-  // - For verified friends: if exact ID matches, return true; if IDs differ (e.g., re-friending with new UUIDv4),
-  //   fall through to authoritative userId / username matching below.
+  // - Honor exact matching contactId unless there is an explicit Friend<->Local class mismatch.
+  // - For local contacts or local txs with different IDs: never fall back to name matching (same-name isolation).
+  // - For verified friends whose ID changed (e.g. re-friending with new UUIDv4): fall through to userId / username matching.
   if (cId && txCIdLow) {
-    if (txCIdLow === cId) return true;
+    if (txCIdLow === cId) {
+      if (contactIsExplicitFriend && txIsDirectLocal) return false;
+      if (contactIsExplicitLocal && txIsPeerRequest) return false;
+      return true;
+    }
     if (contactIsExplicitLocal || txIsDirectLocal) return false;
   }
+
+  if (contactIsFriend && txIsDirectLocal) return false;
+  if (contactIsExplicitLocal && txIsPeerRequest) return false;
 
   // If both friend contact and peer tx carry matching userId, return true directly!
   if (contactIsFriend && cUserId && txPeerUid && cUserId === txPeerUid) {
@@ -395,6 +403,10 @@ export function isTransactionAssociatedWithContact(
     Boolean(tx.targetUsername) ||
     (txContactId.startsWith('c-online-') && !txContactId.startsWith('c-online-local-'))
   );
+  const contactIsExplicitFriend = Boolean(
+    contact.isFriend === true ||
+    (cId.startsWith('c-online-') && !cId.startsWith('c-online-local-') && !cId.startsWith('c-local-'))
+  );
   const contactIsExplicitLocal = Boolean(
     contact.isOnlineLocal === true ||
     contact.isFriend === false ||
@@ -402,20 +414,23 @@ export function isTransactionAssociatedWithContact(
     cId.startsWith('c-local-')
   );
 
-  if (isFriendContact(contact) && txIsDirectLocal) return false;
-  if (contactIsExplicitLocal && txIsPeerRequest) return false;
-
   const txPeerUid = getTxPeerUserIdForContactMatch(tx, myId, myUsername);
   if (isFriendContact(contact) && cUserId && txPeerUid && cUserId !== txPeerUid) {
     return false;
   }
 
-  // 1. Direct contact ID match: strict equality for local contacts; for verified friends,
-  // allow falling through to userId/username if contactId changed across re-friend cycles
+  // 1. Direct contact ID match: honor exact matching contactId unless explicit Friend<->Local class mismatch
   if (cId && txContactId) {
-    if (cId === txContactId) return true;
+    if (cId === txContactId) {
+      if (contactIsExplicitFriend && txIsDirectLocal) return false;
+      if (contactIsExplicitLocal && txIsPeerRequest) return false;
+      return true;
+    }
     if (contactIsExplicitLocal || txIsDirectLocal) return false;
   }
+
+  if (isFriendContact(contact) && txIsDirectLocal) return false;
+  if (contactIsExplicitLocal && txIsPeerRequest) return false;
 
   if (isFriendContact(contact) && cUserId && txPeerUid && cUserId === txPeerUid) {
     return true;

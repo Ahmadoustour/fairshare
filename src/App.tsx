@@ -88,6 +88,8 @@ import {
   CONTACTS_VIEW_TAB_STORAGE_KEY,
   resolveCategoryAfterContactCreation,
   generateRandomLocalContactId,
+  generateRandomFriendContactId,
+  isTransactionImmutableHistoryRecord,
 } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -247,6 +249,10 @@ export default function App() {
   const [isFriendRequestsOpen, setIsFriendRequestsOpen] = useState(false);
   const [friendRequestsCount, setFriendRequestsCount] = useState<number>(0);
   const [acceptedFriends, setAcceptedFriends] = useState<string[]>([]);
+  const [unfriendedPeers, setUnfriendedPeers] = useState<string[]>([]);
+  const unfriendedPeersRef = useRef<string[]>([]);
+  unfriendedPeersRef.current = unfriendedPeers;
+  const forcedLogoutHandlerRef = useRef<(msg?: string) => void>(() => {});
   const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(false);
   const [contactsViewCategory, setContactsViewCategory] = useState<ContactsViewCategory>(() => {
     try {
@@ -753,6 +759,11 @@ export default function App() {
           apiService.getServerNotifications(authUser.username, authUser.id),
         ]);
 
+        if (res && (res.accountDeleted || res.sessionRevoked)) {
+          forcedLogoutHandlerRef.current(res.error);
+          return;
+        }
+
         if (notifRes && notifRes.success) {
           notificationService.mergeServerNotifications(
             Array.isArray(notifRes.notifications) ? notifRes.notifications : [],
@@ -762,17 +773,18 @@ export default function App() {
         }
 
         if (res && res.success) {
+          if (Array.isArray(res.unfriendedPeers)) {
+            const cleanUnfriended = Array.from(new Set(res.unfriendedPeers.map((u) => cleanUsername(u)).filter(Boolean)));
+            unfriendedPeersRef.current = cleanUnfriended;
+            setUnfriendedPeers(cleanUnfriended);
+          }
+
           const rawFriends = Array.isArray(res.friends) ? res.friends : [];
           const sanitizedFriends = rawFriends
             .map((f: string) => String(f || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, ''))
             .filter((f: string) => Boolean(f) && f !== myClean);
 
-          const contactFriends = (contactsRef.current || [])
-            .filter((c) => isFriendContact(c) && !isLocalContact(c) && c.isOnlineVerified === true && c.isFriend !== false && !c.isOnlineLocal)
-            .map((c) => String(c.username || (c.name?.startsWith('@') ? c.name : '')).trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, ''))
-            .filter((n) => Boolean(n) && n !== myClean);
-
-          const combinedFriends = Array.from(new Set([...sanitizedFriends, ...contactFriends]));
+          const combinedFriends = Array.from(new Set(sanitizedFriends));
           const friendsSet = new Set(combinedFriends.map((x) => x.toLowerCase()));
 
           const filteredIncoming = (res.incoming || []).filter((req: any) => {
@@ -783,7 +795,7 @@ export default function App() {
           const nextIncomingCount = filteredIncoming.length;
           setFriendRequestsCount((prev) => (prev === nextIncomingCount ? prev : nextIncomingCount));
 
-          // In ONLINE mode: Ensure all verified friends exist in the local contacts list with fresh avatar profiles
+          // In ONLINE mode: Ensure all verified friends exist with independent UUIDv4 IDs and purge removed/unfriended friends
           if (activeAccount.mode === 'ONLINE') {
             const profilesMap = new Map<string, any>();
             if (Array.isArray(res.friendsProfiles)) {
@@ -797,25 +809,36 @@ export default function App() {
 
             setContacts((prevContacts) => {
               let updated = false;
-              // Strictly isolate: in ONLINE mode, retain only online contacts (both verified friends and local online contacts)
-              const onlineOnly = prevContacts.filter(isContactOnline);
+              const onlineOnly = prevContacts.filter((c) => {
+                if (!isContactOnline(c)) return false;
+                if (isFriendContact(c) && !isLocalContact(c) && !c.isOnlineLocal) {
+                  const fUser = cleanUsername(c.username || c.name);
+                  if (fUser && !friendsSet.has(fUser)) {
+                    return false;
+                  }
+                }
+                return true;
+              });
               if (onlineOnly.length !== prevContacts.length) {
                 updated = true;
               }
               const nextContacts = [...onlineOnly];
 
-              // Update existing friend contacts with newest avatarImage and avatarColor (respecting custom chosen colors)
               for (let i = 0; i < nextContacts.length; i++) {
                 const c = nextContacts[i];
                 if (!isFriendContact(c)) continue;
                 const u = String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
                 const prof = profilesMap.get(u);
                 if (prof) {
-                  if (prof.avatarImage && c.avatarImage !== prof.avatarImage) {
+                  if (prof.id && !c.userId) {
+                    nextContacts[i] = { ...nextContacts[i], userId: prof.id };
+                    updated = true;
+                  }
+                  if (prof.avatarImage && nextContacts[i].avatarImage !== prof.avatarImage) {
                     nextContacts[i] = { ...nextContacts[i], avatarImage: prof.avatarImage };
                     updated = true;
                   }
-                  if (prof.avatarColor && !c.customColorSet && c.avatarColor !== prof.avatarColor) {
+                  if (prof.avatarColor && !nextContacts[i].customColorSet && nextContacts[i].avatarColor !== prof.avatarColor) {
                     nextContacts[i] = { ...nextContacts[i], avatarColor: prof.avatarColor };
                     updated = true;
                   }
@@ -829,11 +852,12 @@ export default function App() {
                     String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === friendName
                 );
                 const prof = profilesMap.get(friendName);
-                const expectedFriendId = `c-online-${friendName}`;
-                storageService.clearDeletedContact(expectedFriendId, friendName, activeAccount.id, activeAccount.mode);
                 if (friendIdx === -1) {
+                  const mintedFriendId = generateRandomFriendContactId(nextContacts.map((c) => c.id));
+                  storageService.clearDeletedContact(mintedFriendId, friendName, activeAccount.id, activeAccount.mode);
                   nextContacts.push({
-                    id: expectedFriendId,
+                    id: mintedFriendId,
+                    userId: prof?.id,
                     name: `@${friendName}`,
                     username: friendName,
                     avatarColor: prof?.avatarColor || DEFAULT_AVATAR_COLOR,
@@ -852,6 +876,7 @@ export default function App() {
                   updated = true;
                 } else {
                   const curFriend = nextContacts[friendIdx];
+                  storageService.clearDeletedContact(curFriend.id, friendName, activeAccount.id, activeAccount.mode);
                   if (
                     curFriend.isFriend !== true ||
                     curFriend.isOnlineLocal !== false ||
@@ -863,6 +888,7 @@ export default function App() {
                     nextContacts[friendIdx] = {
                       ...curFriend,
                       username: curFriend.username || friendName,
+                      userId: curFriend.userId || prof?.id,
                       isOnline: true,
                       isOnlineVerified: true,
                       isFriend: true,
@@ -954,9 +980,15 @@ export default function App() {
 
     const mergedContacts = [...(currentContacts || [])];
 
-    // Repair any contacts with generic name 'حسابي' or missing username
+    // Repair legacy contacts with generic name 'حسابي' or missing username (skip UUIDv4 friend IDs)
     for (const c of mergedContacts) {
-      if (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') && !c.isOnlineLocal && !c.username) {
+      if (
+        c.id?.startsWith('c-online-') &&
+        !c.id.startsWith('c-online-local-') &&
+        !c.id.startsWith('c-online-friend-') &&
+        !c.isOnlineLocal &&
+        !c.username
+      ) {
         c.username = cleanUsername(c.id.replace('c-online-', ''));
       }
       if (c.id?.startsWith('cnt_peer_') && !c.username) {
@@ -967,11 +999,15 @@ export default function App() {
       }
     }
 
-    // Auto-synthesize contacts for counterparties of confirmed debts if missing (Online mode only)
+    // Auto-synthesize contacts for counterparties of confirmed active debts if missing (never for deleted/former peers)
     if (activeAccount?.mode === 'ONLINE') {
+      const unfriendedSet = new Set((unfriendedPeersRef.current || []).map((u) => cleanUsername(u)).filter(Boolean));
       const confirmedDebts = (currentTxs || []).filter((t) =>
         !t.isDirectCashflow &&
         !t.isDirectDebt &&
+        !t.isDeletedPeerSnapshot &&
+        !t.isFormerFriendTx &&
+        !t.isImmutable &&
         t.flowType !== 'INCOME' &&
         t.flowType !== 'EXPENSE' &&
         t.status === 'CONFIRMED' &&
@@ -995,6 +1031,7 @@ export default function App() {
 
         const peerClean = cleanUsername(peerName);
         if (!peerClean || peerClean === 'حسابي' || peerClean === 'my account' || peerClean === myUsername) continue;
+        if (unfriendedSet.has(peerClean)) continue;
 
         const hasContact = mergedContacts.some((c) =>
           isTransactionForContact(tx, c, myUsername, myId) ||
@@ -1005,7 +1042,8 @@ export default function App() {
         if (!hasContact) {
           const prof = storageService.getUserProfile(peerClean);
           mergedContacts.push({
-            id: `c-online-${peerClean}`,
+            id: generateRandomFriendContactId(mergedContacts.map((c) => c.id)),
+            userId: prof?.id,
             name: peerName.startsWith('@') ? peerName : `@${peerName}`,
             username: peerClean,
             avatarColor: prof?.avatarColor || 'from-emerald-500 to-teal-600',
@@ -1018,6 +1056,7 @@ export default function App() {
             isOnlineVerified: true,
             isFriend: true,
             isOnlineLocal: false,
+            mode: 'ONLINE',
           });
         }
       }
@@ -1197,15 +1236,57 @@ export default function App() {
     }, 3500);
   };
 
+  forcedLogoutHandlerRef.current = (reason?: string) => {
+    const curAuthId = authUser?.id;
+    const curAccId = activeAccount?.id;
+    apiService.clearSession();
+    try {
+      if (curAuthId) storageService.purgeOnlineVault(curAuthId);
+      if (curAccId) storageService.purgeOnlineVault(curAccId);
+      storageService.purgeOnlineVault('acc_current');
+      storageService.purgeOnlineVault('acc_main');
+      localStorage.removeItem('fairshare_registered_users_registry_v2');
+      localStorage.removeItem('fairshare_registered_users');
+      localStorage.removeItem('fairshare_user_credentials_v1');
+      localStorage.removeItem('fairshare_active_tab_v1');
+    } catch {}
+    const freshDefault = storageService.createDefaultAccount();
+    storageService.saveAccounts([freshDefault]);
+    storageService.setActiveAccount(freshDefault.id);
+    setAccounts([freshDefault]);
+    setActiveAccount(freshDefault);
+    setContacts([]);
+    contactsRef.current = [];
+    setTransactions([]);
+    transactionsRef.current = [];
+    setAcceptedFriends([]);
+    setUnfriendedPeers([]);
+    unfriendedPeersRef.current = [];
+    setFriendRequestsCount(0);
+    setNotifications([]);
+    currentWalletCashRef.current = 0;
+    setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
+    setAuthUser(null);
+    setAuthInitialMode('LOGIN');
+    showToast(
+      reason ||
+        (settings.language === 'ar'
+          ? 'تم تسجيل الخروج إجبارياً بسبب حذف الحساب أو إبطال الجلسة'
+          : 'Signed out: account deleted or session revoked')
+    );
+  };
+
   useEffect(() => {
     if (!authUser) return;
     const interval = setInterval(() => {
       apiService.validateSession().then((valRes) => {
-        if (valRes && valRes.sessionRevoked) {
-          apiService.clearSession();
-          setAuthUser(null);
-          setAuthInitialMode('LOGIN');
-          showToast(valRes.error || (settings.language === 'ar' ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً' : 'Password changed, please sign in again'));
+        if (valRes && (valRes.accountDeleted || valRes.sessionRevoked)) {
+          forcedLogoutHandlerRef.current(
+            valRes.error ||
+              (valRes.accountDeleted
+                ? (settings.language === 'ar' ? 'تم حذف الحساب وإبطال الجلسة من كافة الأجهزة' : 'Account deleted and session revoked')
+                : (settings.language === 'ar' ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً' : 'Password changed, please sign in again'))
+          );
         }
       }).catch(() => {});
     }, 60000);
@@ -1632,11 +1713,13 @@ export default function App() {
       }).catch(() => {});
 
       apiService.validateSession().then((valRes) => {
-        if (valRes && valRes.sessionRevoked) {
-          apiService.clearSession();
-          setAuthUser(null);
-          setAuthInitialMode('LOGIN');
-          showToast(valRes.error || (loadedSettings.language === 'ar' ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً' : 'Password changed, please sign in again'));
+        if (valRes && (valRes.accountDeleted || valRes.sessionRevoked)) {
+          forcedLogoutHandlerRef.current(
+            valRes.error ||
+              (valRes.accountDeleted
+                ? (loadedSettings.language === 'ar' ? 'تم حذف الحساب وإبطال الجلسة من كافة الأجهزة' : 'Account deleted and session revoked')
+                : (loadedSettings.language === 'ar' ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً' : 'Password changed, please sign in again'))
+          );
         }
       }).catch(() => {});
     }
@@ -1726,6 +1809,10 @@ export default function App() {
         accountId: acc.id,
         mode: acc.mode,
       }).then((res) => {
+        if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
+          forcedLogoutHandlerRef.current(res.error);
+          return;
+        }
         if (
           inFlightMutationsRef.current > 0 ||
           Date.now() < mutationCooldownUntilRef.current ||
@@ -1734,6 +1821,11 @@ export default function App() {
           return;
         }
         if (res.success && res.hasData) {
+          if (Array.isArray(res.unfriendedPeers)) {
+            const cleanUnf = Array.from(new Set(res.unfriendedPeers.map((u) => cleanUsername(u)).filter(Boolean)));
+            unfriendedPeersRef.current = cleanUnf;
+            setUnfriendedPeers(cleanUnf);
+          }
           const archivedSet = new Set(storageService.getArchivedContactKeys(acc.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
           if (res.transactions && res.transactions.length > 0) {
             const cleanRestoredTxs = deduplicateLedgerTransactions(res.transactions)
@@ -1875,6 +1967,10 @@ export default function App() {
           accountId: activeAccount.id,
           mode: 'ONLINE',
         });
+        if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
+          forcedLogoutHandlerRef.current(res.error);
+          return;
+        }
         // Discard stale poll responses if a local mutation happened while restoreLedger was in flight
         if (
           inFlightMutationsRef.current > 0 ||
@@ -1883,6 +1979,11 @@ export default function App() {
           return;
         }
         if (res.success) {
+          if (Array.isArray(res.unfriendedPeers)) {
+            const cleanUnf = Array.from(new Set(res.unfriendedPeers.map((u) => cleanUsername(u)).filter(Boolean)));
+            unfriendedPeersRef.current = cleanUnf;
+            setUnfriendedPeers(cleanUnf);
+          }
           const currentTxs = transactionsRef.current;
           // Protect recent local cash mutations from being overwritten by stale poll data
           const isRecentCashMutation = Date.now() - lastLocalWalletCashMutationRef.current < 5000;
@@ -2451,15 +2552,18 @@ export default function App() {
               }
             }
 
-            const rawContacts = Array.isArray(res.contacts) && res.contacts.length > 0 ? res.contacts : (contactsRef.current || []);
+            const rawContacts = res.hasData && Array.isArray(res.contacts) ? res.contacts : (contactsRef.current || []);
             const pollDeletedKeys = storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode);
             const pollDeletedSet = new Set(pollDeletedKeys.map((k) => k.toLowerCase().replace(/^@+/, '')));
+            const pollUnfriendedSet = new Set((unfriendedPeersRef.current || []).map((u) => cleanUsername(u)).filter(Boolean));
             const baseContacts = rawContacts.filter((c) => {
               if (!c) return false;
               const cId = (c.id || '').trim().toLowerCase();
               const cName = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
+              const cUser = cleanUsername(c.username || c.name);
               if (cId && pollDeletedSet.has(cId)) return false;
               if (!cId && cName && pollDeletedSet.has(cName)) return false;
+              if (isFriendContact(c) && !isLocalContact(c) && cUser && pollUnfriendedSet.has(cUser)) return false;
               return isContactOnline(c);
             });
             const archivedKeys = new Set(storageService.getArchivedContactKeys(activeAccount.id).map((k) => k.toLowerCase().replace(/^@+/, '')));
@@ -2625,6 +2729,10 @@ export default function App() {
         secondaryCurrency: effectiveSettings.secondaryCurrency || 'LBP',
       })
         .then((res) => {
+          if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
+            forcedLogoutHandlerRef.current(res.error);
+            return;
+          }
           if (res && res.success === false && res.contactQuotaExceeded) {
             if (onRejected) {
               onRejected(res);
@@ -3236,6 +3344,15 @@ export default function App() {
     const tx = transactions.find((t) => t.id === id);
     if (!tx) return;
 
+    if (isTransactionImmutableHistoryRecord(tx)) {
+      showToast(
+        isArabic
+          ? '⛔ هذا السجل التاريخي مقفل وموثق بشكل دائم ولا يمكن حذفه أو تعديله.'
+          : '⛔ This historical record is permanently locked and cannot be deleted.'
+      );
+      return;
+    }
+
     const isRequestCashflow = Boolean(tx.isRequestCashflow);
     const isConfirmedRequest = Boolean(
       isRequestCashflow &&
@@ -3648,7 +3765,7 @@ export default function App() {
     // 1. Strictly isolate active transactions for this contact without exception
     // =========================================================================
     const contactActiveTxs = transactions.filter((t) => {
-      if (!t || t.settled || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+      if (!t || t.settled || isTransactionImmutableHistoryRecord(t) || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
       const isMatch =
         isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
         isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id);
@@ -4386,6 +4503,10 @@ export default function App() {
   };
 
   const handlePromptSettleSingleTransaction = (tx: Transaction) => {
+    if (isTransactionImmutableHistoryRecord(tx)) {
+      showToast(isArabic ? '⛔ هذا السجل التاريخي مقفل ولا يمكن تسويته' : '⛔ This locked record cannot be settled');
+      return;
+    }
     if ((tx.isDirectCashflow && !tx.dueDate) || tx.settled || tx.signedAmount === 0) return;
     setSingleTxToSettle(tx);
   };
@@ -4395,6 +4516,10 @@ export default function App() {
     customAmount?: number,
     paymentMeta?: RepaymentPaymentMeta
   ) => {
+    if (isTransactionImmutableHistoryRecord(tx)) {
+      showToast(isArabic ? '⛔ هذا السجل التاريخي مقفل ولا يمكن تسويته' : '⛔ This locked record cannot be settled');
+      return;
+    }
     if ((!tx.dueDate && tx.isDirectCashflow) || tx.settled || tx.signedAmount === 0) return;
 
     const isOnline = activeAccount.mode === 'ONLINE';
@@ -4957,7 +5082,14 @@ export default function App() {
           ...updatedContact,
           name: isFriend ? c.name : updatedContact.name,
           username: isFriend
-            ? (c.username || cleanUsername(c.id?.startsWith('c-online-') ? c.id.replace('c-online-', '') : c.name))
+            ? (c.username ||
+                cleanUsername(
+                  c.id?.startsWith('c-online-') &&
+                  !c.id.startsWith('c-online-friend-') &&
+                  !c.id.startsWith('c-online-local-')
+                    ? c.id.replace('c-online-', '')
+                    : c.name
+                ))
             : undefined,
           isFriend,
           isOnlineLocal: !isFriend,
@@ -5430,6 +5562,10 @@ export default function App() {
       newFlowType?: 'INCOME' | 'EXPENSE';
     }
   ) => {
+    if (isTransactionImmutableHistoryRecord(tx)) {
+      showToast(isArabic ? '⛔ هذا السجل التاريخي مقفل ولا يمكن تعديله' : '⛔ This locked historical record cannot be edited');
+      return;
+    }
     const isRequestCashflow = Boolean(tx.isRequestCashflow);
     const isFullySettled = Boolean(
       tx.settled === true || (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0)
@@ -6345,6 +6481,10 @@ export default function App() {
     tx: Transaction,
     action: 'ACCEPT' | 'REJECT' | 'CANCEL'
   ) => {
+    if (isTransactionImmutableHistoryRecord(tx)) {
+      showToast(isArabic ? '⛔ هذا السجل التاريخي مقفل ولا يمكن تعديله' : '⛔ This locked historical record cannot be modified');
+      return;
+    }
     const pendingMod = tx.pendingAmountModification;
     if (!pendingMod || pendingMod.status !== 'PENDING') return;
 
@@ -6711,11 +6851,11 @@ export default function App() {
     currency: CurrencyCode,
     reason?: string
   ) => {
-    if (tx.status === 'REJECTED' || tx.settled) {
+    if (isTransactionImmutableHistoryRecord(tx) || tx.status === 'REJECTED' || tx.settled) {
       showToast(
         isArabic
-          ? '⛔ لا يمكن تعديل أو التفاوض على معاملة مرفوضة أو مسددة بالكامل'
-          : '⛔ Cannot negotiate or modify a rejected or settled transaction'
+          ? '⛔ لا يمكن تعديل أو التفاوض على معاملة مرفوضة أو مسددة أو مقفلة'
+          : '⛔ Cannot negotiate or modify a rejected, settled, or locked transaction'
       );
       return;
     }
@@ -7470,6 +7610,10 @@ export default function App() {
   // Debt Due Date Extension & Professional Reminder Handlers
   const handleExtendDebtDirect = (txId: string, newDueDate: string, reason?: string) => {
     const targetTx = transactions.find((t) => t.id === txId);
+    if (targetTx && isTransactionImmutableHistoryRecord(targetTx)) {
+      showToast(isArabic ? '⛔ هذا السجل مقفل ولا يمكن تمديد مهلته' : '⛔ This locked record cannot be extended');
+      return;
+    }
     const updatedTxs = transactions.map((t) => {
       if (t.id === txId || (targetTx?.originalTxId && t.id === targetTx.originalTxId)) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
@@ -7559,6 +7703,10 @@ export default function App() {
 
   const handleRequestDebtExtension = (txId: string, newDueDate: string, reason?: string) => {
     const targetTx = transactions.find((t) => t.id === txId);
+    if (targetTx && isTransactionImmutableHistoryRecord(targetTx)) {
+      showToast(isArabic ? '⛔ هذا السجل مقفل ولا يمكن طلب تمديده' : '⛔ This locked record cannot be extended');
+      return;
+    }
     const updatedTxs = transactions.map((t) => {
       if (t.id === txId || (targetTx?.originalTxId && t.id === targetTx.originalTxId)) {
         return {
@@ -7644,6 +7792,7 @@ export default function App() {
 
   const handleAcceptDebtExtension = (txId: string) => {
     const targetTx = transactions.find((t) => t.id === txId);
+    if (targetTx && isTransactionImmutableHistoryRecord(targetTx)) return;
     const newDue = targetTx?.pendingExtension?.newDueDate || new Date(Date.now() + 7 * 86400000).toISOString();
     const updatedTxs = transactions.map((t) => {
       if (t.id === txId) {
@@ -7732,6 +7881,7 @@ export default function App() {
 
   const handleRejectDebtExtension = (txId: string) => {
     const targetTx = transactions.find((t) => t.id === txId);
+    if (targetTx && isTransactionImmutableHistoryRecord(targetTx)) return;
     const updatedTxs = transactions.map((t) => {
       if (t.id === txId) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
@@ -7823,6 +7973,10 @@ export default function App() {
 
   const handleDirectSendReminder = async (tx: Transaction) => {
     if (!tx || !tx.id) return;
+    if (isTransactionImmutableHistoryRecord(tx)) {
+      showToast(isArabic ? '⛔ لا يمكن إرسال تذكير لسجل مقفل لحساب محذوف أو صديق سابق' : '⛔ Cannot send reminders on locked history records');
+      return;
+    }
     if (inFlightReminderTxId === tx.id) return;
 
     // Strict 24-Hour Cooldown & Max Reminders Guard
@@ -7951,6 +8105,10 @@ export default function App() {
     reductionAmount?: number,
     reason?: string
   ) => {
+    if (isTransactionImmutableHistoryRecord(tx)) {
+      showToast(isArabic ? '⛔ هذا السجل مقفل ولا يمكن تعديله أو التنازل عنه' : '⛔ This locked record cannot be modified or waived');
+      return;
+    }
     const isOnline = true;
     const activeCurrency = tx.originalCurrency || settings.currency || 'USD';
     const rawOrig = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
@@ -8380,7 +8538,114 @@ export default function App() {
     );
   };
 
-  const handleDeleteAccount = async (id: string) => {
+  const handleUnfriendPeer = async (
+    contact: Contact
+  ): Promise<{ success: boolean; error?: string; blockers?: any }> => {
+    if (!authUser?.username) {
+      const msg = isArabic ? 'يرجى تسجيل الدخول لإلغاء الصداقة' : 'Please sign in to unfriend';
+      showToast(msg);
+      return { success: false, error: msg };
+    }
+    const friendUsername = cleanUsername(contact.username || contact.name);
+    if (!friendUsername) {
+      const msg = isArabic ? 'معرف الصديق غير صالح' : 'Invalid friend handle';
+      return { success: false, error: msg };
+    }
+
+    const res = await runTrackedMutation(
+      apiService.unfriendPeer({
+        userId: authUser.id,
+        username: authUser.username,
+        friendUsername,
+        friendUserId: contact.userId,
+        lang,
+      })
+    );
+
+    if (res && (res.accountDeleted || res.sessionRevoked)) {
+      forcedLogoutHandlerRef.current(res.error);
+      return { success: false, error: res.error };
+    }
+
+    if (!res || !res.success) {
+      const errMsg = translateServerMessage(
+        res?.error || (isArabic ? 'تعذر إلغاء الصداقة قبل تصفية الرصيد بالكامل (0.00)' : 'Cannot unfriend until balance is 0.00 with zero pending items'),
+        lang
+      );
+      showToast(errMsg);
+      return { success: false, error: errMsg, blockers: res?.blockers };
+    }
+
+    const cleanPeer = cleanUsername(res.unfriendedUsername || friendUsername);
+    const myClean = cleanUsername(authUser.username);
+    const myUid = String(authUser.id || activeAccount.id || '').trim().toLowerCase();
+
+    const nextUnfriended = Array.from(new Set([...(unfriendedPeersRef.current || []), cleanPeer]));
+    unfriendedPeersRef.current = nextUnfriended;
+    setUnfriendedPeers(nextUnfriended);
+
+    setAcceptedFriends((prev) => {
+      const next = prev.filter((f) => cleanUsername(f) !== cleanPeer);
+      storageService.saveFriends(activeAccount.id || authUser.id, next);
+      return next;
+    });
+
+    const nextContacts = (contactsRef.current || []).filter((c) => {
+      if (!isFriendContact(c) || isLocalContact(c) || c.isOnlineLocal) return true;
+      const cPeer = cleanUsername(c.username || c.name);
+      return c.id !== contact.id && cPeer !== cleanPeer;
+    });
+
+    const nowIso = new Date().toISOString();
+    const nextTxs = (transactionsRef.current || []).map((t) => {
+      const sU = cleanUsername(t.senderUsername);
+      const tU = cleanUsername(t.targetUsername);
+      const cN = cleanUsername(t.contactName);
+      const matchesByContact = !t.isDirectCashflow && !t.isDirectDebt && (
+        t.contactId === contact.id ||
+        isTransactionAssociatedWithContact(t, contact, myClean, myUid) ||
+        sU === cleanPeer ||
+        tU === cleanPeer ||
+        cN === cleanPeer
+      );
+      if (!matchesByContact) return t;
+      const updated: Transaction = {
+        ...t,
+        contactId: undefined,
+        isFormerFriendTx: true,
+        formerFriendUsername: cleanPeer,
+        formerFriendPeerUserId: t.formerFriendPeerUserId || contact.userId || t.targetUserId || t.senderUserId,
+        isImmutable: true,
+        updatedAt: nowIso,
+      };
+      delete updated.pendingExtension;
+      delete updated.pendingAmountModification;
+      delete updated.pendingSettlement;
+      return updated;
+    });
+
+    setContacts(nextContacts);
+    contactsRef.current = nextContacts;
+    storageService.saveContacts(nextContacts, activeAccount.id, activeAccount.mode);
+
+    setTransactions(nextTxs);
+    transactionsRef.current = nextTxs;
+    storageService.saveTransactions(nextTxs, activeAccount.id, activeAccount.mode);
+
+    broadcastRealtimeSync();
+    showToast(
+      res.message ||
+        (isArabic
+          ? 'تم إلغاء الصداقة من الطرفين مع حفظ المعاملات الموثقة في السجل بوسم (صديق سابق)'
+          : 'Mutual unfriend completed; verified history kept locked as Former Friend')
+    );
+    return { success: true };
+  };
+
+  const handleDeleteAccount = async (
+    id: string,
+    credentials?: { password?: string; otp?: string }
+  ): Promise<{ success: boolean; error?: string }> => {
     const targetToDelete = accounts.find((a) => a.id === id) || (activeAccount?.id === id ? activeAccount : undefined);
     const targetEmail = targetToDelete?.email || (authUser?.id === id || activeAccount?.id === id ? authUser?.email : '');
     const targetUsername = targetToDelete?.username || (authUser?.id === id || activeAccount?.id === id ? authUser?.username : '');
@@ -8388,31 +8653,22 @@ export default function App() {
 
     // Call server first and confirm deletion before wiping local state (when deleting a server-backed account)
     if (targetEmail || targetUsername || (serverUserId && serverUserId !== 'acc_current' && serverUserId !== 'acc_main')) {
-      try {
-        const res = await fetch('/api/auth/delete-account', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            userId: serverUserId,
-            email: targetEmail,
-            username: targetUsername,
-          }),
-        });
-        if (!res.ok && res.status !== 404) {
-          const errData = await res.json().catch(() => null);
-          showToast(
-            errData?.error || (isArabic ? 'تعذر حذف الحساب من الخادم، يرجى المحاولة لاحقاً' : 'Failed to delete account from server')
-          );
-          return;
-        }
-      } catch {
-        // Proceed with local cleanup only if user was not authenticated on server; otherwise abort and notify
-        if (authUser && (authUser.id === id || authUser.id === serverUserId)) {
-          showToast(isArabic ? 'تعذر الاتصال بالخادم لإتمام حذف الحساب' : 'Could not reach server to delete account');
-          return;
-        }
+      const delRes = await apiService.deleteAccountSecurely({
+        userId: serverUserId,
+        email: targetEmail,
+        username: targetUsername,
+        password: credentials?.password,
+        otp: credentials?.otp,
+        secureDelete: true,
+        lang,
+      });
+      if (!delRes || !delRes.success) {
+        const errMsg = translateServerMessage(
+          delRes?.error || (isArabic ? 'تعذر حذف الحساب من الخادم، يرجى المحاولة لاحقاً' : 'Failed to delete account from server'),
+          lang
+        );
+        showToast(errMsg);
+        return { success: false, error: errMsg };
       }
     }
 
@@ -8430,12 +8686,12 @@ export default function App() {
     setActiveAccount(nextActive);
     const updatedAccountsList = storageService.getAccounts();
     setAccounts(updatedAccountsList);
-    syncUserAccounts(updatedAccountsList);
-    loadAccountLedger(nextActive);
-    setNotifications(notificationService.getNotifications(nextActive.id));
 
     if (authUser && (authUser.id === id || authUser.id === serverUserId || activeAccount?.id === id)) {
       if (nextActive && nextActive.id !== id && (nextActive.username || nextActive.email) && nextActive.id !== 'acc_current' && nextActive.id !== 'acc_main') {
+        syncUserAccounts(updatedAccountsList, nextActive.id);
+        loadAccountLedger(nextActive);
+        setNotifications(notificationService.getNotifications(nextActive.id));
         const nextAuth: AuthUser = {
           id: nextActive.id,
           username: nextActive.username || nextActive.name,
@@ -8453,14 +8709,31 @@ export default function App() {
       } else {
         setAuthUser(null);
         apiService.clearSession();
+        storageService.purgeOnlineVault('acc_current');
+        storageService.purgeOnlineVault('acc_main');
+        setContacts([]);
+        contactsRef.current = [];
+        setTransactions([]);
+        transactionsRef.current = [];
+        setAcceptedFriends([]);
+        setUnfriendedPeers([]);
+        unfriendedPeersRef.current = [];
+        currentWalletCashRef.current = 0;
+        setSettings((prev) => ({ ...prev, currentWalletCashUSD: 0 }));
         try {
           localStorage.removeItem('fairshare_registered_users_registry_v2');
           localStorage.removeItem('fairshare_registered_users');
+          localStorage.removeItem('fairshare_user_credentials_v1');
         } catch {}
       }
+    } else {
+      syncUserAccounts(updatedAccountsList);
+      loadAccountLedger(nextActive);
+      setNotifications(notificationService.getNotifications(nextActive.id));
     }
 
-    showToast(isArabic ? 'تم حذف الحساب بنجاح' : 'Account deleted successfully');
+    showToast(isArabic ? 'تم حذف الحساب نهائياً بنجاح' : 'Account deleted permanently');
+    return { success: true };
   };
 
   const handleAuthSuccess = async (user: AuthUser, isNewRegistration: boolean = false) => {
@@ -9072,6 +9345,7 @@ export default function App() {
               onArchiveContact={handleArchiveContact}
               onRestoreContact={handleRestoreContact}
               onDeleteContact={handleDeleteContact}
+              onUnfriendPeer={handleUnfriendPeer}
               onOpenFriendRequests={
                 activeAccount.mode === 'ONLINE' && authUser?.username
                   ? handleOpenFriendRequests
@@ -9250,6 +9524,7 @@ export default function App() {
         initialSign={quickInputPrefill.sign}
         activeSyncMode={activeAccount.mode}
         acceptedFriends={acceptedFriends}
+        unfriendedPeers={unfriendedPeers}
         currentUsername={authUser?.username || activeAccount.username}
         currentAccountName={activeAccount.name}
         onOpenFriendRequests={
@@ -9329,12 +9604,18 @@ export default function App() {
                 return nextFriends;
               });
             }
-            const targetFriendId = friendContact.id || `c-online-${cleanFriendUser}`;
+            const targetFriendId = friendContact.id || generateRandomFriendContactId(contacts.map((c) => c.id));
             if (cleanFriendUser) {
+              setUnfriendedPeers((prev) => {
+                const next = prev.filter((u) => cleanUsername(u) !== cleanFriendUser);
+                unfriendedPeersRef.current = next;
+                return next;
+              });
               storageService.clearDeletedContact(targetFriendId, cleanFriendUser, activeAccount.id, activeAccount.mode);
             }
             const newC: Contact = {
               id: targetFriendId,
+              userId: friendContact.userId,
               name: friendContact.name || `@${cleanFriendUser}`,
               username: cleanFriendUser,
               phone: friendContact.phone || undefined,

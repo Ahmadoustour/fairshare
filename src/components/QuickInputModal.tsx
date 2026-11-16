@@ -47,6 +47,7 @@ import {
   isDuplicateDirectTransaction,
   getUnifiedLimitReachedMessage,
   generateRandomLocalContactId,
+  generateRandomFriendContactId,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
@@ -65,6 +66,7 @@ interface QuickInputModalProps {
   initialSign?: '+' | '-';
   activeSyncMode?: AppSyncMode;
   acceptedFriends?: string[];
+  unfriendedPeers?: string[];
   currentUsername?: string;
   currentAccountName?: string;
   onOpenFriendRequests?: () => void;
@@ -87,6 +89,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   initialSign = '+',
   activeSyncMode = 'ONLINE',
   acceptedFriends = [],
+  unfriendedPeers = [],
   currentUsername = '',
   currentAccountName = '',
   onOpenFriendRequests,
@@ -101,11 +104,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   const sanitizeFriendsList = (rawList: string[]): string[] => {
     const mySessionUser = (apiService.getCurrentSession()?.user?.username || '').replace(/^@+/, '').toLowerCase().trim();
     const myPropUser = (currentUsername || '').replace(/^@+/, '').toLowerCase().trim();
+    const unfriendedSet = new Set((unfriendedPeers || []).map((u) => String(u || '').replace(/^@+/, '').toLowerCase().trim()).filter(Boolean));
     const seen = new Set<string>();
     const clean: string[] = [];
     for (const item of rawList || []) {
       const f = String(item || '').replace(/^@+/, '').toLowerCase().trim();
-      if (!f || f === mySessionUser || f === myPropUser || seen.has(f)) continue;
+      if (!f || f === mySessionUser || f === myPropUser || unfriendedSet.has(f) || seen.has(f)) continue;
       seen.add(f);
       clean.push(f);
     }
@@ -116,7 +120,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
   useEffect(() => {
     setOnlineFriends(sanitizeFriendsList(acceptedFriends));
-  }, [acceptedFriends, currentUsername]);
+  }, [acceptedFriends, unfriendedPeers, currentUsername]);
 
   useEffect(() => {
     if (isOpen) {
@@ -464,7 +468,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               isFriendContact(c) &&
               (cleanUsername(c.name) === cleanInputName || cleanUsername(c.username) === cleanInputName)
           );
-    const resolvedContactId = matchedFriend?.id || (cleanInputName ? `c-online-${cleanInputName}` : undefined);
+    const resolvedContactId = matchedFriend?.id;
 
     const recentNewCount = getDailyNewRequestCountForPeer(transactions, {
       myUsername: currentUsername,
@@ -644,7 +648,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         if (match) {
           contactId = match.id;
         } else if (isPeerRequest) {
-          contactId = `c-online-${cleanInputName}`;
+          contactId = generateRandomFriendContactId(contacts.map((c) => c.id));
           newContactName = undefined;
         } else {
           contactId = generateRandomLocalContactId(contacts.map((c) => c.id));

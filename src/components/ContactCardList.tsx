@@ -14,6 +14,7 @@ import {
   Archive,
   Trash2,
   Users,
+  UserMinus,
   Scale,
   TrendingUp,
 } from 'lucide-react';
@@ -60,6 +61,7 @@ interface ContactCardListProps {
   onArchiveContact?: (id: string) => void;
   onRestoreContact?: (id: string) => void;
   onDeleteContact?: (id: string) => void;
+  onUnfriendPeer?: (contact: Contact) => Promise<{ success: boolean; error?: string; blockers?: any } | void> | void;
   onOpenFriendRequests?: () => void;
   friendRequestsCount?: number;
   hideBalances?: boolean;
@@ -88,6 +90,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   onArchiveContact,
   onRestoreContact,
   onDeleteContact,
+  onUnfriendPeer,
   onOpenFriendRequests,
   friendRequestsCount = 0,
   hideBalances = false,
@@ -124,6 +127,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
   // Delete contact confirmation modal
   const [contactToDelete, setContactToDelete] = useState<Contact | null>(null);
+
+  // Mutual unfriend confirmation modal
+  const [friendToUnfriend, setFriendToUnfriend] = useState<Contact | null>(null);
+  const [unfriendSubmitting, setUnfriendSubmitting] = useState(false);
+  const [unfriendError, setUnfriendError] = useState<string | null>(null);
 
   // Category view filter: 2 distinct tabs - Friends only vs Contacts only
   const [internalViewCategory, setInternalViewCategory] = useState<ContactsViewCategory>(() => {
@@ -769,14 +777,31 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                 ? (isArabic ? 'طلب تصفية الحساب' : 'Request Account Settlement')
                                 : (isArabic ? 'تصفية الحساب' : 'Settle Account');
 
-                              return (
-                                <button
-                                  onClick={() => setSettleTarget({ contact, netBalance: net })}
-                                  className="py-1 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold border border-emerald-600 text-xs flex items-center gap-1 transition-colors shadow-xs active:scale-95 cursor-pointer"
-                                >
-                                  <CheckCircle className="w-3 h-3 stroke-[2.5]" />
-                                  <span>{buttonLabel}</span>
-                                </button>
+                                return (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => setSettleTarget({ contact, netBalance: net })}
+                                    className="py-1 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold border border-emerald-600 text-xs flex items-center gap-1 transition-colors shadow-xs active:scale-95 cursor-pointer"
+                                  >
+                                    <CheckCircle className="w-3 h-3 stroke-[2.5]" />
+                                    <span>{buttonLabel}</span>
+                                  </button>
+                                  {isOnlineFriend && onUnfriendPeer && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setUnfriendError(null);
+                                        setFriendToUnfriend(contact);
+                                      }}
+                                      className="py-1 px-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25 font-semibold text-xs flex items-center gap-1 transition-all cursor-pointer"
+                                      title={isArabic ? 'إلغاء الصداقة المتبادل (يشترط تصفية الرصيد 0.00)' : 'Mutual Unfriend (requires 0.00 balance)'}
+                                    >
+                                      <UserMinus className="w-3 h-3 stroke-[2.2]" />
+                                      <span>{isArabic ? 'إلغاء الصداقة' : 'Unfriend'}</span>
+                                    </button>
+                                  )}
+                                </div>
                               );
                             })()}
 
@@ -795,6 +820,21 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                               >
                                 <Archive className="w-3 h-3 stroke-[2.2]" />
                                 <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
+                              </button>
+                            )}
+                            {activeSyncMode === 'ONLINE' && isFriendContact(contact) && !isLocalContact(contact) && !contact.isOnlineLocal && onUnfriendPeer && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setUnfriendError(null);
+                                  setFriendToUnfriend(contact);
+                                }}
+                                className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95"
+                                title={isArabic ? 'إلغاء الصداقة من الطرفين مع حفظ السجل التاريخي مقفلاً' : 'Mutual Unfriend while keeping locked history'}
+                              >
+                                <UserMinus className="w-3 h-3 stroke-[2.2]" />
+                                <span>{isArabic ? 'إلغاء الصداقة' : 'Unfriend'}</span>
                               </button>
                             )}
                             {(activeSyncMode !== 'ONLINE' || isLocalContact(contact) || Boolean(contact.isOnlineLocal)) && onDeleteContact && (
@@ -1013,6 +1053,92 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         }
         confirmBtnText={isArabic ? 'نعم، احذف نهائياً' : 'Yes, Delete'}
       />
+
+      {/* Mutual Unfriend Confirmation Modal */}
+      {friendToUnfriend && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          onClick={() => {
+            if (!unfriendSubmitting) {
+              setFriendToUnfriend(null);
+              setUnfriendError(null);
+            }
+          }}
+        >
+          <div
+            dir={isArabic ? 'rtl' : 'ltr'}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm p-6 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-500 flex items-center justify-center mx-auto">
+              <UserMinus className="w-6 h-6" />
+            </div>
+            <div className="text-center space-y-1.5">
+              <h4 className="text-base font-bold text-slate-900 dark:text-white">
+                {isArabic ? 'تأكيد إلغاء الصداقة المتبادل' : 'Confirm Mutual Unfriend'}
+              </h4>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {isArabic
+                  ? `هل تريد إلغاء الصداقة مع ${friendToUnfriend.name}؟ ستختفي بطاقة الصديق من الطرفين وتبقى كافة المعاملات الموثقة والمسددة محفوظة ومقفلة في السجل بوسم (صديق سابق) دون مساس برصيد المحفظة.`
+                  : `Unfriend ${friendToUnfriend.name}? Both friend cards will be removed while all settled verified transactions remain permanently locked in History tagged (Former Friend) without affecting wallet cash.`}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isArabic
+                  ? 'ملاحظة: يُشترط صافي رصيد 0.00 بكل العملات وعدم وجود طلبات أو ديون معلقة، وتستمر قيود الـ 24 ساعة في حال إعادة الصداقة لاحقاً.'
+                  : 'Requires 0.00 net balance across all currencies and zero pending requests. 24h limits remain active if re-friended later.'}
+              </p>
+            </div>
+            {unfriendError && (
+              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-start">
+                {unfriendError}
+              </div>
+            )}
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={unfriendSubmitting}
+                onClick={() => {
+                  setFriendToUnfriend(null);
+                  setUnfriendError(null);
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                {isArabic ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={unfriendSubmitting}
+                onClick={async () => {
+                  if (!onUnfriendPeer || !friendToUnfriend) return;
+                  setUnfriendSubmitting(true);
+                  setUnfriendError(null);
+                  try {
+                    const res = await onUnfriendPeer(friendToUnfriend);
+                    if (res && res.success === false) {
+                      setUnfriendError(
+                        res.error ||
+                          (isArabic
+                            ? 'تعذر إلغاء الصداقة: يرجى تصفية جميع الأرصدة والطلبات المعلقة أولاً'
+                            : 'Cannot unfriend: please settle all balances and pending requests first')
+                      );
+                    } else {
+                      setFriendToUnfriend(null);
+                      setUnfriendError(null);
+                    }
+                  } finally {
+                    setUnfriendSubmitting(false);
+                  }
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white shadow-sm transition-colors cursor-pointer"
+              >
+                {unfriendSubmitting
+                  ? (isArabic ? 'جارٍ التنفيذ...' : 'Processing...')
+                  : (isArabic ? 'تأكيد إلغاء الصداقة' : 'Confirm Unfriend')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Contact Modal */}
       {onAddContact && (
