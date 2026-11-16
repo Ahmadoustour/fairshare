@@ -276,6 +276,64 @@ async function runLiveContactLimitTest() {
     '/api/sync/backup-merge enforces silent 75-contact daily limit cleanly'
   );
 
+  // 7. Anti-bypass checks on User A (still at 75/75): custom untyped ID, forged isFriend, and isOnline: false in backup-merge
+  const customIdBypass = await req('/api/sync/backup', 'POST', {
+    userId: uidA,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+    contacts: [
+      ...preservedFriend,
+      { id: `custom_untyped_${ts}`, name: 'CustomUntyped', isOnline: true, mode: 'ONLINE' },
+    ],
+    transactions: [],
+    walletCash: 0,
+  });
+  assert(
+    customIdBypass.status === 429 && customIdBypass.body?.contactQuotaExceeded === true && customIdBypass.body?.error === undefined,
+    'Custom untyped contact ID cannot bypass the silent 75-contact daily limit'
+  );
+
+  const forgedFriendBypass = await req('/api/sync/backup', 'POST', {
+    userId: uidA,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+    contacts: [
+      ...preservedFriend,
+      { id: `c-online-forged_${ts}`, name: '@forged', username: `forged_${ts}`, isFriend: true, isOnlineVerified: true, mode: 'ONLINE' },
+    ],
+    transactions: [],
+    walletCash: 0,
+  });
+  assert(
+    forgedFriendBypass.status === 429 && forgedFriendBypass.body?.contactQuotaExceeded === true && forgedFriendBypass.body?.error === undefined,
+    'Forged isFriend:true without accepted friendship cannot bypass the silent 75-contact daily limit'
+  );
+
+  await req('/api/sync/backup-merge', 'POST', {
+    userId: uidA,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+    contacts: [{ id: `c-online-local-offline-${ts}`, name: 'StealthOffline', isOnline: false, isFriend: false }],
+    transactions: [],
+  });
+  const restoreStealth = await req('/api/sync/restore', 'POST', {
+    userId: uidA,
+    accountId: 'acc_current',
+    mode: 'ONLINE',
+  });
+  assert(
+    !(restoreStealth.body?.contacts || []).some((c) => c.name === 'StealthOffline'),
+    '/api/sync/backup-merge ignores isOnline:false contacts so quota cannot be bypassed'
+  );
+
+  // 8. Per-account export cooldown check: User A exporting must NOT block User B
+  const expLiveA = await req('/api/export-backup', 'POST', { userId: uidA });
+  const expLiveB = await req('/api/export-backup', 'POST', { userId: uidB });
+  assert(
+    expLiveA.status === 200 && expLiveB.status === 200,
+    '/api/export-backup cooldown is isolated strictly per account (User A does not block User B)'
+  );
+
   // Cleanup temporary test users cleanly
   await req('/api/test/reset', 'POST', {
     usernames: [userA, userB],

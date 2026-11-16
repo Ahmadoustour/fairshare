@@ -86,6 +86,119 @@ export function isLocalContact(c: any): boolean {
   return !isFriendContact(c);
 }
 
+function createUuidV4(): string {
+  try {
+    const gCrypto = typeof globalThis !== 'undefined' ? (globalThis as any).crypto : undefined;
+    if (gCrypto && typeof gCrypto.randomUUID === 'function') {
+      return gCrypto.randomUUID();
+    }
+    if (gCrypto && typeof gCrypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      gCrypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  } catch {}
+  const hexChunk = (len: number) => {
+    let s = '';
+    while (s.length < len) {
+      s += Math.floor(Math.random() * 16).toString(16);
+    }
+    return s.slice(0, len);
+  };
+  return `${hexChunk(8)}-${hexChunk(4)}-4${hexChunk(3)}-${(8 + Math.floor(Math.random() * 4)).toString(16)}${hexChunk(3)}-${hexChunk(12)}`;
+}
+
+/**
+ * Generates a cryptographically random, non-sequential, globally unique local contact ID.
+ * Never uses sequential counters or timestamps and verifies against any known existing/deleted IDs.
+ */
+export function generateRandomLocalContactId(existingIds?: Iterable<string>): string {
+  const existingSet = new Set<string>();
+  if (existingIds) {
+    for (const id of existingIds) {
+      if (id) existingSet.add(String(id).trim().toLowerCase());
+    }
+  }
+
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = `c-online-local-${createUuidV4()}`;
+    if (!existingSet.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  return `c-online-local-${createUuidV4()}-${createUuidV4().slice(0, 8)}`;
+}
+
+/**
+ * Generates a cryptographically random, non-sequential, globally unique friend contact ID
+ * prefixed with `c-online-friend-` to strictly differentiate Friends from Local Contacts (`c-online-local-`).
+ */
+export function generateRandomFriendContactId(existingIds?: Iterable<string>): string {
+  const existingSet = new Set<string>();
+  if (existingIds) {
+    for (const id of existingIds) {
+      if (id) existingSet.add(String(id).trim().toLowerCase());
+    }
+  }
+
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = `c-online-friend-${createUuidV4()}`;
+    if (!existingSet.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  return `c-online-friend-${createUuidV4()}-${createUuidV4().slice(0, 8)}`;
+}
+
+/**
+ * Checks whether a transaction is permanently locked as part of an audit trail
+ * (either counterparty deleted their account or was mutually unfriended).
+ */
+export function isTransactionImmutableHistoryRecord(tx?: Transaction | null): boolean {
+  if (!tx) return false;
+  return Boolean(tx.isDeletedPeerSnapshot || tx.isFormerFriendTx);
+}
+
+/**
+ * Resolves the safe display name for a transaction's counterparty, respecting deleted-account snapshots.
+ */
+export function getTransactionCounterpartyDisplayName(
+  tx: Transaction,
+  isArabic: boolean = true
+): string {
+  if (tx?.isDeletedPeerSnapshot) {
+    return tx.deletedPeerDisplayLabel || (isArabic ? 'حساب محذوف' : 'Deleted Account');
+  }
+  return tx?.contactName || '';
+}
+
+function getTxPeerUserIdForContactMatch(
+  tx: Transaction,
+  myUserId?: string | null,
+  myUsername?: string | null
+): string {
+  if (tx.deletedPeerUserId) return String(tx.deletedPeerUserId).trim().toLowerCase();
+  if (tx.formerFriendPeerUserId) return String(tx.formerFriendPeerUserId).trim().toLowerCase();
+  const sId = String(tx.senderUserId || '').trim().toLowerCase();
+  const tId = String(tx.targetUserId || '').trim().toLowerCase();
+  const myIdLow = String(myUserId || '').trim().toLowerCase();
+  if (myIdLow) {
+    if (sId === myIdLow && tId && tId !== myIdLow) return tId;
+    if (tId === myIdLow && sId && sId !== myIdLow) return sId;
+  }
+  const sUser = cleanUsername(tx.senderUsername);
+  const tUser = cleanUsername(tx.targetUsername);
+  const myUserClean = cleanUsername(myUsername);
+  if (myUserClean) {
+    if (sUser === myUserClean && tId) return tId;
+    if (tUser === myUserClean && sId) return sId;
+  }
+  return '';
+}
+
 export function isTransactionOnline(tx: any): boolean {
   if (!tx || typeof tx !== 'object') return false;
   return true;
@@ -102,25 +215,21 @@ export function isTransactionForContact(
   myId?: string | null
 ): boolean {
   if (!tx || !contact) return false;
+  // Frozen deleted-account snapshots NEVER associate with any active friend or local contact
+  // (prevents 100% of collisions if a new user re-registers the old username).
+  if (tx.isDeletedPeerSnapshot) return false;
+
   const isDated = Boolean(tx.dueDate && String(tx.dueDate).trim().length > 0);
   if (!isDated && (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')) return false;
 
   const cName = cleanUsername(contact.name);
   const cUsername = cleanUsername(contact.username);
   const cId = String(contact.id || '').trim().toLowerCase();
-  
+  const cUserId = String(contact.userId || '').trim().toLowerCase();
+
   // Ignore self-account generic placeholders
   const isGenericContactName = cName === 'حسابي' || cName === 'my account' || cName === 'حساب جديد';
 
-  // 1. Direct contact ID match (authoritative when both IDs exist; friend IDs c-online-* and local IDs c-online-local-* are disjoint)
-  const txCIdLow = String(tx.contactId || '').trim().toLowerCase();
-  if (cId && txCIdLow) {
-    return txCIdLow === cId;
-  }
-
-  // Strict Class Isolation for unlinked transactions:
-  // - Friends MUST NEVER match unlinked direct local debts or local direct cashflows
-  // - Explicit local contacts MUST NEVER match bilateral peer requests
   const contactIsFriend = isFriendContact(contact);
   const contactIsExplicitLocal = Boolean(
     contact.isOnlineLocal === true ||
@@ -128,6 +237,7 @@ export function isTransactionForContact(
     cId.startsWith('c-online-local-') ||
     cId.startsWith('c-local-')
   );
+  const txCIdLow = String(tx.contactId || '').trim().toLowerCase();
   const txIsDirectLocal = Boolean(
     tx.isDirectDebt ||
     (tx.isDirectCashflow && !tx.isRequestCashflow) ||
@@ -143,11 +253,34 @@ export function isTransactionForContact(
   if (contactIsFriend && txIsDirectLocal) return false;
   if (contactIsExplicitLocal && txIsPeerRequest) return false;
 
+  // UserId safety guard for friend contacts: if both carry explicit userIds and they differ, never match
+  const txPeerUid = getTxPeerUserIdForContactMatch(tx, myId, myUsername);
+  if (contactIsFriend && cUserId && txPeerUid && cUserId !== txPeerUid) {
+    return false;
+  }
 
+  // 1. Authoritative direct contact ID match:
+  // - For local contacts or local txs: IDs must match strictly (so duplicate names never collide).
+  // - For verified friends: if exact ID matches, return true; if IDs differ (e.g., re-friending with new UUIDv4),
+  //   fall through to authoritative userId / username matching below.
+  if (cId && txCIdLow) {
+    if (txCIdLow === cId) return true;
+    if (contactIsExplicitLocal || txIsDirectLocal) return false;
+  }
 
-  // Extract contact peer handle from ID (e.g. 'c-online-alice' or 'cnt_peer_alice')
+  // If both friend contact and peer tx carry matching userId, return true directly!
+  if (contactIsFriend && cUserId && txPeerUid && cUserId === txPeerUid) {
+    return true;
+  }
+
+  // Extract contact peer handle ONLY from legacy IDs ('c-online-<username>' or 'cnt_peer_<username>'),
+  // never from random UUID IDs ('c-online-friend-<uuid>' or 'c-online-local-<uuid>')
   let peerFromContactId = '';
-  if (cId.startsWith('c-online-') && !cId.startsWith('c-online-local-')) {
+  if (
+    cId.startsWith('c-online-') &&
+    !cId.startsWith('c-online-local-') &&
+    !cId.startsWith('c-online-friend-')
+  ) {
     peerFromContactId = cleanUsername(cId.replace('c-online-', ''));
   } else if (cId.startsWith('cnt_peer_')) {
     peerFromContactId = cleanUsername(cId.replace('cnt_peer_', ''));
@@ -233,9 +366,11 @@ export function isTransactionAssociatedWithContact(
   myId?: string | null
 ): boolean {
   if (!tx || !contact) return false;
+  if (tx.isDeletedPeerSnapshot) return false;
 
   const cId = String(contact.id || '').trim().toLowerCase();
   const txContactId = String(tx.contactId || '').trim().toLowerCase();
+  const cUserId = String(contact.userId || '').trim().toLowerCase();
 
   const cName = cleanUsername(contact.name);
   const cUsername = cleanUsername(contact.username);
@@ -247,13 +382,6 @@ export function isTransactionAssociatedWithContact(
   }
   if (myUser && (cName === myUser || cUsername === myUser)) {
     return false;
-  }
-
-
-
-  // 1. Direct contact ID match (authoritative when both IDs exist)
-  if (cId && txContactId) {
-    return cId === txContactId;
   }
 
   const txIsDirectLocal = Boolean(
@@ -276,6 +404,22 @@ export function isTransactionAssociatedWithContact(
 
   if (isFriendContact(contact) && txIsDirectLocal) return false;
   if (contactIsExplicitLocal && txIsPeerRequest) return false;
+
+  const txPeerUid = getTxPeerUserIdForContactMatch(tx, myId, myUsername);
+  if (isFriendContact(contact) && cUserId && txPeerUid && cUserId !== txPeerUid) {
+    return false;
+  }
+
+  // 1. Direct contact ID match: strict equality for local contacts; for verified friends,
+  // allow falling through to userId/username if contactId changed across re-friend cycles
+  if (cId && txContactId) {
+    if (cId === txContactId) return true;
+    if (contactIsExplicitLocal || txIsDirectLocal) return false;
+  }
+
+  if (isFriendContact(contact) && cUserId && txPeerUid && cUserId === txPeerUid) {
+    return true;
+  }
 
   // A local contact must never match bilateral online transactions created between registered peer users unless explicitly linked by contactId
   if (
@@ -308,8 +452,12 @@ export function isTransactionAssociatedWithContact(
     if (cName && senderClean === cName) return true;
   }
 
-  // Also match peer extracted from contact ID if online
-  if (cId.startsWith('c-online-') && !cId.startsWith('c-online-local-')) {
+  // Also match peer extracted from legacy contact ID if online (never from UUID IDs)
+  if (
+    cId.startsWith('c-online-') &&
+    !cId.startsWith('c-online-local-') &&
+    !cId.startsWith('c-online-friend-')
+  ) {
     const peer = cleanUsername(cId.replace('c-online-', ''));
     if (peer && (senderClean === peer || targetClean === peer || txCName === peer)) {
       return true;
@@ -330,6 +478,10 @@ export function getNormalizedSignedAmount(
 ): number {
   const rawAmt = Number(tx.signedAmount || 0);
   if (isNaN(rawAmt) || rawAmt === 0) return 0;
+
+  if (tx.isDeletedPeerSnapshot) {
+    return rawAmt;
+  }
 
   let myUser = cleanUsername(myUsername);
   if (myUser === 'حسابي' || myUser === 'my account' || myUser === 'حساب جديد') {
@@ -1946,16 +2098,38 @@ export function deduplicateContactsForCategory(
   contacts: Contact[],
   transactions: Transaction[],
   currentUsername?: string | null,
-  defaultAvatarColor: string = 'from-emerald-500 to-teal-600'
+  defaultAvatarColor: string = 'from-emerald-500 to-teal-600',
+  unfriendedUsernames?: Iterable<string>
 ): Contact[] {
   const unarchived = (contacts || []).filter((c) => c && !c.isArchived && isContactOnline(c));
+  const unfriendedSet = new Set<string>();
+  if (unfriendedUsernames) {
+    for (const u of unfriendedUsernames) {
+      const cleanU = cleanUsername(u);
+      if (cleanU) unfriendedSet.add(cleanU);
+    }
+  }
+
+  // Sort friends so UUIDv4-prefixed IDs ('c-online-friend-') win over legacy 'c-online-<username>'
+  const prioritized = [...unarchived].sort((a, b) => {
+    const aIsNew = String(a?.id || '').startsWith('c-online-friend-') ? 1 : 0;
+    const bIsNew = String(b?.id || '').startsWith('c-online-friend-') ? 1 : 0;
+    return bIsNew - aIsNew;
+  });
+
   const seen = new Set<string>();
+  const existingIds = new Set<string>(
+    (contacts || []).map((c) => String(c?.id || '').trim()).filter(Boolean)
+  );
   const deduplicated: Contact[] = [];
 
-  for (const c of unarchived) {
+  for (const c of prioritized) {
     if (!c) continue;
     const cleanName = cleanUsername(c.username || c.name);
     const isFriend = isFriendContact(c);
+    if (isFriend && (c.unfriendedAt || (cleanName && unfriendedSet.has(cleanName)))) {
+      continue;
+    }
     const key = isFriend ? `friend:${cleanName}` : `online:local:${c.id || cleanName}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1966,6 +2140,8 @@ export function deduplicateContactsForCategory(
   for (const tx of transactions || []) {
     if (
       !tx ||
+      tx.isDeletedPeerSnapshot ||
+      tx.isFormerFriendTx ||
       !isTransactionOnline(tx) ||
       tx.settled ||
       tx.isDirectCashflow ||
@@ -1993,17 +2169,21 @@ export function deduplicateContactsForCategory(
     else if (isTargetMe) peer = sClean || cleanUsername(tx.contactName);
     else peer = sClean !== myClean ? sClean : tgClean;
 
-    if (!peer || peer === 'حسابي' || peer === 'my account' || peer === myClean) continue;
+    if (!peer || peer === 'حسابي' || peer === 'my account' || peer === myClean || unfriendedSet.has(peer)) continue;
     const onlineKey = `friend:${peer}`;
     if (!seen.has(onlineKey)) {
       seen.add(onlineKey);
       const existingMatch = (contacts || []).find(
         (c) => isFriendContact(c) && cleanUsername(c.username || c.name) === peer
       );
+      if (existingMatch?.isArchived) continue;
+      const synthId = existingMatch?.id || generateRandomFriendContactId(existingIds);
+      existingIds.add(synthId);
       deduplicated.push({
-        id: `c-online-${peer}`,
+        id: synthId,
         name: `@${peer}`,
         username: peer,
+        userId: existingMatch?.userId,
         avatarColor: existingMatch?.avatarColor || defaultAvatarColor,
         avatarImage: existingMatch?.avatarImage,
         createdAt: tx.date || new Date().toISOString(),
@@ -2078,6 +2258,7 @@ export function isTransactionDeleteDisabled(
   isOnlineMode: boolean = true
 ): boolean {
   if (!tx) return false;
+  if (isTransactionImmutableHistoryRecord(tx)) return true;
   const isCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
   const isReqCashflow = Boolean(tx.isRequestCashflow);
   const isDirectDebt = Boolean(tx.isDirectDebt);
@@ -2095,6 +2276,7 @@ export function isTransactionDeleteDisabled(
 
 export function canEditTransactionDirectly(tx: Transaction): boolean {
   if (!tx) return false;
+  if (isTransactionImmutableHistoryRecord(tx)) return false;
   const isReqCashflow = Boolean(tx.isRequestCashflow);
   return Boolean(
     (tx.isDirectCashflow && !isReqCashflow) ||

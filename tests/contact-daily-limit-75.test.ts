@@ -6,6 +6,9 @@ import {
   MAX_DAILY_LOCAL_CONTACT_CREATIONS,
   pruneRolling24hContactTimestamps,
   countRolling24hContactCreations,
+  generateRandomLocalContactId,
+  isTransactionAssociatedWithContact,
+  isLocalContact,
 } from '../src/utils/debtMatching.ts';
 import { storageService } from '../src/services/storageService.ts';
 
@@ -473,5 +476,151 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect(appSrc).toContain('MAX_DAILY_LOCAL_CONTACT_CREATIONS');
     expect(appSrc).toContain('res.contactQuotaExceeded');
     expect(modalSrc).not.toMatch(/(?<!-)\b75\b|حد يومي|daily limit|contact.*limit|quota/i);
+    expect(appSrc).not.toContain('c-online-local-${Date.now()}');
+  });
+
+  it('6. generateRandomLocalContactId creates non-sequential, unique UUIDv4 contact IDs that never collide across UI or deleted records', () => {
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf-8');
+    const quickSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'QuickInputModal.tsx'), 'utf-8');
+    expect(appSrc).toContain('generateRandomLocalContactId');
+    expect(quickSrc).toContain('generateRandomLocalContactId');
+    expect(quickSrc).not.toContain('c-online-local-${Date.now()}');
+
+    const generated: string[] = [];
+    const uuidPattern = /^c-online-local-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const seen = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+      const nextId = generateRandomLocalContactId(seen);
+      expect(nextId).toMatch(uuidPattern);
+      expect(isLocalContact({ id: nextId, name: `Test ${i}` })).toBe(true);
+      expect(seen.has(nextId.toLowerCase())).toBe(false);
+      seen.add(nextId.toLowerCase());
+      generated.push(nextId);
+    }
+
+    // Non-sequential: IDs are not monotonically ordered strings or timestamps
+    const sorted = [...generated].sort();
+    expect(generated).not.toEqual(sorted);
+  });
+
+  it('7. Anti-bypass hardening: custom untyped IDs, forged isFriend without friendship, isOnline:false in backup-merge, and per-account export-backup isolation', async () => {
+    const ts = baseNow;
+    const sfx = String(ts).slice(-8);
+    const uA = `abyp_a_${sfx}`;
+    const uB = `abyp_b_${sfx}`;
+
+    const regA = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Bypass A', username: uA, email: `${uA}@example.com`, password: 'BypassPass#2026!',
+    });
+    const regB = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Bypass B', username: uB, email: `${uB}@example.com`, password: 'BypassPass#2026!',
+    });
+    const uidA = regA.body.user.id;
+    const uidB = regB.body.user.id;
+
+    // Fill User A to 75/75
+    const locals75 = Array.from({ length: 75 }, (_, i) => ({
+      id: generateRandomLocalContactId(),
+      name: `L_${i + 1}`,
+      isOnline: true,
+      isOnlineLocal: true,
+      isFriend: false,
+      mode: 'ONLINE',
+    }));
+    const r75 = await request(app).post('/api/sync/backup').set('x-check-contact-limit', 'true').send({
+      userId: uidA, accountId: 'acc_current', mode: 'ONLINE', contacts: locals75, transactions: [], walletCash: 0,
+    });
+    expect(r75.status).toBe(200);
+
+    // Bypass attempt 1: custom untyped ID without c-online-local- or isOnlineLocal
+    const customBypass = await request(app).post('/api/sync/backup').set('x-check-contact-limit', 'true').send({
+      userId: uidA,
+      accountId: 'acc_current',
+      mode: 'ONLINE',
+      contacts: [...locals75, { id: `custom_untyped_${ts}`, name: 'Custom Untyped', isOnline: true, mode: 'ONLINE' }],
+      transactions: [],
+      walletCash: 0,
+    });
+    expect(customBypass.status).toBe(429);
+    expect(customBypass.body.contactQuotaExceeded).toBe(true);
+    expect(customBypass.body.error).toBeUndefined();
+
+    // Bypass attempt 2: forged isFriend:true without an accepted friendship in friend_requests
+    const forgedFriendBypass = await request(app).post('/api/sync/backup').set('x-check-contact-limit', 'true').send({
+      userId: uidA,
+      accountId: 'acc_current',
+      mode: 'ONLINE',
+      contacts: [
+        ...locals75,
+        { id: `c-online-forged_${ts}`, name: '@forged_fake', username: `forged_${ts}`, isFriend: true, isOnlineVerified: true, mode: 'ONLINE' },
+      ],
+      transactions: [],
+      walletCash: 0,
+    });
+    expect(forgedFriendBypass.status).toBe(429);
+    expect(forgedFriendBypass.body.contactQuotaExceeded).toBe(true);
+    expect(forgedFriendBypass.body.error).toBeUndefined();
+
+    // Bypass attempt 3: backup-merge with isOnline: false must NOT slip a 76th contact into storage
+    const offlineFlagMerge = await request(app).post('/api/sync/backup-merge').set('x-check-contact-limit', 'true').send({
+      userId: uidA,
+      accountId: 'acc_current',
+      mode: 'ONLINE',
+      contacts: [{ id: generateRandomLocalContactId(), name: 'StealthOfflineMerge', isOnline: false, isFriend: false }],
+      transactions: [],
+    });
+    expect(offlineFlagMerge.status).toBe(200);
+    const restoreAfterOfflineFlag = await request(app).post('/api/sync/restore').send({
+      userId: uidA, accountId: 'acc_current', mode: 'ONLINE',
+    });
+    expect((restoreAfterOfflineFlag.body.contacts || []).length).toBe(75);
+    expect((restoreAfterOfflineFlag.body.contacts || []).some((c: any) => c.name === 'StealthOfflineMerge')).toBe(false);
+
+    // Per-account export cooldown check: User A exporting does NOT block User B (even in NODE_ENV !== test behavior)
+    const expA = await request(app).post('/api/export-backup').send({ userId: uidA });
+    expect(expA.status).toBe(200);
+    const expB = await request(app).post('/api/export-backup').send({ userId: uidB });
+    expect(expB.status).toBe(200);
+  });
+
+  it('8. Direct transaction linking by contact.id isolates transactions, archiving, and deletion even when two local contacts share a name', () => {
+    const id1 = generateRandomLocalContactId();
+    const id2 = generateRandomLocalContactId([id1]);
+    const c1 = { id: id1, name: 'Khaled', isOnline: true, isOnlineLocal: true, isFriend: false, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: new Date().toISOString() };
+    const c2 = { id: id2, name: 'Khaled', isOnline: true, isOnlineLocal: true, isFriend: false, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: new Date().toISOString() };
+
+    const txForC1: any = {
+      id: 'tx-link-1',
+      contactId: id1,
+      contactName: 'Khaled',
+      signedAmount: -50,
+      originalAmount: 50,
+      originalCurrency: 'USD',
+      category: 'General',
+      isDirectDebt: true,
+      status: 'CONFIRMED',
+      settled: false,
+      date: new Date().toISOString(),
+      mode: 'ONLINE',
+    };
+    const txForC2: any = {
+      id: 'tx-link-2',
+      contactId: id2,
+      contactName: 'Khaled',
+      signedAmount: 25,
+      originalAmount: 25,
+      originalCurrency: 'USD',
+      category: 'General',
+      isDirectDebt: true,
+      status: 'CONFIRMED',
+      settled: false,
+      date: new Date().toISOString(),
+      mode: 'ONLINE',
+    };
+
+    expect(isTransactionAssociatedWithContact(txForC1, c1 as any)).toBe(true);
+    expect(isTransactionAssociatedWithContact(txForC1, c2 as any)).toBe(false);
+    expect(isTransactionAssociatedWithContact(txForC2, c2 as any)).toBe(true);
+    expect(isTransactionAssociatedWithContact(txForC2, c1 as any)).toBe(false);
   });
 });

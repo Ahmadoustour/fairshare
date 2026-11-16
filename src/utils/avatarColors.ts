@@ -203,6 +203,17 @@ export function resolveTransactionAvatar(
   currentUsername?: string | null,
   getProfile?: ProfileLookupFn
 ): ResolvedTransactionAvatar {
+  if (tx.isDeletedPeerSnapshot) {
+    return {
+      avatarImage: undefined,
+      avatarColor: 'from-slate-500 to-slate-600',
+      initial: '؟',
+      contact: null,
+      isRequest: true,
+      isGenericCashflow: false,
+    };
+  }
+
   const isRequest = Boolean(
     tx.isRequestCashflow ||
       (!tx.isDirectDebt &&
@@ -270,8 +281,11 @@ export function resolveTransactionAvatar(
       };
     }
 
-    const prof = (peerClean && getProfile ? getProfile(peerClean) : null) ||
-      (rawContactName && getProfile ? getProfile(rawContactName) : null);
+    const prof =
+      !tx.isFormerFriendTx
+        ? (peerClean && getProfile ? getProfile(peerClean) : null) ||
+          (rawContactName && getProfile ? getProfile(rawContactName) : null)
+        : (peerClean && getProfile ? getProfile(peerClean) : null);
     const displayFallback = rawContactName || peerClean || '?';
     const initial = (displayFallback.replace(/^@+/, '').charAt(0) || displayFallback.charAt(0) || '?').toUpperCase();
 

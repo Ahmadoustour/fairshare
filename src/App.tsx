@@ -87,6 +87,7 @@ import {
   ContactsViewCategory,
   CONTACTS_VIEW_TAB_STORAGE_KEY,
   resolveCategoryAfterContactCreation,
+  generateRandomLocalContactId,
 } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -2625,6 +2626,9 @@ export default function App() {
       })
         .then((res) => {
           if (res && res.success === false && res.contactQuotaExceeded) {
+            if (onRejected) {
+              onRejected(res);
+            }
             return;
           }
           if (
@@ -2870,6 +2874,8 @@ export default function App() {
 
     // Peer requests in online mode strictly rely on accepted friends and NEVER create new contacts!
     const isPeerRequest = isOnline && (!isDirect && !isDirectDebt);
+    let newlyCreatedLocalContactId: string | null = null;
+    const contactQuotaScopeIdForTx = authUser?.id || activeAccount.id;
 
     if (newContactName && !isPeerRequest) {
       // Creating a contact during direct cashflow/direct debt MUST strictly create a personal local contact
@@ -2880,18 +2886,24 @@ export default function App() {
           (isLocalContact(c) && cleanUsername(c.name) === cleanUsername(newContactName))
       );
       if (!contactExists) {
-        const contactQuotaScopeId = authUser?.id || activeAccount.id;
         const nowContactMs = Date.now();
         if (
-          storageService.getDailyCreatedLocalContactCount(contactQuotaScopeId, nowContactMs) >=
+          storageService.getDailyCreatedLocalContactCount(contactQuotaScopeIdForTx, nowContactMs) >=
           MAX_DAILY_LOCAL_CONTACT_CREATIONS
         ) {
           return;
         }
+        const knownExistingIds = [
+          ...currentContacts.map((c) => c.id),
+          ...storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode),
+        ];
         const safeLocalId =
-          txData.contactId && String(txData.contactId).startsWith('c-online-local-')
+          txData.contactId &&
+          String(txData.contactId).startsWith('c-online-local-') &&
+          !knownExistingIds.some((id) => String(id).toLowerCase() === String(txData.contactId).toLowerCase())
             ? txData.contactId
-            : `c-online-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            : generateRandomLocalContactId(knownExistingIds);
+        newlyCreatedLocalContactId = safeLocalId;
         const newContact: Contact = {
           id: safeLocalId,
           name: newContactName,
@@ -2910,7 +2922,7 @@ export default function App() {
         };
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
         storageService.untrackArchivedContactKey(newContact.id, activeAccount.id);
-        storageService.recordCreatedLocalContactTimestamp(contactQuotaScopeId, 1, nowContactMs);
+        storageService.recordCreatedLocalContactTimestamp(contactQuotaScopeIdForTx, 1, nowContactMs);
         currentContacts.push(newContact);
         handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(newContact));
       }
@@ -3048,13 +3060,25 @@ export default function App() {
     const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
     const revertDirectRejection = (res: SyncResponse) => {
       const revertedTxs = transactionsRef.current.filter((t) => t.id !== newTx.id);
-      const revertedContacts = recalculateContactBalances(currentContacts, revertedTxs);
+      const baseContactsForRevert = res?.contactQuotaExceeded && newlyCreatedLocalContactId
+        ? contactsRef.current.filter((c) => c.id !== newlyCreatedLocalContactId)
+        : currentContacts;
+      const revertedContacts = recalculateContactBalances(baseContactsForRevert, revertedTxs);
       setTransactions(revertedTxs);
       transactionsRef.current = revertedTxs;
       storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
       setContacts(revertedContacts);
       contactsRef.current = revertedContacts;
       storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
+      if (res?.contactQuotaExceeded) {
+        const curQuotaCount = storageService.getDailyCreatedLocalContactCount(contactQuotaScopeIdForTx);
+        if (curQuotaCount < MAX_DAILY_LOCAL_CONTACT_CREATIONS) {
+          storageService.recordCreatedLocalContactTimestamp(
+            contactQuotaScopeIdForTx,
+            MAX_DAILY_LOCAL_CONTACT_CREATIONS - curQuotaCount
+          );
+        }
+      }
       if (cashDelta !== 0) {
         const revertedSettings = { ...updatedSettings, currentWalletCashUSD: currentCash };
         currentWalletCashRef.current = currentCash;
@@ -3073,6 +3097,9 @@ export default function App() {
             mode: activeAccount.mode,
           }).catch(() => {});
         }
+      }
+      if (res?.contactQuotaExceeded) {
+        return;
       }
       showToast(
         translateServerMessage(res.error || '', settings.language) ||
@@ -5074,7 +5101,10 @@ export default function App() {
     }
 
     const newContact: Contact = {
-      id: `c-online-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: generateRandomLocalContactId([
+        ...contacts.map((c) => c.id),
+        ...storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode),
+      ]),
       name: cleanName,
       phone: newContactData.phone?.trim() || undefined,
       notes: newContactData.notes?.trim() || undefined,
@@ -5104,7 +5134,29 @@ export default function App() {
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
     handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(newContact));
     setActiveTab('CONTACTS');
-    syncCurrentLedger(updatedContacts, transactions, settings.currentWalletCashUSD);
+    syncCurrentLedger(
+      updatedContacts,
+      transactions,
+      settings.currentWalletCashUSD,
+      undefined,
+      undefined,
+      undefined,
+      (res) => {
+        if (res && res.contactQuotaExceeded) {
+          const reverted = contactsRef.current.filter((c) => c.id !== newContact.id);
+          contactsRef.current = reverted;
+          setContacts(reverted);
+          storageService.saveContacts(reverted, activeAccount.id, activeAccount.mode);
+          const curQuotaCount = storageService.getDailyCreatedLocalContactCount(contactQuotaScopeId);
+          if (curQuotaCount < MAX_DAILY_LOCAL_CONTACT_CREATIONS) {
+            storageService.recordCreatedLocalContactTimestamp(
+              contactQuotaScopeId,
+              MAX_DAILY_LOCAL_CONTACT_CREATIONS - curQuotaCount
+            );
+          }
+        }
+      }
+    );
 
     showToast(
       isArabic

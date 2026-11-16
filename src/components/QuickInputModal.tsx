@@ -46,6 +46,7 @@ import {
   MAX_ACTIVE_UNSETTLED_TRANSACTIONS,
   isDuplicateDirectTransaction,
   getUnifiedLimitReachedMessage,
+  generateRandomLocalContactId,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
@@ -646,7 +647,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           contactId = `c-online-${cleanInputName}`;
           newContactName = undefined;
         } else {
-          contactId = `c-online-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          contactId = generateRandomLocalContactId(contacts.map((c) => c.id));
           newContactName = name.trim();
         }
       }

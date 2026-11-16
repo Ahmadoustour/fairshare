@@ -160,6 +160,12 @@ export interface Transaction {
   pendingEditTimestamps?: string[]; // ISO timestamps of pending transaction edits for 24h rolling limit (max 3 per 24h)
   settlementRequestTimestamps?: string[]; // ISO timestamps of settlement requests for 24h rolling limit (max 3 per 24h per transaction)
   settlementLimitResetAt?: string; // ISO timestamp when the daily settlement limit was last reset (e.g. upon an accepted modification)
+  isDeletedPeerSnapshot?: boolean; // Frozen transaction snapshot preserved after counterparty deleted their account
+  deletedPeerUserId?: string; // Frozen legacy userId of the deleted counterparty (prevents re-registration name collision)
+  deletedPeerDisplayLabel?: string; // Frozen display label (e.g. "حساب محذوف")
+  isFormerFriendTx?: boolean; // Transaction with an unfriended peer, preserved & locked in transaction log
+  formerFriendPeerUserId?: string; // Authoritative peer userId for restoring history if re-friended
+  formerFriendUsername?: string; // Former friend handle at time of unfriend
   createdAt?: string;
   updatedAt?: string;
 }
@@ -273,6 +279,7 @@ export interface Contact {
   isFriend?: boolean; // Strictly true only for accepted/verified online friends
   username?: string;
   userId?: string;
+  unfriendedAt?: string;
   customColorSet?: boolean;
 }
 

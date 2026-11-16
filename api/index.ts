@@ -1329,13 +1329,7 @@ function recalculateServerContactBalance(
 ): void {
   if (!contact || !Array.isArray(transactions)) return;
   const cUser = String(
-    contact.username ||
-      (contact.id &&
-        String(contact.id).startsWith('c-online-') &&
-        !String(contact.id).startsWith('c-online-local-') &&
-        !contact.isOnlineLocal
-        ? String(contact.id).replace('c-online-', '')
-        : '')
+    contact.username || extractLegacyOnlineFriendUsernameServer(contact.id)
   )
     .trim()
     .toLowerCase()
@@ -2146,7 +2140,300 @@ interface ServerLedgerEntry {
   secondaryCurrency?: string;
   deletedTransactionIds?: string[];
   deletedContactIds?: string[];
+  unfriendedPeers?: string[];
   updatedAt: string;
+}
+
+const revokedDeletedUserIds = new Set<string>();
+const revokedSessionTokens = new Set<string>();
+
+interface PendingAccountDeletion {
+  userId: string;
+  username: string;
+  email: string;
+  otp: string;
+  expiresAt: number;
+  failedAttempts?: number;
+}
+const pendingAccountDeletions = new Map<string, PendingAccountDeletion>();
+
+function generateServerFriendContactId(): string {
+  try {
+    if (typeof crypto.randomUUID === 'function') {
+      return `c-online-friend-${crypto.randomUUID()}`;
+    }
+  } catch {}
+  const hex = crypto.randomBytes(16).toString('hex');
+  return `c-online-friend-${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+function extractLegacyOnlineFriendUsernameServer(id?: any): string {
+  const raw = String(id || '').trim();
+  const low = raw.toLowerCase();
+  if (
+    !low.startsWith('c-online-') ||
+    low.startsWith('c-online-local-') ||
+    low.startsWith('c-online-friend-')
+  ) {
+    return '';
+  }
+  return raw.slice('c-online-'.length).trim().toLowerCase().replace(/^@+/, '');
+}
+
+function extractUserIdFromSessionToken(token?: any): string {
+  const m = String(token || '').trim().match(/^tok_(.+)_(\d{10,})$/);
+  return m ? String(m[1]).trim().toLowerCase() : '';
+}
+
+function resolveUserAllLedgerIdentifiersServer(
+  targetUser: ServerUser | undefined,
+  ledgers: Record<string, ServerLedgerEntry>,
+  allUsers: ServerUser[],
+  fallbackId?: string,
+  fallbackUsername?: string
+): { ownerIds: Set<string>; ownerUsernames: Set<string>; ledgerKeys: Set<string> } {
+  const ownerIds = new Set<string>();
+  const ownerUsernames = new Set<string>();
+  const ledgerKeys = new Set<string>();
+
+  const primaryId = String(targetUser?.id || fallbackId || '').trim().toLowerCase();
+  const primaryUsername = String(targetUser?.username || fallbackUsername || '').trim().toLowerCase().replace(/^@+/, '');
+  if (primaryId) ownerIds.add(primaryId);
+  if (primaryUsername) ownerUsernames.add(primaryUsername);
+
+  if (primaryId) {
+    for (const u of allUsers) {
+      if (!u) continue;
+      const pId = String((u as any).parentUserId || '').trim().toLowerCase();
+      if (pId && pId === primaryId) {
+        if (u.id) ownerIds.add(String(u.id).trim().toLowerCase());
+        if (u.username) ownerUsernames.add(String(u.username).trim().toLowerCase().replace(/^@+/, ''));
+      }
+    }
+
+    const accListKey = `${targetUser?.id || fallbackId}_accounts_list`;
+    const accListEntry = ledgers[accListKey] || ledgers[accListKey.toLowerCase()];
+    const accArr = Array.isArray((accListEntry as any)?.accounts)
+      ? (accListEntry as any).accounts
+      : Array.isArray(accListEntry?.transactions)
+      ? accListEntry.transactions
+      : [];
+    for (const acc of accArr) {
+      if (!acc || typeof acc !== 'object') continue;
+      if (acc.id) ownerIds.add(String(acc.id).trim().toLowerCase());
+      if (acc.username) ownerUsernames.add(String(acc.username).trim().toLowerCase().replace(/^@+/, ''));
+    }
+  }
+
+  for (const [k, entry] of Object.entries(ledgers)) {
+    if (!entry || k.endsWith('_accounts_list')) continue;
+    const kLow = k.toLowerCase();
+    if (!kLow.endsWith('_online') && kLow !== primaryId) continue;
+    const entryUid = String(entry.userId || '').trim().toLowerCase();
+    const entryUname = String(entry.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const matchesOwner =
+      (entryUid && ownerIds.has(entryUid)) ||
+      (entryUname && ownerUsernames.has(entryUname)) ||
+      Array.from(ownerIds).some((oid) => kLow.startsWith(`${oid}_`) || kLow === oid) ||
+      Array.from(ownerUsernames).some((oun) => kLow.startsWith(`${oun}_`) || kLow === oun);
+    if (matchesOwner) {
+      ledgerKeys.add(k);
+    }
+  }
+
+  return { ownerIds, ownerUsernames, ledgerKeys };
+}
+
+function getTxCounterpartyUsernameServer(tx: any, ownerUsernames: Set<string>, fallbackLedgerOwner = ''): string {
+  if (!tx) return '';
+  const s = String(tx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+  const t = String(tx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+  const c = String(tx.contactName || '').trim().toLowerCase().replace(/^@+/, '');
+  if (s && ownerUsernames.has(s)) {
+    return (t && !ownerUsernames.has(t) ? t : '') || (c && !ownerUsernames.has(c) ? c : '');
+  }
+  if (t && ownerUsernames.has(t)) {
+    return (s && !ownerUsernames.has(s) ? s : '') || (c && !ownerUsernames.has(c) ? c : '');
+  }
+  if (fallbackLedgerOwner) {
+    if (s && s === fallbackLedgerOwner) return t || c;
+    if (t && t === fallbackLedgerOwner) return s || c;
+  }
+  return c || t || s;
+}
+
+function inspectPairFinancialClearanceServer(
+  ledgers: Record<string, ServerLedgerEntry>,
+  allUsers: ServerUser[],
+  userA: ServerUser | undefined,
+  userB: ServerUser | undefined,
+  fallbackUserA: string,
+  fallbackUserB: string
+): { canRemove: boolean; blockers: any[]; netByCurrency: Record<string, number> } {
+  const cleanA = String(userA?.username || fallbackUserA || '').trim().toLowerCase().replace(/^@+/, '');
+  const cleanB = String(userB?.username || fallbackUserB || '').trim().toLowerCase().replace(/^@+/, '');
+  const infoA = resolveUserAllLedgerIdentifiersServer(userA, ledgers, allUsers, userA?.id, cleanA);
+  const infoB = resolveUserAllLedgerIdentifiersServer(userB, ledgers, allUsers, userB?.id, cleanB);
+  const seenKeys = new Set<string>();
+  const netByCurrency: Record<string, number> = {};
+  const blockers: any[] = [];
+
+  const checkLedgerKeys = (keys: Set<string>, perspectiveUsernames: Set<string>, peerUsernames: Set<string>, peerIds: Set<string>, perspectiveClean: string, peerClean: string) => {
+    for (const key of keys) {
+      const entry = ledgers[key];
+      if (!entry || !Array.isArray(entry.transactions)) continue;
+      for (const tx of entry.transactions) {
+        if (!tx || tx.isDeletedPeerSnapshot || tx.isFormerFriendTx) continue;
+        if (tx.status === 'REJECTED' || tx.status === 'CANCELLED' || tx.canceledBy) continue;
+        if (String(tx.id || '').startsWith('tx-settle-') && tx.status === 'CONFIRMED') continue;
+
+        const s = String(tx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+        const t = String(tx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+        const c = String(tx.contactName || '').trim().toLowerCase().replace(/^@+/, '');
+        const sId = String(tx.senderUserId || '').trim().toLowerCase();
+        const tId = String(tx.targetUserId || '').trim().toLowerCase();
+
+        const touchesPeer =
+          (s && peerUsernames.has(s)) ||
+          (t && peerUsernames.has(t)) ||
+          (sId && peerIds.has(sId)) ||
+          (tId && peerIds.has(tId)) ||
+          (!s && !t && c && peerUsernames.has(c)) ||
+          (peerClean && (s === peerClean || t === peerClean));
+        if (!touchesPeer) continue;
+
+        const touchesPerspective =
+          (s && perspectiveUsernames.has(s)) ||
+          (t && perspectiveUsernames.has(t)) ||
+          perspectiveUsernames.size > 0;
+        if (!touchesPerspective) continue;
+
+        const canonKey = `${key}::${tx.originalTxId || tx.id}`;
+        const entityKey = tx.originalTxId || tx.id;
+        if (seenKeys.has(canonKey)) continue;
+        seenKeys.add(canonKey);
+
+        if (tx.status === 'PENDING_APPROVAL') {
+          blockers.push({ type: 'PENDING_APPROVAL', txId: entityKey, ledgerKey: key });
+          continue;
+        }
+        if (tx.pendingSettlement?.status === 'PENDING') {
+          blockers.push({ type: 'PENDING_SETTLEMENT', txId: entityKey, ledgerKey: key });
+        }
+        if (tx.pendingAmountModification?.status === 'PENDING') {
+          blockers.push({ type: 'PENDING_MODIFICATION', txId: entityKey, ledgerKey: key });
+        }
+        if (tx.pendingExtension?.status === 'PENDING') {
+          blockers.push({ type: 'PENDING_EXTENSION', txId: entityKey, ledgerKey: key });
+        }
+
+        const isCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
+        const isDatedRequest = Boolean(tx.isRequestCashflow && tx.dueDate);
+        if ((isCashflow && !isDatedRequest) || (tx.isRequestCashflow && !tx.dueDate)) continue;
+
+        const curr = String(tx.originalCurrency || tx.currency || 'USD').toUpperCase();
+        const eps = ['LBP', 'IRR', 'JPY', 'IQD'].includes(curr) ? 1 : 0.01;
+        const origAmt = Number(tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
+        const remAmt = tx.remainingAmount !== undefined ? Number(tx.remainingAmount) : origAmt;
+        if (!tx.settled && remAmt > eps) {
+          blockers.push({ type: 'UNSETTLED_DEBT', txId: entityKey, currency: curr, remainingAmount: remAmt, ledgerKey: key });
+        }
+
+        // Normalize balance strictly from A's perspective to ensure zero phantom residual
+        if (perspectiveClean === cleanA && !tx.settled && remAmt > 0) {
+          const isMirror = String(tx.id || '').startsWith('tx_mirror_');
+          const rawSigned = Number(tx.signedAmount || 0);
+          let signedForA = rawSigned;
+          if (s === cleanA && t !== cleanA) signedForA = isMirror ? -rawSigned : rawSigned;
+          else if (t === cleanA && s !== cleanA) signedForA = isMirror ? rawSigned : -rawSigned;
+          const signDir = signedForA < 0 ? -1 : signedForA > 0 ? 1 : 0;
+          netByCurrency[curr] = (netByCurrency[curr] || 0) + signDir * remAmt;
+        }
+      }
+    }
+  };
+
+  checkLedgerKeys(infoA.ledgerKeys, infoA.ownerUsernames, infoB.ownerUsernames, infoB.ownerIds, cleanA, cleanB);
+  checkLedgerKeys(infoB.ledgerKeys, infoB.ownerUsernames, infoA.ownerUsernames, infoA.ownerIds, cleanB, cleanA);
+
+  // Also ensure bilateral per-currency balances calculated across unique entities are zero
+  for (const [curr, val] of Object.entries(netByCurrency)) {
+    const eps = ['LBP', 'IRR', 'JPY', 'IQD'].includes(curr) ? 1 : 0.01;
+    if (Math.abs(val) > eps) {
+      blockers.push({ type: 'NON_ZERO_BALANCE', currency: curr, amount: roundServerCurrency(val, curr) });
+    }
+  }
+
+  return {
+    canRemove: blockers.length === 0,
+    blockers,
+    netByCurrency,
+  };
+}
+
+function inspectUserFinancialClearanceServer(
+  ledgers: Record<string, ServerLedgerEntry>,
+  allUsers: ServerUser[],
+  targetUser: ServerUser | undefined,
+  fallbackId?: string,
+  fallbackUsername?: string
+): { canDelete: boolean; blockers: any[]; totalLedgersChecked: number } {
+  const { ownerUsernames, ledgerKeys } = resolveUserAllLedgerIdentifiersServer(targetUser, ledgers, allUsers, fallbackId, fallbackUsername);
+  const blockers: any[] = [];
+  const seenEntity = new Set<string>();
+
+  for (const key of ledgerKeys) {
+    const entry = ledgers[key];
+    if (!entry || !Array.isArray(entry.transactions)) continue;
+    for (const tx of entry.transactions) {
+      if (!tx || tx.isDeletedPeerSnapshot) continue;
+      if (tx.status === 'REJECTED' || tx.status === 'CANCELLED' || tx.canceledBy) continue;
+      if (String(tx.id || '').startsWith('tx-settle-') && tx.status === 'CONFIRMED') continue;
+
+      const entityKey = `${key}::${tx.originalTxId || tx.id}`;
+      if (seenEntity.has(entityKey)) continue;
+      seenEntity.add(entityKey);
+
+      if (tx.status === 'PENDING_APPROVAL') {
+        blockers.push({ type: 'PENDING_APPROVAL', txId: tx.id, ledgerKey: key, contactName: tx.contactName });
+        continue;
+      }
+      if (tx.pendingSettlement?.status === 'PENDING') {
+        blockers.push({ type: 'PENDING_SETTLEMENT', txId: tx.id, ledgerKey: key, contactName: tx.contactName });
+      }
+      if (tx.pendingAmountModification?.status === 'PENDING') {
+        blockers.push({ type: 'PENDING_MODIFICATION', txId: tx.id, ledgerKey: key, contactName: tx.contactName });
+      }
+      if (tx.pendingExtension?.status === 'PENDING') {
+        blockers.push({ type: 'PENDING_EXTENSION', txId: tx.id, ledgerKey: key, contactName: tx.contactName });
+      }
+
+      const isCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
+      const isDatedRequest = Boolean(tx.isRequestCashflow && tx.dueDate);
+      if ((isCashflow && !isDatedRequest) || (tx.isRequestCashflow && !tx.dueDate)) continue;
+
+      const curr = String(tx.originalCurrency || tx.currency || 'USD').toUpperCase();
+      const eps = ['LBP', 'IRR', 'JPY', 'IQD'].includes(curr) ? 1 : 0.01;
+      const origAmt = Number(tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
+      const remAmt = tx.remainingAmount !== undefined ? Number(tx.remainingAmount) : origAmt;
+      if (!tx.settled && remAmt > eps) {
+        blockers.push({
+          type: 'UNSETTLED_DEBT',
+          txId: tx.id,
+          currency: curr,
+          remainingAmount: remAmt,
+          ledgerKey: key,
+          contactName: tx.contactName || getTxCounterpartyUsernameServer(tx, ownerUsernames),
+        });
+      }
+    }
+  }
+
+  return {
+    canDelete: blockers.length === 0,
+    blockers,
+    totalLedgersChecked: ledgerKeys.size,
+  };
 }
 
 let memoryUsers: ServerUser[] | null = null;
@@ -4731,6 +5018,73 @@ app.use((req, res, next) => {
   next();
 });
 
+// Multi-Device Immediate Forced Logout & Deleted Account Session Shield
+app.use((req, res, next) => {
+  const reqPath = (req.path || '').toLowerCase();
+  if (!reqPath.startsWith('/api') && !reqPath.startsWith('/auth')) {
+    return next();
+  }
+  const publicBypassPaths = [
+    '/api/health', '/health', '/api/ping', '/ping', '/api',
+    '/api/auth/login', '/auth/login',
+    '/api/auth/register', '/auth/register',
+    '/api/auth/register-init', '/auth/register-init',
+    '/api/auth/register-verify', '/auth/register-verify',
+    '/api/auth/register-resend-otp', '/auth/register-resend-otp',
+    '/api/auth/resend-otp', '/auth/resend-otp',
+    '/api/auth/check-availability', '/auth/check-availability',
+    '/api/auth/handshake', '/auth/handshake',
+    '/api/auth/send-reset-otp', '/auth/send-reset-otp',
+    '/api/auth/request-password-reset-otp', '/auth/request-password-reset-otp',
+    '/api/auth/confirm-reset-password', '/auth/confirm-reset-password',
+    '/api/auth/delete-all-accounts', '/auth/delete-all-accounts',
+    '/api/admin/clear-all-users', '/api/auth/reset-all-server-accounts',
+  ];
+  if (
+    publicBypassPaths.includes(reqPath) ||
+    reqPath.startsWith('/api/test/') ||
+    reqPath.startsWith('/test/') ||
+    reqPath.startsWith('/api/rates/') ||
+    reqPath.startsWith('/rates/')
+  ) {
+    return next();
+  }
+
+  const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
+  const rawCookie = String(req.headers['cookie'] || '');
+  const cookieMatch = rawCookie.match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
+  const cookieToken = cookieMatch ? decodeURIComponent(cookieMatch[1].trim()) : '';
+  const effectiveToken = authHeader || cookieToken;
+  const tokenUid = extractUserIdFromSessionToken(effectiveToken);
+  const hintUserId = String(
+    req.body?.userId ||
+    req.body?.senderUserId ||
+    req.query?.userId ||
+    req.headers['x-user-id'] ||
+    ''
+  ).trim().toLowerCase();
+
+  const isRevoked =
+    Boolean(effectiveToken && revokedSessionTokens.has(effectiveToken)) ||
+    Boolean(tokenUid && revokedDeletedUserIds.has(tokenUid)) ||
+    Boolean(hintUserId && revokedDeletedUserIds.has(hintUserId));
+
+  if (isRevoked) {
+    const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
+    return res.status(401).json({
+      success: false,
+      accountDeleted: true,
+      forceLogout: true,
+      sessionRevoked: true,
+      error: isAr
+        ? 'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة. يرجى تسجيل الدخول بحساب آخر.'
+        : 'This account has been deleted or your session was revoked across all devices.',
+    });
+  }
+
+  next();
+});
+
 // Test & Quality Assurance Endpoints (Active in test mode and development)
 app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   globalRateLimitStore.clear();
@@ -4743,6 +5097,9 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   pendingEmailChanges.clear();
   pendingEmailVerifications.clear();
   pendingPasswordResets.clear();
+  pendingAccountDeletions.clear();
+  revokedDeletedUserIds.clear();
+  revokedSessionTokens.clear();
   loginFailedAttempts.clear();
   threatStore.clear();
   txWriteRateLimitStore.clear();
@@ -5077,6 +5434,28 @@ app.get(['/api/test/get-otp', '/test/get-otp'], async (req, res) => {
     if (reg?.otp) {
       foundOtp = reg.otp;
       type = 'registration';
+    }
+  }
+
+  // 4b. Check pendingAccountDeletions
+  if (!foundOtp) {
+    let del = (email && pendingAccountDeletions.get(email)) ||
+              (canonEmail && pendingAccountDeletions.get(canonEmail)) ||
+              (userId && pendingAccountDeletions.get(userId));
+    if (!del && (email || canonEmail || userId)) {
+      for (const [k, v] of pendingAccountDeletions.entries()) {
+        if (
+          (email && (areEmailsEqual(k, email) || (v?.email && areEmailsEqual(v.email, email)))) ||
+          (userId && (k === userId || String(v?.userId || '').toLowerCase() === userId))
+        ) {
+          del = v;
+          break;
+        }
+      }
+    }
+    if (del?.otp) {
+      foundOtp = del.otp;
+      type = 'account_deletion';
     }
   }
 
@@ -7648,7 +8027,18 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       createdAt: new Date().toISOString(),
       emailVerified: true,
     };
-    registerOriginDeviceOnUser(newUser, extractThreatContext(req));
+    const regToken = `tok_${newUser.id}_${Date.now()}`;
+    const regThreat = extractThreatContext(req);
+    newUser.activeSessions = [
+      {
+        deviceId: (req.headers['x-device-id'] || req.body?.deviceId ? String(req.headers['x-device-id'] || req.body?.deviceId).trim() : regThreat.deviceId) || 'dev_main',
+        token: regToken,
+        createdAt: Date.now(),
+        lastActiveAt: Date.now(),
+        ip: regThreat.ip,
+      },
+    ];
+    registerOriginDeviceOnUser(newUser, regThreat);
 
     users.push(newUser);
     saveUsers(users);
@@ -7661,7 +8051,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     return res.status(201).json({
       success: true,
       user: safeUser,
-      token: `tok_${newUser.id}_${Date.now()}`,
+      token: regToken,
       message: 'تم التحقق من البريد الإلكتروني وإنشاء الحساب بنجاح!',
     });
   } catch (err: any) {
@@ -8363,6 +8753,23 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     } catch {}
 
     const newSessionToken = `tok_${matchedUsers[0].id}_${now + 1000}`;
+    for (const u of matchedUsers) {
+      if (Array.isArray(u.activeSessions)) {
+        for (const s of u.activeSessions) {
+          if (s?.token) revokedSessionTokens.add(s.token);
+        }
+      }
+      u.activeSessions = [
+        {
+          deviceId: callerDeviceId || u.currentDeviceId || 'dev_main',
+          token: newSessionToken,
+          createdAt: now,
+          lastActiveAt: now,
+          ip: threat.ip,
+        },
+      ];
+    }
+    saveUsers(users);
 
     return res.json({
       success: true,
@@ -8890,6 +9297,23 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
 
     const newSessionToken = `tok_${targetUserId || 'usr'}_${now + 1000}`;
+    const resetTargetUser = users.find((u) => u.id === targetUserId);
+    if (resetTargetUser) {
+      if (Array.isArray(resetTargetUser.activeSessions)) {
+        for (const s of resetTargetUser.activeSessions) {
+          if (s?.token) revokedSessionTokens.add(s.token);
+        }
+      }
+      resetTargetUser.activeSessions = [
+        {
+          deviceId: resetTargetUser.currentDeviceId || 'dev_main',
+          token: newSessionToken,
+          createdAt: now,
+          lastActiveAt: now,
+        },
+      ];
+      saveUsers(users);
+    }
 
     return res.json({
       success: true,
@@ -9548,7 +9972,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
           if (Array.isArray(lEntry?.contacts)) {
             for (const c of lEntry.contacts) {
               if (!c || c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-')) continue;
-              const cClean = sanitizeUsername(c?.username || (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') ? c.id.replace('c-online-', '') : '') || c?.name);
+              const cClean = sanitizeUsername(c?.username || extractLegacyOnlineFriendUsernameServer(c?.id) || c?.name);
               const isMatch = cClean === userUName || (c.userId && String(c.userId).toLowerCase() === String(users[userIdx].id).toLowerCase());
               if (isMatch) {
                 if (avatarImage !== undefined) c.avatarImage = avatarImage ? String(avatarImage) : undefined;
@@ -9603,11 +10027,175 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
   }
 });
 
-// DELETE ACCOUNT FROM SERVER
-app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
+// ACCOUNT DELETION PREFLIGHT (Checks zero net balances & zero pending items across main + sub-account ONLINE ledgers)
+app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'], (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username } = req.body || {};
+    const cleanId = String(userId || '').trim().toLowerCase();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+
+    if (!cleanId && !cleanEmail && !cleanUser) {
+      return res.status(400).json({
+        success: false,
+        canDelete: false,
+        error: isAr ? 'المعرف أو البريد مطلوب' : 'User ID, email, or username is required',
+      });
+    }
+
+    const users = getUsers();
+    const targetUser = users.find((u) => {
+      const uId = String(u.id || '').toLowerCase();
+      const uEmail = String(u.email || '').toLowerCase();
+      const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
+      return (cleanId && uId === cleanId) || (cleanEmail && areEmailsEqual(uEmail, cleanEmail)) || (cleanUser && uUser === cleanUser);
+    });
+
+    const ledgers = getLedgers();
+    const check = inspectUserFinancialClearanceServer(ledgers, users, targetUser, cleanId, cleanUser);
+
+    return res.json({
+      success: true,
+      canDelete: check.canDelete,
+      blockers: check.blockers,
+      totalAccountsChecked: check.totalLedgersChecked,
+      hasVerifiedEmail: Boolean(targetUser?.email && targetUser?.emailVerified),
+      hasPassword: Boolean(targetUser?.passwordHash),
+      error: !check.canDelete
+        ? (isAr
+            ? 'لا يمكن حذف الحساب قبل تصفية كافة الديون والطلبات المعلقة (بما فيها الحسابات الفرعية) بجميع العملات.'
+            : 'Cannot delete account until all debts and pending requests across all currencies and sub-accounts are settled.')
+        : undefined,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, canDelete: false, error: err?.message || 'خطأ في السيرفر' });
+  }
+});
+
+// REQUEST EMAIL OTP FOR ACCOUNT DELETION (Requires password check + zero financial blockers)
+app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-otp'], async (req, res) => {
+  try {
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    const { userId, email, username, password } = req.body || {};
+    const cleanId = String(userId || '').trim().toLowerCase();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+
+    if (!cleanId && !cleanEmail && !cleanUser) {
+      return res.status(400).json({ success: false, error: isAr ? 'المعرف أو البريد مطلوب' : 'Identifier required' });
+    }
+
+    const users = getUsers();
+    const targetUser = users.find((u) => {
+      const uId = String(u.id || '').toLowerCase();
+      const uEmail = String(u.email || '').toLowerCase();
+      const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
+      return (cleanId && uId === cleanId) || (cleanEmail && areEmailsEqual(uEmail, cleanEmail)) || (cleanUser && uUser === cleanUser);
+    });
+
+    if (!targetUser) {
+      return res.status(404).json({ success: false, error: isAr ? 'الحساب غير موجود' : 'Account not found' });
+    }
+
+    const cleanPass = password !== undefined ? String(password).trim() : '';
+    if (targetUser.passwordHash) {
+      if (!cleanPass || (targetUser.passwordHash !== cleanPass && targetUser.passwordHash !== String(password || ''))) {
+        return res.status(401).json({
+          success: false,
+          invalidPassword: true,
+          error: isAr ? 'كلمة المرور غير صحيحة' : 'Incorrect password',
+        });
+      }
+    }
+
+    const ledgers = getLedgers();
+    const clearance = inspectUserFinancialClearanceServer(ledgers, users, targetUser, cleanId, cleanUser);
+    if (!clearance.canDelete) {
+      return res.status(400).json({
+        success: false,
+        canDelete: false,
+        blockers: clearance.blockers,
+        error: isAr
+          ? 'لا يمكن إرسال رمز الحذف لوجود ديون أو طلبات معلقة لم تُصفَّ بعد.'
+          : 'Cannot request account deletion OTP while unsettled debts or pending requests remain.',
+      });
+    }
+
+    const targetEmail = String(targetUser.email || cleanEmail || '').trim().toLowerCase();
+    if (!targetEmail || !targetEmail.includes('@')) {
+      return res.status(400).json({
+        success: false,
+        error: isAr ? 'لا يوجد بريد إلكتروني مرتبط بهذا الحساب لإرسال رمز التأكيد' : 'No email address associated with this account',
+      });
+    }
+
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
+    const rateLimit = bypassCooldown
+      ? { allowed: true, remainingSec: 0 }
+      : checkAndSetOtpRateLimit([`del:${targetUser.id}`, `del:${targetEmail}`]);
+    if (!rateLimit.allowed) {
+      return res.status(200).json({
+        success: false,
+        rateLimitExceeded: true,
+        remainingSeconds: rateLimit.remainingSec,
+        error: isAr
+          ? (rateLimit.errorAr || `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة طلب الرمز`)
+          : (rateLimit.errorEn || `Please wait ${rateLimit.remainingSec}s before requesting another code`),
+      });
+    }
+
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const delRecord: PendingAccountDeletion = {
+      userId: targetUser.id,
+      username: sanitizeUsername(targetUser.username),
+      email: targetEmail,
+      otp,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+      failedAttempts: 0,
+    };
+    pendingAccountDeletions.set(targetUser.id.toLowerCase(), delRecord);
+    pendingAccountDeletions.set(targetEmail, delRecord);
+    if (canonicalizeEmail(targetEmail) !== targetEmail) {
+      pendingAccountDeletions.set(canonicalizeEmail(targetEmail), delRecord);
+    }
+
+    const mailRes = await sendEmailOtp(
+      targetEmail,
+      `${otp} هو رمز تأكيد حذف حسابك نهائياً في FairShare`,
+      otp,
+      'تحذير: طلبت حذف حسابك في FairShare نهائياً مع تسجيل الخروج من جميع الأجهزة. يرجى إدخال رمز التحقق المكون من 6 أرقام للتأكيد:',
+      'Warning: You requested permanent deletion of your FairShare account across all devices. Enter the 6-digit verification code above to confirm:',
+      {}
+    );
+
+    if (!mailRes.sent && !isAuthorizedTest) {
+      return res.status(mailRes.timeout ? 504 : 502).json({
+        success: false,
+        timeout: Boolean(mailRes.timeout),
+        smtpError: true,
+        error: isAr ? 'تعذر إرسال رمز التأكيد عبر البريد حالياً' : 'Failed to dispatch deletion confirmation OTP email',
+      });
+    }
+
+    return res.json({
+      success: true,
+      code: isAuthorizedTest ? otp : undefined,
+      message: isAr
+        ? 'تم إرسال رمز تأكيد حذف الحساب (6 أرقام) إلى بريدك الإلكتروني بنجاح'
+        : 'Account deletion 6-digit OTP sent to your email',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في السيرفر' });
+  }
+});
+
+// DELETE ACCOUNT FROM SERVER (Multi-device forced logout + Counterparty immutable snapshot preservation + Full identity wipe)
+app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) => {
+  try {
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    const { userId, email, username, password, otp, secureDelete } = req.body || {};
     const cleanId = String(userId || '').trim().toLowerCase();
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
@@ -9631,41 +10219,281 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
     const targetUname = targetUser ? String(targetUser.username || '').toLowerCase().replace(/^@+/, '') : cleanUser;
     const targetUemail = targetUser ? String(targetUser.email || '').toLowerCase() : cleanEmail;
 
+    const isTestEnvCleanup =
+      (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') &&
+      req.headers['x-enforce-verification'] !== 'true' &&
+      !secureDelete &&
+      password === undefined &&
+      otp === undefined;
+
+    const ledgers = getLedgers();
+
+    // Enforce financial clearance & Password + Email OTP verification on real deletions (and verified test deletions)
+    if (targetUser && !isTestEnvCleanup) {
+      const clearance = inspectUserFinancialClearanceServer(ledgers, users, targetUser, cleanId, cleanUser);
+      if (!clearance.canDelete) {
+        return res.status(400).json({
+          success: false,
+          canDelete: false,
+          blockers: clearance.blockers,
+          error: isAr
+            ? 'لا يمكن حذف الحساب لوجود أرصدة غير مصفّاة أو معاملات أو طلبات معلقة (بما فيها الحسابات الفرعية).'
+            : 'Cannot delete account while unsettled balances or pending requests remain across your accounts.',
+        });
+      }
+
+      if (targetUser.passwordHash) {
+        const cleanPass = password !== undefined ? String(password).trim() : '';
+        if (!cleanPass || (targetUser.passwordHash !== cleanPass && targetUser.passwordHash !== String(password || ''))) {
+          return res.status(401).json({
+            success: false,
+            invalidPassword: true,
+            error: isAr ? 'كلمة المرور غير صحيحة لتأكيد حذف الحساب' : 'Invalid password for account deletion',
+          });
+        }
+      }
+
+      if (targetUser.email && targetUser.emailVerified) {
+        const cleanOtp = String(otp || '').trim();
+        const delPending =
+          pendingAccountDeletions.get(targetUid) ||
+          pendingAccountDeletions.get(targetUemail) ||
+          pendingAccountDeletions.get(canonicalizeEmail(targetUemail));
+        if (!delPending || !cleanOtp) {
+          return res.status(400).json({
+            success: false,
+            otpRequired: true,
+            error: isAr ? 'يرجى إدخال رمز التحقق المرسل إلى بريدك الإلكتروني' : 'Email OTP verification code is required',
+          });
+        }
+        if (Date.now() > delPending.expiresAt) {
+          return res.status(400).json({
+            success: false,
+            otpExpired: true,
+            error: isAr ? 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد' : 'Verification OTP expired',
+          });
+        }
+        if (delPending.otp !== cleanOtp) {
+          delPending.failedAttempts = (delPending.failedAttempts || 0) + 1;
+          return res.status(401).json({
+            success: false,
+            invalidOtp: true,
+            error: isAr ? 'رمز التحقق من البريد الإلكتروني غير صحيح' : 'Incorrect OTP code',
+          });
+        }
+      }
+    }
+
+    // Collect all primary + sub-account identifiers owned by targetUser
+    const ownerInfo = resolveUserAllLedgerIdentifiersServer(targetUser, ledgers, users, targetUid, targetUname);
+    if (cleanId) ownerInfo.ownerIds.add(cleanId);
+    if (cleanUser) ownerInfo.ownerUsernames.add(cleanUser);
+
+    // STEP 1 (FIRST!): Revoke ALL active sessions & mark user IDs revoked so other devices immediately forced-logout (401)
+    for (const u of users) {
+      if (!u) continue;
+      const uId = String(u.id || '').toLowerCase();
+      const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
+      const uEmail = String(u.email || '').toLowerCase();
+      const isOwned =
+        (uId && ownerInfo.ownerIds.has(uId)) ||
+        (uUser && ownerInfo.ownerUsernames.has(uUser)) ||
+        (targetUemail && areEmailsEqual(uEmail, targetUemail));
+      if (!isOwned) continue;
+
+      if (uId) revokedDeletedUserIds.add(uId);
+      if (Array.isArray(u.activeSessions)) {
+        for (const s of u.activeSessions) {
+          if (s?.token) revokedSessionTokens.add(s.token);
+        }
+        u.activeSessions = [];
+      }
+    }
+    if (targetUid) revokedDeletedUserIds.add(targetUid);
+    if (cleanId) revokedDeletedUserIds.add(cleanId);
+
+    // Clear OTP pending records for deletion
+    if (targetUid) pendingAccountDeletions.delete(targetUid);
+    if (targetUemail) {
+      pendingAccountDeletions.delete(targetUemail);
+      pendingAccountDeletions.delete(canonicalizeEmail(targetUemail));
+    }
+
+    // STEP 2: Freeze & anonymize counterparty transactions across ALL other users' ledgers ("حساب محذوف")
+    // while removing friend cards pointing to the deleted account (records stay ONLY on counterparties' ledgers)
+    let ledgersChanged = false;
+    const frozenNowIso = new Date().toISOString();
+    const deletedLabelAr = 'حساب محذوف';
+    for (const [k, entry] of Object.entries(ledgers)) {
+      if (!entry || k.endsWith('_accounts_list')) continue;
+      const itemUid = String(entry.userId || k.split('_')[0] || '').toLowerCase();
+      const itemUser = String(entry.username || '').toLowerCase().replace(/^@+/, '');
+      const belongsToDeletedUser =
+        ownerInfo.ledgerKeys.has(k) ||
+        (itemUid && ownerInfo.ownerIds.has(itemUid)) ||
+        (itemUser && ownerInfo.ownerUsernames.has(itemUser)) ||
+        Array.from(ownerInfo.ownerIds).some((oid) => k.toLowerCase().startsWith(`${oid}_`)) ||
+        Array.from(ownerInfo.ownerUsernames).some((oun) => k.toLowerCase().startsWith(`${oun}_`));
+
+      if (belongsToDeletedUser) {
+        delete ledgers[k];
+        ledgersChanged = true;
+        continue;
+      }
+
+      const ownerOwnUsername = String(
+        entry.username ||
+          users.find((u) => u && entry.userId && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())?.username ||
+          ''
+      )
+        .trim()
+        .toLowerCase()
+        .replace(/^@+/, '');
+
+      // Also clean any friend contact cards in OTHER users' ledgers pointing to the deleted user
+      if (Array.isArray(entry.contacts)) {
+        const beforeC = entry.contacts.length;
+        entry.contacts = entry.contacts.filter((c: any) => {
+          if (!c || isServerLocalContact(c)) return true;
+          const cUid = String(c.userId || c.peerUserId || '').trim().toLowerCase();
+          const cUser = sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name);
+          const matchesDeleted =
+            (cUid && ownerInfo.ownerIds.has(cUid)) ||
+            (cUser && ownerInfo.ownerUsernames.has(cUser));
+          return !matchesDeleted;
+        });
+        if (entry.contacts.length !== beforeC) {
+          ledgersChanged = true;
+          entry.updatedAt = frozenNowIso;
+        }
+      }
+
+      // Freeze every transaction on counterparty ledgers that references the deleted user
+      if (Array.isArray(entry.transactions)) {
+        let txMod = false;
+        for (const tx of entry.transactions) {
+          if (!tx || tx.isDeletedPeerSnapshot) continue;
+          const sUser = sanitizeUsername(tx.senderUsername);
+          const tUser = sanitizeUsername(tx.targetUsername);
+          const cUser = sanitizeUsername(tx.contactName);
+          const sId = String(tx.senderUserId || '').trim().toLowerCase();
+          const tId = String(tx.targetUserId || '').trim().toLowerCase();
+          const fId = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+
+          const sIsDeleted =
+            (sId && ownerInfo.ownerIds.has(sId)) ||
+            (sUser && ownerInfo.ownerUsernames.has(sUser) && sUser !== ownerOwnUsername);
+          const tIsDeleted =
+            (tId && ownerInfo.ownerIds.has(tId)) ||
+            (tUser && ownerInfo.ownerUsernames.has(tUser) && tUser !== ownerOwnUsername);
+          const fIsDeleted = Boolean(fId && ownerInfo.ownerIds.has(fId));
+          const cIsDeleted = Boolean(
+            !tx.isDirectCashflow &&
+            !tx.isDirectDebt &&
+            cUser &&
+            ownerInfo.ownerUsernames.has(cUser) &&
+            cUser !== ownerOwnUsername &&
+            (Boolean(tx.isFormerFriendTx) || Boolean(tx.senderUsername || tx.targetUsername))
+          );
+
+          if (sIsDeleted || tIsDeleted || fIsDeleted || cIsDeleted) {
+            tx.isDeletedPeerSnapshot = true;
+            tx.deletedPeerUserId = targetUid || fId || sId || tId || undefined;
+            tx.deletedPeerDisplayLabel = deletedLabelAr;
+            tx.contactName = deletedLabelAr;
+            tx.contactId = undefined;
+            tx.settled = true;
+            tx.remainingAmount = 0;
+            tx.isImmutable = true;
+            if (tx.status === 'PENDING_APPROVAL') {
+              tx.status = 'REJECTED';
+              tx.rejectionReason = 'تم حذف حساب الطرف الآخر';
+            }
+            if (sIsDeleted) tx.senderUsername = '';
+            if (tIsDeleted) tx.targetUsername = '';
+            delete tx.pendingSettlement;
+            delete tx.pendingAmountModification;
+            delete tx.pendingExtension;
+            tx.updatedAt = frozenNowIso;
+            txMod = true;
+          }
+        }
+        if (txMod) {
+          ledgersChanged = true;
+          entry.updatedAt = frozenNowIso;
+        }
+      }
+    }
+
+    // Remove deleted user's _accounts_list keys too
+    for (const oid of ownerInfo.ownerIds) {
+      if (ledgers[`${oid}_accounts_list`]) {
+        delete ledgers[`${oid}_accounts_list`];
+        ledgersChanged = true;
+      }
+    }
+
+    if (ledgersChanged) {
+      await saveLedgers(ledgers);
+    }
+
+    // STEP 3: Remove deleted user (and their sub-users) from users.json, friend_requests, notifications, pending caches, locks
     const remainingUsers = users.filter((u) => {
       const uId = String(u.id || '').toLowerCase();
       const uEmail = String(u.email || '').toLowerCase();
       const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
 
-      const matchId = (cleanId && uId === cleanId) || (targetUid && uId === targetUid);
+      const matchId = (uId && ownerInfo.ownerIds.has(uId)) || (cleanId && uId === cleanId) || (targetUid && uId === targetUid);
       const matchEmail = (cleanEmail && areEmailsEqual(uEmail, cleanEmail)) || (targetUemail && areEmailsEqual(uEmail, targetUemail));
-      const matchUser = (cleanUser && uUser === cleanUser) || (targetUname && uUser === targetUname);
+      const matchUser = (uUser && ownerInfo.ownerUsernames.has(uUser)) || (cleanUser && uUser === cleanUser) || (targetUname && uUser === targetUname);
 
       return !(matchId || matchEmail || matchUser);
     });
-
     saveUsers(remainingUsers);
 
-    // Also remove user ledgers from ledgers.json
+    // Purge friend_requests & friend_quotas involving the deleted account
     try {
-      const allL = getLedgers();
-      let lChanged = false;
-      for (const k of Object.keys(allL)) {
-        const item = allL[k];
-        const itemUid = String(item?.userId || k.split('_')[0] || '').toLowerCase();
-        const itemUser = String(item?.username || '').toLowerCase().replace(/^@+/, '');
-        if (
-          (targetUid && (itemUid === targetUid || k.startsWith(targetUid))) ||
-          (cleanId && (itemUid === cleanId || k.startsWith(cleanId))) ||
-          (targetUname && (itemUser === targetUname || k.startsWith(targetUname))) ||
-          (cleanUser && (itemUser === cleanUser || k.startsWith(cleanUser)))
-        ) {
-          delete allL[k];
-          lChanged = true;
+      const requests = getFriendRequests();
+      const filteredReqs = requests.filter((r) => {
+        if (!r) return false;
+        const rSender = sanitizeUsername(r.senderUsername);
+        const rTarget = sanitizeUsername(r.targetUsername);
+        const rSId = String(r.senderId || '').trim().toLowerCase();
+        const rTId = String(r.targetUserId || '').trim().toLowerCase();
+        return !(
+          (rSender && ownerInfo.ownerUsernames.has(rSender)) ||
+          (rTarget && ownerInfo.ownerUsernames.has(rTarget)) ||
+          (rSId && ownerInfo.ownerIds.has(rSId)) ||
+          (rTId && ownerInfo.ownerIds.has(rTId))
+        );
+      });
+      if (filteredReqs.length !== requests.length) {
+        await saveFriendRequests(filteredReqs);
+      }
+      for (const un of ownerInfo.ownerUsernames) {
+        memoryUserFriendQuotas.delete(un);
+      }
+      for (const oid of ownerInfo.ownerIds) {
+        memoryUserFriendQuotas.delete(oid);
+      }
+      saveFriendQuotas();
+    } catch {}
+
+    // Purge notifications belonging to the deleted user
+    try {
+      const nStore = getNotificationsStore();
+      let nChanged = false;
+      for (const k of [...ownerInfo.ownerIds, ...ownerInfo.ownerUsernames]) {
+        if (nStore.itemsByUser[k]) {
+          delete nStore.itemsByUser[k];
+          nChanged = true;
+        }
+        if (nStore.deletedIdsByUser[k]) {
+          delete nStore.deletedIdsByUser[k];
+          nChanged = true;
         }
       }
-      if (lChanged) {
-        saveLedgers(allL);
-      }
+      if (nChanged) saveNotificationsStore(nStore);
     } catch {}
 
     // Also remove from pending registrations
@@ -9679,10 +10507,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
         if (
           (cleanEmail && areEmailsEqual(pEmail, cleanEmail)) ||
           (targetUemail && areEmailsEqual(pEmail, targetUemail)) ||
-          (cleanId && pId === cleanId) ||
-          (targetUid && pId === targetUid) ||
-          (cleanUser && pUser === cleanUser) ||
-          (targetUname && pUser === targetUname)
+          (pId && ownerInfo.ownerIds.has(pId)) ||
+          (pUser && ownerInfo.ownerUsernames.has(pUser))
         ) {
           delete pAll[key];
           pChanged = true;
@@ -9703,12 +10529,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
     } catch {}
 
     // Clean retired emails
-    if (targetUemail) {
-      removeRetiredEmail(targetUemail);
-    }
-    if (cleanEmail && cleanEmail !== targetUemail) {
-      removeRetiredEmail(cleanEmail);
-    }
+    if (targetUemail) removeRetiredEmail(targetUemail);
+    if (cleanEmail && cleanEmail !== targetUemail) removeRetiredEmail(cleanEmail);
 
     // Clean rate limits and pending caches
     for (const em of [cleanEmail, targetUemail].filter(Boolean)) {
@@ -9718,7 +10540,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
       pendingEmailChanges.delete(em);
       otpRateLimits.delete(em);
     }
-    for (const id of [cleanId, targetUid].filter(Boolean)) {
+    for (const id of [...ownerInfo.ownerIds, cleanId, targetUid].filter(Boolean)) {
       pendingEmailVerifications.delete(id);
       pendingPasswordResets.delete(id);
       pendingEmailChanges.delete(id);
@@ -9727,8 +10549,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
 
     // Delete user from Cloudflare KV edge storage & D1
     if (isCloudflareConfigured()) {
-      if (targetUid) {
-        deleteCloudflareKV(`fairshare_user_${encodeURIComponent(targetUid.toLowerCase())}`).catch(() => {});
+      for (const oid of ownerInfo.ownerIds) {
+        deleteCloudflareKV(`fairshare_user_${encodeURIComponent(oid)}`).catch(() => {});
       }
       if (targetUemail) {
         deleteCloudflareKV(`fairshare_otp_${encodeURIComponent(targetUemail.toLowerCase())}`).catch(() => {});
@@ -9743,8 +10565,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
       }
     }
 
-    // Clean registration locks
-    for (const u of [cleanUser, targetUname].filter(Boolean)) {
+    // Clean registration locks & contact quotas
+    for (const u of [...ownerInfo.ownerUsernames, cleanUser, targetUname].filter(Boolean)) {
       activeRegistrationLocks.delete(`reg_user_${u}`);
       activeRegistrationLocks.delete(`user:${u}`);
     }
@@ -9752,12 +10574,12 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
       activeRegistrationLocks.delete(`reg_email_${em}`);
       activeRegistrationLocks.delete(`email:${em}`);
     }
-    for (const idKey of [cleanId, targetUid, cleanUser, targetUname].filter(Boolean)) {
+    for (const idKey of [...ownerInfo.ownerIds, ...ownerInfo.ownerUsernames, cleanId, targetUid, cleanUser, targetUname].filter(Boolean)) {
       memoryContactQuotas.delete(idKey);
     }
     saveContactQuotas();
 
-    if (remainingUsers.length === 0) {
+    if (remainingUsers.length === 0 && Object.keys(ledgers).length === 0) {
       memoryUsers = [];
       memoryLedgers = {};
       memoryRetiredEmails = new Map();
@@ -9769,6 +10591,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
       pendingEmailChanges.clear();
       pendingEmailVerifications.clear();
       pendingPasswordResets.clear();
+      pendingAccountDeletions.clear();
       activeRegistrationLocks.clear();
       saveUsers([]);
       saveLedgers({});
@@ -9792,7 +10615,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], (req, res) => {
 
     return res.json({
       success: true,
-      message: isAr ? 'تم حذف الحساب بالكامل من السيرفر ✓' : 'Account deleted completely from server ✓',
+      forceLogout: true,
+      accountDeleted: true,
+      message: isAr ? 'تم حذف الحساب بالكامل وتسجيل الخروج من جميع الأجهزة مع حفظ السجلات المجمدة لدى الأطراف الأخرى ✓' : 'Account deleted across all devices with counterparty records frozen ✓',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في السيرفر' });
@@ -9817,6 +10642,9 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     pendingEmailChanges.clear();
     pendingEmailVerifications.clear();
     pendingPasswordResets.clear();
+    pendingAccountDeletions.clear();
+    revokedDeletedUserIds.clear();
+    revokedSessionTokens.clear();
     activeRegistrationLocks.clear();
     checkAvailBotStrikes.clear();
     registrationHandshakeTokens.clear();
@@ -9858,24 +10686,53 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
   }
 });
 
-function isServerLocalContact(c: any): boolean {
+function isServerFriendContact(c: any): boolean {
   if (!c || typeof c !== 'object') return false;
-  if (c.isFriend === false) return true;
-  if (c.isOnlineLocal === true) return true;
+  if (c.isFriend === false) return false;
+  if (c.isOnlineLocal === true) return false;
   const id = String(c.id || '');
   if (id.startsWith('c-online-local-') || id.startsWith('c-local-') || (id.startsWith('c-') && !id.startsWith('c-online-'))) {
-    return true;
+    return false;
   }
+  if (c.isFriend === true) return true;
+  if (c.isOnlineVerified === true && !c.isOnlineLocal) return true;
+  if (id.startsWith('c-online-') && !id.startsWith('c-online-local-')) return true;
+  if (c.username && !c.isOnlineLocal && c.isFriend !== false) return true;
+  if (c.name && String(c.name).trim().startsWith('@') && !c.isOnlineLocal && c.isFriend !== false) return true;
   return false;
+}
+
+function isServerLocalContact(c: any): boolean {
+  if (!c || typeof c !== 'object') return false;
+  return !isServerFriendContact(c);
+}
+
+function getAcceptedFriendUsernamesSet(callerUsername?: string): Set<string> {
+  const result = new Set<string>();
+  const cleanCaller = sanitizeUsername(callerUsername || '');
+  if (!cleanCaller) return result;
+  try {
+    const reqs = getFriendRequests();
+    for (const r of reqs) {
+      if (!r || r.status !== 'ACCEPTED') continue;
+      const s = sanitizeUsername(r.senderUsername || '');
+      const t = sanitizeUsername(r.targetUsername || '');
+      if (s === cleanCaller && t) result.add(t);
+      else if (t === cleanCaller && s) result.add(s);
+    }
+  } catch {}
+  return result;
 }
 
 function collectNewlyCreatedServerLocalContacts(
   incomingContacts: any[],
   existingPool: any[],
-  deletedSet?: Set<string>
+  deletedSet?: Set<string>,
+  verifiedFriendUsernames?: Set<string>
 ): any[] {
   if (!Array.isArray(incomingContacts) || incomingContacts.length === 0) return [];
-  const activeExisting = (Array.isArray(existingPool) ? existingPool : []).filter((ex) => {
+  const allExisting = Array.isArray(existingPool) ? existingPool : [];
+  const activeExisting = allExisting.filter((ex) => {
     if (!ex || !isServerLocalContact(ex)) return false;
     const exId = String(ex.id || '').trim().toLowerCase();
     if (deletedSet && exId && deletedSet.has(exId)) return false;
@@ -9887,7 +10744,27 @@ function collectNewlyCreatedServerLocalContacts(
   for (const rawC of incomingContacts) {
     if (!rawC || typeof rawC !== 'object') continue;
     const c = { ...rawC, mode: rawC.mode || 'ONLINE' };
-    if (!isContactOnlineServer(c) || !isServerLocalContact(c)) continue;
+    if (!isContactOnlineServer(c)) continue;
+
+    let countsAsLocal = isServerLocalContact(c);
+    if (!countsAsLocal && verifiedFriendUsernames) {
+      const rawIdStr = String(c.id || '').trim();
+      const rawFriendHandle = extractLegacyOnlineFriendUsernameServer(rawIdStr);
+      const friendUsernameClean = sanitizeUsername(c.username || rawFriendHandle || c.name || '');
+      const isAlreadyKnownExistingFriend = allExisting.some((ex) => {
+        if (!ex || isServerLocalContact(ex)) return false;
+        const exId = String(ex.id || '').trim().toLowerCase();
+        if (rawIdStr && exId && rawIdStr.toLowerCase() === exId) return true;
+        const exU = sanitizeUsername(ex.username || ex.name || '');
+        return Boolean(friendUsernameClean && exU && friendUsernameClean === exU);
+      });
+      if (!isAlreadyKnownExistingFriend && (!friendUsernameClean || !verifiedFriendUsernames.has(friendUsernameClean))) {
+        // Forged/unverified contact claiming friend status without an accepted friendship counts against the 75 quota
+        countsAsLocal = true;
+      }
+    }
+    if (!countsAsLocal) continue;
+
     const cId = String(c.id || '').trim().toLowerCase();
     const cNameClean = sanitizeUsername(c.name || '');
     if (!cId && !cNameClean) continue;
@@ -10143,10 +11020,26 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     }
 
     const serverExistingIndex = buildServerTxIndex(serverExistingTxs);
+    const activeAcceptedFriendsForBackup = getAcceptedFriendUsernamesSet(user?.username || req.body?.username);
     let mergedTransactions: any[] = [];
     for (const clientTx of sanitizedTransactions) {
       const serverMatch = findSameServerTxInIndex(serverExistingIndex, clientTx);
       if (serverMatch) {
+        // Immutable Counterparty Deleted Snapshot Shield: never overwrite deleted-peer snapshots from stale client payloads
+        if (serverMatch.isDeletedPeerSnapshot) {
+          mergedTransactions.push({ ...serverMatch });
+          continue;
+        }
+        // Immutable Former-Friend History Shield (stays locked until re-friended with same peer userId)
+        const formerPeer = sanitizeUsername(serverMatch.formerFriendUsername || clientTx.formerFriendUsername || '');
+        if (serverMatch.isFormerFriendTx && (!formerPeer || !activeAcceptedFriendsForBackup.has(formerPeer))) {
+          mergedTransactions.push({
+            ...serverMatch,
+            isImmutable: true,
+            isFormerFriendTx: true,
+          });
+          continue;
+        }
         const serverFinalized = serverMatch.status === 'CONFIRMED' || serverMatch.status === 'REJECTED';
         const clientFinalized = clientTx.status === 'CONFIRMED' || clientTx.status === 'REJECTED';
         const clientSign = (clientTx.signedAmount || 0) < 0 ? -1 : 1;
@@ -10399,10 +11292,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     // Silent daily limit on newly created local contacts (75 / 24h rolling window)
     const contactQuotaKey = resolveContactQuotaKey(userId, user?.username);
+    const verifiedBackupFriends = getAcceptedFriendUsernamesSet(user?.username || req.body?.username);
     const newlyCreatedLocalContacts = collectNewlyCreatedServerLocalContacts(
       Array.isArray(contacts) ? contacts : [],
       serverExistingContacts,
-      deletedContactSet
+      deletedContactSet,
+      verifiedBackupFriends
     );
     if (newlyCreatedLocalContacts.length > 0) {
       const isContactTestReq = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
@@ -10507,6 +11402,19 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     }
     cleanMergedTransactions.push(...seenPendingCanonicalKeys.values());
 
+    const existingUnfriendedPeers = new Set<string>(
+      (Array.isArray(existingSameMode?.unfriendedPeers) ? existingSameMode.unfriendedPeers : [])
+        .map((p: any) => sanitizeUsername(p))
+        .filter((p: string) => Boolean(p) && !activeAcceptedFriendsForBackup.has(p))
+    );
+    const incomingUnfriendedPeers = Array.isArray(req.body?.unfriendedPeers)
+      ? req.body.unfriendedPeers
+          .map((p: any) => sanitizeUsername(p))
+          .filter((p: string) => Boolean(p) && !activeAcceptedFriendsForBackup.has(p))
+      : [];
+    const combinedUnfriendedPeers = Array.from(new Set([...existingUnfriendedPeers, ...incomingUnfriendedPeers]));
+    const unfriendedPeerSet = new Set(combinedUnfriendedPeers);
+
     const rawClientContacts = Array.isArray(contacts) ? contacts : [];
     const mergedContacts = rawClientContacts
       .map((c: any) => ({
@@ -10517,8 +11425,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         if (!c) return false;
         const cId = String(c.id || '').trim().toLowerCase();
         const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
+        const cUser = sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name);
         if (cId && deletedContactSet.has(cId)) return false;
         if (!cId && cName && deletedContactSet.has(cName)) return false;
+        if (!isServerLocalContact(c) && cUser && unfriendedPeerSet.has(cUser)) return false;
         return isContactOnlineServer(c);
       });
 
@@ -10537,7 +11447,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         if (!sc || !sc.name || !isContactOnlineServer(sc)) continue;
         const scId = String(sc.id || '').trim().toLowerCase();
         const scName = String(sc.name || '').trim().toLowerCase().replace(/^@+/, '');
+        const scUser = sanitizeUsername(sc.username || extractLegacyOnlineFriendUsernameServer(sc.id) || sc.name);
         const scIsLocal = isServerLocalContact(sc);
+        if (!scIsLocal && scUser && unfriendedPeerSet.has(scUser)) continue;
         if (scId && deletedContactSet.has(scId)) continue;
         if (scIsLocal && !scId && scName && deletedContactSet.has(scName)) continue;
         if (scIsLocal && deletedContactSet.has(scName) && !activeMergedNames.has(scName)) continue;
@@ -10551,6 +11463,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         if (!clientMatch) {
           mergedContacts.push(sc);
         } else {
+          if (String(sc.id || '').startsWith('c-online-friend-') && !String(clientMatch.id || '').startsWith('c-online-friend-')) {
+            clientMatch.id = sc.id;
+          }
           if (!clientMatch.avatarImage && sc.avatarImage) {
             clientMatch.avatarImage = sc.avatarImage;
           }
@@ -10589,17 +11504,22 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       secondaryCurrency: finalSecondaryCurrency,
       deletedTransactionIds: combinedDeletedTxIds,
       deletedContactIds: combinedDeletedContactIds,
+      unfriendedPeers: combinedUnfriendedPeers,
       updatedAt: nowIso,
     };
 
     ledgers[ledgerKey] = { ...unifiedPayload };
 
     // Purge deleted transactions and contacts across ALL ledgers belonging to this user
-    if (combinedDeletedTxIds.length > 0 || combinedDeletedContactIds.length > 0 || activeMergedNames.size > 0) {
+    if (combinedDeletedTxIds.length > 0 || combinedDeletedContactIds.length > 0 || activeMergedNames.size > 0 || combinedUnfriendedPeers.length > 0) {
       const allDelTxSet = new Set(combinedDeletedTxIds);
       const allDelContactSet = new Set(combinedDeletedContactIds);
       for (const [k, lEntry] of Object.entries(ledgers)) {
         if (!belongsToBackupUser(k) || k.endsWith('_accounts_list') || !lEntry) continue;
+        lEntry.unfriendedPeers = Array.from(new Set([
+          ...((Array.isArray(lEntry.unfriendedPeers) ? lEntry.unfriendedPeers : []).filter((p: any) => !activeAcceptedFriendsForBackup.has(sanitizeUsername(p)))),
+          ...combinedUnfriendedPeers,
+        ]));
         lEntry.deletedTransactionIds = Array.from(new Set([...(lEntry.deletedTransactionIds || []), ...combinedDeletedTxIds]));
         const cleanedEntryDeletedContacts = (lEntry.deletedContactIds || []).filter((kDel: any) => {
           const cleanK = String(kDel || '').trim().toLowerCase().replace(/^@+/, '');
@@ -10608,14 +11528,16 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         lEntry.deletedContactIds = Array.from(new Set([...cleanedEntryDeletedContacts, ...combinedDeletedContactIds]));
         if (allDelTxSet.size > 0 && Array.isArray(lEntry.transactions)) {
           lEntry.transactions = lEntry.transactions.filter(
-            (t: any) => !t || (!allDelTxSet.has(t.id) && (!t.originalTxId || !allDelTxSet.has(t.originalTxId)))
+            (t: any) => !t || Boolean(t.isDeletedPeerSnapshot || t.isFormerFriendTx) || (!allDelTxSet.has(t.id) && (!t.originalTxId || !allDelTxSet.has(t.originalTxId)))
           );
         }
-        if (allDelContactSet.size > 0 && Array.isArray(lEntry.contacts)) {
+        if (Array.isArray(lEntry.contacts)) {
           lEntry.contacts = lEntry.contacts.filter((c: any) => {
             if (!c) return false;
             const cId = String(c.id || '').trim().toLowerCase();
             const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
+            const cUser = sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name);
+            if (!isServerLocalContact(c) && cUser && unfriendedPeerSet.has(cUser)) return false;
             if (cId && allDelContactSet.has(cId)) return false;
             if (!isServerLocalContact(c)) return true;
             if (!cId && cName && allDelContactSet.has(cName)) return false;
@@ -11203,8 +12125,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           const existingFriend = entry.contacts.find((c: any) => {
             if (!c || isServerLocalContact(c)) return false;
             const cUser = String(
-              c.username ||
-                (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') ? c.id.replace('c-online-', '') : '')
+              c.username || extractLegacyOnlineFriendUsernameServer(c.id)
             )
               .trim()
               .toLowerCase()
@@ -11215,7 +12136,8 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           const friendU = usersList.find((u) => sanitizeUsername(u.username) === peerClean);
           if (!existingFriend) {
             entry.contacts.push({
-              id: `c-online-${peerClean}`,
+              id: generateServerFriendContactId(),
+              userId: friendU?.id,
               name: `@${peerClean}`,
               username: peerClean,
               phone: friendU?.phone || '',
@@ -11234,6 +12156,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             });
           } else {
             existingFriend.username = peerClean;
+            if (friendU?.id && !existingFriend.userId) existingFriend.userId = friendU.id;
             existingFriend.isOnline = true;
             existingFriend.isOnlineVerified = true;
             existingFriend.isFriend = true;
@@ -11358,10 +12281,11 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     }
 
     if (!Array.isArray(entry.contacts)) entry.contacts = [];
-    // Sanitize any generic names and ensure usernames
+    // Sanitize any generic names and ensure usernames (never slice UUID friend IDs!)
     for (const c of entry.contacts) {
-      if (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') && !c.isOnlineLocal && !c.username) {
-        c.username = c.id.replace('c-online-', '');
+      const legacyU = extractLegacyOnlineFriendUsernameServer(c.id);
+      if (legacyU && !c.isOnlineLocal && !c.username) {
+        c.username = legacyU;
       }
       if (c.id?.startsWith('cnt_peer_') && !c.username) {
         c.username = c.id.replace('cnt_peer_', '');
@@ -11372,31 +12296,37 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     }
 
     const currentClean = (user?.username || '').toLowerCase().replace(/^@+/, '');
+    const restoreUnfriendedSet = new Set<string>(
+      (Array.isArray(entry.unfriendedPeers) ? entry.unfriendedPeers : []).map((p: any) => sanitizeUsername(p)).filter(Boolean)
+    );
 
-    // Ensure all confirmed active debt counterparties exist in contacts (ONLINE mode only)
+    // Ensure all confirmed active debt counterparties exist in contacts (ONLINE mode only, never deleted snapshots or unfriended peers)
     if (currentMode === 'ONLINE') {
       for (const t of returnTxs) {
+        if (t.isDeletedPeerSnapshot || t.isFormerFriendTx) continue;
         if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow && !t.isRequestCashflow && !t.isDirectDebt && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE') {
           const sClean = (t.senderUsername || '').toLowerCase().replace(/^@+/, '');
           const tgClean = (t.targetUsername || '').toLowerCase().replace(/^@+/, '');
           const peerClean = currentClean && sClean === currentClean ? tgClean : sClean;
-          if (peerClean && peerClean !== currentClean) {
+          if (peerClean && peerClean !== currentClean && !restoreUnfriendedSet.has(peerClean)) {
             let contact = entry.contacts.find((c: any) => {
               if (c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-')) return false;
-              const cUser = String(c.username || (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') ? c.id.replace('c-online-', '') : '')).toLowerCase().replace(/^@+/, '');
+              const cUser = String(c.username || extractLegacyOnlineFriendUsernameServer(c.id)).toLowerCase().replace(/^@+/, '');
               const cName = String(c.name || '').toLowerCase().replace(/^@+/, '');
               return cUser === peerClean || (cName === peerClean && cName !== 'حسابي');
             });
             if (!contact) {
+              const peerUserObj = usersList.find((u) => sanitizeUsername(u.username) === peerClean);
               contact = {
-                id: `c-online-${peerClean}`,
+                id: generateServerFriendContactId(),
+                userId: peerUserObj?.id,
                 name: `@${peerClean}`,
                 username: peerClean,
                 netBalanceUSD: 0,
                 totalGivenUSD: 0,
                 totalPaidUSD: 0,
                 currency: t.originalCurrency || 'USD',
-                avatarColor: 'from-emerald-500 to-teal-600',
+                avatarColor: peerUserObj?.avatarColor || 'from-emerald-500 to-teal-600',
                 createdAt: new Date().toISOString(),
                 isOnline: true,
                 isOnlineVerified: true,
@@ -11426,7 +12356,16 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       recalculateServerContactBalance(contact, returnTxs, currentClean, { onlyIfHasDebtHistory: true });
     }
 
-    let finalContacts = (entry.contacts || []).filter((c: any) => isContactOnlineServer(c));
+    let finalContacts = (entry.contacts || []).filter((c: any) => {
+      if (!isContactOnlineServer(c)) return false;
+      if (!isServerLocalContact(c)) {
+        const cUser = sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name);
+        if (cUser && restoreUnfriendedSet.has(cUser)) return false;
+        const cUid = String(c.userId || '').trim().toLowerCase();
+        if (cUid && revokedDeletedUserIds.has(cUid)) return false;
+      }
+      return true;
+    });
     // Enrich verified friend contacts with latest avatarImage and avatarColor from usersList (never overwrite local contacts)
     for (const c of finalContacts) {
       if (!c) continue;
@@ -11436,7 +12375,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         String(c.id || '').startsWith('c-online-local-') ||
         String(c.id || '').startsWith('c-local-');
       if (isLocalServerContact) continue;
-      const uClean = String(c.username || (c.id?.startsWith('c-online-') && !c.id.startsWith('c-online-local-') ? c.id.replace('c-online-', '') : '') || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+      const uClean = String(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
       const friendU = usersList.find((u) => {
         const targetU = String(u.username || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
         return targetU === uClean || (c.userId && String(u.id).toLowerCase() === String(c.userId).toLowerCase());
@@ -11453,6 +12392,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       hasData: true,
       contacts: finalContacts,
       transactions: returnTxs,
+      unfriendedPeers: Array.from(restoreUnfriendedSet),
       walletCash: finalWalletCash,
       currency: finalCurrency,
       walletCurrency: finalWalletCurrency,
@@ -12139,8 +13079,10 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
               return sanitizeUsername(c.username || c.name) === cleanFriendUser;
             });
             if (!existingFriend) {
+              const peerUserObj = users.find((u) => sanitizeUsername(u.username) === cleanFriendUser);
               entry.contacts.push({
-                id: `c-online-${cleanFriendUser}`,
+                id: generateServerFriendContactId(),
+                userId: peerUserObj?.id,
                 name: `@${cleanFriendUser}`,
                 username: cleanFriendUser,
                 phone: friendPhone,
@@ -12168,6 +13110,23 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
               if (friendAvatarImage !== undefined) existingFriend.avatarImage = friendAvatarImage;
               if (friendColor) existingFriend.avatarColor = friendColor;
               entry.updatedAt = nowIso;
+            }
+            if (Array.isArray(entry.unfriendedPeers)) {
+              entry.unfriendedPeers = entry.unfriendedPeers.filter((p: any) => sanitizeUsername(p) !== cleanFriendUser);
+            }
+            // Restore old former-friend transactions ONLY when re-friending the EXACT SAME account userId
+            const peerUidForRestore = String(users.find((u) => sanitizeUsername(u.username) === cleanFriendUser)?.id || '').trim().toLowerCase();
+            if (peerUidForRestore && Array.isArray(entry.transactions)) {
+              const activeCard = entry.contacts.find((c: any) => !isServerLocalContact(c) && sanitizeUsername(c.username || c.name) === cleanFriendUser);
+              for (const tx of entry.transactions) {
+                if (tx && tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && String(tx.formerFriendPeerUserId || '').trim().toLowerCase() === peerUidForRestore) {
+                  delete tx.isFormerFriendTx;
+                  delete tx.formerFriendUsername;
+                  delete tx.formerFriendPeerUserId;
+                  if (activeCard?.id) tx.contactId = activeCard.id;
+                  tx.updatedAt = nowIso;
+                }
+              }
             }
           }
         };
@@ -12469,8 +13428,11 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
         const ledgers = getLedgers();
         const nowIso = new Date().toISOString();
 
-        const ensureOnlineFriendContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string, friendAvatarImage?: string) => {
+        let acceptedResponderCardId = generateServerFriendContactId();
+        const ensureOnlineFriendContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string, friendAvatarImage?: string, isResponderLedger = false): void => {
           if (!owner) return;
+          const cleanFriendUser = sanitizeUsername(friendUsername);
+          const friendObj = users.find((u) => sanitizeUsername(u.username) === cleanFriendUser);
           const ownerKeys = new Set<string>([
             `${owner.id}_${owner.id}_ONLINE`,
             `${owner.id}_acc_current_ONLINE`,
@@ -12497,11 +13459,13 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             if (!Array.isArray(entry.contacts)) entry.contacts = [];
             const existingFriend = entry.contacts.find((c: any) => {
               if (!c || isServerLocalContact(c)) return false;
-              return sanitizeUsername(c.username || c.name) === sanitizeUsername(friendUsername);
+              return sanitizeUsername(c.username || c.name) === cleanFriendUser;
             });
             if (!existingFriend) {
+              const mintedId = isResponderLedger ? acceptedResponderCardId : generateServerFriendContactId();
               entry.contacts.push({
-                id: `c-online-${friendUsername}`,
+                id: mintedId,
+                userId: friendObj?.id,
                 name: `@${friendUsername}`,
                 username: friendUsername,
                 phone: friendPhone,
@@ -12520,7 +13484,9 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
               });
               entry.updatedAt = nowIso;
             } else {
-              existingFriend.username = existingFriend.username || sanitizeUsername(friendUsername);
+              if (isResponderLedger && existingFriend.id) acceptedResponderCardId = existingFriend.id;
+              existingFriend.username = existingFriend.username || cleanFriendUser;
+              if (friendObj?.id && !existingFriend.userId) existingFriend.userId = friendObj.id;
               existingFriend.isOnline = true;
               existingFriend.isOnlineVerified = true;
               existingFriend.isFriend = true;
@@ -12530,34 +13496,72 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
               if (friendColor) existingFriend.avatarColor = friendColor;
               entry.updatedAt = nowIso;
             }
+            if (Array.isArray(entry.unfriendedPeers)) {
+              entry.unfriendedPeers = entry.unfriendedPeers.filter((p: any) => sanitizeUsername(p) !== cleanFriendUser);
+            }
+            // Restore old former-friend transactions ONLY when re-friending the EXACT SAME account userId
+            const peerUidForRestore = String(friendObj?.id || '').trim().toLowerCase();
+            if (peerUidForRestore && Array.isArray(entry.transactions)) {
+              const activeCard = entry.contacts.find((c: any) => !isServerLocalContact(c) && sanitizeUsername(c.username || c.name) === cleanFriendUser);
+              for (const tx of entry.transactions) {
+                if (tx && tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && String(tx.formerFriendPeerUserId || '').trim().toLowerCase() === peerUidForRestore) {
+                  delete tx.isFormerFriendTx;
+                  delete tx.formerFriendUsername;
+                  delete tx.formerFriendPeerUserId;
+                  if (activeCard?.id) tx.contactId = activeCard.id;
+                  tx.updatedAt = nowIso;
+                }
+              }
+            }
           }
         };
 
-        ensureOnlineFriendContact(targetUser, reqItem.senderUsername, senderUser?.phone || '', reqItem.senderAvatar || senderUser?.avatarColor || 'bg-emerald-500', senderUser?.avatarImage);
-        ensureOnlineFriendContact(senderUser, reqItem.targetUsername, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500', targetUser?.avatarImage);
+        ensureOnlineFriendContact(targetUser, reqItem.senderUsername, senderUser?.phone || '', reqItem.senderAvatar || senderUser?.avatarColor || 'bg-emerald-500', senderUser?.avatarImage, true);
+        ensureOnlineFriendContact(senderUser, reqItem.targetUsername, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500', targetUser?.avatarImage, false);
         await saveLedgers(ledgers);
-      } catch {}
 
-      return res.json({
-        success: true,
-        action: 'ACCEPTED',
-        message: isAr ? 'تم قبول طلب الصداقة بنجاح' : 'Friend request accepted successfully',
-        friendContact: {
-          id: `c-online-${reqItem.senderUsername}`,
-          name: `@${reqItem.senderUsername}`,
-          phone: senderUser?.phone || '',
-          avatarColor: reqItem.senderAvatar || senderUser?.avatarColor || 'bg-emerald-500',
-          avatarImage: senderUser?.avatarImage,
-          notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
-          isOnline: true,
-          isOnlineVerified: true,
-          isFriend: true,
-          isOnlineLocal: false,
-          mode: 'ONLINE',
-          userId: reqItem.senderId,
-          username: reqItem.senderUsername,
-        },
-      });
+        return res.json({
+          success: true,
+          action: 'ACCEPTED',
+          message: isAr ? 'تم قبول طلب الصداقة بنجاح' : 'Friend request accepted successfully',
+          friendContact: {
+            id: acceptedResponderCardId,
+            name: `@${reqItem.senderUsername}`,
+            phone: senderUser?.phone || '',
+            avatarColor: reqItem.senderAvatar || senderUser?.avatarColor || 'bg-emerald-500',
+            avatarImage: senderUser?.avatarImage,
+            notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+            isOnline: true,
+            isOnlineVerified: true,
+            isFriend: true,
+            isOnlineLocal: false,
+            mode: 'ONLINE',
+            userId: reqItem.senderId,
+            username: reqItem.senderUsername,
+          },
+        });
+      } catch {
+        return res.json({
+          success: true,
+          action: 'ACCEPTED',
+          message: isAr ? 'تم قبول طلب الصداقة بنجاح' : 'Friend request accepted successfully',
+          friendContact: {
+            id: generateServerFriendContactId(),
+            name: `@${reqItem.senderUsername}`,
+            phone: senderUser?.phone || '',
+            avatarColor: reqItem.senderAvatar || senderUser?.avatarColor || 'bg-emerald-500',
+            avatarImage: senderUser?.avatarImage,
+            notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+            isOnline: true,
+            isOnlineVerified: true,
+            isFriend: true,
+            isOnlineLocal: false,
+            mode: 'ONLINE',
+            userId: reqItem.senderId,
+            username: reqItem.senderUsername,
+          },
+        });
+      }
     } else {
       // Reject: retain REJECTED tombstone until 48h expiry so multi-instance/KV merges never resurrect dismissed requests
       reqItem.status = 'REJECTED';
@@ -12572,6 +13576,150 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
     }
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Error responding to friend request' });
+  }
+});
+
+// MUTUAL FRIEND REMOVAL (Requires 0.00 balances & 0 pending across all accounts of both peers; keeps immutable locked history)
+app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/friends/unfriend'], async (req, res) => {
+  try {
+    const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
+    const { userId, username, friendUsername, friendUserId, targetUsername } = req.body || {};
+    const cleanActorId = String(userId || '').trim().toLowerCase();
+    const cleanActorUser = sanitizeUsername(username || '');
+    const cleanPeerUser = sanitizeUsername(friendUsername || targetUsername || '');
+    const cleanPeerId = String(friendUserId || '').trim().toLowerCase();
+
+    if ((!cleanActorId && !cleanActorUser) || (!cleanPeerUser && !cleanPeerId)) {
+      return res.status(400).json({
+        success: false,
+        error: isAr ? 'معرف المستخدم والصديق مطلوبان لإلغاء الصداقة' : 'User and friend identifiers are required',
+      });
+    }
+
+    const users = getUsers();
+    const actorUser = users.find(
+      (u) =>
+        (cleanActorId && String(u.id || '').toLowerCase() === cleanActorId) ||
+        (cleanActorUser && sanitizeUsername(u.username) === cleanActorUser)
+    );
+    const peerUser = users.find(
+      (u) =>
+        (cleanPeerId && String(u.id || '').toLowerCase() === cleanPeerId) ||
+        (cleanPeerUser && sanitizeUsername(u.username) === cleanPeerUser)
+    );
+
+    const effActorUser = sanitizeUsername(actorUser?.username || cleanActorUser);
+    const effPeerUser = sanitizeUsername(peerUser?.username || cleanPeerUser);
+    const ledgers = getLedgers();
+
+    const clearance = inspectPairFinancialClearanceServer(ledgers, users, actorUser, peerUser, effActorUser, effPeerUser);
+    if (!clearance.canRemove) {
+      return res.status(400).json({
+        success: false,
+        canRemove: false,
+        blockers: clearance.blockers,
+        error: isAr
+          ? 'لا يمكن حذف الصديق قبل تصفية كافة الأرصدة (0.00) بجميع العملات وإنهاء الديون والطلبات المعلقة بينكما.'
+          : 'Cannot remove friend until all balances are 0.00 across all currencies and zero pending requests remain.',
+      });
+    }
+
+    // 1. Remove active mutual friendship records (do NOT refund/reset daily 15/24h friend request quotas!)
+    const requests = getFriendRequests();
+    const remainingReqs = requests.filter((r) => {
+      if (!r) return false;
+      const rs = sanitizeUsername(r.senderUsername);
+      const rt = sanitizeUsername(r.targetUsername);
+      const rSid = String(r.senderId || '').toLowerCase();
+      const rTid = String(r.targetUserId || '').toLowerCase();
+      const isPair =
+        ((effActorUser && rs === effActorUser) || (actorUser?.id && rSid === actorUser.id.toLowerCase())) &&
+        ((effPeerUser && rt === effPeerUser) || (peerUser?.id && rTid === peerUser.id.toLowerCase())) ||
+        ((effPeerUser && rs === effPeerUser) || (peerUser?.id && rSid === peerUser.id.toLowerCase())) &&
+        ((effActorUser && rt === effActorUser) || (actorUser?.id && rTid === actorUser.id.toLowerCase()));
+      return !isPair;
+    });
+    if (remainingReqs.length !== requests.length) {
+      await saveFriendRequests(remainingReqs);
+    }
+
+    // 2. Mutual card removal & permanent historical locking (keep walletCash untouched!)
+    const infoA = resolveUserAllLedgerIdentifiersServer(actorUser, ledgers, users, actorUser?.id || cleanActorId, effActorUser);
+    const infoB = resolveUserAllLedgerIdentifiersServer(peerUser, ledgers, users, peerUser?.id || cleanPeerId, effPeerUser);
+    const nowIso = new Date().toISOString();
+
+    const processUserSideUnfriend = (
+      sideKeys: Set<string>,
+      peerUsernames: Set<string>,
+      peerIds: Set<string>,
+      canonicalPeerUsername: string,
+      canonicalPeerUid?: string
+    ) => {
+      for (const k of sideKeys) {
+        const entry = ledgers[k];
+        if (!entry) continue;
+        if (!Array.isArray(entry.unfriendedPeers)) entry.unfriendedPeers = [];
+        if (canonicalPeerUsername && !entry.unfriendedPeers.includes(canonicalPeerUsername)) {
+          entry.unfriendedPeers.push(canonicalPeerUsername);
+        }
+        if (!Array.isArray(entry.deletedContactIds)) entry.deletedContactIds = [];
+        if (canonicalPeerUsername && !entry.deletedContactIds.includes(canonicalPeerUsername)) {
+          entry.deletedContactIds.push(canonicalPeerUsername);
+        }
+        if (Array.isArray(entry.contacts)) {
+          entry.contacts = entry.contacts.filter((c: any) => {
+            if (!c || isServerLocalContact(c)) return true;
+            const cUser = sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name);
+            const cUid = String(c.userId || c.peerUserId || '').trim().toLowerCase();
+            const isMatch = (cUser && peerUsernames.has(cUser)) || (cUid && peerIds.has(cUid));
+            if (isMatch && c.id && !entry.deletedContactIds!.includes(String(c.id).toLowerCase())) {
+              entry.deletedContactIds!.push(String(c.id).toLowerCase());
+            }
+            return !isMatch;
+          });
+        }
+        if (Array.isArray(entry.transactions)) {
+          for (const tx of entry.transactions) {
+            if (!tx || tx.isDeletedPeerSnapshot) continue;
+            const s = sanitizeUsername(tx.senderUsername);
+            const t = sanitizeUsername(tx.targetUsername);
+            const c = sanitizeUsername(tx.contactName);
+            const sId = String(tx.senderUserId || '').trim().toLowerCase();
+            const tId = String(tx.targetUserId || '').trim().toLowerCase();
+            const touchesPeer =
+              (s && peerUsernames.has(s)) ||
+              (t && peerUsernames.has(t)) ||
+              (sId && peerIds.has(sId)) ||
+              (tId && peerIds.has(tId)) ||
+              (!tx.isDirectCashflow && !tx.isDirectDebt && c && peerUsernames.has(c));
+            if (touchesPeer) {
+              tx.isFormerFriendTx = true;
+              tx.formerFriendUsername = canonicalPeerUsername || c || t || s;
+              if (canonicalPeerUid) tx.formerFriendPeerUserId = canonicalPeerUid;
+              tx.isImmutable = true;
+              tx.contactId = undefined;
+              tx.updatedAt = nowIso;
+            }
+          }
+        }
+        entry.updatedAt = nowIso;
+      }
+    };
+
+    processUserSideUnfriend(infoA.ledgerKeys, infoB.ownerUsernames, infoB.ownerIds, effPeerUser, peerUser?.id);
+    processUserSideUnfriend(infoB.ledgerKeys, infoA.ownerUsernames, infoA.ownerIds, effActorUser, actorUser?.id);
+    await saveLedgers(ledgers);
+
+    return res.json({
+      success: true,
+      removed: true,
+      unfriendedUsername: effPeerUser,
+      message: isAr
+        ? `تم حذف @${effPeerUser} من قائمة الأصدقاء لدى الطرفين مع حفظ سجل المعاملات الموثق بشكل دائم`
+        : `Mutually removed @${effPeerUser} while locking all historical transactions`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'خطأ في حذف الصديق' });
   }
 });
 
@@ -12704,6 +13852,10 @@ export function serverConvertBetweenCurrencies(amount: number, fromCurrency: str
   return ['LBP', 'JPY', 'IRR', 'IQD'].includes(toCurrency)
     ? Math.round(converted)
     : Math.round(converted * 100) / 100;
+}
+
+function isServerImmutableHistoryTx(tx: any): boolean {
+  return Boolean(tx && (tx.isDeletedPeerSnapshot || tx.isFormerFriendTx));
 }
 
 // 6. ONLINE TRANSACTION CREATION & REAL RECIPIENT NOTIFICATION
@@ -12965,16 +14117,32 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
 
-    // Mutual friendship check for online debt transactions
+    const targetUserDeleted = Boolean(
+      targetUser?.id && revokedDeletedUserIds.has(String(targetUser.id).trim().toLowerCase())
+    );
+    if (
+      transaction.isDeletedPeerSnapshot ||
+      transaction.isFormerFriendTx ||
+      targetUserDeleted
+    ) {
+      return res.status(403).json({
+        success: false,
+        immutableError: true,
+        notFriends: true,
+        error: isAr
+          ? 'لا يمكن إرسال معاملات أو طلبات جديدة إلى حساب محذوف أو صديق سابق قبل إعادة الصداقة.'
+          : 'Cannot send new transactions or requests to a deleted account or former friend without re-friending.',
+      });
+    }
+
+    // Mutual friendship check for online debt/request transactions
     if (
       transaction.mode === 'ONLINE' &&
       !transaction.isDirectCashflow &&
-      cleanTargetUser &&
-      (!isAuthorizedLiveTestBot(req) || req.headers['x-check-friends'] === 'true') &&
-      process.env.NODE_ENV !== 'test'
+      cleanTargetUser
     ) {
       const allRequests = getFriendRequests();
-      let isMutualFriend = allRequests.some(
+      const isMutualFriend = allRequests.some(
         (r) =>
           r.status === 'ACCEPTED' &&
           ((sanitizeUsername(r.senderUsername) === cleanSenderUser &&
@@ -12983,39 +14151,35 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             sanitizeUsername(r.targetUsername) === cleanSenderUser))
       );
 
-      // Fallback: Check if they exist as mutual verified online friends in server ledgers
-      if (!isMutualFriend) {
-        const ledgers = getLedgers();
-        for (const [k, lEntry] of Object.entries(ledgers)) {
-          if (!k.endsWith('_ONLINE')) continue;
-          if (Array.isArray(lEntry.contacts)) {
-            const hasContact = lEntry.contacts.some(
-              (c: any) => sanitizeUsername(c?.name || c?.username) === cleanTargetUser
-            );
-            if (hasContact) {
-              isMutualFriend = true;
-              const matchReq = allRequests.find(
-                (r) =>
-                  (sanitizeUsername(r.senderUsername) === cleanSenderUser && sanitizeUsername(r.targetUsername) === cleanTargetUser) ||
-                  (sanitizeUsername(r.senderUsername) === cleanTargetUser && sanitizeUsername(r.targetUsername) === cleanSenderUser)
-              );
-              if (matchReq) {
-                matchReq.status = 'ACCEPTED';
-                saveFriendRequests(allRequests).catch(() => {});
-              }
-              break;
-            }
-          }
+      const ledgersForUnfriendCheck = getLedgers();
+      let isExplicitlyUnfriended = false;
+      for (const [k, lEntry] of Object.entries(ledgersForUnfriendCheck)) {
+        if (!k.endsWith('_ONLINE') || !lEntry) continue;
+        const belongsToSenderOrTarget =
+          (sender?.id && String(k).startsWith(`${sender.id}_`)) ||
+          (targetUser?.id && String(k).startsWith(`${targetUser.id}_`));
+        if (!belongsToSenderOrTarget) continue;
+        const unf = Array.isArray(lEntry.unfriendedPeers)
+          ? lEntry.unfriendedPeers.map((p: any) => sanitizeUsername(p))
+          : [];
+        if (unf.includes(cleanTargetUser) || unf.includes(cleanSenderUser)) {
+          isExplicitlyUnfriended = true;
+          break;
         }
       }
 
-      if (!isMutualFriend) {
+      const mustEnforceFriendship =
+        (!isAuthorizedLiveTestBot(req) && process.env.NODE_ENV !== 'test') ||
+        req.headers['x-check-friends'] === 'true' ||
+        isExplicitlyUnfriended;
+
+      if (mustEnforceFriendship && !isMutualFriend) {
         return res.status(403).json({
           success: false,
           notFriends: true,
           error: isAr
-            ? `يجب إرسال طلب صداقة وقبوله مع @${cleanTargetUser} أولاً قبل تسجيل الديون المشتركة.`
-            : `You must send a friend request and have it accepted by @${cleanTargetUser} before recording shared debts.`,
+            ? `يجب أن تكونا أصدقاء حاليين مع @${cleanTargetUser} قبل إرسال معاملات جديدة.`
+            : `You must be current friends with @${cleanTargetUser} before sending new transactions.`,
         });
       }
     }
@@ -13314,6 +14478,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         contactName: safePeerDisplayName,
         senderUsername: cleanSenderUser,
         targetUsername: cleanTargetUser,
+        ...(sender?.id ? { senderUserId: sender.id } : {}),
+        ...(targetUser?.id ? { targetUserId: targetUser.id } : {}),
         signedAmount: -transaction.signedAmount,
         flowType:
           transaction.flowType === 'INCOME'
@@ -13353,12 +14519,13 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         // Ensure sender is in target user's contacts (strictly excluding personal local contacts)
         const existingContact = targetEntry.contacts.find((c: any) => {
           if (!c || isServerLocalContact(c)) return false;
-          const cUser = String(c.username || '').toLowerCase().replace(/^@+/, '');
+          const cUser = String(c.username || extractLegacyOnlineFriendUsernameServer(c.id)).toLowerCase().replace(/^@+/, '');
           const cName = String(c.name || '').toLowerCase().replace(/^@+/, '');
           const cId = String(c.id || '').toLowerCase();
           return (
+            (sender?.id && c.userId && String(c.userId).toLowerCase() === String(sender.id).toLowerCase()) ||
             (cUser && cUser === cleanSenderUser) ||
-            (cId === `c-online-${cleanSenderUser}` || cId === `cnt_peer_${cleanSenderUser}`) ||
+            (cId === `cnt_peer_${cleanSenderUser}`) ||
             (!isGenericSenderName && cName === senderName.toLowerCase().replace(/^@+/, '')) ||
             (cName === cleanSenderUser)
           );
@@ -13366,7 +14533,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
         if (!existingContact) {
           targetEntry.contacts.push({
-            id: `c-online-${cleanSenderUser}`,
+            id: generateServerFriendContactId(),
+            ...(sender?.id ? { userId: sender.id } : {}),
             name: safePeerDisplayName,
             username: cleanSenderUser,
             phone: sender?.phone || '',
@@ -13383,6 +14551,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             mode: 'ONLINE',
           });
         } else {
+          if (sender?.id && !existingContact.userId) existingContact.userId = sender.id;
           existingContact.username = cleanSenderUser;
           existingContact.isOnline = true;
           existingContact.isFriend = true;
@@ -13445,6 +14614,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             ...transaction,
             senderUsername: cleanSenderUser,
             targetUsername: cleanTargetUser,
+            ...(sender?.id ? { senderUserId: sender.id } : {}),
+            ...(targetUser?.id ? { targetUserId: targetUser.id } : {}),
             updatedAt: nowIso,
           });
         }
@@ -13692,6 +14863,15 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         });
       }
       return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
+    }
+
+    if (isServerImmutableHistoryTx(foundTargetTx)) {
+      activeResolvingTransactions.delete(cleanTxId);
+      return res.status(403).json({
+        success: false,
+        immutableError: true,
+        error: 'هذه المعاملة جزء من سجل مالي تاريخي مغلق ولا يمكن تعديلها أو التلاعب بها.',
+      });
     }
 
     const originalTargetStatus = String(foundTargetTx?.status || 'PENDING_APPROVAL');
@@ -14068,10 +15248,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             if (isConfirmed) {
               if (!Array.isArray(entry.contacts)) entry.contacts = [];
               const counterName = isSender ? cleanResponder : cleanSender;
-              if (counterName) {
+              const entryUnfriended = new Set<string>(
+                (Array.isArray(entry.unfriendedPeers) ? entry.unfriendedPeers : []).map((p: any) => sanitizeUsername(p)).filter(Boolean)
+              );
+              if (counterName && !entryUnfriended.has(counterName)) {
                 const hasCounter = entry.contacts.some((contact: any) => {
                   if (contact.isOnlineLocal || String(contact.id || '').startsWith('c-online-local-')) return false;
-                  const cUser = String(contact.username || (contact.id?.startsWith('c-online-') && !contact.id.startsWith('c-online-local-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
+                  const cUser = String(contact.username || extractLegacyOnlineFriendUsernameServer(contact.id)).toLowerCase().replace(/^@+/, '');
                   const cName = String(contact.name || '').toLowerCase().replace(/^@+/, '');
                   const isGeneric = cName === 'حسابي' || cName === 'my account';
                   return (
@@ -14081,15 +15264,17 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 });
 
                 if (!hasCounter) {
+                  const counterUserObj = users.find((u) => sanitizeUsername(u.username) === counterName);
                   entry.contacts.push({
-                    id: `c-online-${counterName}`,
+                    id: generateServerFriendContactId(),
+                    ...(counterUserObj?.id ? { userId: counterUserObj.id } : {}),
                     name: `@${counterName}`,
                     username: counterName,
                     netBalanceUSD: 0,
                     totalGivenUSD: 0,
                     totalPaidUSD: 0,
                     currency: tx.originalCurrency || 'USD',
-                    avatarColor: 'from-emerald-500 to-teal-600',
+                    avatarColor: counterUserObj?.avatarColor || 'from-emerald-500 to-teal-600',
                     createdAt: new Date().toISOString(),
                     isOnline: true,
                     isOnlineVerified: true,
@@ -14102,7 +15287,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
               for (const contact of entry.contacts) {
                 if (contact.isOnlineLocal || String(contact.id || '').startsWith('c-online-local-')) continue;
-                const cUser = String(contact.username || (contact.id?.startsWith('c-online-') && !contact.id.startsWith('c-online-local-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
+                const cUser = String(contact.username || extractLegacyOnlineFriendUsernameServer(contact.id)).toLowerCase().replace(/^@+/, '');
                 const cName = String(contact.name || '').toLowerCase().replace(/^@+/, '');
                 const isGeneric = cName === 'حسابي' || cName === 'my account';
                 const isContactMatch =
@@ -14340,7 +15525,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               .replace(/^@+/, '');
             for (const contact of entry.contacts) {
               if (contact.isOnlineLocal || String(contact.id || '').startsWith('c-online-local-')) continue;
-              const cUser = String(contact.username || (contact.id?.startsWith('c-online-') && !contact.id.startsWith('c-online-local-') ? contact.id.replace('c-online-', '') : '') || '').toLowerCase().replace(/^@+/, '');
+              const cUser = String(contact.username || extractLegacyOnlineFriendUsernameServer(contact.id)).toLowerCase().replace(/^@+/, '');
               const cName = String(contact.name || '').toLowerCase().replace(/^@+/, '');
               const isGeneric = cName === 'حسابي' || cName === 'my account';
               const isContactMatch =
@@ -14771,6 +15956,14 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
     }
 
+    if (isServerImmutableHistoryTx(matchedTargetTx)) {
+      return res.status(403).json({
+        success: false,
+        immutableError: true,
+        error: 'لا يمكن تمديد مهلة معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
+      });
+    }
+
     if (matchedTargetTx.settled || anySettled) {
       return res.status(400).json({
         success: false,
@@ -15107,6 +16300,13 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       }
 
       if (matchedTargetTx) {
+        if (isServerImmutableHistoryTx(matchedTargetTx)) {
+          return res.status(403).json({
+            success: false,
+            immutableError: true,
+            error: 'لا يمكن إرسال تذكير سداد لمعاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
+          });
+        }
         if (matchedTargetTx.settled) {
           return res.status(400).json({
             success: false,
@@ -15314,6 +16514,14 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
 
       if (!targetTx) {
         return res.status(404).json({ success: false, error: 'المعاملة غير موجودة' });
+      }
+
+      if (isServerImmutableHistoryTx(targetTx)) {
+        return res.status(403).json({
+          success: false,
+          immutableError: true,
+          error: 'لا يمكن تعديل معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
+        });
       }
 
       // Only allow editing if state is PENDING_APPROVAL
@@ -15615,6 +16823,14 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
 
     // STRICT BILATERAL DEBT & CONFIRMED REQUEST IMMUTABILITY SHIELD
     if (locatedTx) {
+      if (isServerImmutableHistoryTx(locatedTx)) {
+        return res.status(403).json({
+          success: false,
+          immutableError: true,
+          debtDeletionForbidden: true,
+          error: 'لا يمكن حذف هذه المعاملة لأنها موثقة في السجل التاريخي المغلق لحماية الحقوق المالية والمصداقية.',
+        });
+      }
       const isConfirmedRequestCashflow = Boolean(
         locatedTx.isRequestCashflow &&
         (locatedTx.status === 'CONFIRMED' || locatedTx.isImmutable)
@@ -15809,6 +17025,13 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
     }
 
     if (locatedTx) {
+      if (isServerImmutableHistoryTx(locatedTx)) {
+        return res.status(403).json({
+          success: false,
+          immutableError: true,
+          error: 'لا يمكن تعديل هذه المعاملة لأنها جزء من السجل التاريخي المغلق لحماية المصداقية.',
+        });
+      }
       const isFullySettledRequest = Boolean(
         locatedTx.isRequestCashflow &&
         (locatedTx.settled === true || (typeof locatedTx.remainingAmount === 'number' && locatedTx.remainingAmount <= 0))
@@ -16270,6 +17493,14 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     const refTx = actorTx || fallbackTx;
     if (!refTx) {
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل المالي' });
+    }
+
+    if (isServerImmutableHistoryTx(refTx)) {
+      return res.status(403).json({
+        success: false,
+        immutableError: true,
+        error: 'لا يمكن تعديل مبلغ دين يعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
+      });
     }
 
     const isDatedRequestCashflow = Boolean(
@@ -17273,6 +18504,14 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة' });
     }
 
+    if (isServerImmutableHistoryTx(debtTx)) {
+      return res.status(403).json({
+        success: false,
+        immutableError: true,
+        error: 'لا يمكن تسجيل سداد أو تخفيض على معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
+      });
+    }
+
     const origAmount = debtTx.originalAmount || Math.abs(debtTx.signedAmount);
     const currentRemaining = debtTx.remainingAmount !== undefined ? debtTx.remainingAmount : origAmount;
     const baseDebtCurrency = String(debtTx.originalCurrency || currency || 'USD').toUpperCase();
@@ -17509,6 +18748,14 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل' });
   }
 
+  if (isServerImmutableHistoryTx(targetTx)) {
+    return res.status(403).json({
+      success: false,
+      immutableError: true,
+      error: 'لا يمكن تصفية معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
+    });
+  }
+
   if (targetTx.settled) {
     return res.status(409).json({
       success: false,
@@ -17677,7 +18924,7 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
     for (const entry of Object.values(ledgers)) {
       if (!Array.isArray(entry.transactions)) continue;
       for (const tx of entry.transactions) {
-        if (tx.settled || tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED') continue;
+        if (tx.settled || tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED' || isServerImmutableHistoryTx(tx)) continue;
         const txTarget = String(tx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
         const txSender = String(tx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
         const txContact = String(tx.contactName || '').trim().toLowerCase().replace(/^@+/, '');
@@ -17871,7 +19118,7 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
     for (const entry of Object.values(ledgers)) {
       if (!Array.isArray(entry.transactions)) continue;
       for (const tx of entry.transactions) {
-        if (tx.settled === true || tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED') continue;
+        if (tx.settled === true || tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED' || isServerImmutableHistoryTx(tx)) continue;
         const currentRemaining = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
         if (currentRemaining <= 0) continue;
 
@@ -18163,6 +19410,14 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة' });
     }
 
+    if (isServerImmutableHistoryTx(debtTx)) {
+      return res.status(403).json({
+        success: false,
+        immutableError: true,
+        error: 'لا يمكن تصفية معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
+      });
+    }
+
     const currentRemaining = debtTx.remainingAmount !== undefined ? debtTx.remainingAmount : (debtTx.originalAmount || Math.abs(debtTx.signedAmount));
     if (debtTx.settled === true || (currentRemaining !== undefined && currentRemaining <= 0)) {
       return res.status(400).json({
@@ -18285,6 +19540,17 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
       ledgers[targetId] = userLedger;
     }
 
+    const mergeUserObj = getUsers().find((u) => u.id === targetId || sanitizeUsername(u.username) === sanitizeUsername(targetId));
+    const verifiedMergeFriends = getAcceptedFriendUsernamesSet(mergeUserObj?.username || targetId);
+    const entryUnfriendedSet = new Set<string>(
+      [
+        ...(Array.isArray(userLedger.unfriendedPeers) ? userLedger.unfriendedPeers : []),
+        ...(Array.isArray(req.body?.unfriendedPeers) ? req.body.unfriendedPeers : []),
+      ]
+        .map((p: any) => sanitizeUsername(p))
+        .filter((p) => p && !verifiedMergeFriends.has(p))
+    );
+
     const contactsBefore = userLedger.contacts ? userLedger.contacts.length : 0;
     const transactionsBefore = userLedger.transactions ? userLedger.transactions.length : 0;
 
@@ -18292,12 +19558,22 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
     let transactionsAdded = 0;
     let conflictsResolved = 0;
 
-    const mergedContactsMerge = Array.isArray(userLedger.contacts) ? [...userLedger.contacts] : [];
+    const mergedContactsMerge = (Array.isArray(userLedger.contacts) ? [...userLedger.contacts] : []).filter((c: any) => {
+      if (!c) return false;
+      if (!isServerLocalContact(c)) {
+        const cPeer = sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name);
+        const cUid = String(c.userId || '').trim().toLowerCase();
+        if (cUid && revokedDeletedUserIds.has(cUid)) return false;
+        if (cPeer && entryUnfriendedSet.has(cPeer) && !verifiedMergeFriends.has(cPeer)) return false;
+      }
+      return true;
+    });
     const existingTransactionsBeforeMerge = Array.isArray(userLedger.transactions) ? [...userLedger.transactions] : [];
     const mergedTransactionsMerge = [...existingTransactionsBeforeMerge];
     const newlyAddedDirectMerge: any[] = [];
 
     // 1. Smart Merge Contacts
+    const normalizedMergeContacts: any[] = [];
     if (Array.isArray(contacts)) {
       for (const rawInc of contacts) {
         if (!rawInc || (!rawInc.id && !rawInc.name)) continue;
@@ -18305,6 +19581,14 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
           ...rawInc,
           mode: 'ONLINE',
         };
+        if (!isContactOnlineServer(incContact)) continue;
+        if (!isServerLocalContact(incContact)) {
+          const incPeer = sanitizeUsername(incContact.username || extractLegacyOnlineFriendUsernameServer(incContact.id) || incContact.name);
+          const incUid = String(incContact.userId || '').trim().toLowerCase();
+          if (incUid && revokedDeletedUserIds.has(incUid)) continue;
+          if (incPeer && entryUnfriendedSet.has(incPeer) && !verifiedMergeFriends.has(incPeer)) continue;
+        }
+        normalizedMergeContacts.push(incContact);
         const existingIdx = mergedContactsMerge.findIndex((c: any) =>
           (incContact.id && c.id === incContact.id) ||
           (isServerLocalContact(c) === isServerLocalContact(incContact) &&
@@ -18313,12 +19597,19 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
         );
 
         if (existingIdx !== -1) {
-          // Conflict Resolution: merge non-empty attributes and take newer timestamp while strictly preserving contact class
+          // Conflict Resolution: merge non-empty attributes and take newer timestamp while strictly preserving contact class & friend UUID
           const existing = mergedContactsMerge[existingIdx];
           const preserveFriendClass = !isServerLocalContact(existing) || !isServerLocalContact(incContact);
+          const preservedId =
+            preserveFriendClass && String(existing.id || '').startsWith('c-online-friend-')
+              ? existing.id
+              : (preserveFriendClass && !String(incContact.id || '').startsWith('c-online-friend-')
+                  ? generateServerFriendContactId()
+                  : (incContact.id || existing.id));
           mergedContactsMerge[existingIdx] = {
             ...existing,
             ...incContact,
+            id: preservedId,
             ...(preserveFriendClass
               ? { isFriend: true, isOnlineLocal: false, isOnline: true, isOnlineVerified: true }
               : { isFriend: false, isOnlineLocal: true, isOnlineVerified: false }),
@@ -18329,6 +19620,9 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
           };
           conflictsResolved++;
         } else {
+          if (!isServerLocalContact(incContact) && !String(incContact.id || '').startsWith('c-online-friend-')) {
+            incContact.id = generateServerFriendContactId();
+          }
           mergedContactsMerge.push(incContact);
           contactsAdded++;
         }
@@ -18345,8 +19639,17 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
         );
 
         if (existingIdx !== -1) {
-          // Conflict resolution: whichever has lower remainingAmount or settled status takes precedence
+          // Conflict resolution: NEVER allow backup-merge to overwrite deleted-peer snapshot or locked former-friend tx
           const existing = mergedTransactionsMerge[existingIdx];
+          if (existing.isDeletedPeerSnapshot) {
+            continue;
+          }
+          if (existing.isFormerFriendTx) {
+            const existingPeer = sanitizeUsername(existing.formerFriendUsername || existing.targetUsername || existing.senderUsername || existing.contactName);
+            if (!existingPeer || !verifiedMergeFriends.has(existingPeer)) {
+              continue;
+            }
+          }
           const incSettled = incTx.settled === true;
           const existSettled = existing.settled === true;
           const incRem = incTx.remainingAmount !== undefined ? incTx.remainingAmount : incTx.originalAmount;
@@ -18474,11 +19777,12 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
     }
 
     // Silent daily limit on newly created local contacts in backup-merge (75 / 24h rolling window)
-    const mergeUserObj = getUsers().find((u) => u.id === targetId || sanitizeUsername(u.username) === sanitizeUsername(targetId));
     const mergeContactQuotaKey = resolveContactQuotaKey(targetId, mergeUserObj?.username);
     const newlyCreatedLocalMergeContacts = collectNewlyCreatedServerLocalContacts(
-      Array.isArray(contacts) ? contacts : [],
-      Array.isArray(userLedger.contacts) ? userLedger.contacts : []
+      normalizedMergeContacts,
+      Array.isArray(userLedger.contacts) ? userLedger.contacts : [],
+      undefined,
+      verifiedMergeFriends
     );
     if (newlyCreatedLocalMergeContacts.length > 0) {
       const isMergeContactTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
@@ -18503,6 +19807,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
 
     userLedger.contacts = mergedContactsMerge;
     userLedger.transactions = mergedTransactionsMerge;
+    userLedger.unfriendedPeers = Array.from(entryUnfriendedSet);
     if (typeof walletCash === 'number' && !isNaN(walletCash)) {
       userLedger.walletCash = walletCash;
     }
@@ -18803,10 +20108,13 @@ app.all(['/api/export-backup', '/export-backup', '/api/export-data', '/export-da
   try {
     const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
     const bypassCooldown = Boolean((req.headers['x-bypass-cooldown'] === 'true' || req.header('x-bypass-cooldown') === 'true' || req.query?.bypassCooldown === 'true') && isAuthorizedTest);
-    const userId = req.body?.userId || req.query?.userId || req.ip || 'anonymous';
+    const explicitUserId = req.body?.userId || req.query?.userId;
+    const userId = explicitUserId || req.ip || 'anonymous';
 
     if (!bypassCooldown) {
-      const rateLimit = checkAndSetExportRateLimit([userId, req.ip, 'export']);
+      const rateLimit = checkAndSetExportRateLimit([
+        explicitUserId ? `export:user:${explicitUserId}` : `export:ip:${req.ip || 'anonymous'}`,
+      ]);
       if (!rateLimit.allowed) {
         return res.status(429).json({
           success: false,
@@ -18834,32 +20142,30 @@ app.all(['/api/export-backup', '/export-backup', '/api/export-data', '/export-da
 });
 
 
-// 12. CONTACT DELETION VALIDATION GUARD (Strictly rejects online deletion and non-zero balances)
+// 12. CONTACT DELETION VALIDATION GUARD (Enforces 0.00 balance & bilateral clearance on friends vs local contacts)
 app.post(['/api/contacts/validate-delete', '/contacts/validate-delete'], (req, res) => {
   try {
-    const { netBalanceUSD } = req.body || {};
+    const { netBalanceUSD, mode, isOnlineLocal, isLocal, isFriend, hasPendingRequests, hasUnsettledDebts } = req.body || {};
     const balance = Number(netBalanceUSD ?? 0);
+    const isLocalClass = Boolean(isOnlineLocal || isLocal || mode !== 'ONLINE');
 
-    if (req.body?.mode === 'ONLINE' && !req.body?.isOnlineLocal && !req.body?.isLocal) {
+    if (Math.abs(balance) > 0.01 || (!isLocalClass && (hasPendingRequests || hasUnsettledDebts))) {
       return res.status(400).json({
         success: false,
         canDelete: false,
-        error: 'في وضع الأونلاين تم استبدال الحذف بغرفة الأرشيف لحماية السجلات المالية ومنع التلاعب.',
-      });
-    }
-
-    if (Math.abs(balance) > 0.01) {
-      return res.status(400).json({
-        success: false,
-        canDelete: false,
-        error: 'يمنع النظام منعاً باتاً حذف جهة اتصال مرتبطة برصيد مالي قائم غير مسوّى. يرجى تصفية الحساب أولاً لحماية السجلات المالية.',
+        error: isLocalClass
+          ? 'يمنع النظام منعاً باتاً حذف جهة اتصال مرتبطة برصيد مالي قائم غير مسوّى. يرجى تصفية الحساب أولاً لحماية السجلات المالية.'
+          : 'يمنع النظام حذف الصديق قبل تصفية جميع الأرصدة (0.00) وإغلاق كافة الطلبات والديون المعلقة.',
       });
     }
 
     return res.json({
       success: true,
       canDelete: true,
-      message: 'الرصيد مسوّى بالكامل (0.00). يمكن حذف جهة الاتصال بأمان.',
+      mutualUnfriend: !isLocalClass || Boolean(isFriend),
+      message: isLocalClass
+        ? 'الرصيد مسوّى بالكامل (0.00). يمكن حذف جهة الاتصال بأمان.'
+        : 'الرصيد مسوّى بالكامل (0.00). يمكن إلغاء الصداقة المتبادل مع بقاء السجل التاريخي مقفلاً.',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Server error' });

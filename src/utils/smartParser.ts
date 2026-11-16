@@ -392,10 +392,16 @@ export function generateTransactionWhatsAppMessage(
   contactName?: string,
   isArabic: boolean = false
 ): string {
-  const safeContact = String(contactName || tx.contactName || '')
+  const rawName = tx.isDeletedPeerSnapshot
+    ? (tx.deletedPeerDisplayLabel || (isArabic ? 'حساب محذوف' : 'Deleted Account'))
+    : (contactName || tx.contactName || '');
+  const cleanedName = String(rawName)
     .replace(/<[^>]+>/g, '')
     .replace(/[\u202A-\u202E\u2066-\u2069]/g, '')
     .trim() || (isArabic ? 'جهة اتصال' : 'Contact');
+  const safeContact = tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot
+    ? `${cleanedName} (${isArabic ? 'صديق سابق' : 'Former Friend'})`
+    : cleanedName;
 
   const cur = tx.originalCurrency || 'USD';
   const amount = Number(tx.originalAmount ?? Math.abs(tx.signedAmount ?? 0));
