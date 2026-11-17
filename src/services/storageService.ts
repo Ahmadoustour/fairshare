@@ -1019,7 +1019,19 @@ export const storageService = {
         }
         const cId = (enrichedTx.contactId || '').toLowerCase();
         const cName = (enrichedTx.contactName || '').toLowerCase().replace(/^@+/, '');
-        const shouldBeArchived = Boolean(enrichedTx.isArchived) || (archivedKeys.size > 0 && (cId ? archivedKeys.has(cId) : (!enrichedTx.isDeletedPeerSnapshot && !enrichedTx.isFormerFriendTx && Boolean(cName) && archivedKeys.has(cName))));
+        const sUid = String(enrichedTx.senderUserId || '').trim().toLowerCase();
+        const tgUid = String(enrichedTx.targetUserId || '').trim().toLowerCase();
+        const isDirectLocal = Boolean(enrichedTx.isDirectDebt || (enrichedTx.isDirectCashflow && !enrichedTx.isRequestCashflow));
+        const isArchivedByKey = archivedKeys.size > 0 && (
+          cId
+            ? archivedKeys.has(cId)
+            : (!enrichedTx.isDeletedPeerSnapshot && !enrichedTx.isFormerFriendTx && (
+                (!isDirectLocal && Boolean(sUid) && archivedKeys.has(`friend-uid:${sUid}`)) ||
+                (!isDirectLocal && Boolean(tgUid) && archivedKeys.has(`friend-uid:${tgUid}`)) ||
+                (Boolean(cName) && archivedKeys.has(cName))
+              ))
+        );
+        const shouldBeArchived = Boolean(enrichedTx.isArchived) || isArchivedByKey;
         return shouldBeArchived ? { ...enrichedTx, isArchived: true } : enrichedTx;
       });
 
@@ -1429,6 +1441,10 @@ export const storageService = {
           k.startsWith(`fairshare_notified_debt_deadlines_v1_${accountId}`) ||
           k.startsWith(`fairshare_txs_${accountId}`) ||
           k.startsWith(`fairshare_contacts_${accountId}`) ||
+          k.startsWith(`fairshare_friends_${accountId}`) ||
+          k.startsWith(`fairshare_archived_contacts_${accountId}`) ||
+          k.startsWith(`fairshare_deleted_txs_${accountId}`) ||
+          k.startsWith(`fairshare_deleted_contacts_${accountId}`) ||
           k.startsWith(`fairshare_wallet_cash_${accountId}`) ||
           k.startsWith(`fairshare_settings_${accountId}`) ||
           k === 'fairshare_draft_ONLINE' ||

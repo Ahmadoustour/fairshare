@@ -75,6 +75,7 @@ interface ContactCardListProps {
   viewCategory?: ContactsViewCategory;
   onViewCategoryChange?: (category: ContactsViewCategory) => void;
   initialExpandedContactId?: string | null;
+  unfriendedPeers?: string[];
 }
 
 export const ContactCardList: React.FC<ContactCardListProps> = ({
@@ -105,6 +106,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   viewCategory: controlledViewCategory,
   onViewCategoryChange,
   initialExpandedContactId = null,
+  unfriendedPeers = [],
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -155,8 +157,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   };
 
   const activeContacts = useMemo(
-    () => deduplicateContactsForCategory(contacts, transactions, currentUsername, DEFAULT_AVATAR_COLOR),
-    [contacts, transactions, currentUsername]
+    () => deduplicateContactsForCategory(contacts, transactions, currentUsername, DEFAULT_AVATAR_COLOR, unfriendedPeers),
+    [contacts, transactions, currentUsername, unfriendedPeers]
   );
 
   const friendsCount = useMemo(() => {
@@ -243,7 +245,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
         return { contact, net, contactTxs };
       });
-  }, [filteredContacts, transactions, currencyCode, isArabic, t, currentUsername]);
+  }, [filteredContacts, transactions, currencyCode, isArabic, t, currentUsername, currentUserId]);
 
   return (
     <div className="space-y-3.5">

@@ -180,35 +180,101 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   ], [t.catGeneral, t.catFood, t.catRent, t.catGroceries, t.catTransport, t.catEntertainment, t.catShopping, t.catTravel, t.catLoan, t.catOther]);
 
   const [hasDraftLoaded, setHasDraftLoaded] = useState(false);
+  const prevIsOpenRef = useRef<boolean>(false);
 
   useEffect(() => {
-    if (isOpen) {
-      const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
-      let draftFound = false;
+    if (!isOpen) {
+      prevIsOpenRef.current = false;
+      setShowDropdown(false);
+      return;
+    }
+    if (prevIsOpenRef.current) return;
+    prevIsOpenRef.current = true;
 
-      if (initialContactName || initialContactId) {
-        setEntryMode('DEBT');
-        const byIdMatch = initialContactId
-          ? contacts.find((c) => c && c.id === initialContactId) || null
-          : null;
-        const matches = contacts.filter(
-          (c) => c && c.name.toLowerCase() === initialContactName.toLowerCase()
-        );
-        const byClassMatch =
-          typeof initialIsFriend === 'boolean'
-            ? matches.find((c) => (initialIsFriend ? isFriendContact(c) : isLocalContact(c))) || null
-            : matches.find((c) => isFriendContact(c)) || matches[0] || null;
-        const match = byIdMatch || byClassMatch;
-        setSelectedContact(match);
-        const matchIsFriend = match ? isFriendContact(match) : Boolean(initialIsFriend);
-        if (matchIsFriend) {
-          setOnlineDebtType('REQUEST');
-          const cleanF = (match?.username || initialContactName).replace(/^@+/, '').trim();
-          setContactInput(cleanF ? `@${cleanF}` : initialContactName);
-        } else {
-          setOnlineDebtType('DIRECT');
-          setContactInput(match?.name || initialContactName);
+    const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
+    let draftFound = false;
+
+    if (initialContactName || initialContactId) {
+      setEntryMode('DEBT');
+      const byIdMatch = initialContactId
+        ? contacts.find((c) => c && c.id === initialContactId) || null
+        : null;
+      const matches = contacts.filter(
+        (c) => c && c.name.toLowerCase() === initialContactName.toLowerCase()
+      );
+      const byClassMatch =
+        typeof initialIsFriend === 'boolean'
+          ? matches.find((c) => (initialIsFriend ? isFriendContact(c) : isLocalContact(c))) || null
+          : matches.find((c) => isFriendContact(c)) || matches[0] || null;
+      const match = byIdMatch || byClassMatch;
+      setSelectedContact(match);
+      const matchIsFriend = match ? isFriendContact(match) : Boolean(initialIsFriend);
+      if (matchIsFriend) {
+        setOnlineDebtType('REQUEST');
+        const cleanF = (match?.username || initialContactName).replace(/^@+/, '').trim();
+        setContactInput(cleanF ? `@${cleanF}` : initialContactName);
+      } else {
+        setOnlineDebtType('DIRECT');
+        setContactInput(match?.name || initialContactName);
+      }
+      setAmountSign(initialSign);
+      setRawAmountValue('');
+      setTxCurrency(currencyCode);
+      setNote('');
+      setSelectedCategoryKeys(['General']);
+      setCustomCategoryText('');
+      setDebtDueDate('');
+      setSettlementRateType('FIXED_AT_CREATION');
+    } else {
+      // Point 10: Attempt to recover draft if available (strictly scoped to current account user)
+      try {
+        const curDraftOwner = cleanUsername(currentUsername || currentAccountName);
+        const savedDraft = typeof window !== 'undefined' ? localStorage.getItem(draftKey) : null;
+        if (savedDraft) {
+          const parsed = JSON.parse(savedDraft);
+          const draftOwner = cleanUsername(parsed?.ownerUsername);
+          if (draftOwner && curDraftOwner && draftOwner !== curDraftOwner) {
+            try { localStorage.removeItem(draftKey); } catch {}
+          } else if (parsed && (parsed.contactInput || parsed.rawAmountValue || parsed.note)) {
+            setEntryMode(parsed.entryMode || 'DEBT');
+            if (parsed.onlineCashflowType === 'REQUEST' || parsed.onlineCashflowType === 'LOCAL') {
+              setOnlineCashflowType(parsed.onlineCashflowType);
+            }
+            if (parsed.onlineDebtType === 'REQUEST' || parsed.onlineDebtType === 'DIRECT') {
+              setOnlineDebtType(parsed.onlineDebtType);
+            }
+            const draftTarget = (parsed.contactInput || '').trim().toLowerCase().replace(/^@+/, '');
+            const isFriendInDraft =
+              !draftTarget ||
+              onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === draftTarget) ||
+              acceptedFriends?.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === draftTarget) ||
+              contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === draftTarget || cleanUsername(c.name) === draftTarget));
+            if (parsed.onlineDebtType === 'REQUEST' && !isFriendInDraft) {
+              setContactInput('');
+              setSelectedContact(null);
+            } else {
+              setContactInput(parsed.contactInput || '');
+            }
+            setAmountSign(parsed.amountSign || initialSign);
+            setRawAmountValue(parsed.rawAmountValue || '');
+            setTxCurrency(parsed.txCurrency || currencyCode);
+            setNote(parsed.note || '');
+            if (Array.isArray(parsed.selectedCategoryKeys) && parsed.selectedCategoryKeys.length > 0) {
+              setSelectedCategoryKeys(parsed.selectedCategoryKeys);
+            }
+            setCustomCategoryText(parsed.customCategoryText || '');
+            setDebtDueDate(parsed.debtDueDate || '');
+            setSettlementRateType(parsed.settlementRateType || 'FIXED_AT_CREATION');
+            draftFound = true;
+          }
         }
+      } catch {}
+
+      if (!draftFound) {
+        setContactInput('');
+        setSelectedContact(null);
+        setOnlineCashflowType('REQUEST');
+        setOnlineDebtType('DIRECT');
         setAmountSign(initialSign);
         setRawAmountValue('');
         setTxCurrency(currencyCode);
@@ -217,67 +283,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         setCustomCategoryText('');
         setDebtDueDate('');
         setSettlementRateType('FIXED_AT_CREATION');
-      } else {
-        // Point 10: Attempt to recover draft if available
-        try {
-          const savedDraft = typeof window !== 'undefined' ? localStorage.getItem(draftKey) : null;
-          if (savedDraft) {
-            const parsed = JSON.parse(savedDraft);
-            if (parsed && (parsed.contactInput || parsed.rawAmountValue || parsed.note)) {
-              setEntryMode(parsed.entryMode || 'DEBT');
-              if (parsed.onlineCashflowType === 'REQUEST' || parsed.onlineCashflowType === 'LOCAL') {
-                setOnlineCashflowType(parsed.onlineCashflowType);
-              }
-              if (parsed.onlineDebtType === 'REQUEST' || parsed.onlineDebtType === 'DIRECT') {
-                setOnlineDebtType(parsed.onlineDebtType);
-              }
-              const draftTarget = (parsed.contactInput || '').trim().toLowerCase().replace(/^@+/, '');
-              const isFriendInDraft =
-                !draftTarget ||
-                onlineFriends.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === draftTarget) ||
-                acceptedFriends?.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === draftTarget) ||
-                contacts.some((c) => isFriendContact(c) && (cleanUsername(c.username) === draftTarget || cleanUsername(c.name) === draftTarget));
-              if (parsed.onlineDebtType === 'REQUEST' && !isFriendInDraft) {
-                setContactInput('');
-                setSelectedContact(null);
-              } else {
-                setContactInput(parsed.contactInput || '');
-              }
-              setAmountSign(parsed.amountSign || initialSign);
-              setRawAmountValue(parsed.rawAmountValue || '');
-              setTxCurrency(parsed.txCurrency || currencyCode);
-              setNote(parsed.note || '');
-              if (Array.isArray(parsed.selectedCategoryKeys) && parsed.selectedCategoryKeys.length > 0) {
-                setSelectedCategoryKeys(parsed.selectedCategoryKeys);
-              }
-              setCustomCategoryText(parsed.customCategoryText || '');
-              setDebtDueDate(parsed.debtDueDate || '');
-              setSettlementRateType(parsed.settlementRateType || 'FIXED_AT_CREATION');
-              draftFound = true;
-            }
-          }
-        } catch {}
-
-        if (!draftFound) {
-          setContactInput('');
-          setSelectedContact(null);
-          setOnlineCashflowType('REQUEST');
-          setOnlineDebtType('DIRECT');
-          setAmountSign(initialSign);
-          setRawAmountValue('');
-          setTxCurrency(currencyCode);
-          setNote('');
-          setSelectedCategoryKeys(['General']);
-          setCustomCategoryText('');
-          setDebtDueDate('');
-          setSettlementRateType('FIXED_AT_CREATION');
-        }
       }
-
-      setHasDraftLoaded(draftFound);
-      setIsSubmitting(false);
-      setDuplicateWarning(null);
     }
+
+    setHasDraftLoaded(draftFound);
+    setIsSubmitting(false);
+    setDuplicateWarning(null);
   }, [isOpen, initialContactName, initialContactId, initialIsFriend, initialSign, contacts, currencyCode, activeSyncMode]);
 
   // Point 10: Auto-Save Draft on input change
@@ -289,6 +300,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         localStorage.setItem(
           draftKey,
           JSON.stringify({
+            ownerUsername: cleanUsername(currentUsername || currentAccountName),
             entryMode,
             onlineCashflowType,
             onlineDebtType,
@@ -308,6 +320,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
   }, [
     isOpen,
+    currentUsername,
+    currentAccountName,
     entryMode,
     onlineCashflowType,
     onlineDebtType,
@@ -595,12 +609,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
 
     // Point 4: Wallet Balance Sufficiency Guard
-    // Neither expenses nor lending debt ("دين لك") can be recorded without sufficient wallet balance!
-    // For immediate outflows (lending debt or undated direct expense), wallet balance must be sufficient.
-    // For dated expenses (debtDueDate is set), cash is NOT deducted at creation time; it will be checked upon confirmation/payment.
-    const isOutflow =
-      (!isDirect && amountSign === '-') ||
-      (isDirect && amountSign === '-' && !debtDueDate);
+    // Neither immediate expenses nor lending debt ("دين لك") can be recorded without sufficient wallet balance!
+    // For dated expenses (both direct & request when debtDueDate is set), cash is NOT deducted at creation time; it is checked upon confirmation/payment.
+    const isOutflow = amountSign === '-' && (entryMode === 'DEBT' || !debtDueDate);
     if (isOutflow) {
       const parsedAmtVal = parseAmountInput(rawAmountValue);
       const effWalletCurr = walletCurrency || 'USD';
@@ -639,6 +650,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       if (!contactId) {
         const cleanInputName = name.trim().toLowerCase().replace(/^@+/, '');
         const match = contacts.find((c) => {
+          if (c.isArchived) return false;
           if (isPeerRequest && !isFriendContact(c)) return false;
           if (!isPeerRequest && !isLocalContact(c)) return false;
           const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
@@ -1510,8 +1522,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               </div>
             )}
 
-            {/* Live Wallet Balance Indicator for Outflow */}
-            {amountSign === '-' && (
+            {/* Live Wallet Balance Indicator for Immediate Outflow */}
+            {amountSign === '-' && (entryMode === 'DEBT' || !debtDueDate) && (
               <div className="mt-2 p-2 rounded-xl bg-slate-100 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 flex items-center justify-between text-[11px]">
                 <span className="text-slate-600 dark:text-zinc-400">
                   {isArabic ? 'رصيد المحفظة المتوفر:' : 'Available wallet balance:'}
@@ -1523,7 +1535,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             )}
 
             {/* Live Insufficient Wallet Balance Alert */}
-            {amountSign === '-' && rawAmountValue.trim() !== '' && parseAmountInput(rawAmountValue) >= 0.05 && (() => {
+            {amountSign === '-' && (entryMode === 'DEBT' || !debtDueDate) && rawAmountValue.trim() !== '' && parseAmountInput(rawAmountValue) >= 0.05 && (() => {
               const reqCash = convertBetweenCurrencies(parseAmountInput(rawAmountValue), txCurrency, walletCurrency);
               if ((walletCash - reqCash) < -0.001) {
                 return (

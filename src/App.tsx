@@ -1626,7 +1626,13 @@ export default function App() {
                   note: c.note || localMatch?.note,
                 };
 
-                if (c.isArchived || archivedKeys.has(cId) || (cName && archivedKeys.has(cName))) {
+                const cUid = String(c.userId || '').trim().toLowerCase();
+                const archivedByKey = archivedKeys.size > 0 && (
+                  cId
+                    ? (archivedKeys.has(cId) || (cIsFriend && cUid ? archivedKeys.has(`friend-uid:${cUid}`) : false))
+                    : (cIsFriend && cUid ? archivedKeys.has(`friend-uid:${cUid}`) : (Boolean(cName) && archivedKeys.has(cName)))
+                );
+                if (c.isArchived || archivedByKey) {
                   updatedC = { ...updatedC, isArchived: true, archivedAt: c.archivedAt || localMatch?.archivedAt || new Date().toISOString() };
                 }
                 return updatedC;
@@ -1866,7 +1872,19 @@ export default function App() {
               .map((t) => {
                 const cId = (t.contactId || '').toLowerCase();
                 const cName = (t.contactName || '').toLowerCase().replace(/^@+/, '');
-                const shouldBeArchived = Boolean(t.isArchived) || (archivedSet.size > 0 && (cId ? archivedSet.has(cId) : (Boolean(cName) && archivedSet.has(cName))));
+                const sUid = String(t.senderUserId || '').trim().toLowerCase();
+                const tgUid = String(t.targetUserId || '').trim().toLowerCase();
+                const isDirectLocalTx = Boolean(t.isDirectDebt || (t.isDirectCashflow && !t.isRequestCashflow));
+                const archivedByKey = archivedSet.size > 0 && (
+                  cId
+                    ? archivedSet.has(cId)
+                    : (!t.isDeletedPeerSnapshot && !t.isFormerFriendTx && (
+                        (!isDirectLocalTx && Boolean(sUid) && archivedSet.has(`friend-uid:${sUid}`)) ||
+                        (!isDirectLocalTx && Boolean(tgUid) && archivedSet.has(`friend-uid:${tgUid}`)) ||
+                        (Boolean(cName) && archivedSet.has(cName))
+                      ))
+                );
+                const shouldBeArchived = Boolean(t.isArchived) || archivedByKey;
                 return shouldBeArchived
                   ? { ...t, isArchived: true, archivedAt: t.archivedAt || new Date().toISOString() }
                   : t;
@@ -1901,13 +1919,19 @@ export default function App() {
               .map((c) => {
                 const cId = (c.id || '').toLowerCase();
                 const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
-                const isArchived = Boolean(c.isArchived) || (archivedSet.size > 0 && (cId ? archivedSet.has(cId) : (Boolean(cName) && archivedSet.has(cName))));
-                const kindPrefix = isFriendContact(c) ? 'friend' : 'local';
+                const cUid = String(c.userId || '').trim().toLowerCase();
+                const cIsFriend = isFriendContact(c);
+                const isArchived = Boolean(c.isArchived) || (archivedSet.size > 0 && (
+                  cId
+                    ? (archivedSet.has(cId) || (cIsFriend && cUid ? archivedSet.has(`friend-uid:${cUid}`) : false))
+                    : (cIsFriend && cUid ? archivedSet.has(`friend-uid:${cUid}`) : (Boolean(cName) && archivedSet.has(cName)))
+                ));
+                const kindPrefix = cIsFriend ? 'friend' : 'local';
                 const localMatch = (c.id && localContactsMap.get(c.id)) ||
                   localContactsMap.get(`${kindPrefix}:name:${(c.name || '').toLowerCase().trim()}`) ||
                   (c.username && localContactsMap.get(`${kindPrefix}:user:${c.username.toLowerCase().trim()}`));
                 const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
-                const shouldUseProf = isFriendContact(c);
+                const shouldUseProf = cIsFriend;
                 const userProf = shouldUseProf && (c.username || c.name) ? storageService.getUserProfile(c.username || c.name) : null;
                 const avatarImg = c.avatarImage || localMatch?.avatarImage || userProf?.avatarImage;
                 const avatarCol =
@@ -1916,7 +1940,6 @@ export default function App() {
                   c.avatarColor ||
                   userProf?.avatarColor ||
                   'from-emerald-500 to-teal-600';
-                const cIsFriend = isFriendContact(c);
                 return {
                   ...c,
                   ...(cIsFriend
@@ -2920,8 +2943,10 @@ export default function App() {
       const walletCurr = settings.walletCurrency || 'USD';
       const parsedAmt = txData.originalAmount !== undefined ? txData.originalAmount : Math.abs(txData.signedAmount);
       const outflowInWallet = convertBetweenCurrencies(parsedAmt, txData.originalCurrency || 'USD', walletCurr);
-      const currentCash = storageService.getWalletCash(activeAccount.id, activeAccount.mode);
-      if (currentCash < outflowInWallet) {
+      const currentCash = typeof currentWalletCashRef.current === 'number'
+        ? currentWalletCashRef.current
+        : storageService.getWalletCash(activeAccount.id, activeAccount.mode);
+      if (currentCash - outflowInWallet < -0.001) {
         showToast(
           isArabic
             ? `⚠️ رصيد المحفظة غير كافٍ (${formatRawInCurrency(currentCash, walletCurr, true)}). لا يمكن تسجيل مصاريف أو دين لك بدون رصيد كافٍ في المحفظة.`
@@ -3031,8 +3056,9 @@ export default function App() {
       // in CONTACTS (never a friend, even if name starts with '@').
       const contactExists = currentContacts.some(
         (c) =>
-          (txData.contactId && c.id === txData.contactId && isLocalContact(c)) ||
-          (isLocalContact(c) && cleanUsername(c.name) === cleanUsername(newContactName))
+          !c.isArchived &&
+          ((txData.contactId && c.id === txData.contactId && isLocalContact(c)) ||
+            (isLocalContact(c) && cleanUsername(c.name) === cleanUsername(newContactName)))
       );
       if (!contactExists) {
         const nowContactMs = Date.now();
@@ -3085,7 +3111,7 @@ export default function App() {
         currentContacts = currentContacts.map((c) => {
           const isMatch = txData.contactId
             ? c.id === txData.contactId
-            : isLocalContact(c) && c.name.toLowerCase() === targetCleanLower;
+            : (!c.isArchived && isLocalContact(c) && c.name.toLowerCase() === targetCleanLower);
           if (isMatch) {
             const updatedNet = (c.netBalanceUSD || 0) + txData.signedAmount;
             const updatedGiven = txData.signedAmount > 0 ? (c.totalGivenUSD || 0) + txData.signedAmount : (c.totalGivenUSD || 0);
@@ -3116,12 +3142,14 @@ export default function App() {
         Boolean(txData.contactId && c.id === txData.contactId) ||
         Boolean(
           isDirect &&
+            !c.isArchived &&
             isLocalContact(c) &&
             fallbackLocalName &&
             c.name.toLowerCase() === fallbackLocalName
         ) ||
         Boolean(
           !isDirect &&
+            !c.isArchived &&
             targetUserClean &&
             isFriendContact(c) &&
             (cleanUsername(c.username) === targetUserClean || cleanUsername(c.name) === targetUserClean)
@@ -4051,7 +4079,9 @@ export default function App() {
     if (isOnline && isDebtor && isPeerFriend) {
       // Guard: Debtor must have sufficient cash in wallet to request settlement!
       const requiredCash = Math.abs(deltaInWallet);
-      const currentCash = settings.currentWalletCashUSD ?? 0;
+      const currentCash = typeof currentWalletCashRef.current === 'number'
+        ? currentWalletCashRef.current
+        : (settings.currentWalletCashUSD ?? 0);
       if (currentCash - requiredCash < -0.001) {
         const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
         const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
@@ -4233,7 +4263,9 @@ export default function App() {
     // Guard: Debtor settling debt requires sufficient cash in wallet!
     if (isDebtor && deltaInWallet < 0) {
       const requiredCash = Math.abs(deltaInWallet);
-      const currentCash = settings.currentWalletCashUSD ?? 0;
+      const currentCash = typeof currentWalletCashRef.current === 'number'
+        ? currentWalletCashRef.current
+        : (settings.currentWalletCashUSD ?? 0);
       if (currentCash - requiredCash < -0.001) {
         const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
         const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
@@ -4793,7 +4825,9 @@ export default function App() {
     // Guard: Debtor settling debt requires sufficient cash in wallet!
     if (isDebtor && repayDeltaInWallet < 0) {
       const requiredCash = Math.abs(repayDeltaInWallet);
-      const currentCash = settings.currentWalletCashUSD ?? 0;
+      const currentCash = typeof currentWalletCashRef.current === 'number'
+        ? currentWalletCashRef.current
+        : (settings.currentWalletCashUSD ?? 0);
       if (currentCash - requiredCash < -0.001) {
         const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
         const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
@@ -7487,6 +7521,7 @@ export default function App() {
               remainingAmount: newRemaining,
               repaymentHistory: history,
               settled: newRemaining <= 0,
+              ...(newRemaining <= 0 ? { settledAt: tx.settledAt || verifyNowIso } : {}),
               updatedAt: verifyNowIso,
             };
             if (newRemaining <= 0) {
@@ -8829,6 +8864,11 @@ export default function App() {
           cN === cleanPeer
         );
       if (!matchesByContact) return t;
+      const sUidLow = String(t.senderUserId || '').trim().toLowerCase();
+      const tUidLow = String(t.targetUserId || '').trim().toLowerCase();
+      const nonSelfUid =
+        (sUidLow && sUidLow !== myUid ? t.senderUserId : undefined) ||
+        (tUidLow && tUidLow !== myUid ? t.targetUserId : undefined);
       const updated: Transaction = {
         ...t,
         contactId: undefined,
@@ -8836,7 +8876,7 @@ export default function App() {
         archivedAt: t.archivedAt || nowIso,
         isFormerFriendTx: true,
         formerFriendUsername: cleanPeer,
-        formerFriendPeerUserId: t.formerFriendPeerUserId || contact.userId || t.targetUserId || t.senderUserId,
+        formerFriendPeerUserId: t.formerFriendPeerUserId || contact.userId || nonSelfUid,
         isImmutable: true,
         updatedAt: nowIso,
       };
@@ -8965,29 +9005,6 @@ export default function App() {
         syncUserAccounts(updatedAccountsList, nextActive.id);
         loadAccountLedger(nextActive);
         setNotifications(notificationService.getNotifications(nextActive.id));
-        // Hydrate older active account cleanly from server without blocking UX
-        apiService
-          .restoreLedger({ userId: nextActive.id, accountId: nextActive.id, mode: 'ONLINE' })
-          .then((restored) => {
-            if (restored?.success && restored.hasData) {
-              if (Array.isArray(restored.contacts)) {
-                contactsRef.current = restored.contacts;
-                setContacts(restored.contacts);
-                storageService.saveContacts(restored.contacts, nextActive.id, nextActive.mode);
-              }
-              if (Array.isArray(restored.transactions)) {
-                transactionsRef.current = restored.transactions;
-                setTransactions(restored.transactions);
-                storageService.saveTransactions(restored.transactions, nextActive.id, nextActive.mode);
-              }
-              if (typeof restored.walletCash === 'number') {
-                currentWalletCashRef.current = restored.walletCash;
-                storageService.saveWalletCash(restored.walletCash, nextActive.id, nextActive.mode);
-                setSettings((prev) => ({ ...prev, currentWalletCashUSD: restored.walletCash! }));
-              }
-            }
-          })
-          .catch(() => {});
       } else {
         setAuthUser(null);
         apiService.clearSession();
@@ -9667,6 +9684,7 @@ export default function App() {
               walletCurrency={settings.walletCurrency || 'USD'}
               viewCategory={contactsViewCategory}
               onViewCategoryChange={handleContactsViewCategoryChange}
+              unfriendedPeers={unfriendedPeers}
             />
           )}
 

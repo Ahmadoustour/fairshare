@@ -11757,8 +11757,25 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           continue;
         }
 
+        const clientReps = Array.isArray(clientTx.repaymentHistory) ? clientTx.repaymentHistory : [];
+        const serverReps = Array.isArray(serverMatch.repaymentHistory) ? serverMatch.repaymentHistory : [];
+        const serverHasMoreReps = !clientMergedFormerFriend && serverReps.length > clientReps.length;
+        const mergedSettled = Boolean(clientTx.settled || (!clientMergedFormerFriend && serverMatch.settled));
         mergedTransactions.push({
           ...clientTx,
+          ...(serverHasMoreReps
+            ? {
+                repaymentHistory: serverMatch.repaymentHistory,
+                remainingAmount:
+                  serverMatch.remainingAmount !== undefined
+                    ? serverMatch.remainingAmount
+                    : clientTx.remainingAmount,
+              }
+            : {}),
+          settled: mergedSettled,
+          ...((clientTx.settledAt || (!clientMergedFormerFriend && serverMatch.settledAt))
+            ? { settledAt: clientTx.settledAt || serverMatch.settledAt }
+            : {}),
           amountModificationHistory: modRec.amountModificationHistory,
           pendingAmountModification: modRec.pendingAmountModification,
           negotiationTimestamps: modRec.negotiationTimestamps,

@@ -410,7 +410,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     let rejected = 0;
     let all = 0;
     for (const t of baseOnlineTransactions) {
-      if (sourceFilter === 'REQUEST' && !isOnlineRequestTx(t)) continue;
+      if (activeSyncMode === 'ONLINE') {
+        if (sourceFilter === 'DIRECT' && !isOnlineDirectTx(t)) continue;
+        if (sourceFilter === 'REQUEST' && !isOnlineRequestTx(t)) continue;
+      }
       if (filterType === 'EXPENSE' && t.flowType !== 'EXPENSE') continue;
       if (filterType === 'INCOME' && t.flowType !== 'INCOME') continue;
       if (filterType === 'DEBIT' && (!isDebtTx(t) || t.signedAmount >= 0)) continue;
@@ -436,7 +439,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       }
     }
     return { all, pending, confirmed, rejected };
-  }, [baseOnlineTransactions, sourceFilter, filterType, timingFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, searchQuery, lang]);
+  }, [baseOnlineTransactions, activeSyncMode, sourceFilter, filterType, timingFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, searchQuery, lang]);
 
   // Counts for filter pills (excluding archived records; pending approvals appear when txStatusFilter === 'PENDING')
   const activeTransactions = useMemo(
@@ -1627,7 +1630,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   ? (hasTerm ? 'عائد مباشر بأجل ⏳' : 'عائد مباشر من دون أجل')
                                   : (hasTerm ? 'Direct Income (Dated) ⏳' : 'Direct Income (Undated)');
                               }
-                            } else if (!isCredit) {
+                            } else if (isLentDebt) {
                               // دين لك (أنت أقرضت) - أخضر
                               badgeColor = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
                               if (isFriend) {
