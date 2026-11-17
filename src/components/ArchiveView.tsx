@@ -9,39 +9,79 @@ import {
   Users,
   User,
   X,
+  FileText,
+  Calendar,
+  Tag,
+  ShieldCheck,
+  CheckCircle2,
+  XCircle,
+  History,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode } from '../types';
-import { formatCurrencyValue, formatRawInCurrency } from '../utils/currencyRates';
-import { formatLocalDate } from '../utils/dateUtils';
+import { formatCurrencyValue, formatRawInCurrency, convertToBase } from '../utils/currencyRates';
+import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { Language, translateCategory } from '../utils/translations';
-import { matchesContact } from '../utils/searchUtils';
-import { isTransactionOnline, isFriendContact, isLocalContact, isTransactionAssociatedWithContact, cleanUsername, getTransactionCounterpartyDisplayName } from '../utils/debtMatching';
+import { matchesContact, matchesTransaction } from '../utils/searchUtils';
+import {
+  isTransactionOnline,
+  isFriendContact,
+  isLocalContact,
+  isTransactionAssociatedWithContact,
+  cleanUsername,
+  getTransactionCounterpartyDisplayName,
+} from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
 
 interface ArchiveViewProps {
   archivedContacts: Contact[];
+  activeFriends?: Contact[];
   transactions: Transaction[];
   currencyCode: CurrencyCode;
   lang: Language;
   onRestoreContact: (contactId: string) => void;
+  onRestoreFormerFriend?: (formerPeerUserId: string, peerUsername?: string) => void;
   activeSyncMode?: 'ONLINE';
   currentUsername?: string;
+  currentUserId?: string;
+  initialExpandedGroupKey?: string | null;
+  initialExpandedTxId?: string | null;
+}
+
+interface DeletedPeerArchiveGroup {
+  groupKey: string;
+  deletedPeerUserId?: string;
+  peerUsername: string;
+  txs: Transaction[];
+}
+
+interface FormerFriendArchiveGroup {
+  groupKey: string;
+  peerUserId?: string;
+  peerKey: string;
+  peerHandle: string;
+  txs: Transaction[];
 }
 
 export const ArchiveView: React.FC<ArchiveViewProps> = ({
   archivedContacts,
+  activeFriends = [],
   transactions,
   currencyCode,
   lang,
   onRestoreContact,
-  activeSyncMode = 'ONLINE',
+  onRestoreFormerFriend,
   currentUsername,
+  currentUserId,
+  initialExpandedGroupKey = null,
+  initialExpandedTxId = null,
 }) => {
+  const myUidClean = String(currentUserId || '').trim().toLowerCase();
   const isArabic = lang === 'ar';
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [expandedContactId, setExpandedContactId] = useState<string | null>(null);
+  const [expandedContactId, setExpandedContactId] = useState<string | null>(initialExpandedGroupKey);
+  const [expandedTxId, setExpandedTxId] = useState<string | null>(initialExpandedTxId);
   const [viewCategory, setViewCategory] = useState<'FRIENDS' | 'CONTACTS'>(() => {
     try {
       const saved = localStorage.getItem('fairshare_archive_view_tab_v1');
@@ -57,47 +97,93 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     } catch {}
   };
 
+  const activeFriendUserIdsMap = useMemo(() => {
+    const map = new Map<string, Contact>();
+    for (const f of activeFriends || []) {
+      if (!f || f.isArchived || !isFriendContact(f)) continue;
+      const uid = String(f.userId || '').trim().toLowerCase();
+      if (uid) map.set(uid, f);
+    }
+    return map;
+  }, [activeFriends]);
+
   const effectiveTransactions = useMemo(() => {
-    return (transactions || []).filter(isTransactionOnline);
+    return (transactions || [])
+      .filter(isTransactionOnline)
+      .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
   }, [transactions]);
 
-  const orphanArchivedDeletedPeerTxs = useMemo(() => {
-    return effectiveTransactions.filter(
-      (tx) =>
-        Boolean(tx.isArchived) &&
-        Boolean(tx.isDeletedPeerSnapshot) &&
-        !archivedContacts.some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername))
-    );
-  }, [archivedContacts, effectiveTransactions, currentUsername]);
+  // Group deleted-account transactions strictly per deletedPeerUserId (so distinct deleted users stay separated)
+  const deletedPeerGroups = useMemo<DeletedPeerArchiveGroup[]>(() => {
+    const groups = new Map<string, DeletedPeerArchiveGroup>();
+    for (const tx of effectiveTransactions) {
+      if (!tx.isDeletedPeerSnapshot) continue;
+      if (!tx.isArchived && archivedContacts.some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername, currentUserId))) {
+        continue;
+      }
+      const deletedUid = String(tx.deletedPeerUserId || '').trim().toLowerCase();
+      const rawContactClean = cleanUsername(tx.contactName);
+      const isGenericLabel = ['حساب محذوف', 'الحساب محذوف', 'deleted account', ''].includes(rawContactClean);
+      const peerUsername = cleanUsername(tx.deletedPeerUsername || (!isGenericLabel ? rawContactClean : ''));
+      const groupKey = deletedUid || (peerUsername ? `user:${peerUsername}` : 'deleted_unknown');
+      const existing = groups.get(groupKey);
+      if (existing) {
+        existing.txs.push(tx);
+        if (!existing.peerUsername && peerUsername) existing.peerUsername = peerUsername;
+      } else {
+        groups.set(groupKey, {
+          groupKey,
+          deletedPeerUserId: deletedUid || undefined,
+          peerUsername,
+          txs: [tx],
+        });
+      }
+    }
+    return Array.from(groups.values());
+  }, [archivedContacts, effectiveTransactions, currentUsername, currentUserId]);
 
-  const showOrphanDeletedCard = useMemo(() => {
-    if (viewCategory !== 'FRIENDS' || orphanArchivedDeletedPeerTxs.length === 0) return false;
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    const labelAr = 'حساب محذوف';
-    const labelEn = 'deleted account';
-    return (
-      labelAr.includes(q) ||
-      labelEn.includes(q) ||
-      orphanArchivedDeletedPeerTxs.some(
-        (tx) =>
-          String(tx.note || '').toLowerCase().includes(q) ||
-          String(tx.category || '').toLowerCase().includes(q)
-      )
+  const filteredDeletedPeerGroups = useMemo(() => {
+    if (viewCategory !== 'FRIENDS') return [];
+    const q = searchQuery.trim();
+    if (!q) return deletedPeerGroups;
+    const qLow = q.toLowerCase();
+    return deletedPeerGroups.filter(
+      (g) =>
+        'حساب محذوف'.includes(qLow) ||
+        'الحساب محذوف'.includes(qLow) ||
+        'deleted account'.includes(qLow) ||
+        (g.peerUsername && (g.peerUsername.includes(qLow.replace(/^@+/, '')) || `@${g.peerUsername}`.includes(qLow))) ||
+        g.txs.some((tx) => matchesTransaction(tx, q, lang))
     );
-  }, [viewCategory, orphanArchivedDeletedPeerTxs, searchQuery]);
+  }, [viewCategory, deletedPeerGroups, searchQuery, lang]);
 
-  const orphanArchivedFormerFriendGroups = useMemo(() => {
-    const groups = new Map<string, { peerKey: string; peerHandle: string; txs: Transaction[] }>();
+  const archivedFriendUserIdsMap = useMemo(() => {
+    const map = new Map<string, Contact>();
+    for (const c of archivedContacts || []) {
+      if (!c || !isFriendContact(c)) continue;
+      const uid = String(c.userId || '').trim().toLowerCase();
+      if (uid) map.set(uid, c);
+    }
+    return map;
+  }, [archivedContacts]);
+
+  // Group former-friend transactions strictly by formerFriendPeerUserId (falling back to handle only if legacy without ID),
+  // excluding groups that already match an archived friend card with the exact same userId (so they display merged inside one card)
+  const orphanArchivedFormerFriendGroups = useMemo<FormerFriendArchiveGroup[]>(() => {
+    const groups = new Map<string, FormerFriendArchiveGroup>();
     for (const tx of effectiveTransactions) {
       if (!tx.isArchived || !tx.isFormerFriendTx || tx.isDeletedPeerSnapshot) continue;
-      if (archivedContacts.some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername))) continue;
+      const peerUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+      if (peerUid && archivedFriendUserIdsMap.has(peerUid)) continue;
       const peerKey = cleanUsername(tx.formerFriendUsername || tx.targetUsername || tx.senderUsername || tx.contactName) || 'former_friend';
-      const existing = groups.get(peerKey);
+      const groupKey = peerUid || `handle:${peerKey}`;
+      const existing = groups.get(groupKey);
       if (existing) {
         existing.txs.push(tx);
       } else {
-        groups.set(peerKey, {
+        groups.set(groupKey, {
+          groupKey,
+          peerUserId: peerUid || undefined,
           peerKey,
           peerHandle: peerKey === 'former_friend' ? (isArabic ? 'صديق سابق' : 'Former Friend') : `@${peerKey}`,
           txs: [tx],
@@ -105,33 +191,30 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       }
     }
     return Array.from(groups.values());
-  }, [archivedContacts, effectiveTransactions, currentUsername, isArabic]);
+  }, [effectiveTransactions, isArabic, archivedFriendUserIdsMap]);
 
   const filteredOrphanFormerGroups = useMemo(() => {
     if (viewCategory !== 'FRIENDS') return [];
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     if (!q) return orphanArchivedFormerFriendGroups;
+    const qLow = q.toLowerCase();
     return orphanArchivedFormerFriendGroups.filter(
       (g) =>
-        g.peerHandle.toLowerCase().includes(q) ||
-        g.peerKey.toLowerCase().includes(q) ||
-        'صديق سابق'.includes(q) ||
-        'former friend'.includes(q) ||
-        g.txs.some(
-          (tx) =>
-            String(tx.note || '').toLowerCase().includes(q) ||
-            String(tx.category || '').toLowerCase().includes(q)
-        )
+        g.peerHandle.toLowerCase().includes(qLow) ||
+        g.peerKey.toLowerCase().includes(qLow) ||
+        'صديق سابق'.includes(qLow) ||
+        'former friend'.includes(qLow) ||
+        g.txs.some((tx) => matchesTransaction(tx, q, lang))
     );
-  }, [viewCategory, orphanArchivedFormerFriendGroups, searchQuery]);
+  }, [viewCategory, orphanArchivedFormerFriendGroups, searchQuery, lang]);
 
   const friendsCount = useMemo(() => {
     return (
       archivedContacts.filter(isFriendContact).length +
-      (orphanArchivedDeletedPeerTxs.length > 0 ? 1 : 0) +
+      deletedPeerGroups.length +
       orphanArchivedFormerFriendGroups.length
     );
-  }, [archivedContacts, orphanArchivedDeletedPeerTxs.length, orphanArchivedFormerFriendGroups.length]);
+  }, [archivedContacts, deletedPeerGroups.length, orphanArchivedFormerFriendGroups.length]);
 
   const localContactsCount = useMemo(() => {
     return archivedContacts.filter(isLocalContact).length;
@@ -148,19 +231,544 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const totalArchivedPersonsCount = useMemo(() => {
     return (
       archivedContacts.length +
-      (orphanArchivedDeletedPeerTxs.length > 0 ? 1 : 0) +
+      deletedPeerGroups.length +
       orphanArchivedFormerFriendGroups.length
     );
-  }, [archivedContacts.length, orphanArchivedDeletedPeerTxs.length, orphanArchivedFormerFriendGroups.length]);
+  }, [archivedContacts.length, deletedPeerGroups.length, orphanArchivedFormerFriendGroups.length]);
 
-  // Total archived transactions
   const totalArchivedTxsCount = useMemo(() => {
     return effectiveTransactions.filter(
       (tx) =>
         Boolean(tx.isArchived) ||
-        archivedContacts.some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername))
+        Boolean(tx.isDeletedPeerSnapshot) ||
+        archivedContacts.some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername, currentUserId))
     ).length;
-  }, [archivedContacts, effectiveTransactions, currentUsername]);
+  }, [archivedContacts, effectiveTransactions, currentUsername, currentUserId]);
+
+  const renderArchiveTransactionRow = (tx: Transaction) => {
+    const isCredit = tx.signedAmount >= 0;
+    const isDirectCashflow = Boolean(tx.isDirectCashflow);
+    const isDirectDebt = Boolean(tx.isDirectDebt);
+    const isRequestCashflow = Boolean(tx.isRequestCashflow);
+    const hasPeerUser = Boolean(
+      (tx.targetUsername && tx.targetUsername.trim().length > 0) ||
+        (tx.senderUsername && tx.senderUsername.trim().length > 0)
+    );
+    const isFriend =
+      !isDirectCashflow &&
+      !isDirectDebt &&
+      (hasPeerUser || isRequestCashflow || tx.isFormerFriendTx || tx.isDeletedPeerSnapshot || (tx.contactName && tx.contactName.startsWith('@')));
+
+    const isIncome = tx.flowType === 'INCOME' || (isDirectCashflow && tx.signedAmount > 0);
+    const isExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && tx.signedAmount < 0);
+    const hasTerm = typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0;
+
+    let badgeText = '';
+    let badgeColor = '';
+
+    if (isExpense) {
+      badgeColor = 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
+      if (isFriend) {
+        badgeText = isArabic
+          ? hasTerm
+            ? 'طلب سداد المصروف بأجل ⏳'
+            : 'طلب سداد المصروف من دون أجل'
+          : hasTerm
+          ? 'Expense Request (Dated) ⏳'
+          : 'Expense Request (Undated)';
+      } else {
+        badgeText = isArabic
+          ? hasTerm
+            ? 'مصروف مباشر بأجل ⏳'
+            : 'مصروف مباشر من دون أجل'
+          : hasTerm
+          ? 'Direct Expense (Dated) ⏳'
+          : 'Direct Expense (Undated)';
+      }
+    } else if (isIncome) {
+      badgeColor = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+      if (isFriend) {
+        badgeText = isArabic
+          ? hasTerm
+            ? 'طلب استلام عائد بأجل ⏳'
+            : 'طلب استلام عائد من دون أجل'
+          : hasTerm
+          ? 'Income Request (Dated) ⏳'
+          : 'Income Request (Undated)';
+      } else {
+        badgeText = isArabic
+          ? hasTerm
+            ? 'عائد مباشر بأجل ⏳'
+            : 'عائد مباشر من دون أجل'
+          : hasTerm
+          ? 'Direct Income (Dated) ⏳'
+          : 'Direct Income (Undated)';
+      }
+    } else if (!isCredit) {
+      badgeColor = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+      if (isFriend) {
+        badgeText = isArabic
+          ? hasTerm
+            ? 'طلب دين لك بأجل ⏳'
+            : 'طلب دين لك من دون أجل'
+          : hasTerm
+          ? 'Debt Request (Owed to You) ⏳'
+          : 'Debt Request (Owed to You)';
+      } else {
+        badgeText = isArabic
+          ? hasTerm
+            ? 'دين مباشر لك بأجل ⏳'
+            : 'دين مباشر لك من دون أجل'
+          : hasTerm
+          ? 'Direct Debt (Owed to You) ⏳'
+          : 'Direct Debt (Owed to You)';
+      }
+    } else {
+      badgeColor = 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
+      if (isFriend) {
+        badgeText = isArabic
+          ? hasTerm
+            ? 'طلب دين عليك بأجل ⏳'
+            : 'طلب دين عليك من دون أجل'
+          : hasTerm
+          ? 'Debt Request (You Owe) ⏳'
+          : 'Debt Request (You Owe)';
+      } else {
+        badgeText = isArabic
+          ? hasTerm
+            ? 'دين مباشر عليك بأجل ⏳'
+            : 'دين مباشر عليك من دون أجل'
+          : hasTerm
+          ? 'Direct Debt (You Owe) ⏳'
+          : 'Direct Debt (You Owe)';
+      }
+    }
+
+    const isTxExpanded = expandedTxId === tx.id;
+    const debtCurr = (tx.originalCurrency || currencyCode) as CurrencyCode;
+    const origAmtVal = tx.originalAmount !== undefined ? Number(tx.originalAmount) : Math.abs(tx.signedAmount || 0);
+    const formattedOrigAmount =
+      tx.originalAmount !== undefined && tx.originalCurrency
+        ? formatRawInCurrency(origAmtVal, tx.originalCurrency, isArabic)
+        : formatCurrencyValue(Math.abs(tx.signedAmount || 0), currencyCode, isArabic);
+
+    const unifiedLogItems: Array<
+      | { kind: 'REPAYMENT'; ts: number; rep: any }
+      | { kind: 'EXTENSION'; ts: number; ext: any }
+      | { kind: 'MODIFICATION'; ts: number; mod: any }
+    > = [];
+    for (const r of tx.repaymentHistory || []) {
+      unifiedLogItems.push({ kind: 'REPAYMENT', ts: r.date ? new Date(r.date).getTime() : 0, rep: r });
+    }
+    for (const h of tx.extensionHistory || []) {
+      unifiedLogItems.push({ kind: 'EXTENSION', ts: h.extendedAt ? new Date(h.extendedAt).getTime() : 0, ext: h });
+    }
+    for (const m of tx.amountModificationHistory || []) {
+      const mTime = m.modifiedAt || m.requestedAt || '';
+      unifiedLogItems.push({ kind: 'MODIFICATION', ts: mTime ? new Date(mTime).getTime() : 0, mod: m });
+    }
+    unifiedLogItems.sort((a, b) => b.ts - a.ts);
+
+    const isDirectTxForLog = Boolean(
+      tx.isDirectDebt ||
+        tx.isDirectCashflow ||
+        (!tx.targetUsername && !tx.senderUsername && !tx.isDeletedPeerSnapshot && !tx.isFormerFriendTx) ||
+        tx.contactId?.startsWith('c-local-') ||
+        tx.contactId?.startsWith('c-online-local-')
+    );
+
+    const formatActorLabel = (raw?: string): string => {
+      const cleanActor = String(raw || '').trim();
+      if (!cleanActor) return '';
+      const stripped = cleanActor.replace(/^@+/, '');
+      if (
+        cleanActor.includes('الحساب محذوف') ||
+        cleanActor.includes('حساب محذوف') ||
+        cleanActor.toLowerCase().includes('deleted account')
+      ) {
+        return cleanActor.startsWith('@') ? cleanActor : (isArabic ? 'الحساب محذوف' : 'Deleted Account');
+      }
+      return `@${stripped}`;
+    };
+
+    return (
+      <div
+        key={tx.id}
+        className="rounded-xl bg-white dark:bg-[#12151E] border border-slate-200/80 dark:border-zinc-800 overflow-hidden transition-all"
+      >
+        {/* Clickable Summary Header */}
+        <button
+          type="button"
+          onClick={() => setExpandedTxId(isTxExpanded ? null : tx.id)}
+          className="w-full p-2.5 flex items-center justify-between gap-2 text-xs text-start hover:bg-slate-50/80 dark:hover:bg-zinc-900/50 transition-colors cursor-pointer"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
+              {translateCategory(tx.category, lang)}
+              {tx.isDeletedPeerSnapshot && (
+                <span className="text-[10px] font-bold text-slate-500 ms-1.5">
+                  ({getTransactionCounterpartyDisplayName(tx, isArabic)})
+                </span>
+              )}
+              {tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && (
+                <span className="text-[10px] font-bold text-slate-500 ms-1.5">
+                  ({isArabic ? 'صديق سابق' : 'Former Friend'})
+                </span>
+              )}
+              {tx.note && <span className="text-slate-400 font-normal"> - {tx.note}</span>}
+            </div>
+            <div className="my-1 flex items-center gap-1.5 flex-wrap">
+              <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${badgeColor}`}>
+                {hasTerm && <Clock className="w-2.5 h-2.5" />}
+                <span>{badgeText}</span>
+              </span>
+              {tx.settled && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
+                  <CheckCircle2 className="w-2.5 h-2.5" />
+                  <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}</span>
+                </span>
+              )}
+              {tx.status === 'REJECTED' && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
+                  <XCircle className="w-2.5 h-2.5" />
+                  <span>{isArabic ? 'مرفوضة / ملغاة' : 'Rejected / Cancelled'}</span>
+                </span>
+              )}
+            </div>
+            <div className="text-[10px] text-slate-400 flex items-center gap-1.5 mt-0.5">
+              <Clock className="w-2.5 h-2.5" />
+              <span>{formatLocalDateTime(tx.date, isArabic)}</span>
+              {unifiedLogItems.length > 0 && (
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-mono text-[9px]">
+                  <History className="w-2.5 h-2.5" />
+                  <span>{unifiedLogItems.length}</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <span
+              className={`font-mono font-bold text-xs tabular-nums ${
+                isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {isCredit ? '+' : '-'}
+              {formattedOrigAmount}
+            </span>
+            <span className="text-slate-400">
+              {isTxExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </span>
+          </div>
+        </button>
+
+        {/* Expanded Full Historical Details (Read-Only) */}
+        {isTxExpanded && (
+          <div className="px-3 pb-3 pt-2 border-t border-slate-100 dark:border-zinc-800/80 bg-slate-50/70 dark:bg-[#0E1117] space-y-2 text-xs">
+            {/* Status / Verification Badges */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [tx.category]).map((tag, idx) => (
+                <span
+                  key={idx}
+                  className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium border border-slate-200 dark:border-slate-700"
+                >
+                  <Tag className="w-2.5 h-2.5" />
+                  <span>{translateCategory(tag, lang)}</span>
+                </span>
+              ))}
+              {tx.status === 'CONFIRMED' && !tx.isDirectDebt && !tx.isDirectCashflow && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
+                  <ShieldCheck className="w-2.5 h-2.5" />
+                  <span>{isArabic ? 'موثق أونلاين' : 'Verified'}</span>
+                </span>
+              )}
+              {tx.isDeletedPeerSnapshot && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 dark:text-zinc-300 bg-slate-500/15 border border-slate-400/30 px-2 py-0.5 rounded-md">
+                  <ShieldCheck className="w-2.5 h-2.5" />
+                  <span>{getTransactionCounterpartyDisplayName(tx, isArabic)}</span>
+                </span>
+              )}
+            </div>
+
+            {/* Rejected Info */}
+            {tx.status === 'REJECTED' && (
+              <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-1">
+                <div className="font-bold text-[11px] flex items-center gap-1.5">
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>{isArabic ? 'المعاملة مرفوضة / ملغاة' : 'Transaction Rejected / Cancelled'}</span>
+                </div>
+                {tx.rejectionReason && (
+                  <p className="text-[11px]">
+                    {isArabic ? 'السبب:' : 'Reason:'} "{tx.rejectionReason}"
+                  </p>
+                )}
+                {(tx.rejectedBy || tx.confirmedBy) && (
+                  <p className="text-[10px] font-mono">
+                    {isArabic ? 'بواسطة:' : 'By:'} {formatActorLabel(tx.rejectedBy || tx.confirmedBy)}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Detailed Timestamps & Amounts */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المبلغ:' : 'Amount:'}</span>
+                <span className="font-mono font-bold text-slate-900 dark:text-zinc-100">{formattedOrigAmount}</span>
+              </div>
+              {typeof tx.remainingAmount === 'number' && !tx.settled && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المتبقي:' : 'Remaining:'}</span>
+                  <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                    {formatRawInCurrency(tx.remainingAmount, debtCurr, isArabic)}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ الإنشاء:' : 'Created:'}</span>
+                <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.date, isArabic)}</span>
+              </div>
+              {tx.dueDate && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-zinc-400 flex items-center gap-1">
+                    <Calendar className="w-3 h-3 text-amber-500" />
+                    <span>{isArabic ? 'تاريخ الاستحقاق:' : 'Due Date:'}</span>
+                  </span>
+                  <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.dueDate, isArabic)}</span>
+                </div>
+              )}
+              {tx.settledAt && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ التسوية:' : 'Settled:'}</span>
+                  <span className="font-mono text-emerald-700 dark:text-emerald-400">{formatLocalDateTime(tx.settledAt, isArabic)}</span>
+                </div>
+              )}
+              {tx.archivedAt && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ الأرشفة:' : 'Archived:'}</span>
+                  <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.archivedAt, isArabic)}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Memo */}
+            {tx.note && (
+              <div className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-zinc-300 p-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800">
+                <FileText className="w-3.5 h-3.5 text-slate-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <span className="text-slate-500 dark:text-zinc-400 block font-semibold text-[10px]">
+                    {isArabic ? 'الملاحظة المسجلة:' : 'Memo:'}
+                  </span>
+                  <p className="break-words mt-0.5">{tx.note}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Multi-Currency Agreement */}
+            {tx.settlementRateType && (
+              <div className="flex items-center justify-between text-[11px] py-1.5 px-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800">
+                <span className="text-slate-500 dark:text-zinc-400">
+                  {isArabic ? '⚖️ اتفاقية سعر الصرف:' : '⚖️ Settlement Rate:'}
+                </span>
+                <span className="font-bold text-slate-800 dark:text-zinc-200">
+                  {tx.settlementRateType === 'FIXED_AT_CREATION'
+                    ? isArabic
+                      ? '🔒 سعر مثبت وقت الإنشاء'
+                      : '🔒 Fixed at creation'
+                    : isArabic
+                    ? '📈 سعر عائم وقت السداد'
+                    : '📈 Floating rate'}
+                </span>
+              </div>
+            )}
+
+            {/* Complete Chronological History Log */}
+            {unifiedLogItems.length > 0 && (
+              <div className="p-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800 space-y-1.5">
+                <div className="text-[11px] font-bold text-slate-700 dark:text-zinc-200 flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>
+                    {isArabic
+                      ? `سجل التعديلات وتمديد المهلة والدفع (${unifiedLogItems.length})`
+                      : `Modifications, Extensions & Payments (${unifiedLogItems.length})`}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {unifiedLogItems.map((item, uIdx) => {
+                    if (item.kind === 'REPAYMENT') {
+                      const rep = item.rep;
+                      const displayPaidCurrency = (rep.paymentCurrency || debtCurr) as CurrencyCode;
+                      const displayPaidAmount =
+                        typeof rep.paidAmount === 'number' && rep.paidAmount > 0 ? rep.paidAmount : rep.amount;
+                      const hasCrossCurr = Boolean(
+                        rep.paymentCurrency &&
+                          rep.debtCurrency &&
+                          rep.paymentCurrency !== rep.debtCurrency &&
+                          rep.amount > 0
+                      );
+                      return (
+                        <div
+                          key={`arch-rep-${rep.repaymentId || uIdx}`}
+                          className="p-2 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-800/40 text-[10px] flex items-center justify-between gap-2"
+                        >
+                          <div className="flex flex-col gap-0.5 min-w-0">
+                            <span className="font-bold font-mono text-emerald-700 dark:text-emerald-400">
+                              {formatRawInCurrency(displayPaidAmount, displayPaidCurrency, isArabic)}
+                              {hasCrossCurr && (
+                                <span className="text-slate-500 dark:text-zinc-400 font-normal mx-1">
+                                  ({isArabic ? 'يعادل ' : 'equiv. '}
+                                  {formatRawInCurrency(rep.amount, debtCurr, isArabic)})
+                                </span>
+                              )}
+                            </span>
+                            {rep.note && <span className="text-slate-600 dark:text-zinc-400 break-words">{rep.note}</span>}
+                          </div>
+                          <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex-shrink-0">
+                            {rep.date ? formatLocalDateTime(rep.date, isArabic) : ''}
+                          </span>
+                        </div>
+                      );
+                    }
+
+                    if (item.kind === 'EXTENSION') {
+                      const h = item.ext;
+                      const isRej = h.status === 'REJECTED' || Boolean(h.reason?.includes('مرفوض'));
+                      const showStatus = !isDirectTxForLog && h.status !== 'DIRECT';
+                      const newDueFormatted = h.newDueDate ? formatLocalDateTime(h.newDueDate, isArabic) : '';
+                      return (
+                        <div
+                          key={`arch-ext-${h.extendedAt || uIdx}`}
+                          className={`p-2 rounded-lg border text-[10px] flex items-start justify-between gap-2 ${
+                            isRej
+                              ? 'bg-rose-50/90 dark:bg-rose-950/30 border-rose-200/80 dark:border-rose-800/40'
+                              : 'bg-blue-50/80 dark:bg-blue-950/20 border-blue-200/70 dark:border-blue-800/40'
+                          }`}
+                        >
+                          <div className="flex flex-col gap-0.5 min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-slate-800 dark:text-zinc-200">
+                                {isArabic
+                                  ? `📅 ${isRej ? 'طلب تمديد المهلة' : 'تم تمديد المهلة'}${newDueFormatted ? ` إلى ${newDueFormatted}` : ''}`
+                                  : `📅 ${isRej ? 'Extension request' : 'Deadline extended'}${newDueFormatted ? ` to ${newDueFormatted}` : ''}`}
+                              </span>
+                              {showStatus && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold ${
+                                    isRej
+                                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                      : 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                                  }`}
+                                >
+                                  {isRej ? '✕ ' : '✓ '}
+                                  {isRej ? (isArabic ? 'مرفوضة' : 'Rejected') : isArabic ? 'مقبولة' : 'Accepted'}
+                                </span>
+                              )}
+                            </div>
+                            {h.extendedBy && !isDirectTxForLog && (
+                              <span className="font-semibold text-slate-600 dark:text-zinc-400">
+                                {formatActorLabel(h.extendedBy)}
+                              </span>
+                            )}
+                            {h.reason && (
+                              <span className="text-slate-600 dark:text-zinc-400 break-words">
+                                {isArabic ? `السبب: "${h.reason}"` : `Reason: "${h.reason}"`}
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex-shrink-0">
+                            {h.extendedAt ? formatLocalDateTime(h.extendedAt, isArabic) : ''}
+                          </span>
+                        </div>
+                      );
+                    }
+
+                    const m = item.mod;
+                    const isPendingEditForTx = m.editKind === 'PENDING_REQUEST_EDIT';
+                    const isRej = m.status === 'REJECTED' || (isPendingEditForTx && tx.status === 'REJECTED');
+                    const showModStatus = !(isDirectTxForLog || m.editKind === 'DIRECT_EDIT');
+                    const prevNum = Number(m.previousAmount ?? 0);
+                    const newNum = Number(m.newAmount ?? 0);
+                    const curr = (m.currency || debtCurr) as CurrencyCode;
+                    const prevCurr = (m.previousCurrency || curr) as CurrencyCode;
+                    const amountOrCurrChanged = prevNum !== newNum || prevCurr !== curr;
+                    const isIncrease =
+                      amountOrCurrChanged &&
+                      (prevCurr === curr ? newNum > prevNum : convertToBase(newNum, curr) > convertToBase(prevNum, prevCurr));
+                    const isDecrease =
+                      amountOrCurrChanged &&
+                      (prevCurr === curr ? newNum < prevNum : convertToBase(newNum, curr) < convertToBase(prevNum, prevCurr));
+                    const prevFormatted = formatRawInCurrency(prevNum, prevCurr, isArabic);
+                    const newFormatted = formatRawInCurrency(newNum, curr, isArabic);
+                    const mainSummaryText = amountOrCurrChanged
+                      ? isIncrease
+                        ? isArabic
+                          ? `تم زيادة المبلغ من ${prevFormatted} إلى ${newFormatted}`
+                          : `Amount increased from ${prevFormatted} to ${newFormatted}`
+                        : isDecrease
+                        ? isArabic
+                          ? `تم تخفيض المبلغ من ${prevFormatted} إلى ${newFormatted}`
+                          : `Amount decreased from ${prevFormatted} to ${newFormatted}`
+                        : isArabic
+                        ? `تم تعديل المبلغ من ${prevFormatted} إلى ${newFormatted}`
+                        : `Amount updated from ${prevFormatted} to ${newFormatted}`
+                      : isArabic
+                      ? 'تم تعديل البيانات'
+                      : 'Details updated';
+                    const modTimestamp = m.modifiedAt || m.requestedAt || '';
+
+                    return (
+                      <div
+                        key={`arch-mod-${m.modId || uIdx}`}
+                        className={`p-2 rounded-lg border text-[10px] flex items-start justify-between gap-2 ${
+                          isRej
+                            ? 'bg-rose-50/90 dark:bg-rose-950/30 border-rose-200/80 dark:border-rose-800/40'
+                            : 'bg-amber-50/80 dark:bg-amber-950/20 border-amber-200/70 dark:border-amber-800/40'
+                        }`}
+                      >
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold font-mono text-slate-800 dark:text-zinc-200">{mainSummaryText}</span>
+                            {showModStatus && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-bold ${
+                                  isRej
+                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {isRej ? '✕ ' : '✓ '}
+                                {isRej ? (isArabic ? 'مرفوضة' : 'Rejected') : isArabic ? 'مقبولة' : 'Accepted'}
+                              </span>
+                            )}
+                          </div>
+                          {m.modifiedBy && !(isDirectTxForLog || m.editKind === 'DIRECT_EDIT') && (
+                            <span className="font-semibold text-slate-600 dark:text-zinc-400">
+                              {formatActorLabel(m.modifiedBy)}
+                            </span>
+                          )}
+                          {m.reason && (
+                            <span className="text-slate-600 dark:text-zinc-400 break-words">
+                              {isArabic ? `السبب: "${m.reason}"` : `Reason: "${m.reason}"`}
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex-shrink-0">
+                          {modTimestamp ? formatLocalDateTime(modTimestamp, isArabic) : ''}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const hasAnyRenderedCards =
+    filteredContacts.length > 0 || filteredDeletedPeerGroups.length > 0 || filteredOrphanFormerGroups.length > 0;
 
   return (
     <div className="space-y-4 pb-24 md:pb-6 animate-in fade-in duration-200">
@@ -177,9 +785,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-              {isArabic
-                ? 'سجلات الأشخاص والمعاملات المسوّاة'
-                : 'Archived settled persons & records'}
+              {isArabic ? 'سجلات الأشخاص والمعاملات المسوّاة' : 'Archived settled persons & records'}
             </p>
           </div>
         </div>
@@ -206,9 +812,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         </div>
       </div>
 
-      {/* Category Filter + Search Bar Row (Stacked on Mobile, Side-by-Side on Tablet/Desktop) */}
+      {/* Category Filter + Search Bar Row */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3 items-center">
-        {/* Category View Filter: Friends Only vs Contacts Only */}
         <div className="bg-slate-100/90 dark:bg-[#121721] p-1.5 rounded-2xl border border-slate-200/90 dark:border-zinc-800 grid grid-cols-2 gap-1.5 shadow-xs">
           <button
             type="button"
@@ -255,7 +860,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           </button>
         </div>
 
-        {/* Search Bar (Scoped strictly to selected category tab) */}
+        {/* Search Bar */}
         <div className="relative">
           <Search className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-zinc-400`} />
           <input
@@ -264,14 +869,16 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={
               viewCategory === 'FRIENDS'
-                ? (isArabic ? 'بحث في الأصدقاء المؤرشفين بالاسم أو الملاحظات...' : 'Search archived friends by name or notes...')
-                : (isArabic ? 'بحث في جهات الاتصال المؤرشفة بالاسم أو الهاتف...' : 'Search archived contacts by name or phone...')
+                ? isArabic
+                  ? 'بحث في الأصدقاء المؤرشفين بالاسم أو الملاحظات...'
+                  : 'Search archived friends by name or notes...'
+                : isArabic
+                ? 'بحث في جهات الاتصال المؤرشفة بالاسم أو الهاتف...'
+                : 'Search archived contacts by name or phone...'
             }
             className={`w-full py-2.5 bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-zinc-100 focus:outline-none ${
               viewCategory === 'FRIENDS' ? 'focus:border-blue-500' : 'focus:border-emerald-500'
-            } shadow-xs placeholder-slate-400 font-medium ${
-              isArabic ? 'pr-10 pl-9 text-right' : 'pl-10 pr-9 text-left'
-            }`}
+            } shadow-xs placeholder-slate-400 font-medium ${isArabic ? 'pr-10 pl-9 text-right' : 'pl-10 pr-9 text-left'}`}
           />
           {searchQuery && (
             <button
@@ -286,9 +893,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         </div>
       </div>
 
-      {/* Archived Contacts List */}
-      <div className={filteredContacts.length === 0 && !showOrphanDeletedCard && filteredOrphanFormerGroups.length === 0 ? '' : 'grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3.5 items-start'}>
-        {filteredContacts.length === 0 && !showOrphanDeletedCard && filteredOrphanFormerGroups.length === 0 ? (
+      {/* Archived Contacts & Snapshot Groups List */}
+      <div className={!hasAnyRenderedCards ? '' : 'grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3.5 items-start'}>
+        {!hasAnyRenderedCards ? (
           <div className="p-8 sm:p-12 text-center rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 space-y-3 shadow-xs">
             <div
               className={`w-16 h-16 rounded-3xl flex items-center justify-center mx-auto border ${
@@ -297,438 +904,320 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400'
               }`}
             >
-              {viewCategory === 'FRIENDS' ? (
-                <Users className="w-8 h-8 stroke-[1.8]" />
-              ) : (
-                <User className="w-8 h-8 stroke-[1.8]" />
-              )}
+              {viewCategory === 'FRIENDS' ? <Users className="w-8 h-8 stroke-[1.8]" /> : <User className="w-8 h-8 stroke-[1.8]" />}
             </div>
             <h4 className="text-sm sm:text-base font-bold text-slate-800 dark:text-zinc-200">
               {searchQuery.trim()
                 ? viewCategory === 'FRIENDS'
-                  ? (isArabic ? 'لا توجد نتائج مطابقة في الأصدقاء المؤرشفين' : 'No matching archived friends found')
-                  : (isArabic ? 'لا توجد نتائج مطابقة في جهات الاتصال المؤرشفة' : 'No matching archived contacts found')
+                  ? isArabic
+                    ? 'لا توجد نتائج مطابقة في الأصدقاء المؤرشفين'
+                    : 'No matching archived friends found'
+                  : isArabic
+                  ? 'لا توجد نتائج مطابقة في جهات الاتصال المؤرشفة'
+                  : 'No matching archived contacts found'
                 : viewCategory === 'FRIENDS'
-                  ? (isArabic ? 'لا يوجد أصدقاء مؤرشفون حالياً' : 'No archived friends found')
-                  : (isArabic ? 'لا توجد جهات اتصال مؤرشفة حالياً' : 'No archived contacts found')}
+                ? isArabic
+                  ? 'لا يوجد أصدقاء مؤرشفون حالياً'
+                  : 'No archived friends found'
+                : isArabic
+                ? 'لا توجد جهات اتصال مؤرشفة حالياً'
+                : 'No archived contacts found'}
             </h4>
             <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto leading-relaxed">
               {searchQuery.trim()
-                ? (isArabic
-                    ? 'البحث مقتصر على الخانة المختارة حالياً. جرّب التبديل بين خانة الأصدقاء وجهات الاتصال أو تغيير عبارة البحث.'
-                    : 'Search is scoped to the selected tab. Try switching between Friends and Contacts or changing your query.')
-                : (isArabic
-                    ? 'عند أرشفة أي شخص مسوّى الحساب، سينتقل هو وجميع معاملاته إلى هنا تلقائياً، لحفظ ونظافة شاشتك الرئيسية، ويمكنك استعادته في أي لحظة.'
-                    : 'When you archive any settled person, they and all their transactions will be safely kept here to keep your main dashboard clean. You can restore them anytime.')}
+                ? isArabic
+                  ? 'البحث مقتصر على الخانة المختارة حالياً. جرّب التبديل بين خانة الأصدقاء وجهات الاتصال أو تغيير عبارة البحث.'
+                  : 'Search is scoped to the selected tab. Try switching between Friends and Contacts or changing your query.'
+                : isArabic
+                ? 'عند أرشفة أي شخص مسوّى الحساب أو إلغاء الصداقة، سينتقل هو وجميع معاملاته إلى هنا تلقائياً، ويمكنك تصفح تفاصيل كل معاملة أو استعادتها متى توفرت الشروط.'
+                : 'When you archive any settled person or unfriend a peer, their transactions are safely kept here with full expandable details.'}
             </p>
           </div>
         ) : (
           <>
-          {showOrphanDeletedCard && (
-            <div
-              key="archive_deleted_peer_snapshot"
-              className="rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121622] shadow-xs overflow-hidden transition-all"
-            >
-              <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-11 h-11 rounded-2xl flex items-center justify-center bg-slate-500 text-white font-black text-base shadow-xs flex-shrink-0">
-                    ؟
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                        {isArabic ? 'حساب محذوف' : 'Deleted Account'}
-                      </h4>
-                      <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-500/15 text-slate-700 dark:text-zinc-300 border border-slate-400/30 flex-shrink-0">
-                        {isArabic ? 'مؤرشف • مقفل' : 'Archived • Locked'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
-                      <span className="font-mono">
-                        {orphanArchivedDeletedPeerTxs.length} {isArabic ? 'معاملة' : 'txs'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedContactId(
-                      expandedContactId === 'archive_deleted_peer_snapshot' ? null : 'archive_deleted_peer_snapshot'
-                    )
-                  }
-                  className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+            {/* 1. Permanently Deleted Account Snapshot Groups (Per deletedPeerUserId, NO Restore button) */}
+            {filteredDeletedPeerGroups.map((group) => {
+              const cardId = `archive_deleted_peer_${group.groupKey}`;
+              const isGroupExpanded = expandedContactId === cardId;
+              const headingLabel = group.peerUsername
+                ? `@${group.peerUsername}`
+                : isArabic
+                ? 'الحساب محذوف'
+                : 'Deleted Account';
+              const avatarChar = group.peerUsername ? group.peerUsername.charAt(0).toUpperCase() : '؟';
+              return (
+                <div
+                  key={cardId}
+                  className="rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121622] shadow-xs overflow-hidden transition-all"
                 >
-                  {expandedContactId === 'archive_deleted_peer_snapshot' ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                </button>
-              </div>
-              {expandedContactId === 'archive_deleted_peer_snapshot' && (
-                <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
-                  <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
-                    <span>{isArabic ? 'سجلات مؤرشفة لحساب محذوف:' : 'Archived deleted-account records:'}</span>
-                    <span className="font-mono">{orphanArchivedDeletedPeerTxs.length}</span>
-                  </div>
-                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                    {orphanArchivedDeletedPeerTxs.map((tx) => {
-                      const isCredit = tx.signedAmount >= 0;
-                      return (
-                        <div
-                          key={tx.id}
-                          className="p-2.5 rounded-xl bg-white dark:bg-[#12151E] border border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
-                              {translateCategory(tx.category, lang)}
-                              <span className="text-[10px] font-bold text-slate-500 ms-1.5">
-                                ({getTransactionCounterpartyDisplayName(tx, isArabic)})
-                              </span>
-                              {tx.note && <span className="text-slate-400 font-normal"> - {tx.note}</span>}
-                            </div>
-                            <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
-                              <Clock className="w-2.5 h-2.5" />
-                              <span>{formatLocalDate(tx.date, isArabic)}</span>
-                            </div>
-                          </div>
-                          <span
-                            className={`font-mono font-bold text-xs tabular-nums ${
-                              isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                            }`}
-                          >
-                            {isCredit ? '+' : '-'}
-                            {tx.originalAmount && tx.originalCurrency
-                              ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
-                              : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}
+                  <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-2xl flex items-center justify-center bg-slate-500 text-white font-black text-base shadow-xs flex-shrink-0">
+                        {avatarChar}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">{headingLabel}</h4>
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25 flex-shrink-0">
+                            {isArabic ? 'الحساب محذوف • مؤرشف ومقفل' : 'Deleted Account • Archived & Locked'}
                           </span>
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-          {filteredOrphanFormerGroups.map((group) => {
-            const cardId = `archive_former_friend_${group.peerKey}`;
-            const isGroupExpanded = expandedContactId === cardId;
-            return (
-              <div
-                key={cardId}
-                className="rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121622] shadow-xs overflow-hidden transition-all"
-              >
-                <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-11 h-11 rounded-2xl flex items-center justify-center bg-slate-600 text-white font-black text-base shadow-xs flex-shrink-0">
-                      {group.peerKey.charAt(0).toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                          {group.peerHandle}
-                        </h4>
-                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-500/15 text-slate-700 dark:text-zinc-300 border border-slate-400/30 flex-shrink-0">
-                          {isArabic ? 'صديق سابق • مؤرشف ومقفل' : 'Former Friend • Archived & Locked'}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
-                        <span className="font-mono">
-                          {group.txs.length} {isArabic ? 'معاملة' : 'txs'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setExpandedContactId(isGroupExpanded ? null : cardId)}
-                    className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                  >
-                    {isGroupExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                  </button>
-                </div>
-                {isGroupExpanded && (
-                  <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
-                    <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
-                      <span>{isArabic ? 'سجلات مؤرشفة لصديق سابق:' : 'Archived former-friend records:'}</span>
-                      <span className="font-mono">{group.txs.length}</span>
-                    </div>
-                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                      {group.txs.map((tx) => {
-                        const isCredit = tx.signedAmount >= 0;
-                        return (
-                          <div
-                            key={tx.id}
-                            className="p-2.5 rounded-xl bg-white dark:bg-[#12151E] border border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
-                                {translateCategory(tx.category, lang)}
-                                <span className="text-[10px] font-bold text-slate-500 ms-1.5">
-                                  ({isArabic ? 'صديق سابق' : 'Former Friend'})
-                                </span>
-                                {tx.note && <span className="text-slate-400 font-normal"> - {tx.note}</span>}
-                              </div>
-                              <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
-                                <Clock className="w-2.5 h-2.5" />
-                                <span>{formatLocalDate(tx.date, isArabic)}</span>
-                              </div>
-                            </div>
-                            <span
-                              className={`font-mono font-bold text-xs tabular-nums ${
-                                isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                              }`}
-                            >
-                              {isCredit ? '+' : '-'}
-                              {tx.originalAmount && tx.originalCurrency
-                                ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
-                                : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {filteredContacts.map((contact) => {
-            const isExpanded = expandedContactId === contact.id;
-            const friendPeerClean = isFriendContact(contact)
-              ? cleanUsername(contact.username || contact.name)
-              : '';
-            const contactTxs = effectiveTransactions.filter(
-              (tx) =>
-                isTransactionAssociatedWithContact(tx, contact, currentUsername) ||
-                Boolean(
-                  friendPeerClean &&
-                    !tx.isDirectDebt &&
-                    !(tx.isDirectCashflow && !tx.isRequestCashflow) &&
-                    !String(tx.contactId || '').toLowerCase().startsWith('c-online-local-') &&
-                    (cleanUsername(tx.senderUsername) === friendPeerClean ||
-                      cleanUsername(tx.targetUsername) === friendPeerClean)
-                )
-            );
-            const netBalance = contact.netBalanceUSD || 0;
-            const formattedNet = formatCurrencyValue(Math.abs(netBalance), currencyCode, isArabic);
-            const resolvedAvatar = resolveContactAvatar(contact, (u) => storageService.getUserProfile(u));
-
-            return (
-              <div
-                key={contact.id}
-                className="rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121622] shadow-xs overflow-hidden transition-all"
-              >
-                <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className={`w-11 h-11 rounded-2xl flex items-center justify-center text-white font-black text-base shadow-xs flex-shrink-0 overflow-hidden ${getAvatarBgClass(
-                        resolvedAvatar.avatarColor,
-                        DEFAULT_AVATAR_COLOR
-                      )}`}
-                    >
-                      {resolvedAvatar.avatarImage ? (
-                        <img src={resolvedAvatar.avatarImage} alt={contact.name} className="w-full h-full object-cover rounded-2xl" />
-                      ) : (
-                        resolvedAvatar.initial
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                          {contact.name}
-                        </h4>
-                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/25 flex-shrink-0">
-                          {isArabic ? 'مؤرشف' : 'Archived'}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
-                        {contact.archivedAt && (
-                          <span className="flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            <span>{formatLocalDate(contact.archivedAt, isArabic)}</span>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                          <span className="font-mono">
+                            {group.txs.length} {isArabic ? 'معاملة' : 'txs'}
                           </span>
-                        )}
-                        <span>•</span>
-                        <span className="font-mono">
-                          {contactTxs.length} {isArabic ? 'معاملة' : 'txs'}
-                        </span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-
-                  {/* Actions & Balance */}
-                  <div className="flex items-center gap-2 flex-shrink-0">
-                    <div className="text-right hidden sm:block">
-                      <div className="text-[10px] text-slate-400 font-medium">
-                        {netBalance > 0.01
-                          ? isArabic ? 'مدين له' : 'You owe'
-                          : netBalance < -0.01
-                          ? isArabic ? 'مدين لك' : 'Owes you'
-                          : isArabic ? '' : 'Settled'}
-                      </div>
-                      <div
-                        className={`font-mono font-bold text-xs tabular-nums ${
-                          netBalance > 0.01
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : netBalance < -0.01
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-slate-500'
-                        }`}
-                      >
-                        {formattedNet}
-                      </div>
-                    </div>
-
-                    {/* Restore Button */}
                     <button
                       type="button"
-                      onClick={() => onRestoreContact(contact.id)}
-                      className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs active:scale-95"
-                      title={isArabic ? 'استعادة من الأرشيف' : 'Restore from Archive'}
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 stroke-[2.2]" />
-                      <span>{isArabic ? 'استعادة' : 'Restore'}</span>
-                    </button>
-
-                    {/* Expand/Collapse Toggle */}
-                    <button
-                      type="button"
-                      onClick={() => setExpandedContactId(isExpanded ? null : contact.id)}
+                      onClick={() => setExpandedContactId(isGroupExpanded ? null : cardId)}
                       className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
                     >
-                      {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                      {isGroupExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                     </button>
                   </div>
+                  {isGroupExpanded && (
+                    <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
+                      <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
+                        <span>{isArabic ? 'سجلات مؤرشفة لحساب محذوف:' : 'Archived deleted-account records:'}</span>
+                        <span className="font-mono">{group.txs.length}</span>
+                      </div>
+                      <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
+                        {group.txs.map((tx) => renderArchiveTransactionRow(tx))}
+                      </div>
+                    </div>
+                  )}
                 </div>
+              );
+            })}
 
-                {/* Expanded Transactions for this contact */}
-                {isExpanded && (
-                  <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
-                    <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
-                      <span>{isArabic ? 'المعاملات المؤرشفة لهذا الشخص:' : 'Archived transactions:'}</span>
-                      <span className="font-mono">{contactTxs.length}</span>
+            {/* 2. Former-Friend Archived Groups (Restore button ONLY enabled if exact peerUserId is active friend!) */}
+            {filteredOrphanFormerGroups.map((group) => {
+              const cardId = `archive_former_friend_${group.groupKey}`;
+              const isGroupExpanded = expandedContactId === cardId;
+              const matchedActiveFriend = group.peerUserId
+                ? activeFriendUserIdsMap.get(group.peerUserId)
+                : undefined;
+              const canRestoreThisFormerFriend = Boolean(matchedActiveFriend && group.peerUserId && onRestoreFormerFriend);
+
+              return (
+                <div
+                  key={cardId}
+                  className="rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121622] shadow-xs overflow-hidden transition-all"
+                >
+                  <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-2xl flex items-center justify-center bg-slate-600 text-white font-black text-base shadow-xs flex-shrink-0">
+                        {group.peerKey.charAt(0).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">{group.peerHandle}</h4>
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-500/15 text-slate-700 dark:text-zinc-300 border border-slate-400/30 flex-shrink-0">
+                            {isArabic ? 'صديق سابق • مؤرشف ومقفل' : 'Former Friend • Archived & Locked'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                          <span className="font-mono">
+                            {group.txs.length} {isArabic ? 'معاملة' : 'txs'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      {canRestoreThisFormerFriend && (
+                        <button
+                          type="button"
+                          onClick={() => onRestoreFormerFriend?.(group.peerUserId!, group.peerKey)}
+                          className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs active:scale-95"
+                          title={
+                            isArabic
+                              ? 'استعادة ودمج السجل التاريخي مع نفس الصديق'
+                              : 'Restore & merge historical transactions with this active friend'
+                          }
+                        >
+                          <RotateCcw className="w-3.5 h-3.5 stroke-[2.2]" />
+                          <span>{isArabic ? 'استعادة' : 'Restore'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setExpandedContactId(isGroupExpanded ? null : cardId)}
+                        className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                      >
+                        {isGroupExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  {isGroupExpanded && (
+                    <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
+                      <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
+                        <span>{isArabic ? 'سجلات مؤرشفة لصديق سابق:' : 'Archived former-friend records:'}</span>
+                        <span className="font-mono">{group.txs.length}</span>
+                      </div>
+                      <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
+                        {group.txs.map((tx) => renderArchiveTransactionRow(tx))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* 3. Standard Archived Contacts & Archived Friends */}
+            {filteredContacts.map((contact) => {
+              const isExpanded = expandedContactId === contact.id;
+              const friendPeerClean = isFriendContact(contact) ? cleanUsername(contact.username || contact.name) : '';
+              const cUidClean = String(contact.userId || '').trim().toLowerCase();
+              const contactTxs = effectiveTransactions.filter((tx) => {
+                if (tx.isDeletedPeerSnapshot) return false;
+                if (tx.isFormerFriendTx) {
+                  const fUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+                  return Boolean(isFriendContact(contact) && cUidClean && fUid && fUid === cUidClean);
+                }
+                return (
+                  isTransactionAssociatedWithContact(tx, contact, currentUsername, currentUserId) ||
+                  Boolean(
+                    friendPeerClean &&
+                      !tx.isDirectDebt &&
+                      !(tx.isDirectCashflow && !tx.isRequestCashflow) &&
+                      !String(tx.contactId || '').toLowerCase().startsWith('c-online-local-') &&
+                      (() => {
+                        if (!cUidClean) return true;
+                        const sUid = String(tx.senderUserId || '').trim().toLowerCase();
+                        const tUid = String(tx.targetUserId || '').trim().toLowerCase();
+                        if (myUidClean) {
+                          const hasOtherPeerUid =
+                            (sUid && sUid !== myUidClean && sUid !== cUidClean) ||
+                            (tUid && tUid !== myUidClean && tUid !== cUidClean);
+                          return !hasOtherPeerUid;
+                        }
+                        return (!sUid && !tUid) || sUid === cUidClean || tUid === cUidClean;
+                      })() &&
+                      (cleanUsername(tx.senderUsername) === friendPeerClean ||
+                        cleanUsername(tx.targetUsername) === friendPeerClean)
+                  )
+                );
+              });
+              const netBalance = contact.netBalanceUSD || 0;
+              const formattedNet = formatCurrencyValue(Math.abs(netBalance), currencyCode, isArabic);
+              const resolvedAvatar = resolveContactAvatar(contact, (u) => storageService.getUserProfile(u));
+
+              return (
+                <div
+                  key={contact.id}
+                  className="rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121622] shadow-xs overflow-hidden transition-all"
+                >
+                  <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-11 h-11 rounded-2xl flex items-center justify-center text-white font-black text-base shadow-xs flex-shrink-0 overflow-hidden ${getAvatarBgClass(
+                          resolvedAvatar.avatarColor,
+                          DEFAULT_AVATAR_COLOR
+                        )}`}
+                      >
+                        {resolvedAvatar.avatarImage ? (
+                          <img src={resolvedAvatar.avatarImage} alt={contact.name} className="w-full h-full object-cover rounded-2xl" />
+                        ) : (
+                          resolvedAvatar.initial
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">{contact.name}</h4>
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/25 flex-shrink-0">
+                            {isArabic ? 'مؤرشف' : 'Archived'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                          {contact.archivedAt && (
+                            <span className="flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              <span>{formatLocalDate(contact.archivedAt, isArabic)}</span>
+                            </span>
+                          )}
+                          <span>•</span>
+                          <span className="font-mono">
+                            {contactTxs.length} {isArabic ? 'معاملة' : 'txs'}
+                          </span>
+                        </div>
+                      </div>
                     </div>
 
-                    {contactTxs.length === 0 ? (
-                      <p className="text-xs text-slate-400 italic py-2 text-center">
-                        {isArabic ? 'لا توجد معاملات مسجلة' : 'No transactions recorded'}
-                      </p>
-                    ) : (
-                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                        {contactTxs.map((tx) => {
-                          const isCredit = tx.signedAmount >= 0;
-                          const isDirectCashflow = Boolean(tx.isDirectCashflow);
-                          const isDirectDebt = Boolean(tx.isDirectDebt);
-                          const isRequestCashflow = Boolean(tx.isRequestCashflow);
-                          const hasPeerUser = Boolean(
-                            (tx.targetUsername && tx.targetUsername.trim().length > 0) ||
-                            (tx.senderUsername && tx.senderUsername.trim().length > 0)
-                          );
-                          const isFriend = !isDirectCashflow && !isDirectDebt && (hasPeerUser || isRequestCashflow || (tx.contactName && tx.contactName.startsWith('@')));
-
-                          const isIncome = tx.flowType === 'INCOME' || (isDirectCashflow && tx.signedAmount > 0);
-                          const isExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && tx.signedAmount < 0);
-                          const hasTerm = typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0;
-
-                          let badgeText = '';
-                          let badgeColor = '';
-
-                          if (isExpense) {
-                            badgeColor = 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
-                            if (isFriend) {
-                              badgeText = isArabic
-                                ? (hasTerm ? 'طلب سداد المصروف بأجل ⏳' : 'طلب سداد المصروف من دون أجل')
-                                : (hasTerm ? 'Expense Request (Dated) ⏳' : 'Expense Request (Undated)');
-                            } else {
-                              badgeText = isArabic
-                                ? (hasTerm ? 'مصروف مباشر بأجل ⏳' : 'مصروف مباشر من دون أجل')
-                                : (hasTerm ? 'Direct Expense (Dated) ⏳' : 'Direct Expense (Undated)');
-                            }
-                          } else if (isIncome) {
-                            badgeColor = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
-                            if (isFriend) {
-                              badgeText = isArabic
-                                ? (hasTerm ? 'طلب استلام عائد بأجل ⏳' : 'طلب استلام عائد من دون أجل')
-                                : (hasTerm ? 'Income Request (Dated) ⏳' : 'Income Request (Undated)');
-                            } else {
-                              badgeText = isArabic
-                                ? (hasTerm ? 'عائد مباشر بأجل ⏳' : 'عائد مباشر من دون أجل')
-                                : (hasTerm ? 'Direct Income (Dated) ⏳' : 'Direct Income (Undated)');
-                            }
-                          } else if (!isCredit) {
-                            badgeColor = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
-                            if (isFriend) {
-                              badgeText = isArabic
-                                ? (hasTerm ? 'طلب دين لك بأجل ⏳' : 'طلب دين لك من دون أجل')
-                                : (hasTerm ? 'Debt Request (Owed to You) ⏳' : 'Debt Request (Owed to You)');
-                            } else {
-                              badgeText = isArabic
-                                ? (hasTerm ? 'دين مباشر لك بأجل ⏳' : 'دين مباشر لك من دون أجل')
-                                : (hasTerm ? 'Direct Debt (Owed to You) ⏳' : 'Direct Debt (Owed to You)');
-                            }
-                          } else {
-                            badgeColor = 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
-                            if (isFriend) {
-                              badgeText = isArabic
-                                ? (hasTerm ? 'طلب دين عليك بأجل ⏳' : 'طلب دين عليك من دون أجل')
-                                : (hasTerm ? 'Debt Request (You Owe) ⏳' : 'Debt Request (You Owe)');
-                            } else {
-                              badgeText = isArabic
-                                ? (hasTerm ? 'دين مباشر عليك بأجل ⏳' : 'دين مباشر عليك من دون أجل')
-                                : (hasTerm ? 'Direct Debt (You Owe) ⏳' : 'Direct Debt (You Owe)');
-                            }
-                          }
-
-                          return (
-                            <div
-                              key={tx.id}
-                              className="p-2.5 rounded-xl bg-white dark:bg-[#12151E] border border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
-                                  {translateCategory(tx.category, lang)}
-                                  {tx.isDeletedPeerSnapshot && (
-                                    <span className="text-[10px] font-bold text-slate-500 ms-1.5">
-                                      ({getTransactionCounterpartyDisplayName(tx, isArabic)})
-                                    </span>
-                                  )}
-                                  {tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && (
-                                    <span className="text-[10px] font-bold text-slate-500 ms-1.5">
-                                      ({isArabic ? 'صديق سابق' : 'Former Friend'})
-                                    </span>
-                                  )}
-                                  {tx.note && <span className="text-slate-400 font-normal"> - {tx.note}</span>}
-                                </div>
-                                <div className="my-1">
-                                  <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${badgeColor}`}>
-                                    {hasTerm && <Clock className="w-2.5 h-2.5" />}
-                                    <span>{badgeText}</span>
-                                  </span>
-                                </div>
-                                <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
-                                  <Clock className="w-2.5 h-2.5" />
-                                  <span>{formatLocalDate(tx.date, isArabic)}</span>
-                                </div>
-                              </div>
-                              <span
-                                className={`font-mono font-bold text-xs tabular-nums ${
-                                  isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                                }`}
-                              >
-                                {isCredit ? '+' : '-'}
-                                {tx.originalAmount && tx.originalCurrency
-                                  ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
-                                  : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}
-                              </span>
-                            </div>
-                          );
-                        })}
+                    {/* Actions & Balance */}
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      <div className="text-right hidden sm:block">
+                        <div className="text-[10px] text-slate-400 font-medium">
+                          {netBalance > 0.01
+                            ? isArabic
+                              ? 'مدين له'
+                              : 'You owe'
+                            : netBalance < -0.01
+                            ? isArabic
+                              ? 'مدين لك'
+                              : 'Owes you'
+                            : isArabic
+                            ? ''
+                            : 'Settled'}
+                        </div>
+                        <div
+                          className={`font-mono font-bold text-xs tabular-nums ${
+                            netBalance > 0.01
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : netBalance < -0.01
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {formattedNet}
+                        </div>
                       </div>
-                    )}
 
+                      {/* Restore Button */}
+                      <button
+                        type="button"
+                        onClick={() => onRestoreContact(contact.id)}
+                        className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs active:scale-95"
+                        title={isArabic ? 'استعادة من الأرشيف' : 'Restore from Archive'}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 stroke-[2.2]" />
+                        <span>{isArabic ? 'استعادة' : 'Restore'}</span>
+                      </button>
+
+                      {/* Expand/Collapse Toggle */}
+                      <button
+                        type="button"
+                        onClick={() => setExpandedContactId(isExpanded ? null : contact.id)}
+                        className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                      >
+                        {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                      </button>
+                    </div>
                   </div>
-                )}
-              </div>
-            );
-          })}
+
+                  {/* Expanded Transactions for this contact */}
+                  {isExpanded && (
+                    <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
+                      <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
+                        <span>{isArabic ? 'المعاملات المؤرشفة لهذا الشخص:' : 'Archived transactions:'}</span>
+                        <span className="font-mono">{contactTxs.length}</span>
+                      </div>
+
+                      {contactTxs.length === 0 ? (
+                        <p className="text-xs text-slate-400 italic py-2 text-center">
+                          {isArabic ? 'لا توجد معاملات مسجلة' : 'No transactions recorded'}
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
+                          {contactTxs.map((tx) => renderArchiveTransactionRow(tx))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </>
         )}
       </div>

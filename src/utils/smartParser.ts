@@ -392,8 +392,10 @@ export function generateTransactionWhatsAppMessage(
   contactName?: string,
   isArabic: boolean = false
 ): string {
+  const deletedLabel = isArabic ? 'الحساب محذوف' : 'Deleted Account';
+  const cleanDeletedUser = String(tx.deletedPeerUsername || '').trim().toLowerCase().replace(/^@+/, '');
   const rawName = tx.isDeletedPeerSnapshot
-    ? (tx.deletedPeerDisplayLabel || (isArabic ? 'حساب محذوف' : 'Deleted Account'))
+    ? (cleanDeletedUser ? `@${cleanDeletedUser} (${deletedLabel})` : (tx.deletedPeerDisplayLabel || deletedLabel))
     : (contactName || tx.contactName || '');
   const cleanedName = String(rawName)
     .replace(/<[^>]+>/g, '')

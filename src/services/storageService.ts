@@ -6,6 +6,7 @@
 
 import { Contact, Transaction, CurrencyCode, Language, UserAccount, AppSyncMode } from '../types';
 import {
+  generateRandomAccountId,
   isFriendContact,
   pruneExpiredPendingRequests,
   pruneRolling24hContactTimestamps,
@@ -762,13 +763,17 @@ export const storageService = {
       const cId = (c.id || '').toLowerCase();
       const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
       const cUser = (c.username || '').toLowerCase().replace(/^@+/, '');
+      const cUid = String(c.userId || '').trim().toLowerCase();
       const cIsFriend = isFriendContact(c);
       const cKind = cIsFriend ? 'friend' : 'local';
       if (c.isArchived === false) {
         return { ...c, mode: 'ONLINE' as AppSyncMode, isArchived: false, archivedAt: undefined };
       }
       const archivedByKey = cId
-        ? activeArchivedKeys.has(cId) || (cIsFriend && Boolean(cUser) && activeArchivedKeys.has(`friend-user:${cUser}`))
+        ? activeArchivedKeys.has(cId) ||
+          (cIsFriend && cUid
+            ? activeArchivedKeys.has(`friend-uid:${cUid}`)
+            : (cIsFriend && Boolean(cUser) && activeArchivedKeys.has(`friend-user:${cUser}`)))
         : Boolean(cName) && activeArchivedKeys.has(`${cKind}:${cName}`);
       if (c.isArchived || archivedByKey) {
         return { ...c, mode: 'ONLINE' as AppSyncMode, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
@@ -1228,7 +1233,7 @@ export const storageService = {
     }
 
     const newAccount: UserAccount = {
-      id: accountData.id || `acc_${Date.now()}`,
+      id: accountData.id || generateRandomAccountId('usr', accounts.map((a) => a.id)),
       name: accountData.name,
       username: accountData.username,
       email: accountData.email,
@@ -1295,6 +1300,9 @@ export const storageService = {
 
   deleteAccount(id: string): UserAccount {
     const accounts = this.getAccounts();
+    const currentActiveId = safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID) || accounts.find((a) => a?.isCurrent)?.id || '';
+    const deletedIdx = accounts.findIndex((a) => a && a.id === id);
+
     if (accounts.length === 0) {
       const def = this.createDefaultAccount();
       this.saveAccounts([def]);
@@ -1317,10 +1325,19 @@ export const storageService = {
       safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, def.id);
       return def;
     }
-    filtered[0].isCurrent = true;
-    this.saveAccounts(filtered);
-    safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, filtered[0].id);
-    return filtered[0];
+    const wasActiveDeleted = deletedIdx !== -1 && (id === currentActiveId || Boolean(accounts[deletedIdx]?.isCurrent));
+    let nextActive: UserAccount;
+    if (!wasActiveDeleted) {
+      nextActive = filtered.find((a) => a.id === currentActiveId) || filtered.find((a) => a.isCurrent) || filtered[0];
+    } else {
+      // Transition to the immediately older account by browser addition order (or earliest remaining if first was deleted)
+      const olderIdx = deletedIdx > 0 ? Math.min(deletedIdx - 1, filtered.length - 1) : 0;
+      nextActive = filtered[olderIdx];
+    }
+    const nextList = filtered.map((a) => ({ ...a, isCurrent: a.id === nextActive.id }));
+    this.saveAccounts(nextList);
+    safeLocalStorageSet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID, nextActive.id);
+    return { ...nextActive, isCurrent: true };
   },
 
   /**

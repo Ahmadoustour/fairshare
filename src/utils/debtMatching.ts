@@ -86,7 +86,7 @@ export function isLocalContact(c: any): boolean {
   return !isFriendContact(c);
 }
 
-function createUuidV4(): string {
+export function createUuidV4(): string {
   try {
     const gCrypto = typeof globalThis !== 'undefined' ? (globalThis as any).crypto : undefined;
     if (gCrypto && typeof gCrypto.randomUUID === 'function') {
@@ -109,6 +109,51 @@ function createUuidV4(): string {
     return s.slice(0, len);
   };
   return `${hexChunk(8)}-${hexChunk(4)}-4${hexChunk(3)}-${(8 + Math.floor(Math.random() * 4)).toString(16)}${hexChunk(3)}-${hexChunk(12)}`;
+}
+
+/**
+ * Generates a cryptographically random, non-sequential, globally unique transaction ID.
+ */
+export function generateRandomTransactionId(
+  prefix: 'tx' | 'tx-settle' | 'tx-waiver' | 'tx_mirror' | 'tx_netting' = 'tx',
+  existingIds?: Iterable<string>
+): string {
+  const existingSet = new Set<string>();
+  if (existingIds) {
+    for (const id of existingIds) {
+      if (id) existingSet.add(String(id).trim().toLowerCase());
+    }
+  }
+  const normalizedPrefix = prefix === 'tx_mirror' ? 'tx_mirror_' : prefix === 'tx_netting' ? 'tx_netting_' : `${prefix}-`;
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = `${normalizedPrefix}${createUuidV4()}`;
+    if (!existingSet.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  return `${normalizedPrefix}${createUuidV4()}-${createUuidV4().slice(0, 8)}`;
+}
+
+/**
+ * Generates a cryptographically random, non-sequential, globally unique user/account ID.
+ */
+export function generateRandomAccountId(
+  prefix: 'usr' | 'acc' | 'acc_sub' = 'usr',
+  existingIds?: Iterable<string>
+): string {
+  const existingSet = new Set<string>();
+  if (existingIds) {
+    for (const id of existingIds) {
+      if (id) existingSet.add(String(id).trim().toLowerCase());
+    }
+  }
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = `${prefix}-${createUuidV4()}`;
+    if (!existingSet.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  return `${prefix}-${createUuidV4()}-${createUuidV4().slice(0, 8)}`;
 }
 
 /**
@@ -170,7 +215,18 @@ export function getTransactionCounterpartyDisplayName(
   isArabic: boolean = true
 ): string {
   if (tx?.isDeletedPeerSnapshot) {
-    return tx.deletedPeerDisplayLabel || (isArabic ? 'حساب محذوف' : 'Deleted Account');
+    const label = isArabic ? 'الحساب محذوف' : 'Deleted Account';
+    const cleanDeleted = cleanUsername(
+      tx.deletedPeerUsername ||
+        (tx.contactName &&
+        !['حساب محذوف', 'الحساب محذوف', 'deleted account'].includes(cleanUsername(tx.contactName))
+          ? tx.contactName
+          : '')
+    );
+    if (cleanDeleted) {
+      return `@${cleanDeleted} (${label})`;
+    }
+    return tx.deletedPeerDisplayLabel || (isArabic ? 'الحساب محذوف' : 'Deleted Account');
   }
   return tx?.contactName || '';
 }
@@ -218,6 +274,8 @@ export function isTransactionForContact(
   // Frozen deleted-account snapshots NEVER associate with any active friend or local contact
   // (prevents 100% of collisions if a new user re-registers the old username).
   if (tx.isDeletedPeerSnapshot) return false;
+  // Former-friend archived transactions remain isolated in Archive until explicitly restored by exact peer userId
+  if (tx.isFormerFriendTx) return false;
 
   const isDated = Boolean(tx.dueDate && String(tx.dueDate).trim().length > 0);
   if (!isDated && (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')) return false;
@@ -375,6 +433,7 @@ export function isTransactionAssociatedWithContact(
 ): boolean {
   if (!tx || !contact) return false;
   if (tx.isDeletedPeerSnapshot) return false;
+  if (tx.isFormerFriendTx) return false;
 
   const cId = String(contact.id || '').trim().toLowerCase();
   const txContactId = String(tx.contactId || '').trim().toLowerCase();
@@ -2157,6 +2216,7 @@ export function deduplicateContactsForCategory(
       !tx ||
       tx.isDeletedPeerSnapshot ||
       tx.isFormerFriendTx ||
+      tx.isArchived ||
       !isTransactionOnline(tx) ||
       tx.settled ||
       tx.isDirectCashflow ||
@@ -2314,6 +2374,54 @@ export function requiresPeerModificationApproval(
     Boolean(tx.targetUsername) &&
     (previewDelta > 0.001 || (!isCreditor && previewDelta < -0.001))
   );
+}
+
+/**
+ * Computes total archived persons count consistently across navigation badges and ArchiveView:
+ * archived contact cards + unique deleted-account groups + unique unmerged former-friend groups.
+ */
+export function computeArchivePersonsCount(
+  archivedContacts: Contact[] = [],
+  transactions: Transaction[] = [],
+  currentUsername?: string | null,
+  currentUserId?: string | null
+): number {
+  const archivedFriendUserIds = new Set<string>();
+  for (const c of archivedContacts || []) {
+    if (!c || !isFriendContact(c)) continue;
+    const uid = String(c.userId || '').trim().toLowerCase();
+    if (uid) archivedFriendUserIds.add(uid);
+  }
+
+  const deletedKeys = new Set<string>();
+  const formerKeys = new Set<string>();
+  for (const tx of transactions || []) {
+    if (!tx || !isTransactionOnline(tx)) continue;
+    if (tx.isDeletedPeerSnapshot) {
+      if (
+        !tx.isArchived &&
+        (archivedContacts || []).some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername, currentUserId))
+      ) {
+        continue;
+      }
+      const deletedUid = String(tx.deletedPeerUserId || '').trim().toLowerCase();
+      const rawContactClean = cleanUsername(tx.contactName);
+      const isGenericLabel = ['حساب محذوف', 'الحساب محذوف', 'deleted account', ''].includes(rawContactClean);
+      const peerUsername = cleanUsername(tx.deletedPeerUsername || (!isGenericLabel ? rawContactClean : ''));
+      const groupKey = deletedUid || (peerUsername ? `user:${peerUsername}` : 'deleted_unknown');
+      deletedKeys.add(groupKey);
+      continue;
+    }
+    if (tx.isArchived && tx.isFormerFriendTx) {
+      const peerUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+      if (peerUid && archivedFriendUserIds.has(peerUid)) continue;
+      const peerKey = cleanUsername(tx.formerFriendUsername || tx.targetUsername || tx.senderUsername || tx.contactName) || 'former_friend';
+      const groupKey = peerUid || `handle:${peerKey}`;
+      formerKeys.add(groupKey);
+    }
+  }
+
+  return (archivedContacts?.length || 0) + deletedKeys.size + formerKeys.size;
 }
 
 

@@ -74,6 +74,7 @@ interface ContactCardListProps {
   walletCurrency?: CurrencyCode;
   viewCategory?: ContactsViewCategory;
   onViewCategoryChange?: (category: ContactsViewCategory) => void;
+  initialExpandedContactId?: string | null;
 }
 
 export const ContactCardList: React.FC<ContactCardListProps> = ({
@@ -103,6 +104,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   walletCurrency,
   viewCategory: controlledViewCategory,
   onViewCategoryChange,
+  initialExpandedContactId = null,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -111,7 +113,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   const [contactSearchQuery, setContactSearchQuery] = useState('');
 
   // Track expanded contact
-  const [expandedContactId, setExpandedContactId] = useState<string | null>(null);
+  const [expandedContactId, setExpandedContactId] = useState<string | null>(initialExpandedContactId);
 
   // Settle confirmation modal
   const [settleTarget, setSettleTarget] = useState<{
@@ -777,7 +779,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                 ? (isArabic ? 'طلب تصفية الحساب' : 'Request Account Settlement')
                                 : (isArabic ? 'تصفية الحساب' : 'Settle Account');
 
-                                return (
+                              return (
                                 <div className="flex items-center gap-1.5">
                                   <button
                                     onClick={() => setSettleTarget({ contact, netBalance: net })}
@@ -786,21 +788,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                     <CheckCircle className="w-3 h-3 stroke-[2.5]" />
                                     <span>{buttonLabel}</span>
                                   </button>
-                                  {isOnlineFriend && onUnfriendPeer && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setUnfriendError(null);
-                                        setFriendToUnfriend(contact);
-                                      }}
-                                      className="py-1 px-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25 font-semibold text-xs flex items-center gap-1 transition-all cursor-pointer"
-                                      title={isArabic ? 'إلغاء الصداقة المتبادل (يشترط تصفية الرصيد 0.00)' : 'Mutual Unfriend (requires 0.00 balance)'}
-                                    >
-                                      <UserMinus className="w-3 h-3 stroke-[2.2]" />
-                                      <span>{isArabic ? 'إلغاء الصداقة' : 'Unfriend'}</span>
-                                    </button>
-                                  )}
                                 </div>
                               );
                             })()}
@@ -822,7 +809,20 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                 <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
                               </button>
                             )}
-                            {activeSyncMode === 'ONLINE' && isFriendContact(contact) && !isLocalContact(contact) && !contact.isOnlineLocal && onUnfriendPeer && (
+                            {activeSyncMode === 'ONLINE' &&
+                              isFriendContact(contact) &&
+                              !isLocalContact(contact) &&
+                              !contact.isOnlineLocal &&
+                              onUnfriendPeer &&
+                              !contactTxs.some(
+                                (tx) =>
+                                  tx &&
+                                  (tx.status === 'PENDING_APPROVAL' ||
+                                    Boolean(tx.pendingSettlement) ||
+                                    Boolean(tx.pendingAmountModification) ||
+                                    Boolean(tx.pendingExtension) ||
+                                    (Boolean(tx.dueDate) && !tx.settled && tx.status !== 'REJECTED'))
+                              ) && (
                               <button
                                 type="button"
                                 onClick={(e) => {

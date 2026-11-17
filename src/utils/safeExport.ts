@@ -52,18 +52,17 @@ export function buildSafePreDeleteBackupPayload(
   }));
 
   const sanitizedTxs = (transactions || []).map((t) => {
+    const deletedLabel = isArabic ? 'الحساب محذوف' : 'Deleted Account';
+    const cleanDeletedU = String(t.deletedPeerUsername || '').trim().toLowerCase().replace(/^@+/, '');
+    const deletedDisplay = cleanDeletedU ? `@${cleanDeletedU} (${deletedLabel})` : deletedLabel;
     let safeNote = t.note;
     if (t.isDeletedPeerSnapshot && typeof safeNote === 'string' && safeNote) {
-      const deletedLabel = isArabic ? 'حساب محذوف' : 'Deleted Account';
       safeNote = safeNote
         .replace(/^\[(?:من|معاملة من)\s+@?[^\]]+\]\s*/i, '')
-        .replace(/@[a-zA-Z0-9_.]+/g, deletedLabel)
         .trim() || undefined;
     }
     return {
-      contactName: t.isDeletedPeerSnapshot
-        ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
-        : t.contactName,
+      contactName: t.isDeletedPeerSnapshot ? deletedDisplay : t.contactName,
       amount: t.originalAmount ?? Math.abs(t.signedAmount || 0),
       currency: t.originalCurrency || 'USD',
       flowType: t.flowType,

@@ -2510,8 +2510,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                     {isArabic
-                      ? `سيتم حذف حساب "${accountToDelete.name}" بالكامل من السيرفر وكافة الأجهزة وإبطال الجلسات فوراً. لن يتم الاحتفاظ بأي أرشيف لك، بينما ستبقى معاملاتك عند الطرف الآخر مقفلة باسم «حساب محذوف».`
-                      : `Permanently deletes "${accountToDelete.name}" from servers & all devices with immediate logout. No personal archive is kept; counterparty records remain frozen as «Deleted Account».`}
+                      ? `سيتم حذف حساب "${accountToDelete.name}" فقط من السيرفر وكافة الأجهزة وإبطال جلساته فوراً دون المساس ببقية الحسابات المسجلة. بينما ستبقى معاملاتك عند الطرف الآخر مؤرشفة ومقفلة باسم المستخدم وبجانبه «الحساب محذوف».`
+                      : `Permanently deletes only "${accountToDelete.name}" from servers & all devices without affecting other accounts. Counterparty records remain archived & locked with username alongside «Deleted Account».`}
                   </p>
                 </div>
 
@@ -2528,7 +2528,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 {delPreflightLoading ? (
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>{isArabic ? 'جارٍ فحص الديون والطلبات عبر كافة الحسابات الفرعية...' : 'Checking balances & pending requests across all sub-accounts...'}</span>
+                    <span>{isArabic ? 'جارٍ فحص الديون والطلبات المفتوحة لهذا الحساب...' : 'Checking balances & pending requests for this account...'}</span>
                   </div>
                 ) : delPreflight && !delPreflight.canDelete ? (
                   <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-1.5 text-start">

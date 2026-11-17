@@ -89,7 +89,9 @@ import {
   resolveCategoryAfterContactCreation,
   generateRandomLocalContactId,
   generateRandomFriendContactId,
+  generateRandomTransactionId,
   isTransactionImmutableHistoryRecord,
+  computeArchivePersonsCount,
 } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -819,6 +821,12 @@ export default function App() {
                   if (fUser && !friendsSet.has(fUser)) {
                     return false;
                   }
+                  const prof = fUser ? profilesMap.get(fUser) : undefined;
+                  const cUid = String(c.userId || '').trim().toLowerCase();
+                  const pUid = String(prof?.id || '').trim().toLowerCase();
+                  if (cUid && pUid && cUid !== pUid) {
+                    return false;
+                  }
                 }
                 return true;
               });
@@ -849,12 +857,14 @@ export default function App() {
               }
 
               for (const friendName of sanitizedFriends) {
-                const friendIdx = nextContacts.findIndex(
-                  (c) =>
-                    isFriendContact(c) &&
-                    String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === friendName
-                );
                 const prof = profilesMap.get(friendName);
+                const pUid = String(prof?.id || '').trim().toLowerCase();
+                const friendIdx = nextContacts.findIndex((c) => {
+                  if (!isFriendContact(c)) return false;
+                  const cUid = String(c.userId || '').trim().toLowerCase();
+                  if (cUid && pUid) return cUid === pUid;
+                  return String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '') === friendName;
+                });
                 if (friendIdx === -1) {
                   const mintedFriendId = generateRandomFriendContactId(nextContacts.map((c) => c.id));
                   storageService.clearDeletedContact(mintedFriendId, friendName, activeAccount.id, activeAccount.mode);
@@ -971,6 +981,11 @@ export default function App() {
   const archivedContacts = useMemo(
     () => (contacts || []).filter((c) => Boolean(c.isArchived) && isContactOnline(c)),
     [contacts]
+  );
+
+  const totalArchivedCount = useMemo(
+    () => computeArchivePersonsCount(archivedContacts, transactions, authUser?.username, authUser?.id || activeAccount?.id),
+    [archivedContacts, transactions, authUser?.username, authUser?.id, activeAccount?.id]
   );
 
   // Helper: recalculate contacts' net debt balances strictly from confirmed active debt transactions
@@ -2099,6 +2114,12 @@ export default function App() {
                   (ntx.settlementRequestTimestamps?.length || 0) !== (match.settlementRequestTimestamps?.length || 0) ||
                   (ntx.reminderCount || 0) !== (match.reminderCount || 0) ||
                   ntx.lastReminderSentAt !== match.lastReminderSentAt ||
+                  Boolean(ntx.isArchived) !== Boolean(match.isArchived) ||
+                  Boolean(ntx.isFormerFriendTx) !== Boolean(match.isFormerFriendTx) ||
+                  Boolean(ntx.isDeletedPeerSnapshot) !== Boolean(match.isDeletedPeerSnapshot) ||
+                  Boolean(ntx.isImmutable) !== Boolean(match.isImmutable) ||
+                  ntx.deletedPeerUserId !== match.deletedPeerUserId ||
+                  ntx.formerFriendPeerUserId !== match.formerFriendPeerUserId ||
                   JSON.stringify(ntx.pendingAmountModification) !== JSON.stringify(match.pendingAmountModification) ||
                   (ntx.amountModificationHistory?.length || 0) !== (match.amountModificationHistory?.length || 0) ||
                   JSON.stringify(ntx.reasons || []) !== JSON.stringify(match.reasons || []))
@@ -3092,7 +3113,7 @@ export default function App() {
 
     const newTx: Transaction = {
       ...txData,
-      id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      id: generateRandomTransactionId('tx', transactions.map((t) => t.id)),
       contactId: matchedContact?.id || txData.contactId,
       mode: 'ONLINE',
       status: ((!isDirect || isRequestCashflow) && !isDirectDebt) ? 'PENDING_APPROVAL' : 'CONFIRMED',
@@ -4095,7 +4116,7 @@ export default function App() {
       const settleNowIso = new Date(settleNowMs).toISOString();
 
       const settlementTx: Transaction = {
-        id: `tx-settle-${Date.now()}`,
+        id: generateRandomTransactionId('tx-settle', transactions.map((t) => t.id)),
         originalTxId: candidateDebt?.originalTxId || candidateDebt?.id,
         debtTransactionId: candidateDebt?.id,
         contactId: contact.id,
@@ -4661,7 +4682,7 @@ export default function App() {
       };
 
       const settlementTx: Transaction = {
-        id: `tx-settle-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        id: generateRandomTransactionId('tx-settle', transactions.map((t) => t.id)),
         originalTxId: tx.originalTxId || tx.id,
         debtTransactionId: tx.id,
         contactId: targetContact?.id || tx.contactId,
@@ -5330,30 +5351,61 @@ export default function App() {
       return;
     }
 
+    const targetUserIdClean = String(targetContact.userId || '').trim().toLowerCase();
+    const isTargetFriendArchive = isFriendContact(targetContact);
     const nowIso = new Date().toISOString();
     const updatedContacts = contacts.map((c) => {
       const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
-      const isSameKind = isFriendContact(targetContact) ? isFriendContact(c) : !isFriendContact(c);
+      const cUid = String(c.userId || '').trim().toLowerCase();
+      const isSameKind = isTargetFriendArchive ? isFriendContact(c) : !isFriendContact(c);
       const isMatch =
         c.id === contactId ||
-        (isFriendContact(targetContact) && isSameKind && targetUserClean && cUserClean === targetUserClean);
+        (isTargetFriendArchive &&
+          isSameKind &&
+          ((targetUserIdClean && cUid) ? cUid === targetUserIdClean : Boolean(targetUserClean && cUserClean === targetUserClean)));
       return isMatch ? { ...c, isArchived: true, archivedAt: c.archivedAt || nowIso } : c;
     });
     contactsRef.current = updatedContacts;
     setContacts(updatedContacts);
     storageService.trackArchivedContactKey(contactId, activeAccount.id);
-    if (isFriendContact(targetContact) && targetUserClean) {
+    if (isTargetFriendArchive && targetUserIdClean) {
+      storageService.trackArchivedContactKey(`friend-uid:${targetUserIdClean}`, activeAccount.id);
+    } else if (isTargetFriendArchive && targetUserClean) {
       storageService.trackArchivedContactKey(`friend-user:${targetUserClean}`, activeAccount.id);
     }
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
-    // Also mark its transactions as archived (isolated strictly by contactId / exact association)
+    // Also mark its transactions as archived AND merge any prior former-friend records ONLY matching exact peer userId
+    // (never matches deleted-peer snapshots or different userIds that registered the same username)
     const updatedTxs = transactions.map((tx) => {
-      const isMatch =
+      const isDirectMatch =
         tx.contactId === contactId ||
         (!tx.contactId &&
           isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id));
-      return isMatch ? { ...tx, isArchived: true, archivedAt: tx.archivedAt || nowIso } : tx;
+      const fUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+      const sUid = String(tx.senderUserId || '').trim().toLowerCase();
+      const tUid = String(tx.targetUserId || '').trim().toLowerCase();
+      const isExactFormerMatch = Boolean(
+        isTargetFriendArchive &&
+        targetUserIdClean &&
+        tx.isFormerFriendTx &&
+        !tx.isDeletedPeerSnapshot &&
+        (fUid === targetUserIdClean || (!fUid && (sUid === targetUserIdClean || tUid === targetUserIdClean)))
+      );
+      if (isExactFormerMatch) {
+        const mergedTx: Transaction = {
+          ...tx,
+          isArchived: true,
+          archivedAt: tx.archivedAt || nowIso,
+          contactId,
+          updatedAt: nowIso,
+        };
+        delete mergedTx.isFormerFriendTx;
+        delete mergedTx.formerFriendUsername;
+        delete mergedTx.formerFriendPeerUserId;
+        return mergedTx;
+      }
+      return isDirectMatch ? { ...tx, isArchived: true, archivedAt: tx.archivedAt || nowIso } : tx;
     });
     transactionsRef.current = updatedTxs;
     setTransactions(updatedTxs);
@@ -5373,30 +5425,84 @@ export default function App() {
     if (!targetContact) return;
 
     const targetUserClean = (targetContact.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const targetUserIdClean = String(targetContact.userId || '').trim().toLowerCase();
+    const isTargetFriend = isFriendContact(targetContact);
 
-    const updatedContacts = contacts.map((c) => {
-      const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
-      const isSameKind = isFriendContact(targetContact) ? isFriendContact(c) : !isFriendContact(c);
-      const isMatch =
-        c.id === contactId ||
-        (isFriendContact(targetContact) && isSameKind && targetUserClean && cUserClean === targetUserClean);
-      return isMatch ? { ...c, isArchived: false, archivedAt: undefined } : c;
-    });
+    // Check if an active non-archived friend card already exists for the same peer (merge into single card cleanly)
+    const existingActiveDuplicate = isTargetFriend
+      ? contacts.find((c) => {
+          if (!c || c.id === contactId || c.isArchived || !isFriendContact(c)) return false;
+          const cUid = String(c.userId || '').trim().toLowerCase();
+          if (targetUserIdClean && cUid) return cUid === targetUserIdClean;
+          const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
+          return Boolean(targetUserClean && cUserClean === targetUserClean);
+        })
+      : undefined;
+
+    const canonicalSurvivingCardId = existingActiveDuplicate ? existingActiveDuplicate.id : contactId;
+
+    const updatedContacts = contacts
+      .filter((c) => !(existingActiveDuplicate && c.id === contactId))
+      .map((c) => {
+        const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
+        const cUid = String(c.userId || '').trim().toLowerCase();
+        const isSameKind = isTargetFriend ? isFriendContact(c) : !isFriendContact(c);
+        const isMatch =
+          c.id === canonicalSurvivingCardId ||
+          c.id === contactId ||
+          (isTargetFriend &&
+            isSameKind &&
+            ((targetUserIdClean && cUid && cUid === targetUserIdClean) ||
+              (!targetUserIdClean && targetUserClean && cUserClean === targetUserClean)));
+        return isMatch ? { ...c, isArchived: false, archivedAt: undefined } : c;
+      });
     contactsRef.current = updatedContacts;
     setContacts(updatedContacts);
     storageService.untrackArchivedContactKey(contactId, activeAccount.id);
-    if (isFriendContact(targetContact) && targetUserClean) {
+    if (isTargetFriend && targetUserIdClean) {
+      storageService.untrackArchivedContactKey(`friend-uid:${targetUserIdClean}`, activeAccount.id);
+    }
+    if (isTargetFriend && targetUserClean) {
       storageService.untrackArchivedContactKey(`friend-user:${targetUserClean}`, activeAccount.id);
     }
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
-    // Also restore its transactions
+    // Also restore & merge its transactions (including any former-friend records matching exact userId) cleanly using original dates
     const updatedTxs = transactions.map((tx) => {
       const isMatch =
         tx.contactId === contactId ||
         (!tx.contactId &&
           isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id));
-      return isMatch ? { ...tx, isArchived: false, archivedAt: undefined } : tx;
+      const fUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+      const sUid = String(tx.senderUserId || '').trim().toLowerCase();
+      const tUid = String(tx.targetUserId || '').trim().toLowerCase();
+      const isExactFormerMatch = Boolean(
+        isTargetFriend &&
+        targetUserIdClean &&
+        tx.isFormerFriendTx &&
+        !tx.isDeletedPeerSnapshot &&
+        (fUid === targetUserIdClean || (!fUid && (sUid === targetUserIdClean || tUid === targetUserIdClean)))
+      );
+      if (isExactFormerMatch) {
+        const nextTx: Transaction = {
+          ...tx,
+          isArchived: false,
+          archivedAt: undefined,
+          contactId: canonicalSurvivingCardId,
+        };
+        delete nextTx.isFormerFriendTx;
+        delete nextTx.formerFriendUsername;
+        delete nextTx.formerFriendPeerUserId;
+        return nextTx;
+      }
+      return isMatch
+        ? {
+            ...tx,
+            isArchived: false,
+            archivedAt: undefined,
+            contactId: canonicalSurvivingCardId,
+          }
+        : tx;
     });
     transactionsRef.current = updatedTxs;
     setTransactions(updatedTxs);
@@ -5408,6 +5514,70 @@ export default function App() {
       isArabic
         ? `✓ تم استعادة "${targetContact.name}" من الأرشيف إلى الشاشة الرئيسية بنجاح`
         : `✓ Restored "${targetContact.name}" from Archive to main list`
+    );
+  };
+
+  const handleRestoreFormerFriend = (formerPeerUserId: string, peerHandle?: string) => {
+    const cleanTargetUid = String(formerPeerUserId || '').trim().toLowerCase();
+    if (!cleanTargetUid) {
+      showToast(
+        isArabic
+          ? 'لا يمكن استعادة معاملات صديق سابق إلا بعد إعادة إرسال وقبول طلب الصداقة مع نفس الحساب'
+          : 'Former-friend history can only be restored after re-friending the exact same account'
+      );
+      return;
+    }
+
+    const activeFriendCard = (contactsRef.current || []).find((c) => {
+      if (!c || c.isArchived || !isFriendContact(c)) return false;
+      const cUid = String(c.userId || '').trim().toLowerCase();
+      return Boolean(cUid && cUid === cleanTargetUid);
+    });
+
+    if (!activeFriendCard) {
+      showToast(
+        isArabic
+          ? 'يجب أن يكون نفس الصديق مضافاً ومقبولاً في قائمة الأصدقاء أولاً لاستعادة سجله'
+          : 'Re-add and accept this exact friend first to restore their archived history'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let restoredCount = 0;
+    const updatedTxs = (transactionsRef.current || []).map((tx) => {
+      if (!tx || !tx.isFormerFriendTx || tx.isDeletedPeerSnapshot) return tx;
+      const fUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+      const sUid = String(tx.senderUserId || '').trim().toLowerCase();
+      const tUid = String(tx.targetUserId || '').trim().toLowerCase();
+      const matchesExactPeerUid = fUid === cleanTargetUid || (!fUid && (sUid === cleanTargetUid || tUid === cleanTargetUid));
+      if (!matchesExactPeerUid) return tx;
+      restoredCount += 1;
+      const nextTx: Transaction = {
+        ...tx,
+        isArchived: false,
+        archivedAt: undefined,
+        contactId: activeFriendCard.id,
+        updatedAt: nowIso,
+      };
+      delete nextTx.isFormerFriendTx;
+      delete nextTx.formerFriendUsername;
+      delete nextTx.formerFriendPeerUserId;
+      return nextTx;
+    });
+
+    if (restoredCount === 0) return;
+
+    transactionsRef.current = updatedTxs;
+    setTransactions(updatedTxs);
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+    syncCurrentLedger(contactsRef.current, updatedTxs);
+
+    const displayName = activeFriendCard.name || (peerHandle ? `@${cleanUsername(peerHandle)}` : '');
+    showToast(
+      isArabic
+        ? `✓ تم استعادة ودمج ${restoredCount} معاملة قديمة لـ ${displayName} بتواريخها الأصلية`
+        : `✓ Restored & merged ${restoredCount} archived transactions for ${displayName} in chronological order`
     );
   };
 
@@ -8194,7 +8364,7 @@ export default function App() {
     // 2. Add balancing waiver entry only for regular debts (not dated request cashflows)
     if (!tx.isRequestCashflow) {
       const waiverTx: Transaction = {
-        id: `tx-waiver-${Date.now()}`,
+        id: generateRandomTransactionId('tx-waiver', transactions.map((t) => t.id)),
         parentDebtId: tx.id,
         contactId: tx.contactId,
         contactName: tx.contactName,
@@ -8580,6 +8750,7 @@ export default function App() {
     }
 
     const cleanPeer = cleanUsername(res.unfriendedUsername || friendUsername);
+    const peerUid = String(contact.userId || '').trim().toLowerCase();
     const myClean = cleanUsername(authUser.username);
     const myUid = String(authUser.id || activeAccount.id || '').trim().toLowerCase();
 
@@ -8593,14 +8764,31 @@ export default function App() {
       return next;
     });
 
+    storageService.untrackArchivedContactKey(contact.id, activeAccount.id);
+    if (peerUid) storageService.untrackArchivedContactKey(`friend-uid:${peerUid}`, activeAccount.id);
+    if (cleanPeer) storageService.untrackArchivedContactKey(`friend-user:${cleanPeer}`, activeAccount.id);
+
     const nextContacts = (contactsRef.current || []).filter((c) => {
       if (!isFriendContact(c) || isLocalContact(c) || c.isOnlineLocal) return true;
+      const cUid = String(c.userId || '').trim().toLowerCase();
+      if (peerUid && cUid) return c.id !== contact.id && cUid !== peerUid;
       const cPeer = cleanUsername(c.username || c.name);
       return c.id !== contact.id && cPeer !== cleanPeer;
     });
 
     const nowIso = new Date().toISOString();
     const nextTxs = (transactionsRef.current || []).map((t) => {
+      if (!t || t.isDeletedPeerSnapshot) return t;
+      const fUid = String(t.formerFriendPeerUserId || '').trim().toLowerCase();
+      if (fUid && peerUid && fUid !== peerUid) return t;
+      const sUid = String(t.senderUserId || '').trim().toLowerCase();
+      const tUid = String(t.targetUserId || '').trim().toLowerCase();
+      if (
+        peerUid &&
+        ((sUid && sUid !== myUid && sUid !== peerUid) || (tUid && tUid !== myUid && tUid !== peerUid))
+      ) {
+        return t;
+      }
       const sU = cleanUsername(t.senderUsername);
       const tU = cleanUsername(t.targetUsername);
       const cN = cleanUsername(t.contactName);
@@ -8610,6 +8798,7 @@ export default function App() {
         !String(t.contactId || '').toLowerCase().startsWith('c-online-local-') &&
         (
           t.contactId === contact.id ||
+          (peerUid && (sUid === peerUid || tUid === peerUid || fUid === peerUid)) ||
           isTransactionAssociatedWithContact(t, contact, myClean, myUid) ||
           sU === cleanPeer ||
           tU === cleanPeer ||
@@ -8619,6 +8808,8 @@ export default function App() {
       const updated: Transaction = {
         ...t,
         contactId: undefined,
+        isArchived: true,
+        archivedAt: t.archivedAt || nowIso,
         isFormerFriendTx: true,
         formerFriendUsername: cleanPeer,
         formerFriendPeerUserId: t.formerFriendPeerUserId || contact.userId || t.targetUserId || t.senderUserId,
@@ -8707,16 +8898,28 @@ export default function App() {
         storageService.deleteAccount(acc.id);
       }
     }
+    const deletedWasActive = Boolean(
+      activeAccount?.id === id || (authUser && (authUser.id === id || authUser.id === serverUserId))
+    );
     const nextActive = storageService.deleteAccount(id);
-    setActiveAccount(nextActive);
-    const updatedAccountsList = storageService.getAccounts();
+    const updatedAccountsList = storageService.getAccounts().filter(
+      (a) => a && a.id !== 'acc_current' && a.id !== 'acc_main' && (Boolean(a.username) || Boolean(a.email))
+    );
     setAccounts(updatedAccountsList);
 
-    if (authUser && (authUser.id === id || authUser.id === serverUserId || activeAccount?.id === id)) {
+    if (deletedWasActive) {
+      setActiveAccount(nextActive);
       const nextSameUser =
         Boolean(cleanTargetUser && nextActive?.username && cleanUsername(nextActive.username) === cleanTargetUser) ||
         Boolean(targetEmail && nextActive?.email && areEmailsEqual(nextActive.email, targetEmail));
-      if (!nextSameUser && nextActive && nextActive.id !== id && (nextActive.username || nextActive.email) && nextActive.id !== 'acc_current' && nextActive.id !== 'acc_main') {
+      if (
+        !nextSameUser &&
+        nextActive &&
+        nextActive.id !== id &&
+        (nextActive.username || nextActive.email) &&
+        nextActive.id !== 'acc_current' &&
+        nextActive.id !== 'acc_main'
+      ) {
         syncUserAccounts(updatedAccountsList, nextActive.id);
         loadAccountLedger(nextActive);
         setNotifications(notificationService.getNotifications(nextActive.id));
@@ -8734,6 +8937,29 @@ export default function App() {
         };
         setAuthUser(nextAuth);
         apiService.saveSession(nextAuth, `tok_${nextActive.id}_${Date.now()}`);
+        // Hydrate older active account cleanly from server without blocking UX
+        apiService
+          .restoreLedger({ userId: nextActive.id, accountId: nextActive.id, mode: 'ONLINE' })
+          .then((restored) => {
+            if (restored?.success && restored.hasData) {
+              if (Array.isArray(restored.contacts)) {
+                contactsRef.current = restored.contacts;
+                setContacts(restored.contacts);
+                storageService.saveContacts(restored.contacts, nextActive.id, nextActive.mode);
+              }
+              if (Array.isArray(restored.transactions)) {
+                transactionsRef.current = restored.transactions;
+                setTransactions(restored.transactions);
+                storageService.saveTransactions(restored.transactions, nextActive.id, nextActive.mode);
+              }
+              if (typeof restored.walletCash === 'number') {
+                currentWalletCashRef.current = restored.walletCash;
+                storageService.saveWalletCash(restored.walletCash, nextActive.id, nextActive.mode);
+                setSettings((prev) => ({ ...prev, currentWalletCashUSD: restored.walletCash! }));
+              }
+            }
+          })
+          .catch(() => {});
       } else {
         setAuthUser(null);
         apiService.clearSession();
@@ -8755,9 +8981,8 @@ export default function App() {
         } catch {}
       }
     } else {
-      syncUserAccounts(updatedAccountsList);
-      loadAccountLedger(nextActive);
-      setNotifications(notificationService.getNotifications(nextActive.id));
+      // Deleted a non-active account: stay logged into the current active account untouched!
+      syncUserAccounts(updatedAccountsList, activeAccount.id);
     }
 
     showToast(isArabic ? 'تم حذف الحساب نهائياً بنجاح' : 'Account deleted permanently');
@@ -8804,10 +9029,18 @@ export default function App() {
       (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
     );
 
+    // Preserve original browser addition order so deletion transition ("immediately older account")
+    // always tracks the chronological order accounts were added on this browser!
+    const isExistingInLocal = existingLocalAccounts.some((a) => a.id === targetAcc.id);
+    const orderedLocalAccounts = existingLocalAccounts.map((a) =>
+      a.id === targetAcc.id ? { ...a, ...targetAcc, isCurrent: true } : { ...a, isCurrent: false }
+    );
     const candidateAccounts: UserAccount[] = [
-      targetAcc,
-      ...restoredAccounts.map((a) => (a.id === targetAcc.id ? { ...a, ...targetAcc, isCurrent: true } : { ...a, isCurrent: false })),
-      ...existingLocalAccounts.filter((a) => a.id !== targetAcc.id).map((a) => ({ ...a, isCurrent: false })),
+      ...orderedLocalAccounts,
+      ...restoredAccounts
+        .filter((a) => !existingLocalAccounts.some((l) => l.id === a.id))
+        .map((a) => (a.id === targetAcc.id ? { ...a, ...targetAcc, isCurrent: true } : { ...a, isCurrent: false })),
+      ...(isExistingInLocal ? [] : [targetAcc]),
     ];
 
     const seenIds = new Set<string>();
@@ -9208,7 +9441,7 @@ export default function App() {
             setQuickInputPrefill({ contactName: '', sign: '+' });
             setIsQuickInputOpen(true);
           }}
-          archivedCount={archivedContacts.length}
+          archivedCount={totalArchivedCount}
           lang={lang}
           pendingCount={incomingPendingCount}
           accountName={activeAccount?.name}
@@ -9287,7 +9520,7 @@ export default function App() {
                   setQuickInputPrefill({ contactName: '', sign: '+' });
                   setIsQuickInputOpen(true);
                 }}
-                archivedCount={archivedContacts.length}
+                archivedCount={totalArchivedCount}
                 lang={lang}
                 pendingCount={incomingPendingCount}
               />
@@ -9443,12 +9676,15 @@ export default function App() {
           {activeTab === 'ARCHIVE' && (
             <ArchiveView
               archivedContacts={archivedContacts}
+              activeFriends={contacts.filter((c) => !c.isArchived && isFriendContact(c))}
               transactions={transactions}
               currencyCode={currencyCode}
               lang={lang}
               onRestoreContact={handleRestoreContact}
+              onRestoreFormerFriend={handleRestoreFormerFriend}
               activeSyncMode={activeAccount.mode}
               currentUsername={authUser?.username}
+              currentUserId={authUser?.id || activeAccount?.id}
             />
           )}
 
@@ -9548,7 +9784,7 @@ export default function App() {
           setQuickInputPrefill({ contactName: '', sign: '+' });
           setIsQuickInputOpen(true);
         }}
-        archivedCount={archivedContacts.length}
+        archivedCount={totalArchivedCount}
         lang={lang}
         pendingCount={incomingPendingCount}
       />
@@ -9649,6 +9885,7 @@ export default function App() {
               });
             }
             const targetFriendId = friendContact.id || generateRandomFriendContactId(contacts.map((c) => c.id));
+            const incomingPeerUidClean = String(friendContact.userId || '').trim().toLowerCase();
             if (cleanFriendUser) {
               setUnfriendedPeers((prev) => {
                 const next = prev.filter((u) => cleanUsername(u) !== cleanFriendUser);
@@ -9656,40 +9893,13 @@ export default function App() {
                 return next;
               });
               storageService.clearDeletedContact(targetFriendId, cleanFriendUser, activeAccount.id, activeAccount.mode);
+              storageService.untrackArchivedContactKey(`friend-user:${cleanFriendUser}`, activeAccount.id);
             }
-            // Re-attach locked former-friend transactions immediately when re-friending the exact same userId
-            const acceptedPeerUid = String(friendContact.userId || '').trim().toLowerCase();
-            if (acceptedPeerUid) {
-              setTransactions((prevTxs) => {
-                let txUpdated = false;
-                const nextTxs = prevTxs.map((tx) => {
-                  if (!tx || !tx.isFormerFriendTx || tx.isDeletedPeerSnapshot) return tx;
-                  const fUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
-                  const sUid = String(tx.senderUserId || '').trim().toLowerCase();
-                  const tUid = String(tx.targetUserId || '').trim().toLowerCase();
-                  const isExactSamePeer =
-                    fUid === acceptedPeerUid ||
-                    (!fUid && (sUid === acceptedPeerUid || tUid === acceptedPeerUid));
-                  if (!isExactSamePeer) return tx;
-                  txUpdated = true;
-                  const restoredTx: Transaction = {
-                    ...tx,
-                    contactId: targetFriendId,
-                    updatedAt: new Date().toISOString(),
-                  };
-                  delete restoredTx.isFormerFriendTx;
-                  delete restoredTx.formerFriendUsername;
-                  delete restoredTx.formerFriendPeerUserId;
-                  return restoredTx;
-                });
-                if (txUpdated) {
-                  transactionsRef.current = nextTxs;
-                  storageService.saveTransactions(nextTxs, activeAccount.id, activeAccount.mode);
-                  return nextTxs;
-                }
-                return prevTxs;
-              });
+            if (incomingPeerUidClean) {
+              storageService.untrackArchivedContactKey(`friend-uid:${incomingPeerUidClean}`, activeAccount.id);
             }
+            // Historical former-friend transactions stay safely archived in Archive Room
+            // until the user explicitly clicks "Restore" (shown only for matching re-friended peer userId).
             const newC: Contact = {
               id: targetFriendId,
               userId: friendContact.userId,
@@ -9711,9 +9921,13 @@ export default function App() {
             };
             handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(newC));
             setContacts((prev) => {
+              const incomingUidClean = String(friendContact.userId || '').trim().toLowerCase();
               const existingIdx = prev.findIndex((c) => {
                 const isOnlineFriend = isFriendContact(c);
                 if (!isOnlineFriend) return false;
+                const cUidClean = String(c.userId || '').trim().toLowerCase();
+                if (incomingUidClean && cUidClean && incomingUidClean === cUidClean) return true;
+                if (incomingUidClean && cUidClean && incomingUidClean !== cUidClean) return false;
                 const cUser = String(c.username || c.name || '')
                   .toLowerCase()
                   .replace(/^@+/, '')
@@ -9728,14 +9942,19 @@ export default function App() {
                   existing.isOnlineLocal === false &&
                   existing.isOnlineVerified === true &&
                   existing.mode === 'ONLINE' &&
-                  existing.username === cleanFriendUser
+                  existing.username === cleanFriendUser &&
+                  !existing.isArchived &&
+                  (!incomingUidClean || String(existing.userId || '').trim().toLowerCase() === incomingUidClean)
                 ) {
                   return prev;
                 }
                 const normalized = [...prev];
                 normalized[existingIdx] = {
                   ...existing,
+                  userId: friendContact.userId || existing.userId,
                   username: existing.username || cleanFriendUser,
+                  isArchived: false,
+                  archivedAt: undefined,
                   isOnline: true,
                   isOnlineVerified: true,
                   isFriend: true,

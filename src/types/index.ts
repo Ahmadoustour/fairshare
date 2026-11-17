@@ -162,7 +162,8 @@ export interface Transaction {
   settlementLimitResetAt?: string; // ISO timestamp when the daily settlement limit was last reset (e.g. upon an accepted modification)
   isDeletedPeerSnapshot?: boolean; // Frozen transaction snapshot preserved after counterparty deleted their account
   deletedPeerUserId?: string; // Frozen legacy userId of the deleted counterparty (prevents re-registration name collision)
-  deletedPeerDisplayLabel?: string; // Frozen display label (e.g. "حساب محذوف")
+  deletedPeerUsername?: string; // Preserved username of deleted counterparty for historical archive display
+  deletedPeerDisplayLabel?: string; // Frozen display label (e.g. "الحساب محذوف")
   isFormerFriendTx?: boolean; // Transaction with an unfriended peer, preserved & locked in transaction log
   formerFriendPeerUserId?: string; // Authoritative peer userId for restoring history if re-friended
   formerFriendUsername?: string; // Former friend handle at time of unfriend

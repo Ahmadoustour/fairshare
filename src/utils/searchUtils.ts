@@ -140,9 +140,21 @@ export function matchesTransaction(
   const cleanQ = cleanUsername(normQ);
 
   if (tx.isDeletedPeerSnapshot) {
-    const labelAr = tx.deletedPeerDisplayLabel || 'حساب محذوف';
+    const labelAr = tx.deletedPeerDisplayLabel || 'الحساب محذوف';
+    const labelAlt = 'حساب محذوف';
     const labelEn = 'Deleted Account';
-    if (matchesQueryTokens(labelAr, query) || matchesQueryTokens(labelEn, query)) return true;
+    if (
+      matchesQueryTokens(labelAr, query) ||
+      matchesQueryTokens(labelAlt, query) ||
+      matchesQueryTokens(labelEn, query)
+    ) {
+      return true;
+    }
+    const deletedU = cleanUsername(tx.deletedPeerUsername);
+    if (deletedU) {
+      if (matchesQueryTokens(deletedU, query) || matchesQueryTokens(`@${deletedU}`, query)) return true;
+      if (cleanQ && (hasTrailingSpace ? deletedU === cleanQ : deletedU.startsWith(cleanQ))) return true;
+    }
   } else {
     // 1. Match against contactName
     if (tx.contactName && matchesQueryTokens(tx.contactName, query)) return true;

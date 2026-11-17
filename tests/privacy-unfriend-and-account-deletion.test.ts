@@ -11,12 +11,15 @@ import {
 import {
   generateRandomFriendContactId,
   generateRandomLocalContactId,
+  generateRandomTransactionId,
+  generateRandomAccountId,
   isFriendContact,
   isLocalContact,
   isTransactionForContact,
   isTransactionAssociatedWithContact,
   isTransactionImmutableHistoryRecord,
   getTransactionCounterpartyDisplayName,
+  computeArchivePersonsCount,
 } from '../src/utils/debtMatching.ts';
 import { generateTransactionWhatsAppMessage } from '../src/utils/smartParser.ts';
 import { matchesContact, matchesTransaction } from '../src/utils/searchUtils.ts';
@@ -24,12 +27,14 @@ import { buildSafePreDeleteBackupPayload } from '../src/utils/safeExport.ts';
 import { DeleteConfirmModal } from '../src/components/DeleteConfirmModal.tsx';
 import { NotificationCenterModal } from '../src/components/NotificationCenterModal.tsx';
 import { ArchiveView } from '../src/components/ArchiveView.tsx';
+import { ContactCardList } from '../src/components/ContactCardList.tsx';
+import { storageService } from '../src/services/storageService.ts';
 import {
   buildUnifiedRequestNotification,
   buildExtensionAppliedNotification,
   notificationService,
 } from '../src/services/notificationService.ts';
-import { Contact, Transaction } from '../src/types/index.ts';
+import { Contact, Transaction, UserAccount } from '../src/types/index.ts';
 
 if (typeof (global as any).localStorage === 'undefined') {
   const store: Record<string, string> = {};
@@ -505,9 +510,13 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       const lockedTxB = (afterB.body.transactions || []).find((t: any) => t.id === `tx_uf_${ts}` || t.originalTxId === `tx_uf_${ts}`);
       expect(lockedTxA).toBeDefined();
       expect(lockedTxB).toBeDefined();
+      expect(lockedTxA.isArchived).toBe(true);
+      expect(lockedTxA.archivedAt).toBeTruthy();
       expect(lockedTxA.isFormerFriendTx).toBe(true);
       expect(lockedTxA.isImmutable).toBe(true);
       expect(lockedTxA.formerFriendPeerUserId).toBe(uB.id);
+      expect(lockedTxB.isArchived).toBe(true);
+      expect(lockedTxB.archivedAt).toBeTruthy();
       expect(lockedTxB.isFormerFriendTx).toBe(true);
       expect(lockedTxB.isImmutable).toBe(true);
       expect(lockedTxB.formerFriendPeerUserId).toBe(uA.id);
@@ -591,7 +600,8 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect((verifyShield.body.contacts || []).some((c: any) => String(c.username).toLowerCase() === uB.username)).toBe(false);
       expect((verifyShield.body.transactions || []).some((t: any) => t.id === lockedTxA.id)).toBe(true);
 
-      // Re-friend same pair: daily quota decreases again (14 -> 13), new UUIDv4 card ID minted, old txs auto-reattach by userId!
+      // Re-friend same pair: daily quota decreases again (14 -> 13), new UUIDv4 card ID minted,
+      // historical archived txs stay in Friends Archive until user explicitly triggers Restore (Option 1 + Merge)!
       await becomeMutualFriends(uA, uB);
       const statusAfterRefriend = await request(app).get(`/api/friends/status?username=${uA.username}&userId=${uA.id}`);
       expect(statusAfterRefriend.body.remainingDailyQuota).toBe(13);
@@ -604,8 +614,44 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(String(newCardBAtA.id).startsWith('c-online-friend-')).toBe(true);
       expect(newCardBAtA.id).not.toBe(originalCardBAtA.id); // Fresh UUIDv4!
 
-      const restoredHistoricalTx = (refriendedA.body.transactions || []).find((t: any) => t.id === `tx_uf_${ts}`);
+      // Before explicit Restore in Archive, historical tx stays archived & unattached to new active card
+      const stillArchivedTx = (refriendedA.body.transactions || []).find((t: any) => t.id === `tx_uf_${ts}`);
+      expect(stillArchivedTx).toBeDefined();
+      expect(stillArchivedTx.isArchived).toBe(true);
+      expect(stillArchivedTx.isFormerFriendTx).toBe(true);
+      expect(stillArchivedTx.formerFriendPeerUserId).toBe(uB.id);
+      expect(isTransactionForContact(stillArchivedTx, newCardBAtA, uA.username, uA.id)).toBe(false);
+
+      // Explicit manual Restore from Friends Archive merges former-friend txs cleanly into active friend card
+      const manuallyRestoredTx = {
+        ...stillArchivedTx,
+        contactId: newCardBAtA.id,
+        contactName: `@${uB.username}`,
+        isArchived: false,
+        archivedAt: undefined,
+        isFormerFriendTx: undefined,
+        formerFriendUsername: undefined,
+        formerFriendPeerUserId: undefined,
+        isImmutable: undefined,
+      };
+      const manualRestoreBackup = await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: uA.id,
+        username: uA.username,
+        mode: 'ONLINE',
+        contacts: refriendedA.body.contacts,
+        transactions: (refriendedA.body.transactions || []).map((t: any) =>
+          t.id === stillArchivedTx.id ? manuallyRestoredTx : t
+        ),
+      });
+      expect(manualRestoreBackup.status).toBe(200);
+
+      const afterManualRestore = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      const restoredHistoricalTx = (afterManualRestore.body.transactions || []).find((t: any) => t.id === `tx_uf_${ts}`);
       expect(restoredHistoricalTx).toBeDefined();
+      expect(restoredHistoricalTx.isArchived).toBe(false);
       expect(restoredHistoricalTx.isFormerFriendTx).toBeUndefined();
       expect(restoredHistoricalTx.contactId).toBe(newCardBAtA.id);
       expect(isTransactionForContact(restoredHistoricalTx, newCardBAtA, uA.username, uA.id)).toBe(true);
@@ -1006,27 +1052,31 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       // Peer's friend card for deleted user removed
       expect((peerAfterDel.body.contacts || []).some((c: any) => String(c.username).toLowerCase() === targetUsername)).toBe(false);
 
-      // Transaction converted to immutable frozen snapshot labeled «حساب محذوف»
+      // Transaction converted to immutable frozen snapshot moved directly to Archive, preserving @username alongside «الحساب محذوف»
       const frozenTx = (peerAfterDel.body.transactions || []).find(
         (t: any) => t.id === `tx_del_debt_${ts}` || t.originalTxId === `tx_del_debt_${ts}`
       );
       expect(frozenTx).toBeDefined();
       expect(frozenTx.isDeletedPeerSnapshot).toBe(true);
+      expect(frozenTx.isArchived).toBe(true);
+      expect(frozenTx.archivedAt).toBeTruthy();
       expect(frozenTx.isImmutable).toBe(true);
       expect(frozenTx.deletedPeerUserId).toBe(victim.id);
-      expect(frozenTx.deletedPeerDisplayLabel).toBe('حساب محذوف');
+      expect(frozenTx.deletedPeerUsername).toBe(targetUsername);
+      expect(frozenTx.deletedPeerDisplayLabel).toBe('الحساب محذوف');
+      expect(frozenTx.contactName).toBe(`@${targetUsername} (الحساب محذوف)`);
       expect(frozenTx.formerFriendUsername).toBeUndefined();
       expect(frozenTx.isFormerFriendTx).toBeUndefined();
-      expect(getTransactionCounterpartyDisplayName(frozenTx, true)).toBe('حساب محذوف');
+      expect(getTransactionCounterpartyDisplayName(frozenTx, true)).toBe(`@${targetUsername} (الحساب محذوف)`);
       expect(isTransactionImmutableHistoryRecord(frozenTx)).toBe(true);
       expect(matchesTransaction(frozenTx, 'حساب محذوف', 'ar')).toBe(true);
-      expect(matchesTransaction(frozenTx, targetUsername, 'ar')).toBe(false);
+      expect(matchesTransaction(frozenTx, targetUsername, 'ar')).toBe(true);
 
-      // WhatsApp message shows "حساب محذوف" and zero internal userIds
+      // WhatsApp message preserves @username + "الحساب محذوف" with zero internal userIds
       const waSnapshot = generateTransactionWhatsAppMessage(frozenTx, undefined, true);
-      expect(waSnapshot).toContain('حساب محذوف');
+      expect(waSnapshot).toContain('الحساب محذوف');
+      expect(waSnapshot).toContain(`@${targetUsername}`);
       expect(waSnapshot).not.toContain(victim.id);
-      expect(waSnapshot).not.toContain(targetUsername);
 
       // Peer CANNOT delete, modify, extend, or send reminder for frozen snapshot
       const peerDelFrozen = await request(app)
@@ -1133,7 +1183,8 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
           {
             id: 'tx_secret_1',
             contactId: fId,
-            contactName: '@deleted_peer_old',
+            contactName: '@deleted_peer_old (الحساب محذوف)',
+            deletedPeerUsername: 'deleted_peer_old',
             senderUserId: 'usr_owner_secret_1',
             targetUserId: 'usr_deleted_secret_9',
             formerFriendPeerUserId: 'usr_former_secret_8',
@@ -1142,10 +1193,11 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             signedAmount: -45,
             originalCurrency: 'USD',
             category: 'General',
-            note: '[من @deleted_peer_old] فاتورة عشاء مع @deleted_peer_old',
+            note: '[من @deleted_peer_old] فاتورة عشاء',
             date: new Date().toISOString(),
             settled: true,
             isDeletedPeerSnapshot: true,
+            isArchived: true,
             isImmutable: true,
           },
         ],
@@ -1160,9 +1212,8 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(serialized).not.toContain('usr_friend_secret_2');
       expect(serialized).not.toContain('usr_deleted_secret_9');
       expect(serialized).not.toContain('usr_former_secret_8');
-      expect(serialized).not.toContain('@deleted_peer_old');
-      expect(serialized).not.toContain('deleted_peer_old');
-      expect(payload.transactions[0].contactName).toBe('حساب محذوف');
+      expect(payload.transactions[0].contactName).toBe('@deleted_peer_old (الحساب محذوف)');
+      expect(payload.transactions[0].note).toBe('فاتورة عشاء');
 
       const forbiddenKeys = ['id', 'contactId', 'userId', 'senderUserId', 'targetUserId', 'formerFriendPeerUserId', 'deletedPeerUserId'];
       for (const c of payload.contacts) {
@@ -2072,24 +2123,28 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         expect(r.body.accountDeleted).toBe(true);
       }
 
-      // Verify deep scrubbing on peer's ledger & notifications + preservation of peer's same-named local contact
+      // Verify snapshot on peer's ledger preserves @username + "الحساب محذوف", archives directly, and strips ALL internal userIds
       const peerAfter = await request(app).post('/api/sync/restore').send({ userId: peer.id, accountId: peer.id, username: peer.username, mode: 'ONLINE' });
       expect(peerAfter.status).toBe(200);
       const scrubbedTx = (peerAfter.body.transactions || []).find((t: any) => t.id === peerRichSettledTx.id);
       expect(scrubbedTx).toBeDefined();
-      const txJson = JSON.stringify(scrubbedTx);
-      expect(txJson).not.toContain(victim.username);
+      const { deletedPeerUserId: _ignoredDeletedUid, ...scrubbedWithoutIsolationKey } = scrubbedTx;
+      const expectedDeletedActorLabel = `@${victim.username} (الحساب محذوف)`;
+      expect(JSON.stringify(scrubbedWithoutIsolationKey)).not.toContain(victim.id);
+      expect(scrubbedTx.isArchived).toBe(true);
+      expect(scrubbedTx.isDeletedPeerSnapshot).toBe(true);
+      expect(scrubbedTx.deletedPeerUserId).toBe(victim.id);
+      expect(scrubbedTx.deletedPeerUsername).toBe(victim.username);
+      expect(scrubbedTx.contactName).toBe(expectedDeletedActorLabel);
       expect(scrubbedTx.senderUserId).toBeUndefined();
-      expect(scrubbedTx.confirmedBy).toBe('حساب محذوف');
+      expect(scrubbedTx.confirmedBy).toBe(expectedDeletedActorLabel);
       expect(scrubbedTx.repaymentHistory[0].recipientUserId).toBe('');
-      expect(scrubbedTx.repaymentHistory[0].recordedBy).toBe('حساب محذوف');
-      expect(scrubbedTx.repaymentHistory[0].note).toContain('حساب محذوف');
+      expect(scrubbedTx.repaymentHistory[0].recordedBy).toBe(expectedDeletedActorLabel);
       expect(JSON.stringify(scrubbedTx.repaymentHistory)).not.toContain(victim.id);
-      expect(scrubbedTx.amountModificationHistory[0].modifiedBy).toBe('حساب محذوف');
-      expect(scrubbedTx.amountModificationHistory[0].requestedBy).toBe('حساب محذوف');
-      expect(scrubbedTx.amountModificationHistory[0].reason).toContain('حساب محذوف');
-      expect(scrubbedTx.extensionHistory[0].extendedBy).toBe('حساب محذوف');
-      expect(scrubbedTx.extensionHistory[0].requestedBy).toBe('حساب محذوف');
+      expect(scrubbedTx.amountModificationHistory[0].modifiedBy).toBe(expectedDeletedActorLabel);
+      expect(scrubbedTx.amountModificationHistory[0].requestedBy).toBe(expectedDeletedActorLabel);
+      expect(scrubbedTx.extensionHistory[0].extendedBy).toBe(expectedDeletedActorLabel);
+      expect(scrubbedTx.extensionHistory[0].requestedBy).toBe(expectedDeletedActorLabel);
 
       const peerNotifs = await request(app).get(`/api/notifications?username=${peer.username}&userId=${peer.id}`);
       expect(peerNotifs.status).toBe(200);
@@ -2197,5 +2252,950 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(archiveFormerHtml).toContain('Former Friend • Archived &amp; Locked');
     });
   });
+
+  // =========================================================================
+  // PILLAR 6: New Product Rules — Unfriend Button Visibility, Conditional Restore/Merge,
+  //           Deleted Snapshots in Archive, UUIDv4 Account/Tx IDs & Isolated Single-Account Switch
+  // =========================================================================
+  describe('6. Unfriend Visibility, Archive Conditional Restore & Merge, Deleted Snapshot Isolation & Single-Account Older Switch', () => {
+    it('6.1 ContactCardList hides Unfriend button when unsettled and shows Unfriend next to Archive only when settled (0.00)', () => {
+      const friendCard: Contact = {
+        id: generateRandomFriendContactId(),
+        userId: 'usr-friend-vis-1',
+        name: '@settled_friend',
+        username: 'settled_friend',
+        isOnline: true,
+        isOnlineVerified: true,
+        isFriend: true,
+        isOnlineLocal: false,
+        mode: 'ONLINE',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+      const unsettledTx: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactId: friendCard.id,
+        contactName: '@settled_friend',
+        senderUsername: 'owner_u',
+        targetUsername: 'settled_friend',
+        signedAmount: -50,
+        originalAmount: 50,
+        remainingAmount: 50,
+        originalCurrency: 'USD',
+        category: 'General',
+        isDirectDebt: false,
+        settled: false,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        date: new Date().toISOString(),
+      };
+      const settledTx: Transaction = {
+        ...unsettledTx,
+        id: generateRandomTransactionId('tx'),
+        remainingAmount: 0,
+        settled: true,
+        settledAt: new Date().toISOString(),
+      };
+
+      localStorage.setItem('fairshare_contacts_view_category_v1', 'FRIENDS');
+
+      const unsettledHtml = renderToStaticMarkup(
+        React.createElement(ContactCardList, {
+          contacts: [friendCard],
+          transactions: [unsettledTx],
+          currencyCode: 'USD',
+          lang: 'ar',
+          onQuickSettle: () => {},
+          onShareWhatsApp: () => {},
+          onOpenQuickInputForContact: () => {},
+          onUpdateContact: () => {},
+          onArchiveContact: () => {},
+          onUnfriendPeer: () => {},
+          currentUsername: 'owner_u',
+          currentUserId: 'usr-owner-vis-1',
+          viewCategory: 'FRIENDS',
+          initialExpandedContactId: friendCard.id,
+        })
+      );
+      expect(unsettledHtml).toContain('@settled_friend');
+      expect(unsettledHtml).toContain('تصفية الحساب');
+      expect(unsettledHtml).not.toContain('إلغاء الصداقة');
+      expect(unsettledHtml).not.toContain('نقل الحساب المسوى إلى غرفة الأرشيف');
+
+      const settledHtml = renderToStaticMarkup(
+        React.createElement(ContactCardList, {
+          contacts: [friendCard],
+          transactions: [settledTx],
+          currencyCode: 'USD',
+          lang: 'ar',
+          onQuickSettle: () => {},
+          onShareWhatsApp: () => {},
+          onOpenQuickInputForContact: () => {},
+          onUpdateContact: () => {},
+          onArchiveContact: () => {},
+          onUnfriendPeer: () => {},
+          currentUsername: 'owner_u',
+          currentUserId: 'usr-owner-vis-1',
+          viewCategory: 'FRIENDS',
+          initialExpandedContactId: friendCard.id,
+        })
+      );
+      expect(settledHtml).toContain('@settled_friend');
+      expect(settledHtml).toContain('إلغاء الصداقة');
+      expect(settledHtml).toContain('نقل الحساب المسوى إلى غرفة الأرشيف');
+    });
+
+    it('6.2 ArchiveView shows Restore ONLY for exact re-friended peer userId (never for recycled username or deleted account) and separates deleted snapshots per deletedPeerUserId', () => {
+      localStorage.setItem('fairshare_archive_view_tab_v1', 'FRIENDS');
+      const oldFriendUid = 'usr-00000000-0000-4000-8000-000000000001';
+      const newRecycledUid = 'usr-00000000-0000-4000-8000-000000000002';
+      const deletedUid1 = 'usr-00000000-0000-4000-8000-000000000003';
+      const deletedUid2 = 'usr-00000000-0000-4000-8000-000000000004';
+
+      const formerTx: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactName: '@sami',
+        formerFriendUsername: 'sami',
+        formerFriendPeerUserId: oldFriendUid,
+        senderUsername: 'me_u',
+        targetUsername: 'sami',
+        signedAmount: -40,
+        originalAmount: 40,
+        remainingAmount: 0,
+        originalCurrency: 'USD',
+        category: 'General',
+        settled: true,
+        isArchived: true,
+        archivedAt: '2026-10-01T10:00:00Z',
+        isFormerFriendTx: true,
+        isImmutable: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        date: '2026-09-20T10:00:00Z',
+      };
+
+      const deletedTx1: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactName: '@ghost_user (الحساب محذوف)',
+        deletedPeerUsername: 'ghost_user',
+        deletedPeerUserId: deletedUid1,
+        deletedPeerDisplayLabel: 'الحساب محذوف',
+        senderUsername: 'me_u',
+        targetUsername: '',
+        signedAmount: 90,
+        originalAmount: 90,
+        remainingAmount: 0,
+        originalCurrency: 'USD',
+        category: 'General',
+        settled: true,
+        isArchived: true,
+        archivedAt: '2026-10-05T10:00:00Z',
+        isDeletedPeerSnapshot: true,
+        isImmutable: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        date: '2026-09-25T10:00:00Z',
+      };
+
+      const deletedTx2: Transaction = {
+        ...deletedTx1,
+        id: generateRandomTransactionId('tx'),
+        deletedPeerUserId: deletedUid2, // Same recycled username deleted a second time under different userId
+        originalAmount: 15,
+        signedAmount: -15,
+        date: '2026-10-10T10:00:00Z',
+      };
+
+      // Case A: Someone registered the SAME username 'sami' with a DIFFERENT userId -> Restore button MUST stay hidden!
+      const recycledActiveFriend: Contact = {
+        id: generateRandomFriendContactId(),
+        userId: newRecycledUid,
+        name: '@sami',
+        username: 'sami',
+        isFriend: true,
+        isOnline: true,
+        isOnlineVerified: true,
+        isOnlineLocal: false,
+        mode: 'ONLINE',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+      const htmlRecycled = renderToStaticMarkup(
+        React.createElement(ArchiveView, {
+          archivedContacts: [],
+          activeFriends: [recycledActiveFriend],
+          transactions: [formerTx, deletedTx1, deletedTx2],
+          currencyCode: 'USD',
+          lang: 'ar',
+          onRestoreContact: () => {},
+          onRestoreFormerFriend: () => {},
+        })
+      );
+      expect(htmlRecycled).toContain('@sami');
+      expect(htmlRecycled).toContain('@ghost_user');
+      expect(htmlRecycled).toContain('الحساب محذوف • مؤرشف ومقفل');
+      expect(htmlRecycled).not.toContain('استعادة الصديق');
+      expect(htmlRecycled).not.toContain('استعادة ودمج السجل التاريخي مع نفس الصديق');
+
+      // Case B: Exact same former peer (oldFriendUid) became friend again -> Restore button appears ONLY for former friend, NEVER for deleted snapshots!
+      // Also verify expanding a former-friend group + clicking a transaction renders full details & chronological modifications log
+      const enrichedFormerTx: Transaction = {
+        ...formerTx,
+        note: 'Detailed archived loan memo',
+        dueDate: '2026-09-28T10:00:00Z',
+        settledAt: '2026-09-29T12:00:00Z',
+        repaymentHistory: [
+          {
+            repaymentId: generateRandomTransactionId('tx'),
+            amount: 40,
+            debtCurrency: 'USD',
+            date: '2026-09-29T12:00:00Z',
+            payerUsername: 'sami',
+            note: 'Full bank repayment',
+          },
+        ],
+        amountModificationHistory: [
+          {
+            previousAmount: 30,
+            newAmount: 40,
+            deltaAmount: 10,
+            currency: 'USD',
+            modifiedAt: '2026-09-22T09:00:00Z',
+            modifiedBy: 'me_u',
+            reason: 'Added parking share',
+            status: 'ACCEPTED',
+          },
+        ],
+        extensionHistory: [
+          {
+            previousDueDate: '2026-09-25T10:00:00Z',
+            newDueDate: '2026-09-28T10:00:00Z',
+            extendedAt: '2026-09-24T11:00:00Z',
+            extendedBy: 'sami',
+            reason: '3 extra days',
+            status: 'ACCEPTED',
+          },
+        ],
+      };
+      const sameReFriendedContact: Contact = {
+        ...recycledActiveFriend,
+        userId: oldFriendUid,
+      };
+      const htmlSameRefriended = renderToStaticMarkup(
+        React.createElement(ArchiveView, {
+          archivedContacts: [],
+          activeFriends: [sameReFriendedContact],
+          transactions: [enrichedFormerTx, deletedTx1],
+          currencyCode: 'USD',
+          lang: 'ar',
+          onRestoreContact: () => {},
+          onRestoreFormerFriend: () => {},
+          initialExpandedGroupKey: `archive_former_friend_${oldFriendUid.toLowerCase()}`,
+          initialExpandedTxId: enrichedFormerTx.id,
+        })
+      );
+      expect(htmlSameRefriended).toContain('استعادة ودمج السجل التاريخي مع نفس الصديق');
+      expect(htmlSameRefriended).toContain('<span>استعادة</span>');
+      expect(htmlSameRefriended).toContain('Detailed archived loan memo');
+      expect(htmlSameRefriended).toContain('سجل التعديلات وتمديد المهلة والدفع');
+      expect(htmlSameRefriended).toContain('Added parking share');
+      expect(htmlSameRefriended).toContain('3 extra days');
+      expect(htmlSameRefriended).toContain('Full bank repayment');
+    });
+
+    it('6.3 Former-friend shield blocks manual restore if userId does not match an accepted friend, and allows restore when exact userId matches', async () => {
+      const ts = Date.now();
+      const { user: uA } = await registerAndVerifyUser(`sh_a_${ts}`, `sh_a_${ts}@gmail.com`, 'Pass123!@#', 'Shield A');
+      const { user: uB } = await registerAndVerifyUser(`sh_b_${ts}`, `sh_b_${ts}@gmail.com`, 'Pass123!@#', 'Shield B');
+      const { user: uC } = await registerAndVerifyUser(`sh_c_${ts}`, `sh_c_${ts}@gmail.com`, 'Pass123!@#', 'Shield C');
+
+      await becomeMutualFriends(uA, uB);
+      const restoreA0 = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      const cardB = (restoreA0.body.contacts || []).find((c: any) => String(c.username).toLowerCase() === uB.username);
+
+      const dueFuture = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+      const txId = generateRandomTransactionId('tx');
+      await request(app).post('/api/transactions/create-online').send({
+        senderUserId: uA.id,
+        senderUsername: uA.username,
+        targetUsername: uB.username,
+        transaction: {
+          id: txId,
+          contactId: cardB.id,
+          contactName: `@${uB.username}`,
+          senderUsername: uA.username,
+          senderUserId: uA.id,
+          targetUsername: uB.username,
+          targetUserId: uB.id,
+          originalAmount: 30,
+          signedAmount: -30,
+          originalCurrency: 'USD',
+          remainingAmount: 30,
+          category: 'General',
+          dueDate: dueFuture,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          settled: false,
+          date: new Date().toISOString(),
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        transactionId: txId,
+        senderUsername: uA.username,
+        responderUsername: uB.username,
+        actionType: 'ACCEPT',
+      });
+      await request(app).post('/api/transactions/partial-repayment').send({
+        debtTransactionId: txId,
+        payerUsername: uB.username,
+        recipientUsername: uA.username,
+        paymentAmount: 30,
+        currency: 'USD',
+        paymentCurrency: 'USD',
+      });
+
+      const uf = await request(app)
+        .post('/api/friends/remove')
+        .send({ userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id });
+      expect(uf.status).toBe(200);
+
+      // uA friends uC (different userId) -> shield MUST block unlocking uB's archived former-friend tx even if client tries
+      await becomeMutualFriends(uA, uC);
+      const restoreAC = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      const cardC = (restoreAC.body.contacts || []).find((c: any) => String(c.username).toLowerCase() === uC.username);
+      const lockedB = (restoreAC.body.transactions || []).find((t: any) => t.id === txId);
+      expect(lockedB.isArchived).toBe(true);
+      expect(lockedB.isFormerFriendTx).toBe(true);
+
+      await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: uA.id,
+        username: uA.username,
+        mode: 'ONLINE',
+        contacts: restoreAC.body.contacts,
+        transactions: (restoreAC.body.transactions || []).map((t: any) =>
+          t.id === txId
+            ? { ...t, isArchived: false, isFormerFriendTx: undefined, formerFriendPeerUserId: undefined, contactId: cardC.id }
+            : t
+        ),
+      });
+      const verifyStillLocked = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      const lockedAfterAttempt = (verifyStillLocked.body.transactions || []).find((t: any) => t.id === txId);
+      expect(lockedAfterAttempt.isArchived).toBe(true);
+      expect(lockedAfterAttempt.isFormerFriendTx).toBe(true);
+      expect(lockedAfterAttempt.formerFriendPeerUserId).toBe(uB.id);
+    });
+
+    it('6.4 Generates UUIDv4 IDs for accounts and transactions and isolates single-account deletion (both client switcher older-fallback & server backup independence)', async () => {
+      // UUIDv4 checks for generated client IDs
+      const accId = generateRandomAccountId('usr');
+      const txId = generateRandomTransactionId('tx');
+      expect(accId.startsWith('usr-')).toBe(true);
+      expect(accId.slice('usr-'.length)).toMatch(UUID_V4_REGEX);
+      expect(txId.startsWith('tx-')).toBe(true);
+      expect(txId.slice('tx-'.length)).toMatch(UUID_V4_REGEX);
+
+      // Client storageService.deleteAccount: deleting active index 2 switches to index 1 (immediately older),
+      // deleting non-active index 0 preserves current active account, deleting index 0 switches to earliest remaining.
+      const mkAcc = (idx: number): UserAccount => ({
+        id: generateRandomAccountId('usr'),
+        name: `Account ${idx}`,
+        username: `acc_${idx}`,
+        email: `acc_${idx}@gmail.com`,
+        mode: 'ONLINE',
+        avatarColor: 'from-blue-500 to-indigo-600',
+        createdAt: new Date(Date.now() + idx * 1000).toISOString(),
+      });
+      const a0 = mkAcc(0);
+      const a1 = mkAcc(1);
+      const a2 = mkAcc(2);
+      storageService.saveAccounts([a0, a1, a2]);
+      storageService.setActiveAccount(a2.id);
+
+      // Deleting non-active a0 keeps a2 active!
+      const afterDelNonActive = storageService.deleteAccount(a0.id);
+      expect(afterDelNonActive.id).toBe(a2.id);
+      expect(storageService.getActiveAccount().id).toBe(a2.id);
+
+      // Add a third again so order is [a1, a2, a3], active = a2 (middle)
+      const a3 = mkAcc(3);
+      storageService.saveAccounts([a1, a2, a3]);
+      storageService.setActiveAccount(a2.id);
+
+      // Deleting active middle account a2 switches to immediately older a1 (NOT newer a3)!
+      const afterDelMiddle = storageService.deleteAccount(a2.id);
+      expect(afterDelMiddle.id).toBe(a1.id);
+      expect(storageService.getActiveAccount().id).toBe(a1.id);
+
+      // Server single-account deletion: deleting user A does NOT delete or corrupt independent account B even if listed in browser switcher
+      const ts = Date.now();
+      const { user: srvA } = await registerAndVerifyUser(`iso_a_${ts}`, `iso_a_${ts}@gmail.com`, 'Pass123!@#', 'Iso A');
+      const { user: srvB } = await registerAndVerifyUser(`iso_b_${ts}`, `iso_b_${ts}@gmail.com`, 'Pass123!@#', 'Iso B');
+      expect(srvA.id.startsWith('usr-')).toBe(true);
+      expect(srvA.id.slice('usr-'.length)).toMatch(UUID_V4_REGEX);
+
+      await request(app).post('/api/sync/accounts').send({
+        userId: srvA.id,
+        accounts: [
+          { id: srvA.id, username: srvA.username, name: srvA.name, mode: 'ONLINE' },
+          { id: srvB.id, username: srvB.username, name: srvB.name, mode: 'ONLINE' },
+        ],
+      });
+      await request(app).post('/api/sync/backup').send({
+        userId: srvB.id,
+        accountId: srvB.id,
+        username: srvB.username,
+        mode: 'ONLINE',
+        walletCash: 555,
+        contacts: [],
+        transactions: [],
+      });
+
+      const otpA = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: srvA.id, password: 'Pass123!@#' });
+      expect(otpA.status).toBe(200);
+
+      const delSrvA = await request(app)
+        .post('/api/auth/delete-account')
+        .set('x-enforce-verification', 'true')
+        .send({
+          userId: srvA.id,
+          email: srvA.email,
+          username: srvA.username,
+          password: 'Pass123!@#',
+          otp: otpA.body.code,
+          secureDelete: true,
+        });
+      expect(delSrvA.status).toBe(200);
+
+      // srvB must still be able to log in and keep all its wallet data untouched!
+      const loginSrvB = await request(app)
+        .post('/api/auth/login')
+        .set('x-bypass-cooldown', 'true')
+        .send({ identifier: srvB.username, password: 'Pass123!@#' });
+      expect(loginSrvB.status).toBe(200);
+      const restoreSrvB = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: srvB.id, accountId: srvB.id, username: srvB.username, mode: 'ONLINE' });
+      expect(restoreSrvB.status).toBe(200);
+      expect(restoreSrvB.body.walletCash).toBe(555);
+    });
+
+    it('6.5 Merges old former-friend & new txs into ONE archived card for same userId while isolating former, deleted & newly registered peers sharing the same @username', async () => {
+      localStorage.setItem('fairshare_archive_view_tab_v1', 'FRIENDS');
+
+      const deletedSamiUid = 'usr-00000000-0000-4000-8000-000000000101';
+      const formerOtherSamiUid = 'usr-00000000-0000-4000-8000-000000000102';
+      const activeSameSamiUid = 'usr-00000000-0000-4000-8000-000000000103';
+
+      const archivedActiveSamiCard: Contact = {
+        id: generateRandomFriendContactId(),
+        userId: activeSameSamiUid,
+        name: '@sami',
+        username: 'sami',
+        isFriend: true,
+        isOnline: true,
+        isOnlineVerified: true,
+        isOnlineLocal: false,
+        isArchived: true,
+        archivedAt: '2026-11-10T10:00:00Z',
+        mode: 'ONLINE',
+        createdAt: '2026-11-01T10:00:00Z',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+
+      const oldFormerTxForSameSami: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactName: '@sami',
+        formerFriendUsername: 'sami',
+        formerFriendPeerUserId: activeSameSamiUid,
+        senderUsername: 'me_u',
+        targetUsername: 'sami',
+        signedAmount: -25,
+        originalAmount: 25,
+        remainingAmount: 0,
+        originalCurrency: 'USD',
+        category: 'General',
+        settled: true,
+        isArchived: true,
+        archivedAt: '2026-10-01T10:00:00Z',
+        isFormerFriendTx: true,
+        isImmutable: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        date: '2026-09-15T10:00:00Z',
+        note: 'OLD_SAME_SAMI_TX',
+      };
+
+      const newTxForSameSami: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactId: archivedActiveSamiCard.id,
+        contactName: '@sami',
+        senderUsername: 'me_u',
+        senderUserId: 'usr-me-001',
+        targetUsername: 'sami',
+        targetUserId: activeSameSamiUid,
+        signedAmount: -75,
+        originalAmount: 75,
+        remainingAmount: 0,
+        originalCurrency: 'USD',
+        category: 'General',
+        settled: true,
+        isArchived: true,
+        archivedAt: '2026-11-10T10:00:00Z',
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        date: '2026-11-05T10:00:00Z',
+        note: 'NEW_SAME_SAMI_TX',
+      };
+
+      const formerTxForDifferentUserSameName: Transaction = {
+        ...oldFormerTxForSameSami,
+        id: generateRandomTransactionId('tx'),
+        formerFriendPeerUserId: formerOtherSamiUid,
+        note: 'OTHER_FORMER_SAMI_TX',
+      };
+
+      const deletedSnapshotSameName: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactName: '@sami (الحساب محذوف)',
+        deletedPeerUsername: 'sami',
+        deletedPeerUserId: deletedSamiUid,
+        deletedPeerDisplayLabel: 'الحساب محذوف',
+        senderUsername: 'me_u',
+        targetUsername: '',
+        signedAmount: -120,
+        originalAmount: 120,
+        remainingAmount: 0,
+        originalCurrency: 'USD',
+        category: 'General',
+        settled: true,
+        isArchived: true,
+        archivedAt: '2026-08-01T10:00:00Z',
+        isDeletedPeerSnapshot: true,
+        isImmutable: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        date: '2026-07-01T10:00:00Z',
+        note: 'DELETED_SAMI_TX',
+      };
+
+      const htmlAllThree = renderToStaticMarkup(
+        React.createElement(ArchiveView, {
+          archivedContacts: [archivedActiveSamiCard],
+          transactions: [
+            oldFormerTxForSameSami,
+            newTxForSameSami,
+            formerTxForDifferentUserSameName,
+            deletedSnapshotSameName,
+          ],
+          currencyCode: 'USD',
+          lang: 'ar',
+          onRestoreContact: () => {},
+          onRestoreFormerFriend: () => {},
+          initialExpandedGroupKey: archivedActiveSamiCard.id,
+        })
+      );
+
+      // Merged single archived card has BOTH old + new txs (2 معاملة) and does NOT create a duplicate former-friend card for activeSameSamiUid!
+      expect(htmlAllThree).toContain('2 معاملة');
+      expect(htmlAllThree).toContain('OLD_SAME_SAMI_TX');
+      expect(htmlAllThree).toContain('NEW_SAME_SAMI_TX');
+      // Distinct deleted account and distinct former account sharing "@sami" remain isolated in their own cards (3 cards total, not 4!)
+      expect(htmlAllThree).toContain('الحساب محذوف • مؤرشف ومقفل');
+      expect(htmlAllThree).toContain('صديق سابق • مؤرشف ومقفل');
+      expect(htmlAllThree).toContain('>3</span>'); // totalArchivedPersonsCount = 3
+      expect(htmlAllThree).toContain('>4</span>'); // totalArchivedTxsCount = 4
+
+      // Backend check: archiving a re-friended card merges same-userId former-friend tx seamlessly while rejecting cross-userId attach
+      const ts = Date.now();
+      const { user: uA } = await registerAndVerifyUser(`mrg_a_${ts}`, `mrg_a_${ts}@gmail.com`, 'Pass123!@#', 'Merge A');
+      const { user: uB } = await registerAndVerifyUser(`mrg_b_${ts}`, `mrg_b_${ts}@gmail.com`, 'Pass123!@#', 'Merge B');
+      const { user: uC } = await registerAndVerifyUser(`mrg_c_${ts}`, `mrg_c_${ts}@gmail.com`, 'Pass123!@#', 'Merge C');
+
+      await becomeMutualFriends(uA, uB);
+      const resA0 = await request(app).post('/api/sync/restore').send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      const cardB0 = (resA0.body.contacts || []).find((c: any) => String(c.username).toLowerCase() === uB.username);
+      const dueFuture = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+      const oldTxId = generateRandomTransactionId('tx');
+      await request(app).post('/api/transactions/create-online').send({
+        senderUserId: uA.id,
+        senderUsername: uA.username,
+        targetUsername: uB.username,
+        transaction: {
+          id: oldTxId,
+          contactId: cardB0.id,
+          contactName: `@${uB.username}`,
+          senderUsername: uA.username,
+          senderUserId: uA.id,
+          targetUsername: uB.username,
+          targetUserId: uB.id,
+          originalAmount: 45,
+          signedAmount: -45,
+          originalCurrency: 'USD',
+          remainingAmount: 45,
+          category: 'General',
+          dueDate: dueFuture,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          settled: false,
+          date: new Date().toISOString(),
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        transactionId: oldTxId,
+        senderUsername: uA.username,
+        responderUsername: uB.username,
+        actionType: 'ACCEPT',
+      });
+      await request(app).post('/api/transactions/partial-repayment').send({
+        debtTransactionId: oldTxId,
+        payerUsername: uB.username,
+        recipientUsername: uA.username,
+        paymentAmount: 45,
+        currency: 'USD',
+        paymentCurrency: 'USD',
+      });
+      await request(app).post('/api/friends/remove').send({
+        userId: uA.id,
+        username: uA.username,
+        friendUsername: uB.username,
+        friendUserId: uB.id,
+      });
+
+      // Re-friend uB AND also friend unrelated uC
+      await becomeMutualFriends(uA, uB);
+      await becomeMutualFriends(uA, uC);
+
+      const resRefriended = await request(app).post('/api/sync/restore').send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      const newCardB = (resRefriended.body.contacts || []).find((c: any) => c.userId === uB.id);
+      const cardC = (resRefriended.body.contacts || []).find((c: any) => c.userId === uC.id);
+      const lockedOldTx = (resRefriended.body.transactions || []).find((t: any) => t.id === oldTxId);
+      expect(lockedOldTx.isArchived).toBe(true);
+      expect(lockedOldTx.isFormerFriendTx).toBe(true);
+
+      // 1) Cross-user merge attempt onto archived cardC MUST be rejected by server shield!
+      await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: uA.id,
+        username: uA.username,
+        mode: 'ONLINE',
+        contacts: (resRefriended.body.contacts || []).map((c: any) =>
+          c.id === cardC.id ? { ...c, isArchived: true, archivedAt: new Date().toISOString() } : c
+        ),
+        transactions: (resRefriended.body.transactions || []).map((t: any) =>
+          t.id === oldTxId
+            ? { ...t, contactId: cardC.id, isArchived: true, isFormerFriendTx: undefined, formerFriendPeerUserId: undefined }
+            : t
+        ),
+      });
+      const verifyShieldCross = await request(app).post('/api/sync/restore').send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      const stillLocked = (verifyShieldCross.body.transactions || []).find((t: any) => t.id === oldTxId);
+      expect(stillLocked.isFormerFriendTx).toBe(true);
+      expect(stillLocked.formerFriendPeerUserId).toBe(uB.id);
+
+      // 2) Same-userId merge when archiving newCardB MUST succeed & bind cleanly to newCardB.id while keeping isArchived: true!
+      await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: uA.id,
+        username: uA.username,
+        mode: 'ONLINE',
+        contacts: (verifyShieldCross.body.contacts || []).map((c: any) =>
+          c.id === newCardB.id ? { ...c, isArchived: true, archivedAt: new Date().toISOString() } : c
+        ),
+        transactions: (verifyShieldCross.body.transactions || []).map((t: any) =>
+          t.id === oldTxId
+            ? { ...t, contactId: newCardB.id, isArchived: true, isFormerFriendTx: undefined, formerFriendUsername: undefined, formerFriendPeerUserId: undefined }
+            : t
+        ),
+      });
+      const verifyMergedArchive = await request(app).post('/api/sync/restore').send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      const mergedArchiveTx = (verifyMergedArchive.body.transactions || []).find((t: any) => t.id === oldTxId);
+      expect(mergedArchiveTx.isArchived).toBe(true);
+      expect(mergedArchiveTx.isFormerFriendTx).toBeUndefined();
+      expect(mergedArchiveTx.contactId).toBe(newCardB.id);
+    });
+
+    it('6.6 Audit Guards: ArchiveView outgoing attribution with currentUserId, computeArchivePersonsCount badge parity, storageService friend-uid isolation & server unfriend cross-userId protection', async () => {
+      const myUid = generateRandomAccountId('usr');
+      const newSamiUid = generateRandomAccountId('usr');
+      const oldFormerSamiUid = generateRandomAccountId('usr');
+      const oldDeletedSamiUid = generateRandomAccountId('usr');
+
+      const archivedNewSami: Contact = {
+        id: generateRandomFriendContactId(),
+        userId: newSamiUid,
+        name: '@sami',
+        username: 'sami',
+        isOnline: true,
+        isOnlineVerified: true,
+        isFriend: true,
+        isOnlineLocal: false,
+        mode: 'ONLINE',
+        isArchived: true,
+        archivedAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+
+      // Outgoing tx sent by myUid to newSamiUid WITHOUT matching contactId (e.g. legacy/re-attached card)
+      const outgoingNewSamiTx: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactId: 'c-online-friend-stale-id',
+        contactName: '@sami',
+        senderUsername: 'me',
+        senderUserId: myUid,
+        targetUsername: 'sami',
+        targetUserId: newSamiUid,
+        signedAmount: -33,
+        originalAmount: 33,
+        originalCurrency: 'USD',
+        category: 'General',
+        note: 'OUTGOING_NEW_SAMI_AUDIT_TX',
+        date: '2026-04-01T10:00:00.000Z',
+        settled: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        isArchived: true,
+        archivedAt: new Date().toISOString(),
+      };
+
+      const formerOtherSamiTx: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactName: '@sami',
+        senderUsername: 'me',
+        senderUserId: myUid,
+        targetUsername: 'sami',
+        targetUserId: oldFormerSamiUid,
+        signedAmount: 20,
+        originalAmount: 20,
+        originalCurrency: 'USD',
+        category: 'General',
+        note: 'FORMER_OLD_SAMI_AUDIT_TX',
+        date: '2025-05-01T10:00:00.000Z',
+        settled: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        isArchived: true,
+        isFormerFriendTx: true,
+        formerFriendUsername: 'sami',
+        formerFriendPeerUserId: oldFormerSamiUid,
+        isImmutable: true,
+      };
+
+      const deletedSamiTx: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactName: '@sami (الحساب محذوف)',
+        senderUsername: 'me',
+        senderUserId: myUid,
+        targetUsername: '',
+        signedAmount: 15,
+        originalAmount: 15,
+        originalCurrency: 'USD',
+        category: 'General',
+        note: 'DELETED_OLD_SAMI_AUDIT_TX',
+        date: '2024-06-01T10:00:00.000Z',
+        settled: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        isArchived: true,
+        isDeletedPeerSnapshot: true,
+        deletedPeerUserId: oldDeletedSamiUid,
+        deletedPeerUsername: 'sami',
+        isImmutable: true,
+      };
+
+      // Badge count helper MUST equal 3 (archived card + 1 deleted-peer group + 1 orphan former-friend group)
+      const badgeCount = computeArchivePersonsCount(
+        [archivedNewSami],
+        [outgoingNewSamiTx, formerOtherSamiTx, deletedSamiTx],
+        'me',
+        myUid
+      );
+      expect(badgeCount).toBe(3);
+
+      const archiveHtml = renderToStaticMarkup(
+        React.createElement(ArchiveView, {
+          archivedContacts: [archivedNewSami],
+          activeFriends: [],
+          transactions: [outgoingNewSamiTx, formerOtherSamiTx, deletedSamiTx],
+          currencyCode: 'USD',
+          lang: 'ar',
+          currentUsername: 'me',
+          currentUserId: myUid,
+          onRestoreContact: () => {},
+          onRestoreFormerFriend: () => {},
+          initialExpandedGroupKey: archivedNewSami.id,
+        })
+      );
+
+      // Outgoing tx for newSamiUid IS rendered inside archivedNewSami card despite senderUserId === myUid!
+      expect(archiveHtml).toContain('OUTGOING_NEW_SAMI_AUDIT_TX');
+      expect(archiveHtml).toContain('1 معاملة');
+      expect(archiveHtml).toContain('>3</span>'); // totalArchivedPersonsCount parity with badgeCount
+
+      // storageService friend-uid archive tracking MUST NOT auto-archive a DIFFERENT userId sharing username "@sami"
+      const testAccId = generateRandomAccountId('acc');
+      storageService.trackArchivedContactKey(`friend-uid:${oldFormerSamiUid}`, testAccId);
+      const brandNewSamiCard: Contact = {
+        id: generateRandomFriendContactId(),
+        userId: newSamiUid,
+        name: '@sami',
+        username: 'sami',
+        isOnline: true,
+        isFriend: true,
+        isOnlineLocal: false,
+        mode: 'ONLINE',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+      storageService.saveContacts([brandNewSamiCard], testAccId, 'ONLINE');
+      const reloadedContacts = storageService.getContacts(testAccId, 'ONLINE');
+      const savedNewSami = reloadedContacts.find((c) => c.id === brandNewSamiCard.id);
+      expect(savedNewSami).toBeDefined();
+      expect(Boolean(savedNewSami?.isArchived)).toBe(false);
+
+      // Server-side unfriend protection: unfriending a new user sharing the same handle MUST NEVER mutate old former/deleted txs with different userIds
+      const ts = Date.now();
+      const sharedHandle = `sami_rec_${ts}`;
+      const { user: uHost } = await registerAndVerifyUser(`host_uf_${ts}`, `host_uf_${ts}@gmail.com`, 'Pass123!@#', 'Host Audit');
+      const { user: uSami1 } = await registerAndVerifyUser(sharedHandle, `sami1_${ts}@gmail.com`, 'Pass123!@#', 'Sami One');
+
+      await becomeMutualFriends(uHost, uSami1);
+      const txSami1Id = generateRandomTransactionId('tx');
+      await request(app).post('/api/sync/backup').send({
+        userId: uHost.id,
+        accountId: uHost.id,
+        username: uHost.username,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [
+          {
+            id: txSami1Id,
+            contactName: `@${sharedHandle}`,
+            senderUsername: uHost.username,
+            senderUserId: uHost.id,
+            targetUsername: sharedHandle,
+            targetUserId: uSami1.id,
+            originalAmount: 10,
+            signedAmount: -10,
+            originalCurrency: 'USD',
+            remainingAmount: 0,
+            settled: true,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+      await request(app).post('/api/friends/remove').send({
+        userId: uHost.id,
+        username: uHost.username,
+        friendUsername: sharedHandle,
+        friendUserId: uSami1.id,
+      });
+
+      // Delete uSami1, freeing username for uSami2 — wait: keep a SECOND former-friend tx by releasing handle via uSami1 deletion OR test BOTH:
+      // 1) Deleted snapshot txSami1Id stays isDeletedPeerSnapshot (deletedPeerUserId === uSami1.id)
+      // 2) An explicit legacy former-friend tx referencing another userId keeps its original formerFriendPeerUserId
+      const preDelHost = await request(app).post('/api/sync/restore').send({ userId: uHost.id, accountId: uHost.id, username: uHost.username, mode: 'ONLINE' });
+      const lockedFormerTxS1 = (preDelHost.body.transactions || []).find((t: any) => t.id === txSami1Id);
+      expect(lockedFormerTxS1.isFormerFriendTx).toBe(true);
+      expect(lockedFormerTxS1.formerFriendPeerUserId).toBe(uSami1.id);
+
+      // Delete uSami1 securely -> txSami1Id becomes isDeletedPeerSnapshot; then register uSami2 with SAME sharedHandle
+      const otpRes = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: uSami1.id, email: uSami1.email, username: uSami1.username, password: 'Pass123!@#' });
+      expect(otpRes.status).toBe(200);
+      const delS1Res = await request(app)
+        .post('/api/auth/delete-account')
+        .send({
+          userId: uSami1.id,
+          email: uSami1.email,
+          username: uSami1.username,
+          password: 'Pass123!@#',
+          otp: otpRes.body.code || otpRes.body.otp,
+          secureDelete: true,
+        });
+      expect(delS1Res.status).toBe(200);
+
+      const { user: uSami2 } = await registerAndVerifyUser(sharedHandle, `sami2_${ts}@gmail.com`, 'Pass123!@#', 'Sami Two');
+      await becomeMutualFriends(uHost, uSami2);
+
+      // Inject an existing unrelated formerFriendTx that happened to use targetUsername=sharedHandle with a distinct formerFriendPeerUserId
+      const unrelatedFormerId = generateRandomTransactionId('tx');
+      const otherPeerId = generateRandomAccountId('usr');
+      const beforeS2Unf = await request(app).post('/api/sync/restore').send({ userId: uHost.id, accountId: uHost.id, username: uHost.username, mode: 'ONLINE' });
+      await request(app).post('/api/sync/backup').send({
+        userId: uHost.id,
+        accountId: uHost.id,
+        username: uHost.username,
+        mode: 'ONLINE',
+        contacts: beforeS2Unf.body.contacts,
+        transactions: [
+          ...(beforeS2Unf.body.transactions || []),
+          {
+            id: unrelatedFormerId,
+            contactName: `@${sharedHandle}`,
+            senderUsername: uHost.username,
+            senderUserId: uHost.id,
+            targetUsername: sharedHandle,
+            targetUserId: otherPeerId,
+            originalAmount: 18,
+            signedAmount: -18,
+            originalCurrency: 'USD',
+            remainingAmount: 0,
+            settled: true,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+            isArchived: true,
+            isFormerFriendTx: true,
+            formerFriendUsername: sharedHandle,
+            formerFriendPeerUserId: otherPeerId,
+            isImmutable: true,
+          },
+        ],
+      });
+
+      const unfS2 = await request(app).post('/api/friends/remove').send({
+        userId: uHost.id,
+        username: uHost.username,
+        friendUsername: sharedHandle,
+        friendUserId: uSami2.id,
+      });
+      expect(unfS2.status).toBe(200);
+
+      const afterS2Unf = await request(app).post('/api/sync/restore').send({ userId: uHost.id, accountId: uHost.id, username: uHost.username, mode: 'ONLINE' });
+      const snapS1 = (afterS2Unf.body.transactions || []).find((t: any) => t.id === txSami1Id);
+      const preservedOther = (afterS2Unf.body.transactions || []).find((t: any) => t.id === unrelatedFormerId);
+      expect(snapS1.isDeletedPeerSnapshot).toBe(true);
+      expect(snapS1.deletedPeerUserId).toBe(uSami1.id);
+      expect(snapS1.isFormerFriendTx).toBeUndefined();
+      expect(preservedOther.isFormerFriendTx).toBe(true);
+      expect(preservedOther.formerFriendPeerUserId).toBe(otherPeerId);
+    });
+  });
 });
+
 
