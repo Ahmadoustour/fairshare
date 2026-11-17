@@ -185,11 +185,15 @@ async function openDesktopQuickInput(page) {
   await page.locator('aside').getByRole('button', { name: /إضافة معاملة/ }).first().click();
 }
 
+const DESKTOP_CHROME_UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
 async function openAuthenticatedPage(browser, authSession, options = {}) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
     acceptDownloads: true,
     locale: 'ar-SA',
+    userAgent: DESKTOP_CHROME_UA,
   });
   const userObj = authSession.user;
   const userAcc = {
@@ -891,6 +895,18 @@ async function main() {
       actionType: 'ACCEPT',
     }, { token: bob.token });
 
+    // Confirm EUR != 0.00 also hides Unfriend button in ContactCardList
+    await clearPageLedgerCache(alicePage);
+    await alicePage.reload({ waitUntil: 'domcontentloaded' });
+    await alicePage.waitForLoadState('networkidle').catch(() => {});
+    await alicePage.locator('h4', { hasText: `@${bob.user.username}` }).first().waitFor({ state: 'visible', timeout: 15000 });
+    await alicePage.locator('h4', { hasText: `@${bob.user.username}` }).first().click();
+    await alicePage.waitForTimeout(300);
+    assert(
+      (await alicePage.getByRole('button', { name: 'إلغاء الصداقة' }).count()) === 0,
+      'Spec 1: Unfriend hidden when EUR balance != 0.00'
+    );
+
     // Check Account & Security -> Accounts -> Delete modal while EUR debt is open
     await clickDesktopTab(alicePage, /الحساب والأمان/);
     await alicePage.getByRole('button', { name: /الحسابات/ }).first().click();
@@ -1068,6 +1084,7 @@ async function main() {
     await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
     await clearPageLedgerCache(alicePage);
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
+    await alicePage.waitForLoadState('networkidle').catch(() => {});
     await alicePage.getByRole('button', { name: /الأصدقاء/ }).first().click();
     await alicePage.locator('h4', { hasText: `@${bob.user.username}` }).first().waitFor({ state: 'visible', timeout: 15000 });
     await alicePage.locator('h4', { hasText: `@${bob.user.username}` }).first().click();
@@ -1205,10 +1222,13 @@ async function main() {
     await clickDesktopTab(bobPage, /الأرشيف/);
     await bobPage.getByText('صديق سابق • مؤرشف ومقفل').first().waitFor({ state: 'visible', timeout: 10000 });
     const bobArchBeforeReload = bobPage.locator('div.rounded-3xl', { hasText: `@${alice.user.username}` }).first();
+    await bobArchBeforeReload.click();
+    await bobPage.waitForTimeout(250);
     assert(
       Boolean((await bobArchBeforeReload.textContent())?.includes('صديق سابق • مؤرشف ومقفل')) &&
-      (await bobArchBeforeReload.getByRole('button', { name: 'استعادة' }).count()) === 0,
-      'Spec 2: Bob Archive Friends tab automatically displays Alice as Former Friend with ZERO Restore before reload'
+      (await bobArchBeforeReload.getByRole('button', { name: 'استعادة' }).count()) === 0 &&
+      (await bobArchBeforeReload.getByRole('button', { name: /حذف|تعديل|تمديد|تذكير/ }).count()) === 0,
+      'Spec 2: Bob Archive Friends tab automatically displays Alice as Former Friend (read-only) with ZERO Restore before reload'
     );
     await bobPage.reload({ waitUntil: 'domcontentloaded' });
     await clickDesktopTab(bobPage, /الأرشيف/);
@@ -1450,7 +1470,17 @@ async function main() {
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
     await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
     await alicePage.getByRole('button', { name: /الأصدقاء/ }).first().click();
-    await alicePage.getByText(`@${dave.user.username}`).first().waitFor({ state: 'visible', timeout: 10000 });
+    const activeDaveCards = alicePage.locator('div.rounded-2xl').filter({
+      has: alicePage.locator('h4', { hasText: `@${dave.user.username}` }),
+    });
+    await activeDaveCards.first().waitFor({ state: 'visible', timeout: 10000 });
+    assert((await activeDaveCards.count()) === 1, 'Spec 3.4: Exactly 1 active card for new @dave account (no duplicates)');
+    await activeDaveCards.first().click();
+    await alicePage.waitForTimeout(250);
+    assert(
+      !((await activeDaveCards.first().textContent())?.includes('Old Dave historical archived tx')),
+      'Spec 3.4: New @dave active card does NOT pull in old userId archived history'
+    );
     await clickDesktopTab(alicePage, /الأرشيف/);
     await alicePage.locator('button', { hasText: 'الأصدقاء' }).filter({ hasText: /\d+/ }).first().click();
     const oldDaveArch = alicePage.locator('div.rounded-3xl', { hasText: `@${dave.user.username}` }).first();
@@ -1586,7 +1616,17 @@ async function main() {
     await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 10000 });
     await aliceDev2Page.bringToFront();
     await aliceDev2Page.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 18000 });
-    console.log('✅ [E2E PASS]: Spec 5: Deleting account forces immediate logout across both open browser devices');
+    const dev2Validate = await apiReq(
+      '/api/auth/validate-session',
+      'POST',
+      { userId: alice.user.id, token: aliceDevice2.body.token },
+      { token: aliceDevice2.body.token }
+    );
+    assert(
+      dev2Validate.status === 401 && dev2Validate.body?.accountDeleted === true,
+      'Spec 5: Second device session token returns HTTP 401 accountDeleted: true after permanent deletion'
+    );
+    console.log('✅ [E2E PASS]: Spec 5: Deleting account forces immediate logout & 401 invalidation across both open browser devices');
 
     await alicePageObj.context.close();
     await aliceDev2Obj.context.close();
@@ -1618,7 +1658,18 @@ async function main() {
     await makeFriends(aliceRecycled, charlie);
     await charliePage.reload({ waitUntil: 'domcontentloaded' });
     await clickDesktopTab(charliePage, /الأشخاص والأرصدة/);
-    await charliePage.getByText(`@${alice.user.username}`).first().waitFor({ state: 'visible', timeout: 10000 });
+    const charlieRecycledCard = charliePage.locator('div.rounded-2xl').filter({
+      has: charliePage.locator('h4', { hasText: `@${alice.user.username}` }),
+    }).first();
+    await charlieRecycledCard.waitFor({ state: 'visible', timeout: 10000 });
+    await charlieRecycledCard.click();
+    await charliePage.waitForTimeout(250);
+    const charlieRecycledCardText = (await charlieRecycledCard.textContent()) || '';
+    assert(
+      !charlieRecycledCardText.includes('Shared dinner before delete') &&
+      !charlieRecycledCardText.includes('Archived peer record'),
+      'Spec 5: Recycled @username active card starts completely fresh without old deleted user transactions'
+    );
     await clickDesktopTab(charliePage, /الأرشيف/);
     const isolatedDelCard = charliePage.locator('div.rounded-3xl', { hasText: 'الحساب محذوف • مؤرشف ومقفل' }).first();
     await isolatedDelCard.waitFor({ state: 'visible', timeout: 8000 });
@@ -1676,7 +1727,11 @@ async function main() {
       emailVerified: true,
     });
 
-    const swContext = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'ar-SA' });
+    const swContext = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      locale: 'ar-SA',
+      userAgent: DESKTOP_CHROME_UA,
+    });
     await swContext.addInitScript(
       ({ session, list, activeId }) => {
         try {
@@ -1754,7 +1809,14 @@ async function main() {
     await swPage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
     assert((await swPage.evaluate(() => localStorage.getItem('fairshare_active_account_id_v1'))) === accMid.user.id, 'Spec 6a: Deleting non-active account leaves active account untouched');
     const oldCheckAfterNewDel = await restoreLedger(accOld);
-    assert((oldCheckAfterNewDel.body?.contacts || []).some((c) => c.name === `UniqueData_Old_${suffix}`), 'Spec 6a: Other saved account accOld server data untouched');
+    const midCheckAfterNewDel = await restoreLedger(accMid);
+    const remCheckAfterNewDel = await restoreLedger(accRem);
+    assert(
+      (oldCheckAfterNewDel.body?.contacts || []).some((c) => c.name === `UniqueData_Old_${suffix}`) &&
+      (midCheckAfterNewDel.body?.contacts || []).some((c) => c.name === `UniqueData_Mid_${suffix}`) &&
+      (remCheckAfterNewDel.body?.contacts || []).some((c) => c.name === `UniqueData_Rem_${suffix}`),
+      'Spec 6a: All remaining saved accounts server data untouched when non-active accNew deleted'
+    );
 
     // 6b. Delete active middle accMid -> auto-switches to immediately older accOld AND hydrates accOld server data!
     await deleteAccountRowInUI(accMid);
@@ -1763,6 +1825,11 @@ async function main() {
     await clickDesktopTab(swPage, /الأشخاص والأرصدة/);
     await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
     await swPage.getByText(`UniqueData_Old_${suffix}`).first().waitFor({ state: 'visible', timeout: 10000 });
+    const remCheckAfterMidDel = await restoreLedger(accRem);
+    assert(
+      (remCheckAfterMidDel.body?.contacts || []).some((c) => c.name === `UniqueData_Rem_${suffix}`),
+      'Spec 6b: Uninvolved remaining account accRem server data remains untouched when active middle accMid is deleted'
+    );
     console.log('✅ [E2E PASS]: Spec 6b: Deleting active middle account auto-switched to immediately older (accOld) & hydrated real server data');
 
     // 6c. Delete active oldest accOld while remaining accRem exists -> auto-switches to remaining accRem & hydrates accRem server data!

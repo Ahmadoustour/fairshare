@@ -1,14 +1,14 @@
 [
   {
-    "id": "freq_1794925187872_4jaix5",
-    "senderId": "e2e_alice_140801",
-    "senderUsername": "e2e_alice_140801",
+    "id": "freq_1794926552077_2w5z3g",
+    "senderId": "e2e_alice_497762",
+    "senderUsername": "e2e_alice_497762",
     "senderName": "Alice Recycled",
     "senderAvatar": "bg-emerald-500",
-    "targetUsername": "e2e_charlie_140801",
-    "targetUserId": "usr-c99cd8f2-7cb2-4023-a077-014e9ee4883f",
-    "createdAt": "2026-11-17T14:19:47.872Z",
-    "expiresAt": "2026-11-19T14:19:47.872Z",
+    "targetUsername": "e2e_charlie_497762",
+    "targetUserId": "usr-c722502b-a065-4f9b-9c31-3024532c99a5",
+    "createdAt": "2026-11-17T14:42:32.077Z",
+    "expiresAt": "2026-11-19T14:42:32.077Z",
     "status": "ACCEPTED"
   }
 ]

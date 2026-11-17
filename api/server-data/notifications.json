@@ -1,12 +1,12 @@
 {
   "itemsByUser": {
-    "e2e_bob_140801": [
+    "e2e_bob_497762": [
       {
-        "id": "freq_freq_1794925177772_kwl7i7",
+        "id": "freq_freq_1794926541094_b2d619",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:37.772Z",
+        "createdAt": "2026-11-17T14:42:21.094Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -14,11 +14,11 @@
         }
       },
       {
-        "id": "freq_freq_1794925174004_p3bglg",
+        "id": "freq_freq_1794926536947_1uceqi",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:34.004Z",
+        "createdAt": "2026-11-17T14:42:16.947Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -26,11 +26,11 @@
         }
       },
       {
-        "id": "freq_freq_1794925170044_qkoegh",
+        "id": "freq_freq_1794926532318_4ecoqi",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:30.044Z",
+        "createdAt": "2026-11-17T14:42:12.318Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -38,13 +38,13 @@
         }
       },
       {
-        "id": "red_tx-b8220601-4d2b-4639-a829-16248af3d536_1794925158489",
+        "id": "red_tx-5c5714d7-85b9-412f-a4e1-45c683443bbe_1794926517996",
         "type": "DEBT_REDUCED",
         "title": "تم تخفيض مبلغ المعاملة",
         "message": "قام حساب محذوف بتخفيض مبلغ المعاملة من 20 USD الى 0 USD",
-        "createdAt": "2026-11-17T14:19:18.491Z",
+        "createdAt": "2026-11-17T14:41:57.996Z",
         "read": false,
-        "transactionId": "tx-b8220601-4d2b-4639-a829-16248af3d536",
+        "transactionId": "tx-5c5714d7-85b9-412f-a4e1-45c683443bbe",
         "meta": {
           "previousAmount": 20,
           "amount": 0,
@@ -55,13 +55,13 @@
         }
       },
       {
-        "id": "txresp_tx-settle-35c3951b-64ea-447c-a25a-25e0d5f0fea6_CONFIRMED",
+        "id": "txresp_tx-settle-74b15541-0efa-4e0c-867d-52f8473ed96a_CONFIRMED",
         "type": "TRANSACTION_CONFIRMED",
         "title": "✅ تم قبول طلب سداد كلي",
         "message": "وافق حساب محذوف على طلب سداد كلي بمبلغ (25 USD).",
-        "createdAt": "2026-11-17T14:19:16.046Z",
+        "createdAt": "2026-11-17T14:41:55.269Z",
         "read": false,
-        "transactionId": "tx-settle-35c3951b-64ea-447c-a25a-25e0d5f0fea6",
+        "transactionId": "tx-settle-74b15541-0efa-4e0c-867d-52f8473ed96a",
         "meta": {
           "amount": 25,
           "currency": "USD",
@@ -71,13 +71,13 @@
         }
       }
     ],
-    "usr-6bf39991-6ce3-4976-b3f6-a4eaee1ca200": [
+    "usr-6cf1721c-c674-44ca-91bc-b698c52f86e9": [
       {
-        "id": "freq_freq_1794925177772_kwl7i7",
+        "id": "freq_freq_1794926541094_b2d619",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:37.772Z",
+        "createdAt": "2026-11-17T14:42:21.094Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -85,11 +85,11 @@
         }
       },
       {
-        "id": "freq_freq_1794925174004_p3bglg",
+        "id": "freq_freq_1794926536947_1uceqi",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:34.004Z",
+        "createdAt": "2026-11-17T14:42:16.947Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -97,11 +97,11 @@
         }
       },
       {
-        "id": "freq_freq_1794925170044_qkoegh",
+        "id": "freq_freq_1794926532318_4ecoqi",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:30.044Z",
+        "createdAt": "2026-11-17T14:42:12.318Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -109,13 +109,13 @@
         }
       },
       {
-        "id": "red_tx-b8220601-4d2b-4639-a829-16248af3d536_1794925158489",
+        "id": "red_tx-5c5714d7-85b9-412f-a4e1-45c683443bbe_1794926517996",
         "type": "DEBT_REDUCED",
         "title": "تم تخفيض مبلغ المعاملة",
         "message": "قام حساب محذوف بتخفيض مبلغ المعاملة من 20 USD الى 0 USD",
-        "createdAt": "2026-11-17T14:19:18.491Z",
+        "createdAt": "2026-11-17T14:41:57.996Z",
         "read": false,
-        "transactionId": "tx-b8220601-4d2b-4639-a829-16248af3d536",
+        "transactionId": "tx-5c5714d7-85b9-412f-a4e1-45c683443bbe",
         "meta": {
           "previousAmount": 20,
           "amount": 0,
@@ -126,13 +126,13 @@
         }
       },
       {
-        "id": "txresp_tx-settle-35c3951b-64ea-447c-a25a-25e0d5f0fea6_CONFIRMED",
+        "id": "txresp_tx-settle-74b15541-0efa-4e0c-867d-52f8473ed96a_CONFIRMED",
         "type": "TRANSACTION_CONFIRMED",
         "title": "✅ تم قبول طلب سداد كلي",
         "message": "وافق حساب محذوف على طلب سداد كلي بمبلغ (25 USD).",
-        "createdAt": "2026-11-17T14:19:16.046Z",
+        "createdAt": "2026-11-17T14:41:55.269Z",
         "read": false,
-        "transactionId": "tx-settle-35c3951b-64ea-447c-a25a-25e0d5f0fea6",
+        "transactionId": "tx-settle-74b15541-0efa-4e0c-867d-52f8473ed96a",
         "meta": {
           "amount": 25,
           "currency": "USD",
@@ -142,13 +142,13 @@
         }
       }
     ],
-    "e2e_charlie_140801": [
+    "e2e_charlie_497762": [
       {
-        "id": "rem_direct_1794925181830_wsrw",
+        "id": "rem_direct_1794926545673_fm8j",
         "type": "DEBT_REMINDER_RECEIVED",
         "title": "🔔 تذكير بموعد سداد الدين",
         "message": "أذكركم لسداد المبلغ بقيمة 30 USD لحساب محذوف في أسرع وقت ،وشكرا",
-        "createdAt": "2026-11-17T14:19:41.830Z",
+        "createdAt": "2026-11-17T14:42:25.673Z",
         "read": false,
         "meta": {
           "amount": 30,
@@ -158,11 +158,11 @@
         }
       },
       {
-        "id": "freq_freq_1794925141156_nerrbt",
+        "id": "freq_freq_1794926497968_2axzbg",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:01.156Z",
+        "createdAt": "2026-11-17T14:41:37.968Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -170,13 +170,13 @@
         }
       }
     ],
-    "usr-c99cd8f2-7cb2-4023-a077-014e9ee4883f": [
+    "usr-c722502b-a065-4f9b-9c31-3024532c99a5": [
       {
-        "id": "rem_direct_1794925181830_wsrw",
+        "id": "rem_direct_1794926545673_fm8j",
         "type": "DEBT_REMINDER_RECEIVED",
         "title": "🔔 تذكير بموعد سداد الدين",
         "message": "أذكركم لسداد المبلغ بقيمة 30 USD لحساب محذوف في أسرع وقت ،وشكرا",
-        "createdAt": "2026-11-17T14:19:41.830Z",
+        "createdAt": "2026-11-17T14:42:25.673Z",
         "read": false,
         "meta": {
           "amount": 30,
@@ -186,11 +186,11 @@
         }
       },
       {
-        "id": "freq_freq_1794925141156_nerrbt",
+        "id": "freq_freq_1794926497968_2axzbg",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:01.156Z",
+        "createdAt": "2026-11-17T14:41:37.968Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -198,13 +198,13 @@
         }
       }
     ],
-    "e2e_dave_140801": [
+    "e2e_dave_497762": [
       {
-        "id": "freq_freq_1794925181005_puefvj",
+        "id": "freq_freq_1794926544456_z5i6h4",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:41.005Z",
+        "createdAt": "2026-11-17T14:42:24.456Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -212,11 +212,11 @@
         }
       },
       {
-        "id": "freq_freq_1794925141177_cyusn0",
+        "id": "freq_freq_1794926497987_oe59wt",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:01.177Z",
+        "createdAt": "2026-11-17T14:41:37.987Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -224,13 +224,13 @@
         }
       }
     ],
-    "usr-bf19a0c2-0865-47d7-91a3-a102278387c5": [
+    "usr-090f18c8-1c99-4a15-b0eb-dd8ae187f342": [
       {
-        "id": "freq_freq_1794925141177_cyusn0",
+        "id": "freq_freq_1794926497987_oe59wt",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:01.177Z",
+        "createdAt": "2026-11-17T14:41:37.987Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -238,13 +238,13 @@
         }
       }
     ],
-    "usr-d0c0dbf2-3597-43d6-a312-ef290313b278": [
+    "usr-bec0fc87-5aa7-4da2-aa0c-2d447c5203e5": [
       {
-        "id": "freq_freq_1794925181005_puefvj",
+        "id": "freq_freq_1794926544456_z5i6h4",
         "type": "FRIEND_REQUEST_RECEIVED",
         "title": "قام أحد بطلب صداقتك",
         "message": "قام حساب محذوف بطلب صداقتك",
-        "createdAt": "2026-11-17T14:19:41.005Z",
+        "createdAt": "2026-11-17T14:42:24.456Z",
         "read": false,
         "meta": {
           "contactName": "حساب محذوف",
@@ -252,47 +252,47 @@
         }
       }
     ],
-    "e2e_alice_140801": [
+    "e2e_alice_497762": [
       {
-        "id": "freq_acc_freq_1794925187872_4jaix5",
+        "id": "freq_acc_freq_1794926552077_2w5z3g",
         "type": "FRIEND_REQUEST_ACCEPTED",
         "title": "✓ تم قبول طلب الصداقة",
-        "message": "وافق @e2e_charlie_140801 على طلب صداقتك",
-        "createdAt": "2026-11-17T14:19:47.885Z",
+        "message": "وافق @e2e_charlie_497762 على طلب صداقتك",
+        "createdAt": "2026-11-17T14:42:32.089Z",
         "read": false,
         "meta": {
-          "counterUsername": "e2e_charlie_140801",
-          "contactName": "@e2e_charlie_140801"
+          "counterUsername": "e2e_charlie_497762",
+          "contactName": "@e2e_charlie_497762"
         }
       }
     ],
-    "usr-52dc2830-999f-4539-9568-6ba1e30f43fe": [
+    "usr-6310129a-dc37-4423-8d9e-f3999b2f39fe": [
       {
-        "id": "freq_acc_freq_1794925187872_4jaix5",
+        "id": "freq_acc_freq_1794926552077_2w5z3g",
         "type": "FRIEND_REQUEST_ACCEPTED",
         "title": "✓ تم قبول طلب الصداقة",
-        "message": "وافق @e2e_charlie_140801 على طلب صداقتك",
-        "createdAt": "2026-11-17T14:19:47.885Z",
+        "message": "وافق @e2e_charlie_497762 على طلب صداقتك",
+        "createdAt": "2026-11-17T14:42:32.089Z",
         "read": false,
         "meta": {
-          "counterUsername": "e2e_charlie_140801",
-          "contactName": "@e2e_charlie_140801"
+          "counterUsername": "e2e_charlie_497762",
+          "contactName": "@e2e_charlie_497762"
         }
       }
     ]
   },
   "deletedIdsByUser": {
-    "e2e_bob_140801": {
-      "freq_freq_1794925141125_w3d8qy": 1794925144497
+    "e2e_bob_497762": {
+      "freq_freq_1794926497948_rdza9b": 1794926501365
     },
-    "usr-6bf39991-6ce3-4976-b3f6-a4eaee1ca200": {
-      "freq_freq_1794925141125_w3d8qy": 1794925144497
+    "usr-6cf1721c-c674-44ca-91bc-b698c52f86e9": {
+      "freq_freq_1794926497948_rdza9b": 1794926501365
     },
-    "e2e_charlie_140801": {
-      "freq_freq_1794925187872_4jaix5": 1794925188416
+    "e2e_charlie_497762": {
+      "freq_freq_1794926552077_2w5z3g": 1794926552671
     },
-    "usr-c99cd8f2-7cb2-4023-a077-014e9ee4883f": {
-      "freq_freq_1794925187872_4jaix5": 1794925188416
+    "usr-c722502b-a065-4f9b-9c31-3024532c99a5": {
+      "freq_freq_1794926552077_2w5z3g": 1794926552671
     }
   }
 }

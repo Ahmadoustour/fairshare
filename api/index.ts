@@ -5440,9 +5440,11 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
       } catch {}
     };
     writeUsersToFile(USERS_FILE);
-    if (ROOT_SERVER_DATA) writeUsersToFile(path.join(ROOT_SERVER_DATA, 'users.json'));
-    writeUsersToFile(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
-    writeUsersToFile(path.join(appDir, 'server-data', 'users.json'));
+    if (!isTest) {
+      if (ROOT_SERVER_DATA) writeUsersToFile(path.join(ROOT_SERVER_DATA, 'users.json'));
+      writeUsersToFile(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
+      writeUsersToFile(path.join(appDir, 'server-data', 'users.json'));
+    }
 
     // Filter ledgers.json across all file locations
     const allLedgers = getLedgers();
@@ -5473,9 +5475,11 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
         } catch {}
       };
       writeLedgersToFile(LEDGERS_FILE);
-      if (ROOT_SERVER_DATA) writeLedgersToFile(path.join(ROOT_SERVER_DATA, 'ledgers.json'));
-      writeLedgersToFile(path.join(process.cwd(), 'api', 'server-data', 'ledgers.json'));
-      writeLedgersToFile(path.join(appDir, 'server-data', 'ledgers.json'));
+      if (!isTest) {
+        if (ROOT_SERVER_DATA) writeLedgersToFile(path.join(ROOT_SERVER_DATA, 'ledgers.json'));
+        writeLedgersToFile(path.join(process.cwd(), 'api', 'server-data', 'ledgers.json'));
+        writeLedgersToFile(path.join(appDir, 'server-data', 'ledgers.json'));
+      }
     }
 
     // Clean pending_registrations.json
@@ -5714,9 +5718,11 @@ app.post(['/api/test/delete-user', '/test/delete-user'], async (req, res) => {
     } catch {}
   };
   writeUsersToFile(USERS_FILE);
-  if (ROOT_SERVER_DATA) writeUsersToFile(path.join(ROOT_SERVER_DATA, 'users.json'));
-  writeUsersToFile(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
-  writeUsersToFile(path.join(appDir, 'server-data', 'users.json'));
+  if (!isTest) {
+    if (ROOT_SERVER_DATA) writeUsersToFile(path.join(ROOT_SERVER_DATA, 'users.json'));
+    writeUsersToFile(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
+    writeUsersToFile(path.join(appDir, 'server-data', 'users.json'));
+  }
 
   // Remove from ledgers.json
   const allLedgers = getLedgers();
@@ -5740,9 +5746,11 @@ app.post(['/api/test/delete-user', '/test/delete-user'], async (req, res) => {
       } catch {}
     };
     writeLedgersToFile(LEDGERS_FILE);
-    if (ROOT_SERVER_DATA) writeLedgersToFile(path.join(ROOT_SERVER_DATA, 'ledgers.json'));
-    writeLedgersToFile(path.join(process.cwd(), 'api', 'server-data', 'ledgers.json'));
-    writeLedgersToFile(path.join(appDir, 'server-data', 'ledgers.json'));
+    if (!isTest) {
+      if (ROOT_SERVER_DATA) writeLedgersToFile(path.join(ROOT_SERVER_DATA, 'ledgers.json'));
+      writeLedgersToFile(path.join(process.cwd(), 'api', 'server-data', 'ledgers.json'));
+      writeLedgersToFile(path.join(appDir, 'server-data', 'ledgers.json'));
+    }
   }
 
   deleteStoredPendingRegistration(cleanEmail);
