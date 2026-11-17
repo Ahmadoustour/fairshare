@@ -18,7 +18,6 @@ interface BottomTabBarProps {
   activeTab: MainTab;
   onTabChange: (tab: MainTab) => void;
   onOpenQuickInput: () => void;
-  archivedCount?: number;
   lang: Language;
   pendingCount?: number;
 }
@@ -27,7 +26,6 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
   activeTab,
   onTabChange,
   onOpenQuickInput,
-  archivedCount = 0,
   lang,
   pendingCount = 0,
 }) => {
@@ -159,7 +157,6 @@ export const TabletNavBar: React.FC<BottomTabBarProps> = ({
   activeTab,
   onTabChange,
   onOpenQuickInput,
-  archivedCount = 0,
   lang,
   pendingCount = 0,
 }) => {
@@ -260,7 +257,6 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   activeTab,
   onTabChange,
   onOpenQuickInput,
-  archivedCount = 0,
   lang,
   pendingCount = 0,
   accountName,

@@ -34,7 +34,6 @@ import { PendingOnlineBanner } from './components/PendingOnlineBanner';
 import { DebtExtensionModal } from './components/DebtExtensionModal';
 import { DebtReductionModal } from './components/DebtReductionModal';
 import { NegotiateDebtModal } from './components/NegotiateDebtModal';
-import { ProfessionalReminderModal } from './components/ProfessionalReminderModal';
 import { NotificationCenterModal } from './components/NotificationCenterModal';
 import { ArchiveView } from './components/ArchiveView';
 import { FriendRequestsModal } from './components/FriendRequestsModal';
@@ -91,7 +90,6 @@ import {
   generateRandomFriendContactId,
   generateRandomTransactionId,
   isTransactionImmutableHistoryRecord,
-  computeArchivePersonsCount,
 } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -244,7 +242,6 @@ export default function App() {
     }
   }, [deepLinkedTxId]);
   const [debtExtensionModalTx, setDebtExtensionModalTx] = useState<Transaction | null>(null);
-  const [reminderModalTx, setReminderModalTx] = useState<Transaction | null>(null);
   const [debtReductionModalTx, setDebtReductionModalTx] = useState<Transaction | null>(null);
   const [negotiateModalTx, setNegotiateModalTx] = useState<Transaction | null>(null);
   const [externalEditPendingTx, setExternalEditPendingTx] = useState<Transaction | null>(null);
@@ -987,11 +984,6 @@ export default function App() {
   const archivedContacts = useMemo(
     () => (contacts || []).filter((c) => Boolean(c.isArchived) && isContactOnline(c)),
     [contacts]
-  );
-
-  const totalArchivedCount = useMemo(
-    () => computeArchivePersonsCount(archivedContacts, transactions, authUser?.username, authUser?.id || activeAccount?.id),
-    [archivedContacts, transactions, authUser?.username, authUser?.id, activeAccount?.id]
   );
 
   // Helper: recalculate contacts' net debt balances strictly from confirmed active debt transactions
@@ -4460,7 +4452,7 @@ export default function App() {
       const totalAllocatedUSD = partialAllocations.reduce((sum, a) => sum + a.payThisUSD, 0);
       let allocatedPartialCrossPaid = 0;
 
-      partialAllocations.forEach(({ t, origAmt, tCurr, payThisUSD, payThisOrig, newRemOrig, isDone }, idx) => {
+      partialAllocations.forEach(({ t, origAmt, payThisUSD, payThisOrig, newRemOrig, isDone }, idx) => {
         settledDebtIds.push(t.id);
 
         const actualDebtCurr = t.originalCurrency || displayCurr;
@@ -5031,36 +5023,6 @@ export default function App() {
     setSettings(newSettings);
     storageService.saveSettings(newSettings, activeAccount.id, activeAccount.mode);
     showToast(newLang === 'ar' ? 'تم تحويل اللغة إلى العربية' : 'Switched to English');
-  };
-
-  const handleUpdateWalletCash = (newCash: number, newCurrency?: CurrencyCode) => {
-    const newSettings: AppSettings = {
-      ...settings,
-      currentWalletCashUSD: newCash,
-      ...(newCurrency ? { walletCurrency: newCurrency } : {}),
-    };
-    currentWalletCashRef.current = newCash;
-    lastLocalWalletCashMutationRef.current = Date.now();
-    mutationCooldownUntilRef.current = Date.now() + 4000;
-    setSettings(newSettings);
-    storageService.saveSettings(newSettings, activeAccount.id, activeAccount.mode);
-    storageService.saveWalletCash(newCash, activeAccount.id, activeAccount.mode);
-    if (authUser && activeAccount.mode === 'ONLINE') {
-      apiService.updateSessionUser({ walletCash: newCash });
-      saveRegisteredUser({ ...authUser, walletCash: newCash });
-    }
-    syncCurrentLedger(contacts, transactions, newCash, newSettings);
-    if (authUser && activeAccount.mode === 'ONLINE') {
-      apiService.syncWalletCash({
-        userId: authUser.id,
-        walletCash: newCash,
-        currency: newSettings.currency,
-        walletCurrency: newSettings.walletCurrency,
-        secondaryCurrency: newSettings.secondaryCurrency,
-        mode: activeAccount.mode,
-      });
-    }
-    showToast(t.walletUpdated);
   };
 
   // Point 1: Wallet Cash Currency Conversion (accurate numerical conversion)
@@ -7046,13 +7008,6 @@ export default function App() {
     );
   };
 
-  const handleLockNow = () => {
-    if (settings.security?.isEnabled) {
-      setIsLocked(true);
-      showToast(isArabic ? 'تم قفل التطبيق' : 'App locked');
-    }
-  };
-
   const handleResetSecurity = () => {
     const updatedSecurity: SecurityConfig = {
       isEnabled: false,
@@ -8321,15 +8276,6 @@ export default function App() {
     }
   };
 
-  const handleSendOnlineReminder = (tx: Transaction, _customMessage?: string) => {
-    handleDirectSendReminder(tx);
-  };
-
-  const handleRecordReminderSent = (txId: string) => {
-    const tx = transactions.find((t) => t.id === txId);
-    if (tx) handleDirectSendReminder(tx);
-  };
-
   // Point 10: Creditor Waiver & Reduction (Regular Debts Owed to User & Dated Deferred Income)
   const handleConfirmDebtReduction = (
     tx: Transaction,
@@ -8672,101 +8618,6 @@ export default function App() {
       isArabic
         ? `تم التبديل إلى: ${finalSwitched.name}`
         : `Switched to ${finalSwitched.name}`
-    );
-  };
-
-  const handleCreateAccount = async (data: Partial<UserAccount> & { name: string; avatarColor: string; mode?: AppSyncMode }) => {
-    const cleanUsername = (data.username || '').trim().toLowerCase().replace(/^@+/, '');
-    const cleanEmail = (data.email || '').trim().toLowerCase();
-    const incomingId = (data.id || '').trim().toLowerCase();
-
-    // Prevent duplicate accounts locally: reject creating another account with the same email or username
-    const localAccounts = storageService.getAccounts();
-    const isDupLocal = localAccounts.some((a) => {
-      if (!a || (incomingId && a.id && a.id.toLowerCase() === incomingId)) return false;
-      const uMatch = cleanUsername && a.username && a.username.trim().toLowerCase().replace(/^@+/, '') === cleanUsername;
-      const eMatch = cleanEmail && a.email && areEmailsEqual(a.email, cleanEmail);
-      return uMatch || eMatch;
-    });
-    if (isDupLocal) {
-      showToast(
-        isArabic
-          ? 'عذراً، هذا الاسم أو البريد مسجل بالفعل في أحد حساباتك. لا يمكن تكرار الحسابات بنفس الاسم أو البريد.'
-          : 'An account with this username or email already exists. Duplicates are not allowed.'
-      );
-      return;
-    }
-
-    // If this account was not already created on the server (no incoming server ID), verify availability strictly on the server
-    if (!incomingId && (cleanUsername || cleanEmail)) {
-      try {
-        const avail = await apiService.checkAvailability({
-          username: cleanUsername || undefined,
-          email: cleanEmail || undefined,
-        });
-        if (avail.serverVerified && (avail.usernameTaken || avail.emailTaken)) {
-          showToast(
-            isArabic
-              ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
-              : 'Account already exists. Please login instead.'
-          );
-          return;
-        }
-      } catch (err) {
-        console.warn('[CreateAccount Availability Check]', err);
-      }
-    }
-
-    // If incoming account has a server-approved email, detach any stale local account entry still holding that freed email
-    if (cleanEmail && incomingId) {
-      const staleHolders = storageService
-        .getAccounts()
-        .filter((a) => a && String(a.id || '').trim().toLowerCase() !== incomingId && a.email && areEmailsEqual(a.email, cleanEmail));
-      for (const staleAcc of staleHolders) {
-        const freshHolder = await apiService.fetchServerUser(staleAcc.id, staleAcc.username);
-        storageService.updateAccount(staleAcc.id, {
-          email: freshHolder?.email && !areEmailsEqual(freshHolder.email, cleanEmail) ? freshHolder.email : '',
-        });
-      }
-    }
-
-    const created = storageService.createAccount({ ...data, mode: 'ONLINE', emailVerified: false });
-    setActiveAccount(created);
-    const newAccountsList = storageService.getAccounts();
-    setAccounts(newAccountsList);
-    syncUserAccounts(newAccountsList);
-    loadAccountLedger(created);
-
-    if (data.username || data.email || created.username || created.email) {
-      const newAuth: AuthUser = {
-        id: created.id,
-        username: created.username || data.username || created.name,
-        email: created.email || data.email || '',
-        name: created.name,
-        phone: created.phone || data.phone || '',
-        age: created.age || data.age,
-        avatarColor: created.avatarColor,
-        avatarImage: created.avatarImage || data.avatarImage,
-        createdAt: created.createdAt,
-        emailVerified: false,
-      };
-      setAuthUser(newAuth);
-      apiService.saveSession(newAuth, `tok_${created.id}_${Date.now()}`);
-    }
-
-    notificationService.addNotification({
-      type: 'ACCOUNT_CREATED',
-      title: isArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
-      message: isArabic
-        ? `مرحباً بك! تم إنشاء حسابك الجديد "${created.name}" بنجاح في تطبيق FairShare.`
-        : `Welcome! Your new account "${created.name}" was successfully created in FairShare.`,
-    }, created.id);
-    setNotifications(notificationService.getNotifications(created.id));
-
-    showToast(
-      isArabic
-        ? `✓ تم إنشاء وتفعيل حساب "${created.name}" بنجاح!`
-        : `Created account "${created.name}"`
     );
   };
 
@@ -9486,7 +9337,6 @@ export default function App() {
             setQuickInputPrefill({ contactName: '', sign: '+' });
             setIsQuickInputOpen(true);
           }}
-          archivedCount={totalArchivedCount}
           lang={lang}
           pendingCount={incomingPendingCount}
           accountName={activeAccount?.name}
@@ -9512,7 +9362,6 @@ export default function App() {
             transactions={transactions}
             contacts={contacts}
             currentWalletCashUSD={settings.currentWalletCashUSD ?? 0}
-            onUpdateWalletCash={handleUpdateWalletCash}
             onShowToast={showToast}
             hideBalances={!!settings.security?.hideBalances}
             onToggleHideBalances={handleToggleHideBalances}
@@ -9520,23 +9369,6 @@ export default function App() {
             unreadNotificationsCount={notifications.filter((n) => !n.read).length}
             onOpenNotifications={() => setIsNotificationCenterOpen(true)}
             activeAccount={activeAccount}
-            accounts={accounts}
-            onSwitchAccount={handleSwitchAccount}
-            onOpenAddAccount={(mode) => {
-              setAuthModalMode(mode || 'LOGIN');
-              setIsAuthModalOpen(true);
-            }}
-            onNavigateToAccountSecurity={() => setActiveTab('ACCOUNT_SECURITY')}
-            onOpenAddContact={() => {
-              setQuickInputPrefill({ contactName: '', sign: '+' });
-              setIsAddContactModalOpen(true);
-            }}
-            onOpenFriendRequests={
-              activeAccount.mode === 'ONLINE' && authUser?.username
-                ? handleOpenFriendRequests
-                : undefined
-            }
-            friendRequestsCount={activeAccount.mode === 'ONLINE' ? friendRequestsCount : 0}
             currentUsername={authUser?.username || activeAccount?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : undefined)}
             hideBrandOnDesktop
             desktopTitle={
@@ -9565,7 +9397,6 @@ export default function App() {
                   setQuickInputPrefill({ contactName: '', sign: '+' });
                   setIsQuickInputOpen(true);
                 }}
-                archivedCount={totalArchivedCount}
                 lang={lang}
                 pendingCount={incomingPendingCount}
               />
@@ -9665,7 +9496,6 @@ export default function App() {
                 setIsAddContactModalOpen(true);
               }}
               onArchiveContact={handleArchiveContact}
-              onRestoreContact={handleRestoreContact}
               onDeleteContact={handleDeleteContact}
               onUnfriendPeer={handleUnfriendPeer}
               onOpenFriendRequests={
@@ -9697,7 +9527,6 @@ export default function App() {
               lang={lang}
               onDeleteTransaction={handleDeleteTransaction}
               hideBalances={!!settings.security?.hideBalances}
-              onVerifyTransaction={handleOpenVerifyModal}
               onSettleSingleTransaction={handlePromptSettleSingleTransaction}
               currentUsername={authUser?.username}
               onOpenExtendModal={(tx) => setDebtExtensionModalTx(tx)}
@@ -9728,7 +9557,6 @@ export default function App() {
               lang={lang}
               onRestoreContact={handleRestoreContact}
               onRestoreFormerFriend={handleRestoreFormerFriend}
-              activeSyncMode={activeAccount.mode}
               currentUsername={authUser?.username}
               currentUserId={authUser?.id || activeAccount?.id}
             />
@@ -9792,7 +9620,6 @@ export default function App() {
               }}
               onUpdateAccount={handleUpdateAccount}
               onSwitchAccount={handleSwitchAccount}
-              onCreateAccount={handleCreateAccount}
               onDeleteAccount={handleDeleteAccount}
               security={
                 settings.security || {
@@ -9805,7 +9632,6 @@ export default function App() {
                 }
               }
               onSaveSecurity={handleSaveSecurity}
-              onLockNow={handleLockNow}
               onLogout={handleLogout}
               contacts={contacts}
               transactions={transactions}
@@ -9830,7 +9656,6 @@ export default function App() {
           setQuickInputPrefill({ contactName: '', sign: '+' });
           setIsQuickInputOpen(true);
         }}
-        archivedCount={totalArchivedCount}
         lang={lang}
         pendingCount={incomingPendingCount}
       />
@@ -9889,7 +9714,6 @@ export default function App() {
             setQuickInputPrefill({ contactName: '', sign: '+' });
           }}
           lang={lang}
-          mode={activeAccount.mode}
           existingContactNames={contacts
             .filter((c) => !c.isArchived && isLocalContact(c) && isContactOnline(c))
             .map((c) => c.name)}
@@ -9911,11 +9735,6 @@ export default function App() {
           currentUserId={authUser?.id}
           existingFriends={acceptedFriends}
           isVerified={Boolean(authUser?.emailVerified && authUser?.email?.trim())}
-          onOpenVerification={() => {
-            setIsFriendRequestsOpen(false);
-            setAutoOpenVerifyEmail(true);
-            setActiveTab('ACCOUNT_SECURITY');
-          }}
           onFriendAccepted={(friendContact) => {
             const cleanFriendUser = String(friendContact.username || friendContact.name || '')
               .toLowerCase()
@@ -10116,12 +9935,10 @@ export default function App() {
         isOpen={!!debtExtensionModalTx}
         onClose={() => setDebtExtensionModalTx(null)}
         transaction={debtExtensionModalTx}
-        currencyCode={currencyCode}
         lang={lang}
         onExtendDirect={handleExtendDebtDirect}
         onRequestExtension={handleRequestDebtExtension}
         isOnlineMode={activeAccount.mode === 'ONLINE'}
-        currentUsername={authUser?.username}
       />
 
       {/* Debt Reduction / Forgiveness Modal (Point 10: Unilateral Creditor Action) */}
@@ -10148,18 +9965,6 @@ export default function App() {
           walletCurrency={settings.walletCurrency || 'USD'}
         />
       )}
-
-      {/* Professional Reminder Modal (Formal, Friendly, Brief Tone with WhatsApp & Online Sync) */}
-      <ProfessionalReminderModal
-        isOpen={!!reminderModalTx}
-        onClose={() => setReminderModalTx(null)}
-        transaction={reminderModalTx}
-        currencyCode={currencyCode}
-        lang={lang}
-        onSendOnlineReminder={handleSendOnlineReminder}
-        onRecordReminderSent={handleRecordReminderSent}
-        isOnlineMode={activeAccount.mode === 'ONLINE'}
-      />
 
       {/* Unified Auth Modal (Register / Login / Add Account from same Auth system) */}
       {isAuthModalOpen && (

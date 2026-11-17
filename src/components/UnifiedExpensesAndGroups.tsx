@@ -68,7 +68,6 @@ interface UnifiedExpensesAndGroupsProps {
   lang: Language;
   onDeleteTransaction: (id: string) => void;
   hideBalances?: boolean;
-  onVerifyTransaction?: (tx: Transaction, action: 'CONFIRM' | 'REJECT') => void;
   onSettleSingleTransaction?: (tx: Transaction) => void;
   currentUsername?: string;
   onOpenExtendModal?: (tx: Transaction) => void;
@@ -109,7 +108,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   lang,
   onDeleteTransaction,
   hideBalances = false,
-  onVerifyTransaction,
   onSettleSingleTransaction,
   currentUsername,
   onOpenExtendModal,
@@ -1405,7 +1403,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3 items-start">
                 {items.map((tx) => {
-                  const isCredit = tx.signedAmount >= 0;
                   const isExpanded = expandedTxId === tx.id;
                   const isDirect = !!tx.isDirectCashflow;
                   const isIncome = tx.flowType === 'INCOME';
@@ -1825,6 +1822,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         );
 
                         if (isCreditor) {
+                          // Avoid rendering incoming pending extension twice when PendingOnlineBanner is already displaying it at the top of the page
+                          if ((activeSyncMode ?? 'ONLINE') === 'ONLINE' && tx.pendingExtension.requestedBy) {
+                            return null;
+                          }
                           return (
                             <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
                               <div className="flex items-center gap-1.5 text-xs text-blue-700 dark:text-blue-300 font-semibold min-w-0">

@@ -24,7 +24,6 @@ interface FriendRequestsModalProps {
   currentUserId?: string;
   existingFriends?: string[];
   isVerified?: boolean;
-  onOpenVerification?: () => void;
   onFriendAccepted?: (friendContact: any) => void;
   onShowToast?: (msg: string) => void;
 }
@@ -37,7 +36,6 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
   currentUserId = '',
   existingFriends = [],
   isVerified = true,
-  onOpenVerification,
   onFriendAccepted,
   onShowToast,
 }) => {

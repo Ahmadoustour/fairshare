@@ -18,7 +18,7 @@ import { formatTransactionInCurrency, formatRawInCurrency } from '../utils/curre
 import { Language, translateCategory } from '../utils/translations';
 import { AuthUser } from '../services/apiService';
 import { storageService } from '../services/storageService';
-import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, evaluateIncomingDebtModificationWalletSufficiency, isTransactionImmutableHistoryRecord } from '../utils/debtMatching';
+import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, evaluateIncomingDebtModificationWalletSufficiency, isTransactionImmutableHistoryRecord, isSettlementTransaction } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 
 interface PendingOnlineBannerProps {
@@ -285,6 +285,12 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
             highlightedTxId &&
             (tx.id === highlightedTxId || tx.originalTxId === highlightedTxId)
           );
+          const isBannerSettlementClaim = (item: Transaction): boolean =>
+            Boolean(
+              isSettlementTransaction(item) ||
+              (item.category === 'Loan & Repayment' && item.note && /سداد|تصفية|settle|repay/i.test(item.note)) ||
+              (item.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب|repayment confirmation|settle|repay/i.test(item.note))
+            );
 
           // CASE 1: INCOMING DEBT MODIFICATION REQUEST
           if (kind === 'INCOMING_MODIFICATION') {
@@ -312,7 +318,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
             return (
               <div
                 key={`mod-${tx.id}`}
-                id={`tx-${tx.id}`}
+                id={`pending-tx-${tx.id}`}
                 data-canonical-id={tx.originalTxId || tx.id}
                 className={`p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-blue-500/15 via-blue-500/10 to-emerald-500/10 border-2 shadow-md relative overflow-hidden transition-all duration-300 ${
                   isHighlighted
@@ -459,7 +465,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
             return (
               <div
                 key={`ext-${tx.id}`}
-                id={`tx-${tx.id}`}
+                id={`pending-tx-${tx.id}`}
                 data-canonical-id={tx.originalTxId || tx.id}
                 className={`p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-violet-500/15 via-purple-500/10 to-indigo-500/10 border-2 shadow-md relative overflow-hidden transition-all duration-300 ${
                   isHighlighted
@@ -536,14 +542,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
           if (kind === 'INCOMING_PENDING') {
             const sender = (tx.senderUsername || tx.contactName || (isArabic ? 'صديقك' : 'Friend')).replace(/^@+/, '');
             const isCredit = tx.signedAmount >= 0;
-            const isSettlementClaim = Boolean(
-              tx.debtTransactionId ||
-              (tx.id && tx.id.startsWith('tx-settle-')) ||
-              (tx.originalTxId && tx.originalTxId.startsWith('tx-settle-')) ||
-              tx.subType === 'SETTLEMENT' ||
-              (tx.category === 'Loan & Repayment' && tx.note && /سداد|تصفية|settle|repay/i.test(tx.note)) ||
-              (tx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب|repayment confirmation|settle|repay/i.test(tx.note))
-            );
+            const isSettlementClaim = isBannerSettlementClaim(tx);
             const rounds = getNegotiationCountInLast24Hours(tx);
             const maxRounds = 3;
             const canNegotiate = !isSettlementClaim && rounds < maxRounds;
@@ -551,7 +550,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
             return (
               <div
                 key={tx.id}
-                id={`tx-${tx.id}`}
+                id={`pending-tx-${tx.id}`}
                 data-canonical-id={tx.originalTxId || tx.id}
                 className={`p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-500/15 via-amber-500/10 to-emerald-500/10 border-2 shadow-md relative overflow-hidden transition-all duration-300 ${
                   isHighlighted
@@ -707,21 +706,15 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
           }
 
           // CASE 4: OUTGOING PENDING TRANSACTION (Sent by You, Awaiting Counterparty)
-          // CASE 4: OUTGOING PENDING TRANSACTION (Sent by You, Awaiting Counterparty)
           if (kind === 'OUTGOING_PENDING') {
             const counterName = (tx.targetUsername || tx.contactName || '').replace(/^@+/, '');
             const isCredit = tx.signedAmount >= 0;
-            const isSettlementClaim = Boolean(
-              tx.debtTransactionId ||
-              (tx.id && tx.id.startsWith('tx-settle-')) ||
-              (tx.originalTxId && tx.originalTxId.startsWith('tx-settle-')) ||
-              (tx.category === 'Loan & Repayment' && tx.note && (tx.note.includes('سداد') || tx.note.includes('settle')))
-            );
+            const isSettlementClaim = isBannerSettlementClaim(tx);
 
             return (
               <div
                 key={`outgoing-${tx.id}`}
-                id={`tx-${tx.id}`}
+                id={`pending-tx-${tx.id}`}
                 data-canonical-id={tx.originalTxId || tx.id}
                 className={`p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-500/15 via-amber-500/10 to-amber-500/5 border-2 shadow-sm relative overflow-hidden transition-all duration-300 ${
                   isHighlighted
@@ -850,7 +843,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
             return (
               <div
                 key={`outmod-${tx.id}`}
-                id={`tx-${tx.id}`}
+                id={`pending-tx-${tx.id}`}
                 data-canonical-id={tx.originalTxId || tx.id}
                 className={`p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-blue-500/10 via-amber-500/5 to-transparent border-2 shadow-sm relative overflow-hidden transition-all duration-300 ${
                   isHighlighted
@@ -925,7 +918,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
             return (
               <div
                 key={`outext-${tx.id}`}
-                id={`tx-${tx.id}`}
+                id={`pending-tx-${tx.id}`}
                 data-canonical-id={tx.originalTxId || tx.id}
                 className={`p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-violet-500/10 via-amber-500/5 to-transparent border-2 shadow-sm relative overflow-hidden transition-all duration-300 ${
                   isHighlighted

@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { app } from '../api/index.ts';
+import { app, serverConvertBetweenCurrencies } from '../api/index.ts';
 import {
   isValidEmailFormat,
   isDisposableEmailClient,
@@ -23,6 +23,7 @@ import {
   isDailyPeerRejectionShieldActive,
   isDuplicateDirectTransaction,
   isConfirmOutflowTransaction,
+  isTransactionForContact,
 } from '../src/utils/debtMatching';
 import { parseSignedAmount } from '../src/utils/smartParser';
 import { storageService } from '../src/services/storageService';
@@ -1369,5 +1370,92 @@ describe('Audit Fixes Regression Suite', () => {
       expect(confirmRes.body.success).toBe(true);
     });
   });
+
+  describe('10. Round 3 Deep Project Inspection Regressions', () => {
+    it('serverConvertBetweenCurrencies includes JPY and IRR defaults without falling back to 1.0', () => {
+      expect(serverConvertBetweenCurrencies(1, 'USD', 'JPY')).toBe(150);
+      expect(serverConvertBetweenCurrencies(1, 'USD', 'IRR')).toBe(42000);
+      expect(serverConvertBetweenCurrencies(150, 'JPY', 'USD')).toBe(1);
+    });
+
+    it('blocks /api/test/* and /api/auth/delete-all-accounts in production unless live-test bot authorized', async () => {
+      const origEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      try {
+        const testResetBlocked = await request(app).post('/api/test/reset').send({});
+        expect(testResetBlocked.status).toBe(403);
+
+        const delAllBlocked = await request(app).post('/api/auth/delete-all-accounts').send({});
+        expect(delAllBlocked.status).toBe(403);
+      } finally {
+        process.env.NODE_ENV = origEnv;
+      }
+    });
+
+    it('enforces numeric PIN format in /api/security/verify-step-up and strict token matching in /api/auth/sessions', async () => {
+      const badPin = await request(app).post('/api/security/verify-step-up').send({
+        action: 'SETTLE_DEBT',
+        pinCode: 'abcd',
+      });
+      expect(badPin.status).toBe(401);
+
+      const goodPin = await request(app).post('/api/security/verify-step-up').send({
+        action: 'SETTLE_DEBT',
+        pinCode: '1234',
+      });
+      expect(goodPin.status).toBe(200);
+      expect(goodPin.body.verified).toBe(true);
+
+      const ts = Date.now();
+      const chRes = await request(app).get('/api/auth/bot-challenge');
+      const [n1, n2] = String(chRes.body.prompt || '2 + 3').split('+').map((s: string) => Number(s.trim()));
+      const regRes = await request(app).post('/api/auth/register-init').send({
+        name: 'Session Strict User',
+        username: `sess_str_${ts}`,
+        email: `sess_str_${ts}@example.com`,
+        password: 'Str0ng!Password',
+        challengeId: chRes.body.challengeId,
+        challengeAnswer: String(n1 + n2),
+      });
+      const realId = String(regRes.body?.user?.id || '');
+      expect(realId.length).toBeGreaterThan(2);
+      const shortPrefixId = realId.slice(0, -1);
+
+      const prefixSessionRes = await request(app)
+        .get('/api/auth/sessions')
+        .set('Authorization', `Bearer tok_${shortPrefixId}_1700000000000`);
+      expect(prefixSessionRes.status).toBe(401);
+
+      const exactSessionRes = await request(app)
+        .get('/api/auth/sessions')
+        .set('Authorization', `Bearer tok_${realId}_1700000000000`);
+      expect(exactSessionRes.status).toBe(200);
+      expect(exactSessionRes.body.userId).toBe(realId);
+    });
+
+    it('prevents substring prefix collisions in isTransactionForContact between distinct usernames/contacts', () => {
+      const contactShort: any = {
+        id: 'c-online-ahmed1',
+        name: 'ahmed1',
+        username: 'ahmed1',
+        isFriend: true,
+        mode: 'ONLINE',
+      };
+      const txLongPeer: any = {
+        id: 'tx_pref_15',
+        senderUsername: 'me',
+        targetUsername: 'ahmed15',
+        contactName: '@ahmed15',
+        contactId: 'c-online-ahmed15',
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+      };
+      expect(isTransactionForContact(txLongPeer, contactShort, 'me')).toBe(false);
+    });
+  });
 });
+
 

@@ -25,7 +25,7 @@ import {
   Loader2,
   Download,
 } from 'lucide-react';
-import { UserAccount, AppSyncMode, Contact, Transaction } from '../types';
+import { UserAccount, Contact, Transaction } from '../types';
 import { SecurityConfig, storageService } from '../services/storageService';
 import { AuthUser, apiService, saveRegisteredUser, freeEmailFromLocalRegistries } from '../services/apiService';
 
@@ -38,6 +38,7 @@ import { PinKeypad } from './PinKeypad';
 import { LogoutConfirmModal } from './LogoutConfirmModal';
 import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
+import { compressImageFileToBase64 } from '../utils/imageUtils';
 import { AntiBotChallenge } from './AntiBotChallenge';
 import {
   UNIFIED_AVATAR_COLORS,
@@ -58,7 +59,6 @@ interface AccountSecurityViewProps {
   activeAccount: UserAccount;
   onUpdateAccount: (id: string, updates: Partial<UserAccount>) => void;
   onSwitchAccount: (id: string) => void;
-  onCreateAccount?: (data: Partial<UserAccount> & { name: string; avatarColor: string; mode: AppSyncMode }) => void;
   onOpenAddAccount?: (mode?: 'LOGIN' | 'REGISTER') => void;
   onDeleteAccount: (
     id: string,
@@ -66,7 +66,6 @@ interface AccountSecurityViewProps {
   ) => Promise<{ success: boolean; error?: string; otpLocked?: boolean; otpExpired?: boolean } | void> | void;
   security: SecurityConfig;
   onSaveSecurity: (updatedSecurity: SecurityConfig) => void;
-  onLockNow: () => void;
   onLogout: () => void;
   contacts: Contact[];
   transactions: Transaction[];
@@ -83,12 +82,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   activeAccount,
   onUpdateAccount,
   onSwitchAccount,
-  onCreateAccount,
   onOpenAddAccount,
   onDeleteAccount,
   security,
   onSaveSecurity,
-  onLockNow,
   onLogout,
   contacts,
   transactions,
@@ -501,107 +498,74 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
+    // Double-check online status before processing & sending
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      onShowToast(
+        isArabic
+          ? '⚠️ انقطع الاتصال بالإنترنت. تعذر إرسال الصورة وحفظها في السيرفر.'
+          : '⚠️ Internet connection dropped. Could not save photo to server.'
+      );
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     setIsUploadingPhoto(true);
-    const reader = new FileReader();
-    reader.onload = (readerEvent) => {
-      const img = new window.Image();
-      img.onload = async () => {
-        try {
-          // Double-check online status before processing & sending
-          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-            onShowToast(
-              isArabic
-                ? '⚠️ انقطع الاتصال بالإنترنت. تعذر إرسال الصورة وحفظها في السيرفر.'
-                : '⚠️ Internet connection dropped. Could not save photo to server.'
-            );
-            setIsUploadingPhoto(false);
-            if (fileInputRef.current) fileInputRef.current.value = '';
-            return;
-          }
+    (async () => {
+      try {
+        // Optimized avatar compression: 200x200 square at 0.78 quality (~10-15KB base64)
+        const compressed = await compressImageFileToBase64(file, 200, 0.78);
 
-          // Optimized avatar compression: 200x200 square at 0.78 quality (~10-15KB base64)
-          const maxDim = 200;
-          let width = img.width;
-          let height = img.height;
-          if (width > height) {
-            if (width > maxDim) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            }
-          } else {
-            if (height > maxDim) {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
+        // 1. Send directly to Server first (identify by userId so stale local email is never sent)
+        const targetPhotoUid = activeAccount.id || authUser?.id || '';
+        const res = await apiService.updateProfile({
+          userId: targetPhotoUid,
+          email: targetPhotoUid ? undefined : (authUser?.email || activeAccount.email),
+          username: activeAccount.username || authUser?.username,
+          name: activeAccount.name,
+          avatarColor: activeAccount.avatarColor,
+          avatarImage: compressed,
+        });
 
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            throw new Error('Canvas not available');
-          }
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.78);
-
-          // 1. Send directly to Server first (identify by userId so stale local email is never sent)
-          const targetPhotoUid = activeAccount.id || authUser?.id || '';
-          const res = await apiService.updateProfile({
-            userId: targetPhotoUid,
-            email: targetPhotoUid ? undefined : (authUser?.email || activeAccount.email),
-            username: activeAccount.username || authUser?.username,
-            name: activeAccount.name,
-            avatarColor: activeAccount.avatarColor,
-            avatarImage: compressed,
-          });
-
-          if (!res.success) {
-            onShowToast(
-              isArabic
-                ? `❌ فشل حفظ الصورة في السيرفر: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
-                : `❌ Failed to save photo to server: ${res.error || 'Server connection failed'}`
-            );
-            return;
-          }
-
-          // 2. Only upon server confirmation, update active state and session
-          setAvatarImage(compressed);
-          onUpdateAccount(activeAccount.id, {
-            avatarImage: compressed,
-          });
-
-          if (res.user && onUpdateAuthUser && authUser?.id === activeAccount.id) {
-            onUpdateAuthUser(res.user);
-          }
-
+        if (!res.success) {
           onShowToast(
             isArabic
-              ? '✓ تم ضغط وحفظ صورة البروفايل في السيرفر بنجاح'
-              : '✓ Profile picture compressed and saved to server successfully'
+              ? `❌ فشل حفظ الصورة في السيرفر: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
+              : `❌ Failed to save photo to server: ${res.error || 'Server connection failed'}`
           );
-        } catch {
-          onShowToast(isArabic ? 'تعذر معالجة أو رفع الصورة إلى السيرفر' : 'Failed to process or upload image');
-        } finally {
-          setIsUploadingPhoto(false);
-          if (fileInputRef.current) {
-            fileInputRef.current.value = '';
-          }
+          return;
         }
-      };
-      img.onerror = () => {
+
+        // 2. Only upon server confirmation, update active state and session
+        setAvatarImage(compressed);
+        onUpdateAccount(activeAccount.id, {
+          avatarImage: compressed,
+        });
+
+        if (res.user && onUpdateAuthUser && authUser?.id === activeAccount.id) {
+          onUpdateAuthUser(res.user);
+        }
+
+        onShowToast(
+          isArabic
+            ? '✓ تم ضغط وحفظ صورة البروفايل في السيرفر بنجاح'
+            : '✓ Profile picture compressed and saved to server successfully'
+        );
+      } catch (err: any) {
+        const msg = String(err?.message || '');
+        if (msg === 'IMAGE_DECODE_ERROR') {
+          onShowToast(isArabic ? 'تعذر قراءة ملف الصورة' : 'Could not read image file');
+        } else if (msg === 'FILE_READ_ERROR') {
+          onShowToast(isArabic ? 'تعذر تحميل الصورة' : 'Could not load image');
+        } else {
+          onShowToast(isArabic ? 'تعذر معالجة أو رفع الصورة إلى السيرفر' : 'Failed to process or upload image');
+        }
+      } finally {
         setIsUploadingPhoto(false);
-        onShowToast(isArabic ? 'تعذر قراءة ملف الصورة' : 'Could not read image file');
-        if (fileInputRef.current) fileInputRef.current.value = '';
-      };
-      img.src = readerEvent.target?.result as string;
-    };
-    reader.onerror = () => {
-      setIsUploadingPhoto(false);
-      onShowToast(isArabic ? 'تعذر تحميل الصورة' : 'Could not load image');
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    };
-    reader.readAsDataURL(file);
+        if (fileInputRef.current) {
+          fileInputRef.current.value = '';
+        }
+      }
+    })();
   };
 
   const handleRemovePhoto = async () => {

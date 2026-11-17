@@ -42,11 +42,9 @@ interface HeaderProps {
   onLanguageChange: (lang: Language) => void;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
-  onResetData?: () => void;
   transactions: Transaction[];
   contacts: Contact[];
   currentWalletCashUSD: number;
-  onUpdateWalletCash: (newWalletCash: number, newWalletCurrency?: CurrencyCode) => void;
   onShowToast: (msg: string) => void;
   hideBalances?: boolean;
   onToggleHideBalances?: () => void;
@@ -54,13 +52,6 @@ interface HeaderProps {
   unreadNotificationsCount?: number;
   onOpenNotifications?: () => void;
   activeAccount?: UserAccount;
-  accounts?: UserAccount[];
-  onSwitchAccount?: (id: string) => void;
-  onOpenAddAccount?: (mode?: 'LOGIN' | 'REGISTER') => void;
-  onNavigateToAccountSecurity?: () => void;
-  onOpenAddContact?: () => void;
-  onOpenFriendRequests?: () => void;
-  friendRequestsCount?: number;
   currentUsername?: string;
   desktopTitle?: string;
   desktopSubtitle?: string;
@@ -82,7 +73,6 @@ export const Header: React.FC<HeaderProps> = ({
   transactions = [],
   contacts,
   currentWalletCashUSD,
-  onUpdateWalletCash,
   onShowToast,
   hideBalances = false,
   onToggleHideBalances,
@@ -90,13 +80,6 @@ export const Header: React.FC<HeaderProps> = ({
   unreadNotificationsCount = 0,
   onOpenNotifications,
   activeAccount,
-  accounts = [],
-  onSwitchAccount,
-  onOpenAddAccount,
-  onNavigateToAccountSecurity,
-  onOpenAddContact,
-  onOpenFriendRequests,
-  friendRequestsCount = 0,
   currentUsername,
   desktopTitle,
   desktopSubtitle,
@@ -195,12 +178,13 @@ export const Header: React.FC<HeaderProps> = ({
       // Map through contacts so contact name and contact id are in confirmedPeerKeys
       const matchedC = effectiveContacts.find((c) => {
         const cName = String(c.name || '').toLowerCase().trim().replace(/^@+/, '');
+        const cUsername = String(c.username || '').toLowerCase().trim().replace(/^@+/, '');
         const cId = String(c.id || '').toLowerCase().trim();
         return (
           (tx.contactId && cId === tx.contactId.toLowerCase().trim()) ||
-          (peerA && (cName === peerA || cName.includes(peerA) || peerA.includes(cName))) ||
-          (peerB && (cName === peerB || cName.includes(peerB) || peerB.includes(cName))) ||
-          (peerC && (cName === peerC || cName.includes(peerC) || peerC.includes(cName)))
+          (peerA && (cName === peerA || cUsername === peerA)) ||
+          (peerB && (cName === peerB || cUsername === peerB)) ||
+          (peerC && (cName === peerC || cUsername === peerC))
         );
       });
       if (matchedC) {
@@ -242,13 +226,14 @@ export const Header: React.FC<HeaderProps> = ({
 
       const matchedContact = contacts.find((c) => {
         const cName = String(c.name || '').toLowerCase().trim().replace(/^@+/, '');
+        const cUsername = String(c.username || '').toLowerCase().trim().replace(/^@+/, '');
         const cId = String(c.id || '').toLowerCase().trim();
         return (
           (contactIdClean && cId === contactIdClean) ||
-          (peerIdentifier && (cName === peerIdentifier || cName.includes(peerIdentifier) || peerIdentifier.includes(cName))) ||
-          (targetClean && (cName === targetClean || cName.includes(targetClean) || targetClean.includes(cName))) ||
-          (senderClean && (cName === senderClean || cName.includes(senderClean) || senderClean.includes(cName))) ||
-          (contactNameClean && (cName === contactNameClean || cName.includes(contactNameClean) || contactNameClean.includes(cName)))
+          (peerIdentifier && (cName === peerIdentifier || cUsername === peerIdentifier)) ||
+          (targetClean && (cName === targetClean || cUsername === targetClean)) ||
+          (senderClean && (cName === senderClean || cUsername === senderClean)) ||
+          (contactNameClean && (cName === contactNameClean || cUsername === contactNameClean))
         );
       });
 

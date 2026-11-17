@@ -52,7 +52,6 @@ export interface Transaction {
   category: ExpenseCategory;
   note?: string;
   date: string; // ISO string
-  groupId?: string;
   settled?: boolean;
   settledAt?: string; // Exact ISO timestamp when this debt was settled
   flowType?: FlowType;

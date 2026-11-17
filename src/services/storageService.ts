@@ -259,7 +259,7 @@ export const storageService = {
     return Array.from(set);
   },
 
-  trackDeletedTransactionKey(txId: string, accountId?: string, mode?: AppSyncMode): void {
+  trackDeletedTransactionKey(txId: string, accountId?: string, _mode?: AppSyncMode): void {
     if (!txId) return;
     const cleanId = String(txId).trim();
 
@@ -1071,7 +1071,7 @@ export const storageService = {
     return 0;
   },
 
-  saveWalletCash(cash: number, accountId?: string, mode?: AppSyncMode): void {
+  saveWalletCash(cash: number, accountId?: string, _mode?: AppSyncMode): void {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const modeKey = `fairshare_wallet_cash_${activeId}_ONLINE`;

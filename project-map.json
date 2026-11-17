@@ -67,7 +67,6 @@
     "src/components/AntiBotChallenge.tsx": "مكون التحدي البشري الذكي لمنع الروبوتات واشتراط التحقق الإنساني في العمليات الحساسة الخمس.",
     "src/components/DebtExtensionModal.tsx": "نافذة طلب أو اعتماد تمديد مهل استحقاق الديون وفق مصفوفة الصلاحيات بين الدائن والمدين.",
     "src/components/NotificationCenterModal.tsx": "نافذة مركز الإشعارات الشامل لعرض تنبيهات حلول الآجال، طلبات التمديد والتفاوض، والأحداث الأمنية.",
-    "src/components/ProfessionalReminderModal.tsx": "نافذة صياغة وإرسال التنبيهات المهنية الراقية للمدينين بثلاث نبرات ومشاركتها عبر الواتساب.",
     "src/services/notificationService.ts": "خدمة إدارة الإشعارات المحلية والتنبيهات الدورية لمهل الديون والأحداث الأمنية والمالية.",
     "tests/debt-notifications-lifecycle.test.ts": "حزمة اختبارات مؤتمتة لدورة حياة الديون وانتقال الفلاتر الثلاثية، حظر السداد الزائد، التوكن أحادي الاستخدام، والسداد متعدد الأقساط والعملات عبر الطرق الـ 4.",
     "src/components/DebtReductionModal.tsx": "نافذة إسقاط أو تخفيض الدين بشكل مباشر من الدائن أو تقديم طلب معلق من المدين مع حظر النزول دون المسدد.",
@@ -118,6 +117,15 @@
     "tests/contact-creation-isolation.test.ts": "حزمة اختبارات وتحقق مؤتمتة (contact-creation-isolation.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
     "tests/contact-daily-limit-75.test.ts": "حزمة اختبارات وتحقق مؤتمتة (contact-daily-limit-75.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
     "tests/friends-vs-contacts-isolation.test.ts": "حزمة اختبارات وتحقق مؤتمتة (friends-vs-contacts-isolation.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
-    "tests/privacy-unfriend-and-account-deletion.test.ts": "حزمة اختبارات وتحقق مؤتمتة (privacy-unfriend-and-account-deletion.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
+    "tests/privacy-unfriend-and-account-deletion.test.ts": "حزمة اختبارات وتحقق مؤتمتة (privacy-unfriend-and-account-deletion.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "api/server-data/friend_quotas.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (friend_quotas) على الخادم.",
+    "api/server-data/pending_email_verifications.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (pending_email_verifications) على الخادم.",
+    "api/server-data/pending_password_resets.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (pending_password_resets) على الخادم.",
+    "api/server-data/revoked_deletions.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (revoked_deletions) على الخادم.",
+    "scripts/verify-e2e-browser.mjs": "سكريبت تشغيلي لأتمتة مهام التطوير والفحص والبناء (verify-e2e-browser.mjs).",
+    "scripts/verify-privacy-unfriend-deletion-live.mjs": "سكريبت تشغيلي لأتمتة مهام التطوير والفحص والبناء (verify-privacy-unfriend-deletion-live.mjs).",
+    "server-data/revoked_deletions.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (revoked_deletions) على الخادم.",
+    "src/utils/imageUtils.ts": "دوال وأدوات مساعدة حسابية ومنطقية (imageUtils).",
+    "src/utils/safeExport.ts": "دوال وأدوات مساعدة حسابية ومنطقية (safeExport)."
   }
 }

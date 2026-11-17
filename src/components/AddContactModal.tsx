@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { X, User, Phone, FileText, Check, Palette, Plus } from 'lucide-react';
 import { Language, TRANSLATIONS } from '../utils/translations';
-import { AppSyncMode } from '../types';
 import { isSelfAccountName, cleanUsername } from '../utils/debtMatching';
 import {
   UNIFIED_AVATAR_COLORS,
@@ -9,6 +8,7 @@ import {
   getAvatarBgClass,
   isAvatarColorSelected,
 } from '../utils/avatarColors';
+import { compressImageFileToBase64 } from '../utils/imageUtils';
 
 interface AddContactModalProps {
   isOpen: boolean;
@@ -23,7 +23,6 @@ interface AddContactModalProps {
   lang: Language;
   existingContactNames?: string[];
   initialName?: string;
-  mode?: AppSyncMode;
   currentAccountName?: string;
   currentUsername?: string;
   currentUserEmail?: string;
@@ -37,7 +36,6 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
   lang,
   existingContactNames = [],
   initialName = '',
-  mode = 'ONLINE',
   currentAccountName,
   currentUsername,
   currentUserEmail,
@@ -227,35 +225,9 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = (loadEvent) => {
-                        const img = new Image();
-                        img.onload = () => {
-                          const canvas = document.createElement('canvas');
-                          const maxDim = 200;
-                          let w = img.width;
-                          let h = img.height;
-                          if (w > maxDim || h > maxDim) {
-                            if (w > h) {
-                              h = Math.round((h * maxDim) / w);
-                              w = maxDim;
-                            } else {
-                              w = Math.round((w * maxDim) / h);
-                              h = maxDim;
-                            }
-                          }
-                          canvas.width = w;
-                          canvas.height = h;
-                          const ctx = canvas.getContext('2d');
-                          if (ctx) {
-                            ctx.drawImage(img, 0, 0, w, h);
-                            const compressed = canvas.toDataURL('image/jpeg', 0.8);
-                            setAvatarImage(compressed);
-                          }
-                        };
-                        img.src = String(loadEvent.target?.result || '');
-                      };
-                      reader.readAsDataURL(file);
+                      compressImageFileToBase64(file, 200, 0.8)
+                        .then((compressed) => setAvatarImage(compressed))
+                        .catch(() => {});
                       e.target.value = '';
                     }}
                   />

@@ -396,13 +396,13 @@ export function isTransactionForContact(
 
   const matchCandidate = (candidate: string): boolean => {
     if (!candidate) return false;
-    if (peerFromContactId && (peerFromContactId === candidate || peerFromContactId.includes(candidate) || candidate.includes(peerFromContactId))) {
+    if (peerFromContactId && peerFromContactId === candidate) {
       return true;
     }
-    if (cUsername && (cUsername === candidate || cUsername.includes(candidate) || candidate.includes(cUsername))) {
+    if (cUsername && cUsername === candidate) {
       return true;
     }
-    if (!isGenericContactName && cName && (cName === candidate || cName.includes(candidate) || candidate.includes(cName))) {
+    if (!isGenericContactName && cName && cName === candidate) {
       return true;
     }
     return false;
@@ -413,8 +413,8 @@ export function isTransactionForContact(
   if (senderClean && (!myUser || senderClean !== myUser) && matchCandidate(senderClean)) return true;
   if (targetClean && (!myUser || targetClean !== myUser) && matchCandidate(targetClean)) return true;
 
-  // Fallback: If contact name or contact ID matches contactName from tx (and not generic)
-  if (!isGenericTxContactName && !isGenericContactName && contactNameClean && cName && (contactNameClean === cName || contactNameClean.includes(cName) || cName.includes(contactNameClean))) {
+  // Fallback: If contact name matches contactName from tx exactly (and not generic)
+  if (!isGenericTxContactName && !isGenericContactName && contactNameClean && cName && contactNameClean === cName) {
     return true;
   }
 

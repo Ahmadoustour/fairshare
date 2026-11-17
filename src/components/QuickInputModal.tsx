@@ -910,7 +910,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
   if (!isOpen) return null;
 
-  const currentSymbol = isArabic ? currencyMeta.symbolAr : currencyMeta.symbolEn;
+  const txCurrencyMeta = CURRENCY_CONFIG[txCurrency] || currencyMeta;
+  const currentSymbol = isArabic ? txCurrencyMeta.symbolAr : txCurrencyMeta.symbolEn;
   const isRequestMode =
     activeSyncMode === 'ONLINE' &&
     ((entryMode === 'DEBT' && onlineDebtType === 'REQUEST') ||

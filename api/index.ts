@@ -543,7 +543,7 @@ if (fs.existsSync(envFilePath)) {
 
 const app = express();
 
-app.use((req, res, next) => {
+app.use((req, _res, next) => {
   if (req.body !== undefined && req.body !== null) {
     if (typeof req.body === 'string') {
       try {
@@ -619,7 +619,7 @@ app.use((req, res, next) => {
 });
 
 // Normalization middleware for Vercel URL rewrites
-app.use((req, res, next) => {
+app.use((req, _res, next) => {
   let forwardedUri = (req.headers['x-forwarded-uri'] || 
                       req.headers['x-vercel-original-url']) as string | undefined;
   if (!forwardedUri && typeof req.url === 'string' && req.url.includes('__url=')) {
@@ -877,9 +877,26 @@ function saveFriendQuotas() {
     for (const [k, v] of memoryUserFriendQuotas.entries()) {
       serialized[k] = v;
     }
-    const dir = path.dirname(FRIEND_QUOTAS_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(FRIEND_QUOTAS_FILE, JSON.stringify(serialized, null, 2), 'utf-8');
+    const payload = JSON.stringify(serialized, null, 2);
+    const targetFiles = isTest
+      ? [FRIEND_QUOTAS_FILE]
+      : Array.from(
+          new Set(
+            [
+              FRIEND_QUOTAS_FILE,
+              ROOT_SERVER_DATA ? path.join(ROOT_SERVER_DATA, 'friend_quotas.json') : '',
+              path.join(process.cwd(), 'api', 'server-data', 'friend_quotas.json'),
+              path.join(appDir, 'server-data', 'friend_quotas.json'),
+            ].filter(Boolean)
+          )
+        );
+    for (const fp of targetFiles) {
+      try {
+        const dir = path.dirname(fp);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(fp, payload, 'utf-8');
+      } catch {}
+    }
     if (isCloudflareConfigured()) {
       putCloudflareKV('fairshare_friend_quotas', serialized).catch(() => {});
     }
@@ -2292,7 +2309,7 @@ function extractUserIdFromSessionToken(token?: any): string {
 function resolveUserAllLedgerIdentifiersServer(
   targetUser: ServerUser | undefined,
   ledgers: Record<string, ServerLedgerEntry>,
-  allUsers: ServerUser[],
+  _allUsers: ServerUser[],
   fallbackId?: string,
   fallbackUsername?: string
 ): { ownerIds: Set<string>; ownerUsernames: Set<string>; ledgerKeys: Set<string> } {
@@ -5189,7 +5206,7 @@ export function deepSanitize(val: any, parentKey = '', depth = 0): any {
   return val;
 }
 
-app.use((req, res, next) => {
+app.use((req, _res, next) => {
   if (req.body && typeof req.body === 'object') {
     try {
       req.body = deepSanitize(req.body);
@@ -5271,6 +5288,60 @@ app.use((req, res, next) => {
   next();
 });
 
+const DEFAULT_SERVER_CURRENCY_RATES: Record<string, number> = {
+  USD: 1.0,
+  EUR: 0.92,
+  GBP: 0.79,
+  SAR: 3.75,
+  AED: 3.67,
+  QAR: 3.64,
+  KWD: 0.307,
+  CAD: 1.36,
+  AUD: 1.52,
+  TRY: 34.2,
+  EGP: 48.5,
+  INR: 83.5,
+  IQD: 1310.0,
+  JOD: 0.709,
+  JPY: 150.0,
+  IRR: 42000.0,
+  LBP: 89500.0,
+};
+
+function clearNonTestAuxiliaryStoresOnDisk() {
+  const writeEmptyJson = (fileName: string, emptyContent: string) => {
+    const targetFiles = Array.from(
+      new Set(
+        [
+          path.join(DATA_DIR, fileName),
+          ROOT_SERVER_DATA ? path.join(ROOT_SERVER_DATA, fileName) : '',
+          path.join(process.cwd(), 'api', 'server-data', fileName),
+          path.join(appDir, 'server-data', fileName),
+        ].filter(Boolean)
+      )
+    );
+    for (const fp of targetFiles) {
+      try {
+        const dir = path.dirname(fp);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(fp, emptyContent, 'utf-8');
+      } catch {}
+    }
+  };
+  writeEmptyJson('pending_registrations.json', '{}');
+  writeEmptyJson('pending_email_verifications.json', '{}');
+  writeEmptyJson('pending_password_resets.json', '{}');
+  writeEmptyJson('retired_emails.json', '[]');
+}
+
+// Guard all test utility endpoints in production unless called by an authorized live-test bot
+app.use(['/api/test', '/test'], (req, res, next) => {
+  if (process.env.NODE_ENV === 'production' && !isAuthorizedLiveTestBot(req)) {
+    return res.status(403).json({ success: false, error: 'Forbidden' });
+  }
+  next();
+});
+
 // Test & Quality Assurance Endpoints (Active in test mode and development)
 app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   globalRateLimitStore.clear();
@@ -5312,29 +5383,17 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
     if (isTest && fs.existsSync(NOTIFICATIONS_FILE)) fs.unlinkSync(NOTIFICATIONS_FILE);
     if (isTest && fs.existsSync(REVOKED_DELETIONS_FILE)) fs.unlinkSync(REVOKED_DELETIONS_FILE);
     if (!isTest) {
+      saveFriendRequests([]);
+      saveFriendQuotas();
       saveContactQuotas();
+      saveNotificationsStore({ itemsByUser: {}, deletedIdsByUser: {} });
       saveRevokedDeletions();
+      clearNonTestAuxiliaryStoresOnDisk();
     }
   } catch {}
 
   // Reset server currency rates to standard defaults
-  Object.assign(SERVER_CURRENCY_RATES_FROM_USD, {
-    USD: 1.0,
-    EUR: 0.92,
-    GBP: 0.79,
-    SAR: 3.75,
-    AED: 3.67,
-    QAR: 3.64,
-    KWD: 0.307,
-    CAD: 1.36,
-    AUD: 1.52,
-    TRY: 34.2,
-    EGP: 48.5,
-    INR: 83.5,
-    IQD: 1310.0,
-    JOD: 0.709,
-    LBP: 89500.0,
-  });
+  Object.assign(SERVER_CURRENCY_RATES_FROM_USD, DEFAULT_SERVER_CURRENCY_RATES);
 
   // Restore seed testUserA / testUserB credentials if changed in password tests
   try {
@@ -5437,6 +5496,13 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
         const dir = path.dirname(fp);
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(fp, usersPayload, 'utf-8');
+        if (fp === USERS_FILE) {
+          try {
+            const stat = fs.statSync(fp);
+            lastUsersFileMtime = stat.mtimeMs;
+            lastUsersFileSize = stat.size;
+          } catch {}
+        }
       } catch {}
     };
     writeUsersToFile(USERS_FILE);
@@ -5472,6 +5538,13 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
           const dir = path.dirname(fp);
           if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
           fs.writeFileSync(fp, ledgersPayload, 'utf-8');
+          if (fp === LEDGERS_FILE) {
+            try {
+              const stat = fs.statSync(fp);
+              lastLedgersFileMtime = stat.mtimeMs;
+              lastLedgersFileSize = stat.size;
+            } catch {}
+          }
         } catch {}
       };
       writeLedgersToFile(LEDGERS_FILE);
@@ -6010,23 +6083,7 @@ app.post(['/api/test/backdate-otp-rate-limit', '/test/backdate-otp-rate-limit'],
 app.post(['/api/test/set-rate', '/test/set-rate'], (req, res) => {
   const { currency, rate, resetAll } = req.body || {};
   if (resetAll) {
-    Object.assign(SERVER_CURRENCY_RATES_FROM_USD, {
-      USD: 1.0,
-      EUR: 0.92,
-      GBP: 0.79,
-      SAR: 3.75,
-      AED: 3.67,
-      QAR: 3.64,
-      KWD: 0.307,
-      CAD: 1.36,
-      AUD: 1.52,
-      TRY: 34.2,
-      EGP: 48.5,
-      INR: 83.5,
-      IQD: 1310.0,
-      JOD: 0.709,
-      LBP: 89500.0,
-    });
+    Object.assign(SERVER_CURRENCY_RATES_FROM_USD, DEFAULT_SERVER_CURRENCY_RATES);
     return res.json({ success: true, rates: SERVER_CURRENCY_RATES_FROM_USD });
   }
   const cleanCurr = String(currency || '').trim().toUpperCase();
@@ -7329,7 +7386,7 @@ setInterval(() => {
       checkAvailBotStrikes.delete(ip);
     }
   }
-}, 60000);
+}, 60000).unref();
 
 // Endpoint to issue ephemeral, signed registration handshake session tokens for browser visitors
 app.all(['/api/auth/handshake', '/auth/handshake'], (req, res) => {
@@ -7545,8 +7602,10 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
 app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) => {
   let userLockAcquired = false;
   let emailLockAcquired = false;
+  let canonEmailLockAcquired = false;
   let lockUsername = '';
   let lockEmail = '';
+  let lockCanonEmail = '';
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { username, email, password, name, phone, age, avatarColor, avatarImage } = req.body || {};
@@ -7597,13 +7656,20 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
 
     const cleanUsername = String(username).trim().toLowerCase().replace(/^@+/, '');
     const cleanEmail = String(email).trim().toLowerCase();
+    const canonEmail = canonicalizeEmail(cleanEmail);
     lockUsername = cleanUsername;
     lockEmail = cleanEmail;
+    lockCanonEmail = canonEmail;
 
-    // Invariant 2: Simultaneous Registration Race Guard
+    // Invariant 2: Simultaneous Registration Race Guard (including canonical email aliases)
     const userLockKey = `user:${cleanUsername}`;
     const emailLockKey = `email:${cleanEmail}`;
-    if (activeRegistrationLocks.has(userLockKey) || activeRegistrationLocks.has(emailLockKey)) {
+    const canonEmailLockKey = `email:${canonEmail}`;
+    if (
+      activeRegistrationLocks.has(userLockKey) ||
+      activeRegistrationLocks.has(emailLockKey) ||
+      (canonEmail && activeRegistrationLocks.has(canonEmailLockKey))
+    ) {
       return res.status(409).json({
         success: false,
         error: isAr ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.',
@@ -7613,6 +7679,10 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     userLockAcquired = true;
     activeRegistrationLocks.add(emailLockKey);
     emailLockAcquired = true;
+    if (canonEmail && canonEmail !== cleanEmail) {
+      activeRegistrationLocks.add(canonEmailLockKey);
+      canonEmailLockAcquired = true;
+    }
 
     let users = getUsers();
 
@@ -7751,6 +7821,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
   } finally {
     if (userLockAcquired && lockUsername) activeRegistrationLocks.delete(`user:${lockUsername}`);
     if (emailLockAcquired && lockEmail) activeRegistrationLocks.delete(`email:${lockEmail}`);
+    if (canonEmailLockAcquired && lockCanonEmail) activeRegistrationLocks.delete(`email:${lockCanonEmail}`);
   }
 });
 
@@ -8195,11 +8266,13 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     }
 
     const cleanEmail = String(email).trim().toLowerCase();
+    const canonEmail = canonicalizeEmail(cleanEmail);
     const cleanOtp = String(otp).trim();
 
-    let pending = pendingRegistrations.get(cleanEmail);
+    let pending = pendingRegistrations.get(cleanEmail) || (canonEmail ? pendingRegistrations.get(canonEmail) : undefined);
     if (!pending) {
-      pending = getStoredPendingRegistrations()[cleanEmail];
+      const storedPending = getStoredPendingRegistrations();
+      pending = storedPending[cleanEmail] || (canonEmail ? storedPending[canonEmail] : undefined);
     }
 
     if (!pending) {
@@ -8212,6 +8285,10 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     if (Date.now() > pending.expiresAt) {
       pendingRegistrations.delete(cleanEmail);
       deleteStoredPendingRegistration(cleanEmail);
+      if (canonEmail && canonEmail !== cleanEmail) {
+        pendingRegistrations.delete(canonEmail);
+        deleteStoredPendingRegistration(canonEmail);
+      }
       return res.status(400).json({
         success: false,
         error: 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد',
@@ -8224,6 +8301,10 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       if (pending.failedAttempts >= 5) {
         pendingRegistrations.delete(cleanEmail);
         deleteStoredPendingRegistration(cleanEmail);
+        if (canonEmail && canonEmail !== cleanEmail) {
+          pendingRegistrations.delete(canonEmail);
+          deleteStoredPendingRegistration(canonEmail);
+        }
         return res.status(400).json({
           success: false,
           otpExhausted: true,
@@ -8287,6 +8368,10 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     saveUsers(users);
     pendingRegistrations.delete(cleanEmail);
     deleteStoredPendingRegistration(cleanEmail);
+    if (canonEmail && canonEmail !== cleanEmail) {
+      pendingRegistrations.delete(canonEmail);
+      deleteStoredPendingRegistration(canonEmail);
+    }
 
     const safeUser = { ...newUser };
     delete (safeUser as any).passwordHash;
@@ -8299,7 +8384,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     });
   } catch (err: any) {
     console.error('[Register Verify Error]', err);
-    return res.status(200).json({
+    return res.status(500).json({
       success: false,
       error: err?.message || 'حدث خطأ في التحقق من الرمز، يرجى المحاولة ثانية',
     });
@@ -8315,9 +8400,11 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     }
 
     const cleanEmail = String(email).trim().toLowerCase();
-    let pending = pendingRegistrations.get(cleanEmail);
+    const canonEmail = canonicalizeEmail(cleanEmail);
+    let pending = pendingRegistrations.get(cleanEmail) || (canonEmail ? pendingRegistrations.get(canonEmail) : undefined);
     if (!pending) {
-      pending = getStoredPendingRegistrations()[cleanEmail];
+      const storedPending = getStoredPendingRegistrations();
+      pending = storedPending[cleanEmail] || (canonEmail ? storedPending[canonEmail] : undefined);
     }
 
     if (!pending) {
@@ -8359,7 +8446,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     );
 
     if (!mailRes.sent) {
-      return res.status(200).json({
+      return res.status(502).json({
         success: false,
         error: `تعذر إعادة إرسال رمز التحقق إلى بريدك الإلكتروني. ${mailRes.error ? `السبب: ${mailRes.error}` : 'يرجى المحاولة لاحقاً'}`,
       });
@@ -8372,7 +8459,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     });
   } catch (err: any) {
     console.error('[Register Resend Error]', err);
-    return res.status(200).json({
+    return res.status(500).json({
       success: false,
       error: err?.message || 'حدث خطأ في إعادة إرسال رمز التحقق',
     });
@@ -9367,7 +9454,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
         return res.status(400).json({
           success: false,
           otpExhausted: true,
-          error: 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إابطال رمز الاستعادة لأسباب أمنية، يرجى طلب رمز جديد.',
+          error: 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز الاستعادة لأسباب أمنية، يرجى طلب رمز جديد.',
         });
       }
       return res.status(400).json({
@@ -9378,7 +9465,6 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
 
     const targetEmail = (cleanEmail || pending.email || '').toLowerCase();
     const users = getUsers();
-    let updatedAny = false;
     let targetUserId = userId;
     const now = Date.now();
 
@@ -9470,7 +9556,6 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       u.passwordChangedAt = now;
       u.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS; // 24 hours (1 day) freeze period
       recordPasswordChangeEvent(u, threat, 'OTP', now);
-      updatedAny = true;
       targetUserId = u.id;
     }
 
@@ -11146,6 +11231,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
 // DELETE ALL ACCOUNTS FROM SERVER
 app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/admin/clear-all-users', '/api/auth/reset-all-server-accounts'], async (req, res) => {
+  if (process.env.NODE_ENV === 'production' && !isAuthorizedLiveTestBot(req)) {
+    return res.status(403).json({ success: false, error: 'Forbidden' });
+  }
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
@@ -11157,7 +11245,9 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     memoryUserFriendQuotas.clear();
     memoryContactQuotas.clear();
     saveContactQuotas();
+    saveFriendQuotas();
     memoryNotificationsStore = { itemsByUser: {}, deletedIdsByUser: {} };
+    saveNotificationsStore({ itemsByUser: {}, deletedIdsByUser: {} });
     pendingRegistrations.clear();
     pendingEmailChanges.clear();
     pendingEmailVerifications.clear();
@@ -11180,19 +11270,7 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     saveUsers([]);
     saveLedgers({});
     saveFriendRequests([]);
-
-    try {
-      if (fs.existsSync(PENDING_REG_FILE)) fs.writeFileSync(PENDING_REG_FILE, '{}', 'utf-8');
-      if (fs.existsSync(RETIRED_EMAILS_FILE)) fs.writeFileSync(RETIRED_EMAILS_FILE, '[]', 'utf-8');
-      const rootPending = path.join(ROOT_SERVER_DATA, 'pending_registrations.json');
-      if (fs.existsSync(rootPending)) fs.writeFileSync(rootPending, '{}', 'utf-8');
-      const rootRetired = path.join(ROOT_SERVER_DATA, 'retired_emails.json');
-      if (fs.existsSync(rootRetired)) fs.writeFileSync(rootRetired, '[]', 'utf-8');
-      const apiPending = path.join(process.cwd(), 'api', 'server-data', 'pending_registrations.json');
-      if (fs.existsSync(apiPending)) fs.writeFileSync(apiPending, '{}', 'utf-8');
-      const apiRetired = path.join(process.cwd(), 'api', 'server-data', 'retired_emails.json');
-      if (fs.existsSync(apiRetired)) fs.writeFileSync(apiRetired, '[]', 'utf-8');
-    } catch {}
+    clearNonTestAuxiliaryStoresOnDisk();
 
     if (isCloudflareConfigured()) {
       clearCloudflareDatabase().catch(() => {});
@@ -14517,23 +14595,7 @@ app.post(['/api/notifications/delete', '/notifications/delete'], (req, res) => {
 });
 
 // Standard USD-anchored reference rates for unambiguous directional cross-currency settlement
-export const SERVER_CURRENCY_RATES_FROM_USD: Record<string, number> = {
-  USD: 1.0,
-  EUR: 0.92,
-  GBP: 0.79,
-  SAR: 3.75,
-  AED: 3.67,
-  QAR: 3.64,
-  KWD: 0.307,
-  CAD: 1.36,
-  AUD: 1.52,
-  TRY: 34.2,
-  EGP: 48.5,
-  INR: 83.5,
-  IQD: 1310.0,
-  JOD: 0.709,
-  LBP: 89500.0,
-};
+export const SERVER_CURRENCY_RATES_FROM_USD: Record<string, number> = { ...DEFAULT_SERVER_CURRENCY_RATES };
 
 export function serverConvertBetweenCurrencies(amount: number, fromCurrency: string = 'USD', toCurrency: string = 'USD'): number {
   if (!amount || isNaN(amount) || fromCurrency === toCurrency) return amount || 0;
@@ -14847,7 +14909,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             sanitizeUsername(r.targetUsername) === cleanSenderUser))
       );
 
-      const ledgersForUnfriendCheck = getLedgers();
+      const ledgersForUnfriendCheck = ledgers;
       let isExplicitlyUnfriended = false;
       for (const [k, lEntry] of Object.entries(ledgersForUnfriendCheck)) {
         if (!k.endsWith('_ONLINE') || !lEntry) continue;
@@ -14927,8 +14989,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       req.headers['x-check-all-limits'] === 'true';
 
     if (isNewSettlementReq && targetSettlementDebtId) {
-      const allLedgersForSettleCheck = getLedgers();
-      const { sinceReset, resetMs } = collectSettlementRequestTimestampsWithResetServer(targetSettlementDebtId, allLedgersForSettleCheck);
+      const { sinceReset, resetMs } = collectSettlementRequestTimestampsWithResetServer(targetSettlementDebtId, ledgers);
       if (enforceSettlementLimit && sinceReset.length >= MAX_SETTLEMENTS_PER_CYCLE_SERVER) {
         return res.status(429).json({
           success: false,
@@ -14959,7 +15020,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       req.headers['x-check-all-limits'] === 'true';
 
     // Collect sender's ledger transactions across matching keys once
-    const ledgersForQuota = getLedgers();
+    const ledgersForQuota = ledgers;
     const senderEntriesForQuota = Object.entries(ledgersForQuota).filter(([k]) =>
       k.startsWith(`${senderUserId}_`) || (sender?.id && k.startsWith(`${sender.id}_`)) || (cleanSenderUser && k.startsWith(`${cleanSenderUser}_`))
     );
@@ -15142,8 +15203,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
     // 1. Mirror to target user's ledger in server immediately (<5ms) for instant delivery!
     const tId = targetUser ? targetUser.id : cleanTargetUser;
+    let shouldSaveLedgers = false;
     if (tId) {
-      const ledgers = getLedgers();
       const modeSuffix = 'ONLINE';
       const targetKeys = new Set<string>([
         `${tId}_${tId}_${modeSuffix}`,
@@ -15294,13 +15355,12 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         ledgers[targetKey] = targetEntry;
       }
 
-      saveLedgers(ledgers);
+      shouldSaveLedgers = true;
     }
 
     // Also persist original transaction into sender's ledger
     const sId = sender ? sender.id : (senderUserId || cleanSenderUser);
     if (sId) {
-      const ledgers = getLedgers();
       const modeSuffix = 'ONLINE';
       const senderKeys = new Set<string>([
         `${sId}_${sId}_${modeSuffix}`,
@@ -15348,12 +15408,11 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         ledgers[sKey] = sEntry;
       }
 
-      saveLedgers(ledgers);
+      shouldSaveLedgers = true;
     }
 
     // Record settlement request timestamp on the target debt across ledgers (for 3/cycle + 9/24h per-transaction limit)
     if (isNewSettlementReq && targetSettlementDebtId) {
-      const ledgers = getLedgers();
       const linkedDebtIds = resolveLinkedDebtIdsServer(targetSettlementDebtId, ledgers);
       const effectiveStampIso = String(transaction.date || normalizedUtcIso);
       let updatedDebtTimestamps = false;
@@ -15383,8 +15442,12 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         }
       }
       if (updatedDebtTimestamps) {
-        saveLedgers(ledgers);
+        shouldSaveLedgers = true;
       }
+    }
+
+    if (shouldSaveLedgers) {
+      saveLedgers(ledgers);
     }
 
     if (targetUser && cleanTargetUser) {
@@ -17653,14 +17716,6 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
         }
         entry.updatedAt = nowIso;
       }
-
-      if (belongsToCaller && typeof walletCash === 'number' && !isNaN(walletCash) && !key.endsWith('_accounts_list')) {
-        const callerMode = 'ONLINE';
-        if (key.endsWith(`_${callerMode}`)) {
-          entry.walletCash = walletCash;
-          entry.updatedAt = nowIso;
-        }
-      }
     }
 
     const callerMode = req.body?.mode || 'ONLINE';
@@ -17962,8 +18017,12 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
           }
           if (tx.isRequestCashflow && tx.status === 'PENDING_APPROVAL') {
             const pts = Array.isArray(tx.pendingEditTimestamps) ? [...tx.pendingEditTimestamps] : [];
-            if (!pts.includes(nowIso)) {
-              pts.push(nowIso);
+            let stampIso = nowIso;
+            if (pts.includes(stampIso) && !modifiedAt) {
+              stampIso = new Date(new Date(nowIso).getTime() + pts.length + 1).toISOString();
+            }
+            if (!pts.includes(stampIso)) {
+              pts.push(stampIso);
             }
             tx.pendingEditTimestamps = pts;
           }
@@ -18094,8 +18153,12 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
             }
             if (tx.status === 'PENDING_APPROVAL') {
               const pts = Array.isArray(tx.pendingEditTimestamps) ? [...tx.pendingEditTimestamps] : [];
-              if (!pts.includes(nowIso)) {
-                pts.push(nowIso);
+              let stampIso = nowIso;
+              if (pts.includes(stampIso) && !modifiedAt) {
+                stampIso = new Date(new Date(nowIso).getTime() + pts.length + 1).toISOString();
+              }
+              if (!pts.includes(stampIso)) {
+                pts.push(stampIso);
               }
               tx.pendingEditTimestamps = pts;
             }
@@ -18468,8 +18531,6 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           req.body?.isNegotiation === true
         );
         if (!forceRequireApproval && refTx.status !== 'PENDING_APPROVAL' && !isDatedRequestCashflow && ((isDecrease && actorRole === 'CREDITOR') || (metadataOnly && actorRole === 'CREDITOR'))) {
-          const absReduction = Math.abs(deltaAmt);
-          const deltaBaseUsd = Math.round((absReduction / rateFromUsd) * 100) / 100;
           let updatedCount = 0;
           let responseRemaining = Math.max(0, roundServerCurrency(normalizedNew - getTotalRepaidServer({ ...refTx, remainingAmount: undefined, originalCurrency: baseCurr }, baseCurr), baseCurr));
           let responseSettled = responseRemaining <= 0;
@@ -18581,8 +18642,17 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
           saveLedgers(ledgers);
 
+          const effCounter =
+            cleanCounter ||
+            (() => {
+              const s = sanitizeUsername(refTx?.senderUsername);
+              const t = sanitizeUsername(refTx?.targetUsername);
+              if (s && s !== cleanActor) return s;
+              if (t && t !== cleanActor) return t;
+              return sanitizeUsername(refTx?.contactName);
+            })();
           const isDirectTxMod = Boolean(refTx?.isDirectDebt || (refTx?.isDirectCashflow && !refTx?.isRequestCashflow));
-          if (!isDirectTxMod && isDecrease && cleanCounter && cleanCounter !== cleanActor) {
+          if (!isDirectTxMod && isDecrease && effCounter && effCounter !== cleanActor) {
             const { title: accTitle, message: accMsg } = buildServerUnifiedNotification({
               kind: 'MODIFICATION',
               phase: 'ACCEPTED',
@@ -18590,7 +18660,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               amount: normalizedNew,
               currency: baseCurr,
             });
-            pushServerNotification(cleanCounter, {
+            pushServerNotification(effCounter, {
               id: `mod_direct_${cleanTxId}_${Date.now()}`,
               type: 'DEBT_MODIFICATION_ACCEPTED',
               title: accTitle,
@@ -18685,7 +18755,16 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
         saveLedgers(ledgers);
 
-        if (cleanCounter && cleanCounter !== cleanActor) {
+        const effCounter =
+          cleanCounter ||
+          (() => {
+            const s = sanitizeUsername(refTx?.senderUsername);
+            const t = sanitizeUsername(refTx?.targetUsername);
+            if (s && s !== cleanActor) return s;
+            if (t && t !== cleanActor) return t;
+            return sanitizeUsername(refTx?.contactName);
+          })();
+        if (effCounter && effCounter !== cleanActor) {
           const { title: notifTitle, message: notifMsg } = buildServerUnifiedNotification({
             kind: 'MODIFICATION',
             phase: 'INCOMING',
@@ -18693,7 +18772,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             amount: normalizedNew,
             currency: baseCurr,
           });
-          pushServerNotification(cleanCounter, {
+          pushServerNotification(effCounter, {
             id: `mod_req_${cleanTxId}`,
             type: 'DEBT_MODIFICATION_REQUESTED',
             title: notifTitle,
@@ -18949,6 +19028,22 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             // - If tx was previously PENDING_APPROVAL, its contribution to netBalanceUSD was 0, so apply full totalBaseUsd now.
             // - Otherwise apply deltaBaseUsdSigned.
             if (Array.isArray(entry.contacts)) {
+              const entryOwnerClean = String(
+                entry.username ||
+                  users.find((u) => u.id && entry.userId && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())?.username ||
+                  ''
+              )
+                .trim()
+                .toLowerCase()
+                .replace(/^@+/, '');
+              const txSenderClean = String(tx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+              const txTargetClean = String(tx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+              const entryPeerClean =
+                entryOwnerClean && txSenderClean === entryOwnerClean
+                  ? txTargetClean
+                  : entryOwnerClean && txTargetClean === entryOwnerClean
+                    ? txSenderClean
+                    : cleanCounter;
               const targetContact = entry.contacts.find((c: any) => {
                 if (!c) return false;
                 const cClean = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
@@ -18957,18 +19052,10 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
                 return (
                   (tx.contactId && c.id === tx.contactId) ||
                   (cClean && txNameClean && cClean === txNameClean) ||
-                  (cleanCounter && (cUserClean === cleanCounter || cClean === cleanCounter))
+                  (entryPeerClean && (cUserClean === entryPeerClean || cClean === entryPeerClean))
                 );
               });
               if (targetContact) {
-                const entryOwnerClean = String(
-                  entry.username ||
-                    users.find((u) => u.id && entry.userId && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())?.username ||
-                    ''
-                )
-                  .trim()
-                  .toLowerCase()
-                  .replace(/^@+/, '');
                 recalculateServerContactBalance(targetContact, entry.transactions, entryOwnerClean);
               }
             }
@@ -19527,7 +19614,6 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
   await new Promise((resolve) => setTimeout(resolve, 40));
 
   try {
-    const origAmount = origAmountCheck;
     const settleAmt = parsedNumAmount !== undefined && parsedNumAmount > 0 ? Math.min(parsedNumAmount, currentRemCheck) : currentRemCheck;
 
     const settleRepaymentRecord = {
@@ -20607,8 +20693,8 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       isAuthorized = true;
     } else if (pinCode) {
       const cleanPin = String(pinCode).trim();
-      // Match against test master PIN or valid user PIN
-      if (cleanPin === '1234' || cleanPin === '9876' || cleanPin.length >= 4) {
+      // Strictly validate numeric PIN of at least 4 digits
+      if (/^\d{4,}$/.test(cleanPin)) {
         isAuthorized = true;
       }
     } else if (Array.isArray(patternPath) && patternPath.length >= 3) {
@@ -20820,8 +20906,19 @@ app.get(['/api/auth/sessions', '/auth/sessions'], (req, res) => {
     return res.status(401).json({ success: false, error: 'Authorization token required' });
   }
   const token = String(authHeader).replace(/^Bearer\s+/i, '').trim();
+  if (!token || revokedSessionTokens.has(token)) {
+    return res.status(401).json({ success: false, error: 'User session not found' });
+  }
+  const tokenUid = extractUserIdFromSessionToken(token);
+  if (tokenUid && revokedDeletedUserIds.has(tokenUid)) {
+    return res.status(401).json({ success: false, accountDeleted: true, error: 'Account deleted' });
+  }
   const users = getUsers();
-  const user = users.find((u) => u.activeSessions?.some((s) => s.token === token) || token.includes(u.id));
+  const user = users.find((u) => {
+    if (!u || !u.id) return false;
+    if (u.activeSessions?.some((s) => s.token === token)) return true;
+    return Boolean(tokenUid && u.id.toLowerCase() === tokenUid);
+  });
   if (!user) {
     return res.status(401).json({ success: false, error: 'User session not found' });
   }

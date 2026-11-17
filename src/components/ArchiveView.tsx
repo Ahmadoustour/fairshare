@@ -41,7 +41,6 @@ interface ArchiveViewProps {
   lang: Language;
   onRestoreContact: (contactId: string) => void;
   onRestoreFormerFriend?: (formerPeerUserId: string, peerUsername?: string) => void;
-  activeSyncMode?: 'ONLINE';
   currentUsername?: string;
   currentUserId?: string;
   initialExpandedGroupKey?: string | null;

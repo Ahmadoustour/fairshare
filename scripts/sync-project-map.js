@@ -144,7 +144,6 @@ const KNOWN_DESCRIPTIONS = {
   'src/components/NegotiateDebtModal.tsx': 'نافذة اقتراح ومفاوضة تعديل مبلغ الدين وتطبيق الحد الأقصى للجولات اليومية والتحقق من كفاية المحفظة.',
   'src/components/ArchiveView.tsx': 'واجهة غرفة الأرشيف لعرض واسترجاع جهات الاتصال والمعاملات ذات الرصيد الصفري وحمايتها من الحذف.',
   'src/components/NotificationCenterModal.tsx': 'نافذة مركز الإشعارات الشامل لعرض تنبيهات حلول الآجال، طلبات التمديد والتفاوض، والأحداث الأمنية.',
-  'src/components/ProfessionalReminderModal.tsx': 'نافذة صياغة وإرسال التنبيهات المهنية الراقية للمدينين بثلاث نبرات ومشاركتها عبر الواتساب.',
   'src/components/FriendRequestsModal.tsx': 'نافذة إدارة طلبات الصداقة المقتصرة حصراً على الطلبات الواردة وإرسال طلب جديد مع الاستئصال الكامل لتبويب الصادرة.',
   'src/hooks/usePWAInstall.ts': 'خطاف مخصص للتعامل مع حدث BeforeInstallPrompt وإدارة حالة تثبيت تطبيق PWA.',
   'src/services/apiService.ts': 'عميل شبكي للاتصال بمسارات الخادم API ومعالجة التوثيق، المزامنة، وجلب وتحديث البيانات بدقة وأمان.',

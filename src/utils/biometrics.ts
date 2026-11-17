@@ -17,7 +17,7 @@ export async function isBiometricsAvailable(): Promise<boolean> {
   return false;
 }
 
-export async function promptBiometricAuth(reason = 'Verify your identity to unlock FairShare'): Promise<boolean> {
+export async function promptBiometricAuth(_reason = 'Verify your identity to unlock FairShare'): Promise<boolean> {
   if (typeof window === 'undefined') return false;
 
   // Attempt real WebAuthn challenge if available

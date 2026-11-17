@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, Calendar, AlertCircle, CheckCircle2, Send } from 'lucide-react';
-import { Transaction, CurrencyCode } from '../types';
+import { Transaction } from '../types';
 import { Language } from '../utils/translations';
 import { addMonthsSmart } from '../utils/dateUtils';
 
@@ -8,24 +8,20 @@ interface DebtExtensionModalProps {
   isOpen: boolean;
   onClose: () => void;
   transaction: Transaction | null;
-  currencyCode: CurrencyCode;
   lang: Language;
   onExtendDirect: (txId: string, newDueDate: string, reason?: string) => void;
   onRequestExtension: (txId: string, newDueDate: string, reason?: string) => void;
   isOnlineMode: boolean;
-  currentUsername?: string;
 }
 
 export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
   isOpen,
   onClose,
   transaction,
-  currencyCode,
   lang,
   onExtendDirect,
   onRequestExtension,
   isOnlineMode,
-  currentUsername,
 }) => {
   const isArabic = lang === 'ar';
 

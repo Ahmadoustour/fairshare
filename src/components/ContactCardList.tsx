@@ -31,9 +31,6 @@ import { generateTransactionWhatsAppUrl } from '../utils/smartParser';
 import {
   isTransactionAssociatedWithContact,
   calculateContactDebtMetrics,
-  cleanUsername,
-  isContactOnline,
-  isTransactionOnline,
   isFriendContact,
   isLocalContact,
   getNormalizedSignedAmount,
@@ -59,7 +56,6 @@ interface ContactCardListProps {
   onAddContact?: (newContact: { name: string; phone?: string; notes?: string; avatarColor?: string; avatarImage?: string }) => void;
   onOpenAddContactModal?: () => void;
   onArchiveContact?: (id: string) => void;
-  onRestoreContact?: (id: string) => void;
   onDeleteContact?: (id: string) => void;
   onUnfriendPeer?: (contact: Contact) => Promise<{ success: boolean; error?: string; blockers?: any } | void> | void;
   onOpenFriendRequests?: () => void;
@@ -90,7 +86,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   onAddContact,
   onOpenAddContactModal,
   onArchiveContact,
-  onRestoreContact,
   onDeleteContact,
   onUnfriendPeer,
   onOpenFriendRequests,
@@ -1158,7 +1153,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             setContactSearchQuery('');
           }}
           lang={lang}
-          mode={activeSyncMode}
           existingContactNames={activeContacts.filter(isLocalContact).map((c) => c.name)}
           initialName={contactSearchQuery.trim()}
           currentAccountName={currentAccountName}

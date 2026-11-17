@@ -852,7 +852,7 @@ class NotificationService {
   checkDebtDeadlines(
     transactions: Transaction[],
     accountId: string,
-    currentUsername?: string,
+    _currentUsername?: string,
     isArabic: boolean = true
   ): void {
     if (!Array.isArray(transactions) || transactions.length === 0) return;

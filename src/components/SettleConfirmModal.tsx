@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { CheckCircle2, ShieldCheck, ArrowRightLeft, AlertTriangle } from 'lucide-react';
 import { Contact, NetBalance, CurrencyCode, Transaction } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
-import { formatRawInCurrency, convertFromBase, convertToBase, convertBetweenCurrencies, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning } from '../utils/currencyRates';
+import { formatRawInCurrency, convertFromBase, convertToBase, convertBetweenCurrencies, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning, isZeroDecimalCurrency } from '../utils/currencyRates';
 import { parseSignedAmount } from '../utils/smartParser';
 import {
   getNormalizedSignedAmount,
@@ -159,7 +159,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
       ? convertBetweenCurrencies(rawAmount, debtCurrency, newCurrency)
       : convertBetweenCurrencies(prevAmt, prevCurrency, newCurrency);
 
-    const formatted = ['LBP', 'IQD', 'JPY', 'IRR'].includes(newCurrency)
+    const formatted = isZeroDecimalCurrency(newCurrency)
       ? String(Math.round(converted))
       : String(Math.round(converted * 100) / 100);
 
@@ -176,8 +176,8 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
         ? validPayAmt
         : convertBetweenCurrencies(validPayAmt, paymentCurrency, debtCurrency));
 
-  const isZeroDecDebt = ['LBP', 'IQD', 'JPY', 'IRR'].includes(debtCurrency);
-  const isZeroDecPay = ['LBP', 'IQD', 'JPY', 'IRR'].includes(paymentCurrency);
+  const isZeroDecDebt = isZeroDecimalCurrency(debtCurrency);
+  const isZeroDecPay = isZeroDecimalCurrency(paymentCurrency);
 
   const enteredInDebtCurrency = isZeroDecDebt
     ? Math.round(rawConvertedInDebt)
@@ -377,11 +377,11 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                     ⛔{' '}
                     {isArabic
                       ? (rawConvertedInDebt < 0.05 && validPayAmt >= 0.05
-                          ? `قيمة الدفعة (${formattedEnteredPay}) تعادل أقل من 0.05 ${debtCurrency}، الحد الأدنى للسداد هو 0.05 $`
-                          : 'الحد الأدنى للسداد هو 0.05 $')
+                          ? `قيمة الدفعة (${formattedEnteredPay}) تعادل أقل من 0.05 ${debtCurrency}`
+                          : `الحد الأدنى للسداد هو 0.05 ${paymentCurrency}`)
                       : (rawConvertedInDebt < 0.05 && validPayAmt >= 0.05
-                          ? `Payment amount (${formattedEnteredPay}) is less than 0.05 ${debtCurrency}. Min payment is 0.05 $.`
-                          : 'Minimum settlement amount is 0.05 $')}
+                          ? `Payment amount (${formattedEnteredPay}) is less than 0.05 ${debtCurrency}.`
+                          : `Minimum settlement amount is 0.05 ${paymentCurrency}`)}
                   </span>
                 </div>
               )}
@@ -544,7 +544,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   : isOver
                   ? 'المبلغ يتجاوز المبلغ المتبقي (مرفوض)'
                   : isBelowMin
-                  ? 'الحد الأدنى للسداد 0.05 $'
+                  ? `الحد الأدنى للسداد 0.05 ${paymentCurrency}`
                   : isRemainingBelowMin
                   ? 'المتبقي أقل من 0.05 (سدد كاملاً)'
                   : requiresPeerApproval
@@ -555,7 +555,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 : isOver
                 ? 'Exceeds Debt (Blocked)'
                 : isBelowMin
-                ? 'Min amount is 0.05 $'
+                ? `Min amount is 0.05 ${paymentCurrency}`
                 : isRemainingBelowMin
                 ? 'Remainder < 0.05 (Pay in full)'
                 : requiresPeerApproval
