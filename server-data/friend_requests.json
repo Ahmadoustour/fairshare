@@ -1,14 +1,14 @@
 [
   {
-    "id": "freq_1794922942402_cpi9p3",
-    "senderId": "lpf_a_941560",
-    "senderUsername": "lpf_a_941560",
-    "senderName": "Fresh A",
+    "id": "freq_1794925187872_4jaix5",
+    "senderId": "e2e_alice_140801",
+    "senderUsername": "e2e_alice_140801",
+    "senderName": "Alice Recycled",
     "senderAvatar": "bg-emerald-500",
-    "targetUsername": "lpf_b_941560",
-    "targetUserId": "usr-537fff06-ce94-4979-9f30-9151d52d4f1c",
-    "createdAt": "2026-11-17T13:42:22.402Z",
-    "expiresAt": "2026-11-19T13:42:22.402Z",
+    "targetUsername": "e2e_charlie_140801",
+    "targetUserId": "usr-c99cd8f2-7cb2-4023-a077-014e9ee4883f",
+    "createdAt": "2026-11-17T14:19:47.872Z",
+    "expiresAt": "2026-11-19T14:19:47.872Z",
     "status": "ACCEPTED"
   }
 ]

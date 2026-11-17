@@ -5952,6 +5952,52 @@ app.post(['/api/test/expire-otp', '/test/expire-otp'], (req, res) => {
   return res.json({ success: true, expiredCount, message: 'OTP expired in memory' });
 });
 
+// Dedicated Time-Shift Endpoint for live OTP rate-limit testing (cooldown escalation 60s->180s->300s, 5/hr, 8/24h) without x-bypass-cooldown
+app.post(['/api/test/backdate-otp-rate-limit', '/test/backdate-otp-rate-limit'], (req, res) => {
+  if (process.env.NODE_ENV === 'production' && !isAuthorizedLiveTestBot(req)) {
+    return res.status(403).json({ success: false, error: 'Forbidden' });
+  }
+  const { identifiers, shiftMs } = req.body || {};
+  const delta = Number(shiftMs);
+  if (!Array.isArray(identifiers) || !Number.isFinite(delta) || delta <= 0) {
+    return res.status(400).json({ success: false, error: 'identifiers array and positive shiftMs required' });
+  }
+  const keysToShift = new Set<string>();
+  for (const raw of identifiers) {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean) continue;
+    keysToShift.add(clean);
+    if (clean.includes('@')) {
+      const prefix = clean.startsWith('del:') ? 'del:' : '';
+      const emailPart = prefix ? clean.slice(4) : clean;
+      const canon = canonicalizeEmail(emailPart);
+      if (canon) keysToShift.add(`${prefix}${canon}`);
+    }
+  }
+  const now = Date.now();
+  let shiftedKeys = 0;
+  for (const k of keysToShift) {
+    let touched = false;
+    if (otpRateLimits.has(k)) {
+      otpRateLimits.set(k, otpRateLimits.get(k)! - delta);
+      touched = true;
+    }
+    if (otpRateLimitHistory.has(k)) {
+      const shifted = (otpRateLimitHistory.get(k) || [])
+        .map((ts) => ts - delta)
+        .filter((ts) => now - ts < TWENTY_FOUR_HOURS_MS);
+      if (shifted.length > 0) {
+        otpRateLimitHistory.set(k, shifted);
+      } else {
+        otpRateLimitHistory.delete(k);
+      }
+      touched = true;
+    }
+    if (touched) shiftedKeys++;
+  }
+  return res.json({ success: true, shiftedKeys, shiftMs: delta });
+});
+
 // Dedicated Exchange Rate Mutation Test Endpoint for floating market rate tests
 app.post(['/api/test/set-rate', '/test/set-rate'], (req, res) => {
   const { currency, rate, resetAll } = req.body || {};

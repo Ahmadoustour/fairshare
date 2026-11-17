@@ -773,6 +773,95 @@ async function runLiveSuite() {
       'Deleted account snapshot stays strictly isolated by deletedPeerUserId and never attaches to recycled-username friend'
     );
 
+    // -----------------------------------------------------------------------
+    // 4. Live Server OTP Rate Limits WITHOUT x-bypass-cooldown:
+    //    60s -> 60s -> 180s (3m) -> 300s (5m), Hourly Cap (5/hr), Daily Cap (8/24h), Reset after 24h
+    // -----------------------------------------------------------------------
+    const uOtpName = `lpf_otp_${sfx}`;
+    createdUsers.push(uOtpName);
+    const { user: uOtp } = await registerVerifyAndLogin(uOtpName, `${uOtpName}@fairshare-test.org`, passA, 'Live OTP');
+    const otpKeys = [`del:${uOtp.id}`, `del:${uOtp.email}`];
+
+    // Send #1 (no bypassCooldown)
+    const s1 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(s1.status === 200 && s1.body?.success === true && Boolean(await resolveOtp(s1, uOtp.email, uOtp.id)), 'Live OTP #1 succeeded without bypass');
+    const c1 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(c1.body?.rateLimitExceeded === true && c1.body?.remainingSeconds > 0 && c1.body?.remainingSeconds <= 60, 'After OTP #1: 60s cooldown enforced');
+
+    // Shift +65s -> Send #2 -> 60s cooldown
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 65 * 1000 }, { botAuth: true });
+    const s2 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(s2.status === 200 && s2.body?.success === true, 'Live OTP #2 succeeded after 60s window');
+    const c2 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(c2.body?.rateLimitExceeded === true && c2.body?.remainingSeconds > 0 && c2.body?.remainingSeconds <= 60, 'After OTP #2: 60s cooldown enforced');
+
+    // Shift +65s -> Send #3 -> escalates cooldown to 180s (3 minutes)!
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 65 * 1000 }, { botAuth: true });
+    const s3 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(s3.status === 200 && s3.body?.success === true, 'Live OTP #3 succeeded after 60s window');
+    const c3Immediate = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(c3Immediate.body?.rateLimitExceeded === true && c3Immediate.body?.remainingSeconds > 120 && c3Immediate.body?.remainingSeconds <= 180, `After OTP #3: escalated to 180s cooldown (got ${c3Immediate.body?.remainingSeconds}s)`);
+
+    // Shift only +65s -> MUST still be blocked under 180s escalation
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 65 * 1000 }, { botAuth: true });
+    const c3Partial = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(c3Partial.body?.rateLimitExceeded === true && c3Partial.body?.remainingSeconds > 60 && c3Partial.body?.remainingSeconds <= 120, 'After OTP #3 + 65s: 180s escalation still actively blocks retry');
+
+    // Shift +125s (total >180s) -> Send #4 -> escalates cooldown to 300s (5 minutes)!
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 125 * 1000 }, { botAuth: true });
+    const s4 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(s4.status === 200 && s4.body?.success === true, 'Live OTP #4 succeeded after 180s window');
+    const c4Immediate = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(c4Immediate.body?.rateLimitExceeded === true && c4Immediate.body?.remainingSeconds > 240 && c4Immediate.body?.remainingSeconds <= 300, `After OTP #4: escalated to 300s cooldown (got ${c4Immediate.body?.remainingSeconds}s)`);
+
+    // Shift +185s (< 300s) -> still blocked under 300s escalation
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 185 * 1000 }, { botAuth: true });
+    const c4Partial = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(c4Partial.body?.rateLimitExceeded === true && c4Partial.body?.remainingSeconds > 60 && c4Partial.body?.remainingSeconds <= 120, 'After OTP #4 + 185s: 300s escalation still actively blocks retry');
+
+    // Shift +125s (total >300s) -> Send #5
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 125 * 1000 }, { botAuth: true });
+    const s5 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(s5.status === 200 && s5.body?.success === true, 'Live OTP #5 succeeded after 300s window');
+
+    // Shift +310s (past 300s cooldown, still < 1h for all 5 sends) -> Hourly Cap (5/hr) MUST block!
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 310 * 1000 }, { botAuth: true });
+    const cHourly = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(
+      cHourly.body?.rateLimitExceeded === true &&
+      cHourly.body?.remainingSeconds > 1200 &&
+      /ساعة|hourly|5/i.test(String(cHourly.body?.error || '')),
+      `After 5 OTPs in 1h: Hourly Cap (5/hr) blocks #6 even after 300s cooldown (got ${cHourly.body?.remainingSeconds}s)`
+    );
+
+    // Shift +3610s (clears 1h rolling window; still within 24h!) -> Send #6, #7, #8
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 3610 * 1000 }, { botAuth: true });
+    const s6 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(s6.status === 200 && s6.body?.success === true, 'Live OTP #6 succeeded after 1h window cleared');
+
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 310 * 1000 }, { botAuth: true });
+    const s7 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(s7.status === 200 && s7.body?.success === true, 'Live OTP #7 succeeded after 300s');
+
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 310 * 1000 }, { botAuth: true });
+    const s8 = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(s8.status === 200 && s8.body?.success === true, 'Live OTP #8 succeeded after 300s (daily limit reached)');
+
+    // Shift +3610s (clears cooldown AND hourly cap, all 8 remain < 24h) -> Daily Cap (8/24h) MUST block #9!
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 3610 * 1000 }, { botAuth: true });
+    const cDaily = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(
+      cDaily.body?.rateLimitExceeded === true &&
+      cDaily.body?.remainingSeconds > 3600 &&
+      /اليومي|24|daily|8/i.test(String(cDaily.body?.error || '')),
+      `After 8 OTPs in 24h: Daily Cap (8/24h) blocks #9 (got ${cDaily.body?.remainingSeconds}s)`
+    );
+
+    // Shift +24h -> Daily Cap resets and #9 succeeds cleanly!
+    await req('/api/test/backdate-otp-rate-limit', 'POST', { identifiers: otpKeys, shiftMs: 24 * 3600 * 1000 }, { botAuth: true });
+    const sAfter24h = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true });
+    assert(sAfter24h.status === 200 && sAfter24h.body?.success === true, 'Live OTP succeeds cleanly after 24h daily cap expiry without bypass');
+
     console.log('\n==================================================================');
     console.log('🎉 ALL LIVE PRIVACY, UNFRIEND & ACCOUNT DELETION CHECKS PASSED 100%!');
     console.log('==================================================================');
