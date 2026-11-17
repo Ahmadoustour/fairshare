@@ -157,15 +157,40 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     );
   }, [viewCategory, deletedPeerGroups, searchQuery, lang]);
 
+  const { dedupedArchivedContacts, mergedContactIdsByPrimaryId } = useMemo(() => {
+    const seenFriendUids = new Map<string, Contact>();
+    const idsMap = new Map<string, Set<string>>();
+    const result: Contact[] = [];
+    for (const c of archivedContacts || []) {
+      if (!c) continue;
+      if (isFriendContact(c)) {
+        const uid = String(c.userId || '').trim().toLowerCase();
+        if (uid) {
+          const existing = seenFriendUids.get(uid);
+          if (existing) {
+            const set = idsMap.get(existing.id) || new Set<string>([existing.id]);
+            if (c.id) set.add(c.id);
+            idsMap.set(existing.id, set);
+            continue;
+          }
+          seenFriendUids.set(uid, c);
+        }
+      }
+      if (c.id) idsMap.set(c.id, new Set<string>([c.id]));
+      result.push(c);
+    }
+    return { dedupedArchivedContacts: result, mergedContactIdsByPrimaryId: idsMap };
+  }, [archivedContacts]);
+
   const archivedFriendUserIdsMap = useMemo(() => {
     const map = new Map<string, Contact>();
-    for (const c of archivedContacts || []) {
+    for (const c of dedupedArchivedContacts) {
       if (!c || !isFriendContact(c)) continue;
       const uid = String(c.userId || '').trim().toLowerCase();
       if (uid) map.set(uid, c);
     }
     return map;
-  }, [archivedContacts]);
+  }, [dedupedArchivedContacts]);
 
   // Group former-friend transactions strictly by formerFriendPeerUserId (falling back to handle only if legacy without ID),
   // excluding groups that already match an archived friend card with the exact same userId (so they display merged inside one card)
@@ -173,7 +198,13 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     const groups = new Map<string, FormerFriendArchiveGroup>();
     for (const tx of effectiveTransactions) {
       if (!tx.isArchived || !tx.isFormerFriendTx || tx.isDeletedPeerSnapshot) continue;
-      const peerUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+      let peerUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+      if (!peerUid) {
+        const sUid = String(tx.senderUserId || '').trim().toLowerCase();
+        const tUid = String(tx.targetUserId || '').trim().toLowerCase();
+        if (sUid && archivedFriendUserIdsMap.has(sUid)) peerUid = sUid;
+        else if (tUid && archivedFriendUserIdsMap.has(tUid)) peerUid = tUid;
+      }
       if (peerUid && archivedFriendUserIdsMap.has(peerUid)) continue;
       const peerKey = cleanUsername(tx.formerFriendUsername || tx.targetUsername || tx.senderUsername || tx.contactName) || 'former_friend';
       const groupKey = peerUid || `handle:${peerKey}`;
@@ -210,40 +241,40 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
   const friendsCount = useMemo(() => {
     return (
-      archivedContacts.filter(isFriendContact).length +
+      dedupedArchivedContacts.filter(isFriendContact).length +
       deletedPeerGroups.length +
       orphanArchivedFormerFriendGroups.length
     );
-  }, [archivedContacts, deletedPeerGroups.length, orphanArchivedFormerFriendGroups.length]);
+  }, [dedupedArchivedContacts, deletedPeerGroups.length, orphanArchivedFormerFriendGroups.length]);
 
   const localContactsCount = useMemo(() => {
-    return archivedContacts.filter(isLocalContact).length;
-  }, [archivedContacts]);
+    return dedupedArchivedContacts.filter(isLocalContact).length;
+  }, [dedupedArchivedContacts]);
 
   const filteredContacts = useMemo(() => {
-    const categoryList = archivedContacts.filter((c) =>
+    const categoryList = dedupedArchivedContacts.filter((c) =>
       viewCategory === 'FRIENDS' ? isFriendContact(c) : isLocalContact(c)
     );
     if (!searchQuery.trim()) return categoryList;
     return categoryList.filter((c) => matchesContact(c, searchQuery));
-  }, [archivedContacts, viewCategory, searchQuery]);
+  }, [dedupedArchivedContacts, viewCategory, searchQuery]);
 
   const totalArchivedPersonsCount = useMemo(() => {
     return (
-      archivedContacts.length +
+      dedupedArchivedContacts.length +
       deletedPeerGroups.length +
       orphanArchivedFormerFriendGroups.length
     );
-  }, [archivedContacts.length, deletedPeerGroups.length, orphanArchivedFormerFriendGroups.length]);
+  }, [dedupedArchivedContacts.length, deletedPeerGroups.length, orphanArchivedFormerFriendGroups.length]);
 
   const totalArchivedTxsCount = useMemo(() => {
     return effectiveTransactions.filter(
       (tx) =>
         Boolean(tx.isArchived) ||
         Boolean(tx.isDeletedPeerSnapshot) ||
-        archivedContacts.some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername, currentUserId))
+        dedupedArchivedContacts.some((c) => isTransactionAssociatedWithContact(tx, c, currentUsername, currentUserId))
     ).length;
-  }, [archivedContacts, effectiveTransactions, currentUsername, currentUserId]);
+  }, [dedupedArchivedContacts, effectiveTransactions, currentUsername, currentUserId]);
 
   const renderArchiveTransactionRow = (tx: Transaction) => {
     const isCredit = tx.signedAmount >= 0;
@@ -428,12 +459,31 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}</span>
                 </span>
               )}
-              {tx.status === 'REJECTED' && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
-                  <XCircle className="w-2.5 h-2.5" />
-                  <span>{isArabic ? 'مرفوضة / ملغاة' : 'Rejected / Cancelled'}</span>
-                </span>
-              )}
+              {tx.status === 'REJECTED' && (() => {
+                const myClean = cleanUsername(currentUsername);
+                const rejectedClean = cleanUsername(tx.rejectedBy);
+                const canceledClean = cleanUsername(tx.canceledBy);
+                const senderClean = cleanUsername(tx.senderUsername);
+                const isCancellation = Boolean(
+                  canceledClean ||
+                    (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
+                );
+                const wasCancelledByMe = isCancellation && ((Boolean(canceledClean) && canceledClean === myClean) || (Boolean(senderClean) && senderClean === myClean));
+                const wasRejectedByMe = !isCancellation && Boolean(rejectedClean) && rejectedClean === myClean;
+                const statusBadgeLabel = isCancellation
+                  ? (wasCancelledByMe
+                      ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you')
+                      : (isArabic ? 'ملغاة من المرسل' : 'Cancelled by sender'))
+                  : (wasRejectedByMe
+                      ? (isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you')
+                      : (isArabic ? 'مرفوضة من الطرف الآخر' : 'Rejected by counterparty'));
+                return (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
+                    <XCircle className="w-2.5 h-2.5" />
+                    <span>{statusBadgeLabel}</span>
+                  </span>
+                );
+              })()}
             </div>
             <div className="text-[10px] text-slate-400 flex items-center gap-1.5 mt-0.5">
               <Clock className="w-2.5 h-2.5" />
@@ -488,68 +538,176 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   <span>{getTransactionCounterpartyDisplayName(tx, isArabic)}</span>
                 </span>
               )}
-            </div>
-
-            {/* Rejected Info */}
-            {tx.status === 'REJECTED' && (
-              <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-1">
-                <div className="font-bold text-[11px] flex items-center gap-1.5">
-                  <XCircle className="w-3.5 h-3.5" />
-                  <span>{isArabic ? 'المعاملة مرفوضة / ملغاة' : 'Transaction Rejected / Cancelled'}</span>
-                </div>
-                {tx.rejectionReason && (
-                  <p className="text-[11px]">
-                    {isArabic ? 'السبب:' : 'Reason:'} "{tx.rejectionReason}"
-                  </p>
-                )}
-                {(tx.rejectedBy || tx.confirmedBy) && (
-                  <p className="text-[10px] font-mono">
-                    {isArabic ? 'بواسطة:' : 'By:'} {formatActorLabel(tx.rejectedBy || tx.confirmedBy)}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* Detailed Timestamps & Amounts */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800 text-[11px]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المبلغ:' : 'Amount:'}</span>
-                <span className="font-mono font-bold text-slate-900 dark:text-zinc-100">{formattedOrigAmount}</span>
-              </div>
-              {typeof tx.remainingAmount === 'number' && !tx.settled && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المتبقي:' : 'Remaining:'}</span>
-                  <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
-                    {formatRawInCurrency(tx.remainingAmount, debtCurr, isArabic)}
-                  </span>
-                </div>
-              )}
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ الإنشاء:' : 'Created:'}</span>
-                <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.date, isArabic)}</span>
-              </div>
-              {tx.dueDate && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-500 dark:text-zinc-400 flex items-center gap-1">
-                    <Calendar className="w-3 h-3 text-amber-500" />
-                    <span>{isArabic ? 'تاريخ الاستحقاق:' : 'Due Date:'}</span>
-                  </span>
-                  <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.dueDate, isArabic)}</span>
-                </div>
-              )}
-              {tx.settledAt && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ التسوية:' : 'Settled:'}</span>
-                  <span className="font-mono text-emerald-700 dark:text-emerald-400">{formatLocalDateTime(tx.settledAt, isArabic)}</span>
-                </div>
-              )}
-              {tx.archivedAt && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ الأرشفة:' : 'Archived:'}</span>
-                  <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.archivedAt, isArabic)}</span>
-                </div>
+              {(tx.isImmutable || tx.isFormerFriendTx || tx.isDeletedPeerSnapshot) && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-zinc-300 bg-slate-200/70 dark:bg-zinc-800 border border-slate-300/70 dark:border-zinc-700 px-2 py-0.5 rounded-md">
+                  <span>🔒 {isArabic ? 'مقفل للقراءة فقط' : 'Read-Only Locked'}</span>
+                </span>
               )}
             </div>
+
+            {/* Rejected / Cancelled Info */}
+            {tx.status === 'REJECTED' && (() => {
+              const myClean = cleanUsername(currentUsername);
+              const rejectedClean = cleanUsername(tx.rejectedBy);
+              const canceledClean = cleanUsername(tx.canceledBy);
+              const senderClean = cleanUsername(tx.senderUsername);
+              const isCancellation = Boolean(
+                canceledClean ||
+                  (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
+              );
+              const wasCancelledByMe = isCancellation && ((Boolean(canceledClean) && canceledClean === myClean) || (Boolean(senderClean) && senderClean === myClean));
+              const wasRejectedByMe = !isCancellation && Boolean(rejectedClean) && rejectedClean === myClean;
+              const detailHeading = isCancellation
+                ? (wasCancelledByMe
+                    ? (isArabic ? 'تم إلغاء الطلب من قِبلك' : 'Request Cancelled by You')
+                    : (isArabic ? 'تم إلغاء الطلب من المرسل' : 'Request Cancelled by Sender'))
+                : (wasRejectedByMe
+                    ? (isArabic ? 'تم رفض الطلب من قِبلك' : 'Request Rejected by You')
+                    : (isArabic ? 'تم رفض الطلب من الطرف الآخر' : 'Request Rejected by Counterparty'));
+              return (
+                <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-1">
+                  <div className="font-bold text-[11px] flex items-center gap-1.5">
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>{detailHeading}</span>
+                  </div>
+                  {tx.rejectionReason && (
+                    <p className="text-[11px]">
+                      {isArabic ? 'السبب:' : 'Reason:'} "{tx.rejectionReason}"
+                    </p>
+                  )}
+                  {(tx.canceledBy || tx.rejectedBy || tx.confirmedBy) && (
+                    <p className="text-[10px] font-mono">
+                      {isArabic ? 'بواسطة:' : 'By:'} {formatActorLabel(tx.canceledBy || tx.rejectedBy || tx.confirmedBy)}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Detailed Timestamps, Parties & Amounts */}
+            {(() => {
+              const myHandle = cleanUsername(currentUsername)
+                ? `@${cleanUsername(currentUsername)}`
+                : (isArabic ? 'أنت' : 'You');
+              const peerSnapshotLabel = tx.isDeletedPeerSnapshot
+                ? getTransactionCounterpartyDisplayName(tx, isArabic)
+                : tx.isFormerFriendTx
+                ? `@${cleanUsername(tx.formerFriendUsername || tx.targetUsername || tx.senderUsername || tx.contactName)}`
+                : (tx.contactName ||
+                    (tx.targetUsername ? `@${cleanUsername(tx.targetUsername)}` : (tx.senderUsername ? `@${cleanUsername(tx.senderUsername)}` : '')));
+
+              let senderLabel = '';
+              let receiverLabel = '';
+              if (tx.senderUsername || tx.targetUsername || tx.isDeletedPeerSnapshot || tx.isFormerFriendTx) {
+                if (tx.senderUsername && tx.targetUsername) {
+                  senderLabel = formatActorLabel(tx.senderUsername);
+                  receiverLabel = formatActorLabel(tx.targetUsername);
+                } else if (tx.isDeletedPeerSnapshot) {
+                  if (!tx.senderUsername && tx.targetUsername) {
+                    senderLabel = peerSnapshotLabel;
+                    receiverLabel = formatActorLabel(tx.targetUsername);
+                  } else if (tx.senderUsername && !tx.targetUsername) {
+                    senderLabel = formatActorLabel(tx.senderUsername);
+                    receiverLabel = peerSnapshotLabel;
+                  } else {
+                    senderLabel = tx.signedAmount >= 0 ? peerSnapshotLabel : myHandle;
+                    receiverLabel = tx.signedAmount >= 0 ? myHandle : peerSnapshotLabel;
+                  }
+                } else {
+                  senderLabel = tx.senderUsername
+                    ? formatActorLabel(tx.senderUsername)
+                    : (tx.signedAmount >= 0 ? peerSnapshotLabel : myHandle);
+                  receiverLabel = tx.targetUsername
+                    ? formatActorLabel(tx.targetUsername)
+                    : (tx.signedAmount >= 0 ? myHandle : peerSnapshotLabel);
+                }
+              } else if (tx.contactName) {
+                if (tx.signedAmount < 0) {
+                  senderLabel = myHandle;
+                  receiverLabel = tx.contactName;
+                } else {
+                  senderLabel = tx.contactName;
+                  receiverLabel = myHandle;
+                }
+              }
+
+              const showBaseEquiv = Boolean(tx.originalCurrency && tx.originalCurrency !== currencyCode);
+              const statusSummary = tx.status === 'REJECTED'
+                ? (tx.canceledBy || (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
+                    ? (isArabic ? 'ملغاة' : 'Cancelled')
+                    : (isArabic ? 'مرفوضة' : 'Rejected'))
+                : tx.settled
+                ? (isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓')
+                : tx.status === 'PENDING_APPROVAL'
+                ? (isArabic ? 'قيد الانتظار' : 'Pending')
+                : (isArabic ? 'مؤكد' : 'Confirmed');
+
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المبلغ والعملة:' : 'Amount:'}</span>
+                    <span className="font-mono font-bold text-slate-900 dark:text-zinc-100">
+                      {formattedOrigAmount}
+                      {showBaseEquiv && (
+                        <span className="text-[10px] font-normal text-slate-500 dark:text-zinc-400 ms-1">
+                          ({isArabic ? '≈ ' : '≈ '}
+                          {formatCurrencyValue(Math.abs(tx.signedAmount || 0), currencyCode, isArabic)})
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'الحالة:' : 'Status:'}</span>
+                    <span className="font-bold text-slate-800 dark:text-zinc-200">{statusSummary}</span>
+                  </div>
+                  {senderLabel && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المُرسل:' : 'Sender:'}</span>
+                      <span className="font-mono font-semibold text-slate-800 dark:text-zinc-200 truncate">{senderLabel}</span>
+                    </div>
+                  )}
+                  {receiverLabel && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المُستقبل:' : 'Receiver:'}</span>
+                      <span className="font-mono font-semibold text-slate-800 dark:text-zinc-200 truncate">{receiverLabel}</span>
+                    </div>
+                  )}
+                  {typeof tx.remainingAmount === 'number' && !tx.settled && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المتبقي:' : 'Remaining:'}</span>
+                      <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                        {formatRawInCurrency(tx.remainingAmount, debtCurr, isArabic)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ الإنشاء:' : 'Created:'}</span>
+                    <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.date, isArabic)}</span>
+                  </div>
+                  {tx.dueDate && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-zinc-400 flex items-center gap-1">
+                        <Calendar className="w-3 h-3 text-amber-500" />
+                        <span>{isArabic ? 'تاريخ الأجل/الاستحقاق:' : 'Due Date:'}</span>
+                      </span>
+                      <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.dueDate, isArabic)}</span>
+                    </div>
+                  )}
+                  {tx.settledAt && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ التسوية:' : 'Settled:'}</span>
+                      <span className="font-mono text-emerald-700 dark:text-emerald-400">{formatLocalDateTime(tx.settledAt, isArabic)}</span>
+                    </div>
+                  )}
+                  {tx.archivedAt && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ الأرشفة:' : 'Archived:'}</span>
+                      <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.archivedAt, isArabic)}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Memo */}
             {tx.note && (
@@ -714,6 +872,19 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                       : isArabic
                       ? 'تم تعديل البيانات'
                       : 'Details updated';
+                    const noteChanged =
+                      m.previousNote !== undefined &&
+                      m.newNote !== undefined &&
+                      m.previousNote !== m.newNote;
+                    const dueDateChanged =
+                      m.previousDueDate !== undefined &&
+                      m.newDueDate !== undefined &&
+                      m.previousDueDate !== m.newDueDate;
+                    const reasonsChanged =
+                      Array.isArray(m.previousReasons) &&
+                      Array.isArray(m.newReasons) &&
+                      JSON.stringify(m.previousReasons) !== JSON.stringify(m.newReasons);
+
                     const modTimestamp = m.modifiedAt || m.requestedAt || '';
 
                     return (
@@ -744,6 +915,27 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           {m.modifiedBy && !(isDirectTxForLog || m.editKind === 'DIRECT_EDIT') && (
                             <span className="font-semibold text-slate-600 dark:text-zinc-400">
                               {formatActorLabel(m.modifiedBy)}
+                            </span>
+                          )}
+                          {noteChanged && (
+                            <span className="text-slate-600 dark:text-zinc-400 break-words">
+                              {isArabic
+                                ? `الملاحظة: "${m.previousNote || 'بدون'}" ← "${m.newNote || 'بدون'}"`
+                                : `Note: "${m.previousNote || 'None'}" -> "${m.newNote || 'None'}"`}
+                            </span>
+                          )}
+                          {dueDateChanged && (
+                            <span className="text-slate-600 dark:text-zinc-400">
+                              {isArabic
+                                ? `الأجل: ${m.previousDueDate ? formatLocalDateTime(m.previousDueDate, true) : 'بدون'} ← ${m.newDueDate ? formatLocalDateTime(m.newDueDate, true) : 'بدون'}`
+                                : `Due date: ${m.previousDueDate ? formatLocalDateTime(m.previousDueDate, false) : 'None'} -> ${m.newDueDate ? formatLocalDateTime(m.newDueDate, false) : 'None'}`}
+                            </span>
+                          )}
+                          {reasonsChanged && (
+                            <span className="text-slate-600 dark:text-zinc-400 break-words">
+                              {isArabic
+                                ? `التصنيفات: ${(m.newReasons || []).map((r: string) => translateCategory(r, 'ar')).join('، ') || 'بدون'}`
+                                : `Categories: ${(m.newReasons || []).map((r: string) => translateCategory(r, 'en')).join(', ') || 'None'}`}
                             </span>
                           )}
                           {m.reason && (
@@ -1070,12 +1262,20 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               const isExpanded = expandedContactId === contact.id;
               const friendPeerClean = isFriendContact(contact) ? cleanUsername(contact.username || contact.name) : '';
               const cUidClean = String(contact.userId || '').trim().toLowerCase();
+              const mergedIdsForCard = mergedContactIdsByPrimaryId.get(contact.id) || new Set([contact.id]);
               const contactTxs = effectiveTransactions.filter((tx) => {
                 if (tx.isDeletedPeerSnapshot) return false;
                 if (tx.isFormerFriendTx) {
                   const fUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
-                  return Boolean(isFriendContact(contact) && cUidClean && fUid && fUid === cUidClean);
+                  const sUid = String(tx.senderUserId || '').trim().toLowerCase();
+                  const tUid = String(tx.targetUserId || '').trim().toLowerCase();
+                  return Boolean(
+                    isFriendContact(contact) &&
+                      cUidClean &&
+                      (fUid === cUidClean || (!fUid && (sUid === cUidClean || tUid === cUidClean)))
+                  );
                 }
+                if (tx.contactId && mergedIdsForCard.has(tx.contactId)) return true;
                 return (
                   isTransactionAssociatedWithContact(tx, contact, currentUsername, currentUserId) ||
                   Boolean(

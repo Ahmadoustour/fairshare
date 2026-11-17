@@ -165,6 +165,10 @@ async function runLiveSuite() {
     const { user: uB } = await registerVerifyAndLogin(uBName, `${uBName}@fairshare-test.org`, passB, 'Live B');
     const { user: uC } = await registerVerifyAndLogin(uCName, `${uCName}@fairshare-test.org`, passC, 'Live C');
 
+    assert(uA.id.startsWith('usr-') && UUID_V4_REGEX.test(uA.id.slice(4)), 'User A ID is cryptographic usr-<UUIDv4>');
+    assert(uB.id.startsWith('usr-') && UUID_V4_REGEX.test(uB.id.slice(4)), 'User B ID is cryptographic usr-<UUIDv4>');
+    assert(uC.id.startsWith('usr-') && UUID_V4_REGEX.test(uC.id.slice(4)), 'User C ID is cryptographic usr-<UUIDv4>');
+
     // Pending friend request A -> C MUST block unfriend
     await req(
       '/api/friends/send-request',
@@ -189,6 +193,43 @@ async function runLiveSuite() {
     assert(Boolean(cardBAtA) && cardBAtA.id.startsWith('c-online-friend-') && UUID_V4_REGEX.test(cardBAtA.id.slice(16)), 'User A has c-online-friend-<UUIDv4> for B');
     assert(Boolean(cardAAtB) && cardAAtB.id.startsWith('c-online-friend-') && UUID_V4_REGEX.test(cardAAtB.id.slice(16)), 'User B has c-online-friend-<UUIDv4> for A');
     assert(cardBAtA.id !== cardAAtB.id, 'Peer friend card IDs are strictly independent across parties');
+
+    // Seed independent transaction on User C so we verify deleting User A leaves User C intact
+    await req('/api/sync/backup', 'POST', {
+      userId: uC.id,
+      accountId: uC.id,
+      username: uC.username,
+      mode: 'ONLINE',
+      walletCash: 900,
+      contacts: [
+        {
+          id: `c-online-local-${crypto.randomUUID()}`,
+          name: 'IndependentLocalPeer',
+          isOnline: true,
+          isOnlineLocal: true,
+          mode: 'ONLINE',
+          createdAt: new Date().toISOString(),
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+        },
+      ],
+      transactions: [
+        {
+          id: `tx-${crypto.randomUUID()}`,
+          contactId: 'c-local-indep',
+          contactName: 'IndependentLocalPeer',
+          originalAmount: 12,
+          signedAmount: -12,
+          remainingAmount: 0,
+          settled: true,
+          originalCurrency: 'USD',
+          status: 'CONFIRMED',
+          mode: 'ONLINE',
+          date: new Date().toISOString(),
+        },
+      ],
+    });
 
     // -----------------------------------------------------------------------
     // 2. Mutual Unfriend Rejections & Acceptance + Mirror Privacy
@@ -435,7 +476,7 @@ async function runLiveSuite() {
     }, { bypassCooldown: true, botAuth: true });
     assert(blockNewTxFormer.status === 403, 'Sending new transaction to former friend blocked with 403');
 
-    // Re-friend -> preserves quota, mints fresh UUIDv4 card ID, reattaches history
+    // Re-friend -> preserves quota, mints fresh UUIDv4 card ID, keeps historical txs archived until explicit Restore/Merge
     await becomeMutualFriends(uA, uB);
     const quotaAfterRefriend = (await req(`/api/friends/status?username=${uA.username}&userId=${uA.id}`)).body?.remainingDailyQuota;
     assert(quotaAfterRefriend === quotaBeforeUf - 1, 'Daily 15/24h quota continued without reset after unfriend + re-friend');
@@ -443,8 +484,111 @@ async function runLiveSuite() {
     const restARefriend = await req('/api/sync/restore', 'POST', { userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
     const newCardBAtA = (restARefriend.body.contacts || []).find((c) => !c.isOnlineLocal && String(c.username).toLowerCase() === uB.username);
     assert(Boolean(newCardBAtA) && newCardBAtA.id.startsWith('c-online-friend-') && newCardBAtA.id !== cardBAtA.id, 'Re-friending minted a fresh c-online-friend-<UUIDv4> ID');
-    const reattachedTx = (restARefriend.body.transactions || []).find((t) => t.id === txIdUf || t.originalTxId === txIdUf);
-    assert(Boolean(reattachedTx) && !reattachedTx.isFormerFriendTx && reattachedTx.contactId === newCardBAtA.id, 'Historical tx auto-reattached to fresh friend card by exact userId');
+    const archivedFormerTxAtRefriend = (restARefriend.body.transactions || []).find((t) => t.id === txIdUf || t.originalTxId === txIdUf);
+    assert(
+      Boolean(archivedFormerTxAtRefriend) &&
+      archivedFormerTxAtRefriend.isFormerFriendTx === true &&
+      archivedFormerTxAtRefriend.isArchived === true &&
+      archivedFormerTxAtRefriend.formerFriendPeerUserId === uB.id,
+      'Spec Point 3: Historical tx stays archived/locked with exact formerFriendPeerUserId upon re-friend until explicit Restore or Archive-Merge'
+    );
+
+    // Create a new settled tx after re-friend, then test Merge on Archive + Restore -> single card with both txs
+    const txIdPostRefriend = `tx-${crypto.randomUUID()}`;
+    const createPostRefriend = await req('/api/transactions/create-online', 'POST', {
+      senderUserId: uA.id,
+      senderUsername: uA.username,
+      accountId: uA.id,
+      targetUsername: uB.username,
+      transaction: {
+        id: txIdPostRefriend,
+        contactId: newCardBAtA.id,
+        contactName: `@${uB.username}`,
+        senderUsername: uA.username,
+        senderUserId: uA.id,
+        targetUsername: uB.username,
+        targetUserId: uB.id,
+        originalAmount: 15,
+        signedAmount: -15,
+        originalCurrency: 'USD',
+        remainingAmount: 15,
+        category: 'General',
+        dueDate: dueFuture,
+        status: 'PENDING_APPROVAL',
+        settled: false,
+        mode: 'ONLINE',
+        date: new Date().toISOString(),
+      },
+    }, { bypassCooldown: true, botAuth: true });
+    assert(createPostRefriend.status === 200 && UUID_V4_REGEX.test(txIdPostRefriend.slice(3)), 'Created post-refriend tx with tx-<UUIDv4>');
+    await req('/api/transactions/respond-online', 'POST', {
+      transactionId: txIdPostRefriend,
+      senderUsername: uA.username,
+      responderUsername: uB.username,
+      actionType: 'ACCEPT',
+    }, { botAuth: true });
+    await req('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: txIdPostRefriend,
+      payerUsername: uB.username,
+      recipientUsername: uA.username,
+      paymentAmount: 15,
+      currency: 'USD',
+      paymentCurrency: 'USD',
+    }, { botAuth: true });
+
+    // Archive-Merge sync verification (merges old txIdUf with newCardBAtA & strips isFormerFriendTx)
+    const restABeforeMerge = await req('/api/sync/restore', 'POST', { userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+    const mergedContacts = (restABeforeMerge.body?.contacts || []).map((c) =>
+      c.id === newCardBAtA.id ? { ...c, isArchived: true, archivedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } : c
+    );
+    const mergedTxs = (restABeforeMerge.body?.transactions || []).map((t) => {
+      if (t.id === txIdUf || t.originalTxId === txIdUf) {
+        const clean = { ...t, contactId: newCardBAtA.id, isArchived: true, updatedAt: new Date().toISOString() };
+        delete clean.isFormerFriendTx;
+        delete clean.formerFriendUsername;
+        delete clean.formerFriendPeerUserId;
+        return clean;
+      }
+      if (t.id === txIdPostRefriend || t.originalTxId === txIdPostRefriend) {
+        return { ...t, isArchived: true, updatedAt: new Date().toISOString() };
+      }
+      return t;
+    });
+    const mergeSyncRes = await req('/api/sync/backup', 'POST', {
+      userId: uA.id,
+      accountId: uA.id,
+      username: uA.username,
+      mode: 'ONLINE',
+      walletCash: restABeforeMerge.body?.walletCash,
+      contacts: mergedContacts,
+      transactions: mergedTxs,
+    });
+    assert(mergeSyncRes.status === 200, 'Synced Archive-Merge state to server');
+
+    const restAAfterMerge = await req('/api/sync/restore', 'POST', { userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+    const cardsBAtA = (restAAfterMerge.body?.contacts || []).filter((c) => !c.isOnlineLocal && String(c.username).toLowerCase() === uB.username);
+    const attachedMergedOld = (restAAfterMerge.body?.transactions || []).filter((t) => t.id === txIdUf || t.originalTxId === txIdUf);
+    const attachedMergedNew = (restAAfterMerge.body?.transactions || []).filter((t) => t.id === txIdPostRefriend || t.originalTxId === txIdPostRefriend);
+    assert(cardsBAtA.length === 1 && cardsBAtA[0].id === newCardBAtA.id, 'Archive-Merge keeps exactly 1 friend card for User B');
+    assert(
+      attachedMergedOld.length === 1 &&
+      !attachedMergedOld[0].isFormerFriendTx &&
+      attachedMergedOld[0].contactId === newCardBAtA.id &&
+      attachedMergedNew.length === 1 &&
+      attachedMergedNew[0].contactId === newCardBAtA.id,
+      'Both historical and post-refriend txs merged under same card without duplicates'
+    );
+
+    // Restore card back to active before account deletion tests
+    await req('/api/sync/backup', 'POST', {
+      userId: uA.id,
+      accountId: uA.id,
+      username: uA.username,
+      mode: 'ONLINE',
+      walletCash: restAAfterMerge.body?.walletCash,
+      contacts: (restAAfterMerge.body?.contacts || []).map((c) => c.id === newCardBAtA.id ? { ...c, isArchived: false, archivedAt: undefined, updatedAt: new Date().toISOString() } : c),
+      transactions: (restAAfterMerge.body?.transactions || []).map((t) => (t.contactId === newCardBAtA.id ? { ...t, isArchived: false, updatedAt: new Date().toISOString() } : t)),
+    });
 
     // -----------------------------------------------------------------------
     // 3. Full Safe Account Deletion: Rejections, 5x Lockout, Concurrency, Forced Logout, Frozen Snapshot, Re-Registration
@@ -579,11 +723,19 @@ async function runLiveSuite() {
     assert(dev2Validate.status === 401 && dev2Validate.body?.accountDeleted === true, 'Second device validate-session immediately blocked with 401 accountDeleted');
     assert(dev2Sessions.status === 401, 'Second device auth/sessions immediately revoked with 401');
 
-    // Counterparty B sees frozen «حساب محذوف» snapshot and scrubbed notifications
+    // Counterparty B sees frozen snapshot with original @username + deletedPeerUserId + «الحساب محذوف» badge & scrubbed notifications
     const bAfterDel = await req('/api/sync/restore', 'POST', { userId: uB.id, accountId: uB.id, username: uB.username, mode: 'ONLINE' });
     assert(!(bAfterDel.body?.contacts || []).some((c) => !c.isOnlineLocal && String(c.username).toLowerCase() === uA.username), 'Deleted user card removed from User B');
     const frozenAtB = (bAfterDel.body?.transactions || []).find((t) => t.id === txIdUf || t.originalTxId === txIdUf);
-    assert(Boolean(frozenAtB?.isDeletedPeerSnapshot) && Boolean(frozenAtB?.isImmutable) && frozenAtB.deletedPeerDisplayLabel === 'حساب محذوف', 'Counterparty sees frozen «حساب محذوف» immutable snapshot');
+    assert(
+      Boolean(frozenAtB?.isDeletedPeerSnapshot) &&
+      Boolean(frozenAtB?.isImmutable) &&
+      frozenAtB.isArchived === true &&
+      frozenAtB.deletedPeerDisplayLabel === 'الحساب محذوف' &&
+      String(frozenAtB.deletedPeerUsername || '').toLowerCase() === uA.username.toLowerCase() &&
+      String(frozenAtB.deletedPeerUserId || '').toLowerCase() === uA.id.toLowerCase(),
+      'Counterparty sees archived immutable snapshot preserving @username, deletedPeerUserId, and «الحساب محذوف»'
+    );
 
     const delFrozenTry = await req('/api/transactions/delete-direct', 'POST', { userId: uB.id, username: uB.username, transactionId: frozenAtB.id }, { botAuth: true });
     assert(delFrozenTry.status === 403 && delFrozenTry.body?.immutableError === true, 'Counterparty blocked (403) from deleting frozen snapshot');
@@ -591,11 +743,35 @@ async function runLiveSuite() {
     const bNotifs = await req(`/api/notifications?username=${uB.username}&userId=${uB.id}`);
     assert(!JSON.stringify(bNotifs.body?.notifications || []).includes(uA.username), 'Counterparty notifications scrubbed of deleted username');
 
+    // Independent User C remains 100% untouched after User A deletion
+    const cCheck = await req('/api/sync/restore', 'POST', { userId: uC.id, accountId: uC.id, username: uC.username, mode: 'ONLINE' });
+    assert(
+      cCheck.status === 200 &&
+      (cCheck.body?.contacts || []).some((c) => c.name === 'IndependentLocalPeer') &&
+      (cCheck.body?.transactions || []).length === 1,
+      'Independent account C ledger & contacts remained 100% unaffected by deleting User A'
+    );
+
     // Immediate re-registration on exact same email & username succeeds as a brand-new isolated account
     const { user: uARereg } = await registerVerifyAndLogin(uAName, `${uAName}@fairshare-test.org`, 'FreshNewPass!9', 'Fresh A');
-    assert(uARereg.id !== uA.id, 'Immediate re-registration minted a distinct new userId');
+    assert(uARereg.id !== uA.id && uARereg.id.startsWith('usr-') && UUID_V4_REGEX.test(uARereg.id.slice(4)), 'Immediate re-registration minted a distinct new usr-<UUIDv4>');
     const freshRest = await req('/api/sync/restore', 'POST', { userId: uARereg.id, accountId: uARereg.id, username: uARereg.username, mode: 'ONLINE' });
     assert((freshRest.body?.transactions || []).length === 0 && (freshRest.body?.contacts || []).length === 0, 'Freshly re-registered account starts completely clean with zero old records');
+
+    // Spec Point 5 Isolation: User B becomes friends with newly registered @uAName -> old deleted snapshot stays strictly separated by userId!
+    await becomeMutualFriends(uARereg, uB);
+    const bAfterReregFriend = await req('/api/sync/restore', 'POST', { userId: uB.id, accountId: uB.id, username: uB.username, mode: 'ONLINE' });
+    const newReregCardAtB = (bAfterReregFriend.body?.contacts || []).find((c) => !c.isOnlineLocal && String(c.username).toLowerCase() === uA.username);
+    const stillFrozenAtB = (bAfterReregFriend.body?.transactions || []).find((t) => t.id === txIdUf || t.originalTxId === txIdUf);
+    assert(Boolean(newReregCardAtB) && newReregCardAtB.userId === uARereg.id, 'User B receives independent active card for recycled-username account with new userId');
+    assert(
+      Boolean(stillFrozenAtB) &&
+      stillFrozenAtB.isDeletedPeerSnapshot === true &&
+      stillFrozenAtB.isArchived === true &&
+      String(stillFrozenAtB.deletedPeerUserId || '').toLowerCase() === uA.id.toLowerCase() &&
+      stillFrozenAtB.contactId !== newReregCardAtB.id,
+      'Deleted account snapshot stays strictly isolated by deletedPeerUserId and never attaches to recycled-username friend'
+    );
 
     console.log('\n==================================================================');
     console.log('🎉 ALL LIVE PRIVACY, UNFRIEND & ACCOUNT DELETION CHECKS PASSED 100%!');

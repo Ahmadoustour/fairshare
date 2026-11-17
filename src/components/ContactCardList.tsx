@@ -186,7 +186,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             (tx) =>
               tx &&
               tx.id &&
-              isTransactionAssociatedWithContact(tx, contact, currentUsername)
+              isTransactionAssociatedWithContact(tx, contact, currentUsername, currentUserId)
           )
           .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
@@ -195,7 +195,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         let totalPaid = contact.totalPaidUSD ?? 0;
 
         // Authoritatively calculate from active confirmed debt transactions
-        const metrics = calculateContactDebtMetrics(contact, transactions, currentUsername);
+        const metrics = calculateContactDebtMetrics(contact, transactions, currentUsername, currentUserId);
         if (contactTxs.length > 0) {
           netAmount = metrics.netBalanceUSD;
           totalGiven = metrics.totalGivenUSD;
@@ -458,14 +458,18 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             const isExpanded = expandedContactId === contact.id;
             const isYouOwe = net.status === 'YOU_OWE';
             const isOwesYou = net.status === 'OWES_YOU';
-            const isHasUnsettledDebt = contactTxs.some(
+            const isHasPendingOrUnsettled = contactTxs.some(
               (tx) =>
-                !tx.settled &&
-                !tx.isDirectCashflow &&
-                tx.signedAmount !== 0 &&
-                tx.status !== 'REJECTED'
+                tx &&
+                tx.status !== 'REJECTED' &&
+                (tx.status === 'PENDING_APPROVAL' ||
+                  tx.pendingSettlement?.status === 'PENDING' ||
+                  tx.pendingAmountModification?.status === 'PENDING' ||
+                  tx.pendingExtension?.status === 'PENDING' ||
+                  (Boolean(tx.dueDate) && !tx.settled) ||
+                  (!tx.settled && !tx.isDirectCashflow && tx.signedAmount !== 0))
             );
-            const isSettled = net.status === 'SETTLED' && !isHasUnsettledDebt && Math.abs(contact.netBalanceUSD || 0) <= 0.01;
+            const isSettled = net.status === 'SETTLED' && !isHasPendingOrUnsettled && Math.abs(contact.netBalanceUSD || 0) <= 0.01;
 
             return (
               <div

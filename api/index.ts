@@ -2278,7 +2278,7 @@ function isSameServerFriendCard(a: any, b: any): boolean {
   if (aId && bId && aId === bId) return true;
   const aUid = String(a.userId || a.peerUserId || '').trim().toLowerCase();
   const bUid = String(b.userId || b.peerUserId || '').trim().toLowerCase();
-  if (aUid && bUid && aUid === bUid) return true;
+  if (aUid && bUid) return aUid === bUid;
   const aUser = sanitizeUsername(a.username || extractLegacyOnlineFriendUsernameServer(a.id) || a.name);
   const bUser = sanitizeUsername(b.username || extractLegacyOnlineFriendUsernameServer(b.id) || b.name);
   return Boolean(aUser && bUser && aUser === bUser);
@@ -11483,10 +11483,15 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           const scIsLocal = isServerLocalContact(sc);
           const existingIdx = serverExistingContacts.findIndex((x) => {
             if (isServerLocalContact(x) !== scIsLocal) return false;
-            if (!scIsLocal && isSameServerFriendCard(x, sc)) return true;
+            if (!scIsLocal) {
+              const xUid = String(x.userId || x.peerUserId || '').trim().toLowerCase();
+              const scUid = String(sc.userId || sc.peerUserId || '').trim().toLowerCase();
+              if (xUid && scUid && xUid !== scUid) return false;
+              if (isSameServerFriendCard(x, sc)) return true;
+            }
             const xIdClean = String(x.id || '').trim().toLowerCase();
             if (scIdClean && xIdClean) return scIdClean === xIdClean;
-            return String(x.name || '').trim().toLowerCase().replace(/^@+/, '') === scNameClean;
+            return !scIdClean && !xIdClean && String(x.name || '').trim().toLowerCase().replace(/^@+/, '') === scNameClean;
           });
           if (existingIdx === -1) {
             serverExistingContacts.push(sc);
@@ -11642,7 +11647,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         const serverTime = serverMatch.updatedAt ? new Date(serverMatch.updatedAt).getTime() : 0;
         const clientModLen = Array.isArray(clientTx.amountModificationHistory) ? clientTx.amountModificationHistory.length : 0;
         const serverModLen = Array.isArray(serverMatch.amountModificationHistory) ? serverMatch.amountModificationHistory.length : 0;
-        const preferClient = clientModLen > serverModLen || (clientTime >= serverTime);
+        const clientMergedFormerFriend = Boolean(
+          serverMatch.isFormerFriendTx && isExactPeerReFriended && clientRestoredOrMergedExplicitly
+        );
+        const preferClient = clientModLen > serverModLen || (clientTime >= serverTime) || clientMergedFormerFriend;
         const modRec = reconcilePendingAmountModificationServer(serverMatch, clientTx);
         const mergedExtHist = mergeExtensionHistoriesServer(serverMatch.extensionHistory, clientTx.extensionHistory);
         const mergedRemCount = Math.max(clientTx.reminderCount || 0, serverMatch.reminderCount || 0);
@@ -11673,7 +11681,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           continue;
         }
 
-        if (serverMatch.settled && !clientTx.settled) {
+        if (serverMatch.settled && !clientTx.settled && !clientMergedFormerFriend) {
           const serverBase = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
           mergedTransactions.push({
             ...serverMatch,
@@ -11977,14 +11985,18 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         if (scId && deletedContactSet.has(scId)) continue;
         if (scIsLocal && !scId && scName && deletedContactSet.has(scName)) continue;
         if (scIsLocal && deletedContactSet.has(scName) && !activeMergedNames.has(scName)) continue;
-        const clientMatch = mergedContacts.find(
-          (c: any) =>
-            (!scIsLocal && !isServerLocalContact(c) && isSameServerFriendCard(c, sc)) ||
-            (c?.id && sc?.id && String(c.id).toLowerCase() === String(sc.id).toLowerCase()) ||
-            (isServerLocalContact(c) === scIsLocal &&
-              ((!c?.id && !sc?.id && String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName) ||
-                (String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName && !(c?.id && sc?.id && String(c.id).toLowerCase() !== String(sc.id).toLowerCase()))))
-        );
+        const clientMatch = mergedContacts.find((c: any) => {
+          const cIsLocal = isServerLocalContact(c);
+          if (cIsLocal !== scIsLocal) return false;
+          if (!scIsLocal) {
+            const cUid = String(c?.userId || c?.peerUserId || '').trim().toLowerCase();
+            const scUid = String(sc?.userId || sc?.peerUserId || '').trim().toLowerCase();
+            if (cUid && scUid && cUid !== scUid) return false;
+            if (isSameServerFriendCard(c, sc)) return true;
+          }
+          if (c?.id && sc?.id) return String(c.id).toLowerCase() === String(sc.id).toLowerCase();
+          return !c?.id && !sc?.id && String(c?.name || '').toLowerCase().replace(/^@+/, '') === scName;
+        });
         if (!clientMatch) {
           mergedContacts.push(sc);
         } else {
@@ -12400,7 +12412,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                     isImmutable: (txFinal || prevFinal) ? true : Boolean(effectiveTx.isImmutable || prev.isImmutable),
                     settled: isSettled ? true : effectiveTx.settled,
                     remainingAmount: remAmt,
-                    isArchived: Boolean(prev.isArchived || effectiveTx.isArchived || isContactArchived),
+                    isArchived: Boolean(
+                      (effectiveTx.isArchived !== undefined ? effectiveTx.isArchived : prev.isArchived) || isContactArchived
+                    ),
                     signedAmount: stableSign * targetBase,
                     contactName: stableContact || effectiveTx.contactName,
                     amountModificationHistory: modRec.amountModificationHistory,
@@ -12429,13 +12443,16 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               const isArch = Boolean(c.isArchived || (cId ? userArchivedContactKeys.has(cId) : (Boolean(cKey) && userArchivedContactKeys.has(`${cKind}:${cKey}`))));
               const contactObj = isArch ? { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() } : c;
               const existingIdx = mergedContactsList.findIndex((x) => {
-                if (!isServerLocalContact(x) && !isServerLocalContact(contactObj) && isSameServerFriendCard(x, contactObj)) {
-                  return true;
+                if (isServerLocalContact(x) !== isServerLocalContact(contactObj)) return false;
+                if (!isServerLocalContact(x)) {
+                  const xUid = String(x.userId || x.peerUserId || '').trim().toLowerCase();
+                  const cUid = String(contactObj.userId || contactObj.peerUserId || '').trim().toLowerCase();
+                  if (xUid && cUid && xUid !== cUid) return false;
+                  if (isSameServerFriendCard(x, contactObj)) return true;
                 }
                 const xId = String(x.id || '').toLowerCase();
                 if (xId && cId) return xId === cId;
-                if (isServerLocalContact(x) !== isServerLocalContact(contactObj)) return false;
-                return String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey;
+                return !xId && !cId && String(x.name || '').toLowerCase().replace(/^@+/, '') === cKey;
               });
               if (existingIdx === -1) {
                 mergedContactsList.push(contactObj);
@@ -20226,12 +20243,22 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
           if (incPeer && entryUnfriendedSet.has(incPeer) && !verifiedMergeFriends.has(incPeer)) continue;
         }
         normalizedMergeContacts.push(incContact);
-        const existingIdx = mergedContactsMerge.findIndex((c: any) =>
-          (incContact.id && c.id === incContact.id) ||
-          (isServerLocalContact(c) === isServerLocalContact(incContact) &&
-            sanitizeUsername(c.username || c.name) !== '' &&
-            sanitizeUsername(c.username || c.name) === sanitizeUsername(incContact.username || incContact.name))
-        );
+        const existingIdx = mergedContactsMerge.findIndex((c: any) => {
+          const cIsLocal = isServerLocalContact(c);
+          const incIsLocal = isServerLocalContact(incContact);
+          if (cIsLocal !== incIsLocal) return false;
+          if (!cIsLocal) {
+            const cUid = String(c.userId || c.peerUserId || '').trim().toLowerCase();
+            const incUid = String(incContact.userId || incContact.peerUserId || '').trim().toLowerCase();
+            if (cUid && incUid && cUid !== incUid) return false;
+            return isSameServerFriendCard(c, incContact);
+          }
+          return (
+            (incContact.id && c.id && String(c.id).toLowerCase() === String(incContact.id).toLowerCase()) ||
+            (sanitizeUsername(c.username || c.name) !== '' &&
+              sanitizeUsername(c.username || c.name) === sanitizeUsername(incContact.username || incContact.name))
+          );
+        });
 
         if (existingIdx !== -1) {
           // Conflict Resolution: merge non-empty attributes and take newer timestamp while strictly preserving contact class & friend UUID

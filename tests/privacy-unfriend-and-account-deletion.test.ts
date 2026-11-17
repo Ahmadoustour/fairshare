@@ -3195,6 +3195,435 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(preservedOther.isFormerFriendTx).toBe(true);
       expect(preservedOther.formerFriendPeerUserId).toBe(otherPeerId);
     });
+
+    it('6.7 Audit Regression: Unfriend -> Re-friend same userId (without clicking Restore) -> new tx -> Archive -> Server backup/restore keeps single merged card & zero duplicates', async () => {
+      const ts = Date.now();
+      const { user: host } = await registerAndVerifyUser(`merge_host_${ts}`, `mhost_${ts}@gmail.com`, 'Pass123!@#', 'Merge Host');
+      const { user: peer } = await registerAndVerifyUser(`merge_peer_${ts}`, `mpeer_${ts}@gmail.com`, 'Pass123!@#', 'Merge Peer');
+
+      await becomeMutualFriends(host, peer);
+
+      // 1. Add old settled transaction & unfriend
+      const oldTxId = generateRandomTransactionId('tx');
+      await request(app).post('/api/sync/backup').send({
+        userId: host.id,
+        accountId: host.id,
+        username: host.username,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [
+          {
+            id: oldTxId,
+            contactName: `@${peer.username}`,
+            senderUsername: host.username,
+            senderUserId: host.id,
+            targetUsername: peer.username,
+            targetUserId: peer.id,
+            originalAmount: 40,
+            signedAmount: -40,
+            originalCurrency: 'USD',
+            remainingAmount: 0,
+            settled: true,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            note: 'OLD_BEFORE_UNFRIEND_TX',
+            date: '2025-01-10T10:00:00.000Z',
+          },
+        ],
+      });
+
+      const unfRes = await request(app).post('/api/friends/remove').send({
+        userId: host.id,
+        username: host.username,
+        friendUsername: peer.username,
+        friendUserId: peer.id,
+      });
+      expect(unfRes.status).toBe(200);
+
+      // 2. Re-friend exact same userId (without clicking Restore on oldTxId)
+      await becomeMutualFriends(host, peer);
+
+      // Fetch active card created on re-friend + verify oldTxId is still former-friend
+      const afterRefriend = await request(app).post('/api/sync/restore').send({
+        userId: host.id,
+        accountId: host.id,
+        username: host.username,
+        mode: 'ONLINE',
+      });
+      const activeFriendCard = (afterRefriend.body.contacts || []).find(
+        (c: any) => isFriendContact(c) && String(c.userId || '').toLowerCase() === peer.id.toLowerCase()
+      );
+      const oldTxServer = (afterRefriend.body.transactions || []).find((t: any) => t.id === oldTxId);
+      expect(activeFriendCard).toBeDefined();
+      expect(oldTxServer.isFormerFriendTx).toBe(true);
+      expect(oldTxServer.isArchived).toBe(true);
+
+      // 3. Record NEW settled tx on active card, then archive active friend card (merging old former-friend tx)
+      const newTxId = generateRandomTransactionId('tx');
+      const nowIso = new Date().toISOString();
+      const archivedCard = { ...activeFriendCard, isArchived: true, archivedAt: nowIso };
+      const mergedOldTx = {
+        ...oldTxServer,
+        isArchived: true,
+        archivedAt: oldTxServer.archivedAt || nowIso,
+        contactId: activeFriendCard.id,
+        updatedAt: nowIso,
+      };
+      delete mergedOldTx.isFormerFriendTx;
+      delete mergedOldTx.formerFriendUsername;
+      delete mergedOldTx.formerFriendPeerUserId;
+
+      const newSettledTx = {
+        id: newTxId,
+        contactId: activeFriendCard.id,
+        contactName: `@${peer.username}`,
+        senderUsername: peer.username,
+        senderUserId: peer.id,
+        targetUsername: host.username,
+        targetUserId: host.id,
+        originalAmount: 15,
+        signedAmount: 15,
+        originalCurrency: 'USD',
+        remainingAmount: 0,
+        settled: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        note: 'NEW_AFTER_REFRIEND_TX',
+        date: '2025-05-12T12:00:00.000Z',
+        isArchived: true,
+        archivedAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const backupArchived = await request(app).post('/api/sync/backup').send({
+        userId: host.id,
+        accountId: host.id,
+        username: host.username,
+        mode: 'ONLINE',
+        contacts: [archivedCard],
+        transactions: [mergedOldTx, newSettledTx],
+      });
+      expect(backupArchived.status).toBe(200);
+
+      // 4. Restore from server and verify single merged card, chronological order & zero duplicates
+      const afterArchiveRestore = await request(app).post('/api/sync/restore').send({
+        userId: host.id,
+        accountId: host.id,
+        username: host.username,
+        mode: 'ONLINE',
+      });
+      const restoredPeerCards = (afterArchiveRestore.body.contacts || []).filter(
+        (c: any) => isFriendContact(c) && String(c.userId || '').toLowerCase() === peer.id.toLowerCase()
+      );
+      expect(restoredPeerCards).toHaveLength(1);
+      expect(restoredPeerCards[0].isArchived).toBe(true);
+
+      const restoredOld = (afterArchiveRestore.body.transactions || []).find((t: any) => t.id === oldTxId);
+      const restoredNew = (afterArchiveRestore.body.transactions || []).find((t: any) => t.id === newTxId);
+      expect(restoredOld).toBeDefined();
+      expect(restoredNew).toBeDefined();
+      expect(restoredOld.contactId).toBe(restoredPeerCards[0].id);
+      expect(restoredOld.isFormerFriendTx).toBeUndefined();
+      expect(restoredOld.isArchived).toBe(true);
+
+      // Render ArchiveView (also inject an accidental duplicate card with same userId + verify deduplication & 1 card count)
+      const dupArchivedCard = { ...restoredPeerCards[0], id: generateRandomFriendContactId() };
+      const count = computeArchivePersonsCount([restoredPeerCards[0], dupArchivedCard], [restoredOld, restoredNew], host.username, host.id);
+      expect(count).toBe(1);
+
+      const html = renderToStaticMarkup(
+        React.createElement(ArchiveView, {
+          archivedContacts: [restoredPeerCards[0], dupArchivedCard],
+          activeFriends: [],
+          transactions: [restoredOld, restoredNew],
+          currencyCode: 'USD',
+          lang: 'ar',
+          currentUsername: host.username,
+          currentUserId: host.id,
+          onRestoreContact: () => {},
+          initialExpandedGroupKey: restoredPeerCards[0].id,
+        })
+      );
+      expect(html).toContain('OLD_BEFORE_UNFRIEND_TX');
+      expect(html).toContain('NEW_AFTER_REFRIEND_TX');
+      expect(html).toContain('2 معاملة');
+      expect(html.indexOf('NEW_AFTER_REFRIEND_TX')).toBeLessThan(html.indexOf('OLD_BEFORE_UNFRIEND_TX'));
+    });
+
+    it('6.8 Audit Regression: ArchiveView expanded details show Sender, Receiver, original currency equivalence, mod diffs (note/dueDate/reasons), cancelled status, and read-only lock', () => {
+      const myUid = generateRandomAccountId('usr');
+      const peerUid = generateRandomAccountId('usr');
+      const archFriend: Contact = {
+        id: generateRandomFriendContactId(),
+        userId: peerUid,
+        name: '@layla',
+        username: 'layla',
+        isOnline: true,
+        isFriend: true,
+        isOnlineLocal: false,
+        mode: 'ONLINE',
+        isArchived: true,
+        archivedAt: '2025-05-10T10:00:00.000Z',
+        createdAt: '2025-01-01T10:00:00.000Z',
+        netBalanceUSD: 0,
+        totalGivenUSD: 100,
+        totalPaidUSD: 100,
+      };
+      const detailedTx: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactId: archFriend.id,
+        contactName: '@layla',
+        senderUsername: 'me_user',
+        senderUserId: myUid,
+        targetUsername: 'layla',
+        targetUserId: peerUid,
+        signedAmount: -100,
+        originalAmount: 9000000,
+        originalCurrency: 'LBP',
+        category: 'Food',
+        reasons: ['Food', 'Travel'],
+        note: 'FULL_ARCHIVE_MEMO',
+        date: '2025-03-01T08:30:00.000Z',
+        dueDate: '2025-04-01T08:30:00.000Z',
+        settledAt: '2025-04-02T09:00:00.000Z',
+        archivedAt: '2025-05-10T10:00:00.000Z',
+        settled: true,
+        status: 'REJECTED',
+        canceledBy: 'me_user',
+        rejectionReason: 'تم الإلغاء بالاتفاق',
+        isArchived: true,
+        isImmutable: true,
+        mode: 'ONLINE',
+        amountModificationHistory: [
+          {
+            modId: 'mod_test_1',
+            previousAmount: 8000000,
+            newAmount: 9000000,
+            deltaAmount: 1000000,
+            previousCurrency: 'LBP',
+            currency: 'LBP',
+            previousNote: 'ملاحظة قديمة',
+            newNote: 'FULL_ARCHIVE_MEMO',
+            previousDueDate: '2025-03-20T08:30:00.000Z',
+            newDueDate: '2025-04-01T08:30:00.000Z',
+            previousReasons: ['Food'],
+            newReasons: ['Food', 'Travel'],
+            modifiedBy: 'layla',
+            status: 'ACCEPTED',
+            modifiedAt: '2025-03-05T10:00:00.000Z',
+          },
+        ],
+      };
+
+      const html = renderToStaticMarkup(
+        React.createElement(ArchiveView, {
+          archivedContacts: [archFriend],
+          transactions: [detailedTx],
+          currencyCode: 'USD',
+          lang: 'ar',
+          currentUsername: 'me_user',
+          currentUserId: myUid,
+          onRestoreContact: () => {},
+          initialExpandedGroupKey: archFriend.id,
+          initialExpandedTxId: detailedTx.id,
+        })
+      );
+
+      expect(html).toContain('المُرسل:');
+      expect(html).toContain('@me_user');
+      expect(html).toContain('المُستقبل:');
+      expect(html).toContain('@layla');
+      expect(html).toContain('مقفل للقراءة فقط');
+      expect(html).toContain('ملغاة من قِبلك');
+      expect(html).toContain('ملاحظة قديمة');
+      expect(html).toContain('FULL_ARCHIVE_MEMO');
+      expect(html).toContain('التصنيفات:');
+      expect(html).toContain('الأجل:');
+    });
+
+    it('6.9 Audit Regression: storageService friend-uid untrack isolation, server distinct-userId backup isolation, and ContactCardList pending/dated unfriend & archive guards', async () => {
+      // A. storageService untrackArchivedContactKey('friend-uid:...') must unarchive ONLY matching userId
+      const accId = generateRandomAccountId('acc');
+      const oldPeerUid = generateRandomAccountId('usr');
+      const newPeerUid = generateRandomAccountId('usr');
+      const oldCard: Contact = {
+        id: generateRandomFriendContactId(),
+        userId: oldPeerUid,
+        name: '@rami',
+        username: 'rami',
+        isOnline: true,
+        isFriend: true,
+        isOnlineLocal: false,
+        isArchived: true,
+        archivedAt: new Date().toISOString(),
+        mode: 'ONLINE',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+      const newCard: Contact = {
+        ...oldCard,
+        id: generateRandomFriendContactId(),
+        userId: newPeerUid,
+      };
+      storageService.saveContacts([oldCard, newCard], accId, 'ONLINE');
+      storageService.trackArchivedContactKey(`friend-uid:${oldPeerUid}`, accId);
+      storageService.trackArchivedContactKey(`friend-uid:${newPeerUid}`, accId);
+
+      // Untrack ONLY newPeerUid
+      storageService.untrackArchivedContactKey(`friend-uid:${newPeerUid}`, accId);
+      const afterUntrack = storageService.getContacts(accId, 'ONLINE');
+      expect(afterUntrack.find((c) => c.id === oldCard.id)?.isArchived).toBe(true);
+      expect(Boolean(afterUntrack.find((c) => c.id === newCard.id)?.isArchived)).toBe(false);
+
+      // B. ContactCardList hides Archive & Unfriend when pendingAmountModification or unsettled dated cashflow exists
+      const myUid = generateRandomAccountId('usr');
+      const friendCard: Contact = {
+        id: generateRandomFriendContactId(),
+        userId: newPeerUid,
+        name: '@rami',
+        username: 'rami',
+        isOnline: true,
+        isFriend: true,
+        isOnlineLocal: false,
+        mode: 'ONLINE',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+      const pendingModTx: Transaction = {
+        id: generateRandomTransactionId('tx'),
+        contactId: friendCard.id,
+        contactName: '@rami',
+        senderUsername: 'me_u',
+        senderUserId: myUid,
+        targetUsername: 'rami',
+        targetUserId: newPeerUid,
+        signedAmount: 0,
+        originalAmount: 25,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+        settled: true,
+        status: 'CONFIRMED',
+        mode: 'ONLINE',
+        pendingAmountModification: {
+          modId: 'mod_pend',
+          previousAmount: 25,
+          newAmount: 30,
+          deltaAmount: 5,
+          currency: 'USD',
+          requestedBy: 'me_u',
+          requestedByRole: 'CREDITOR',
+          requestedAt: new Date().toISOString(),
+          status: 'PENDING',
+        },
+      };
+
+      const cardListWithPendingMod = renderToStaticMarkup(
+        React.createElement(ContactCardList, {
+          contacts: [friendCard],
+          transactions: [pendingModTx],
+          currencyCode: 'USD',
+          lang: 'ar',
+          activeSyncMode: 'ONLINE',
+          viewCategory: 'FRIENDS',
+          initialExpandedContactId: friendCard.id,
+          currentUsername: 'me_u',
+          currentUserId: myUid,
+          onQuickSettle: () => {},
+          onShareWhatsApp: () => {},
+          onOpenQuickInputForContact: () => {},
+          onUpdateContact: () => {},
+          onDeleteContact: () => {},
+          onArchiveContact: () => {},
+          onUnfriendPeer: async () => ({ success: true }),
+        })
+      );
+      expect(cardListWithPendingMod).not.toContain('إلغاء الصداقة');
+      expect(cardListWithPendingMod).not.toContain('نقل الحساب المسوى إلى غرفة الأرشيف');
+
+      // When settled & zero pending items exist, BOTH Archive & Unfriend appear cleanly
+      const clearTx: Transaction = {
+        ...pendingModTx,
+        pendingAmountModification: undefined,
+      };
+      const cardListClear = renderToStaticMarkup(
+        React.createElement(ContactCardList, {
+          contacts: [friendCard],
+          transactions: [clearTx],
+          currencyCode: 'USD',
+          lang: 'ar',
+          activeSyncMode: 'ONLINE',
+          viewCategory: 'FRIENDS',
+          initialExpandedContactId: friendCard.id,
+          currentUsername: 'me_u',
+          currentUserId: myUid,
+          onQuickSettle: () => {},
+          onShareWhatsApp: () => {},
+          onOpenQuickInputForContact: () => {},
+          onUpdateContact: () => {},
+          onDeleteContact: () => {},
+          onArchiveContact: () => {},
+          onUnfriendPeer: async () => ({ success: true }),
+        })
+      );
+      expect(cardListClear).toContain('إلغاء الصداقة');
+      expect(cardListClear).toContain('أرشفة');
+
+      // C. Server backup-merge keeps distinct userIds sharing the same @username completely separate
+      const ts = Date.now();
+      const { user: uOwner } = await registerAndVerifyUser(`bm_${ts}`, `bmo_${ts}@gmail.com`, 'Pass123!@#', 'BM Owner');
+      const cardUid1 = {
+        id: generateRandomFriendContactId(),
+        userId: generateRandomAccountId('usr'),
+        name: '@shared_peer_bm',
+        username: 'shared_peer_bm',
+        isFriend: true,
+        isOnline: true,
+        isOnlineLocal: false,
+        mode: 'ONLINE',
+        isArchived: true,
+      };
+      const cardUid2 = {
+        id: generateRandomFriendContactId(),
+        userId: generateRandomAccountId('usr'),
+        name: '@shared_peer_bm',
+        username: 'shared_peer_bm',
+        isFriend: true,
+        isOnline: true,
+        isOnlineLocal: false,
+        mode: 'ONLINE',
+        isArchived: false,
+      };
+      await request(app).post('/api/sync/backup').send({
+        userId: uOwner.id,
+        accountId: uOwner.id,
+        username: uOwner.username,
+        mode: 'ONLINE',
+        contacts: [cardUid1],
+        transactions: [],
+      });
+      await request(app).post('/api/sync/backup-merge').send({
+        userId: uOwner.id,
+        accountId: uOwner.id,
+        username: uOwner.username,
+        mode: 'ONLINE',
+        contacts: [cardUid2],
+        transactions: [],
+      });
+      const afterBmRestore = await request(app).post('/api/sync/restore').send({
+        userId: uOwner.id,
+        accountId: uOwner.id,
+        username: uOwner.username,
+        mode: 'ONLINE',
+      });
+      const bmCards = (afterBmRestore.body.contacts || []).filter((c: any) => c.username === 'shared_peer_bm');
+      expect(bmCards.some((c: any) => c.userId === cardUid1.userId)).toBe(true);
+      expect(bmCards.some((c: any) => c.userId === cardUid2.userId)).toBe(true);
+    });
   });
 });
 

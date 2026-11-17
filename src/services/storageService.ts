@@ -430,6 +430,8 @@ export const storageService = {
       }
     }
     const isLocalArchiveKey = clean.startsWith('c-online-local-') || clean.startsWith('c-local-') || clean.startsWith('local:');
+    const isFriendUidKey = clean.startsWith('friend-uid:');
+    const friendUid = isFriendUidKey ? clean.slice('friend-uid:'.length).trim() : '';
     const isFriendArchiveKey =
       clean.startsWith('friend-user:') ||
       clean.startsWith('friend:') ||
@@ -450,14 +452,16 @@ export const storageService = {
           let changed = false;
           const updated = clist.map((c) => {
             const cIdLow = (c.id || '').toLowerCase();
+            const cUidLow = String(c.userId || '').trim().toLowerCase();
             const cNameLow = (c.name || '').toLowerCase().replace(/^@+/, '');
             const cUserLow = (c.username || '').toLowerCase().replace(/^@+/, '');
             const cIsFriend = isFriendContact(c);
             const matches =
               (cIdLow && cIdLow === clean) ||
-              (isFriendArchiveKey && cIsFriend && Boolean(friendPeer) && (cUserLow === friendPeer || cNameLow === friendPeer)) ||
+              (isFriendUidKey && cIsFriend && Boolean(friendUid) && cUidLow === friendUid) ||
+              (isFriendArchiveKey && cIsFriend && !cUidLow && Boolean(friendPeer) && (cUserLow === friendPeer || cNameLow === friendPeer)) ||
               (isLocalArchiveKey && !cIsFriend && !cIdLow && Boolean(localNameOnly) && cNameLow === localNameOnly) ||
-              (!isLocalArchiveKey && !isFriendArchiveKey && !cIdLow && cNameLow === clean);
+              (!isLocalArchiveKey && !isFriendArchiveKey && !isFriendUidKey && !cIdLow && cNameLow === clean);
             if (matches && !c.isArchived) {
               changed = true;
               return { ...c, isArchived: true, archivedAt: c.archivedAt || new Date().toISOString() };
@@ -478,6 +482,9 @@ export const storageService = {
             const txNameLow = (tx.contactName || '').toLowerCase().replace(/^@+/, '');
             const txSenderLow = (tx.senderUsername || '').toLowerCase().replace(/^@+/, '');
             const txTargetLow = (tx.targetUsername || '').toLowerCase().replace(/^@+/, '');
+            const txFUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+            const txSUid = String(tx.senderUserId || '').trim().toLowerCase();
+            const txTUid = String(tx.targetUserId || '').trim().toLowerCase();
             const txIsDirectLocal = Boolean(
               tx.isDirectDebt ||
               (tx.isDirectCashflow && !tx.isRequestCashflow) ||
@@ -491,9 +498,10 @@ export const storageService = {
             );
             const matches =
               (txCIdLow && txCIdLow === clean) ||
-              (isFriendArchiveKey && !txIsDirectLocal && Boolean(friendPeer) && (txSenderLow === friendPeer || txTargetLow === friendPeer || (!txCIdLow && txNameLow === friendPeer))) ||
-              (isLocalArchiveKey && !txIsPeerRequest && !txCIdLow && Boolean(localNameOnly) && txNameLow === localNameOnly) ||
-              (!isLocalArchiveKey && !isFriendArchiveKey && !txCIdLow && txNameLow === clean);
+              (isFriendUidKey && !txIsDirectLocal && !tx.isDeletedPeerSnapshot && Boolean(friendUid) && (txFUid === friendUid || txSUid === friendUid || txTUid === friendUid)) ||
+              (isFriendArchiveKey && !txIsDirectLocal && !tx.isDeletedPeerSnapshot && !tx.isFormerFriendTx && Boolean(friendPeer) && (txSenderLow === friendPeer || txTargetLow === friendPeer || (!txCIdLow && txNameLow === friendPeer))) ||
+              (isLocalArchiveKey && !txIsPeerRequest && !tx.isDeletedPeerSnapshot && !txCIdLow && Boolean(localNameOnly) && txNameLow === localNameOnly) ||
+              (!isLocalArchiveKey && !isFriendArchiveKey && !isFriendUidKey && !tx.isDeletedPeerSnapshot && !tx.isFormerFriendTx && !txCIdLow && txNameLow === clean);
             if (matches && !tx.isArchived) {
               changed = true;
               return { ...tx, isArchived: true, archivedAt: tx.archivedAt || new Date().toISOString() };
@@ -550,6 +558,8 @@ export const storageService = {
     } catch {}
 
     const isLocalArchiveKey = clean.startsWith('c-online-local-') || clean.startsWith('c-local-') || clean.startsWith('local:');
+    const isFriendUidKey = clean.startsWith('friend-uid:');
+    const friendUid = isFriendUidKey ? clean.slice('friend-uid:'.length).trim() : '';
     const isFriendArchiveKey =
       clean.startsWith('friend-user:') ||
       clean.startsWith('friend:') ||
@@ -561,6 +571,7 @@ export const storageService = {
     const localNameOnly = clean.startsWith('local:') ? clean.replace(/^local:/, '') : '';
 
     // Restore isArchived in ONLINE contacts and transactions
+    const extraMatchedIds = new Set<string>();
     for (const acc of accList) {
       const cKey = this.getStorageKey('fairshare_contacts', acc, 'ONLINE');
       const rawC = safeLocalStorageGet(cKey);
@@ -570,17 +581,22 @@ export const storageService = {
           let changed = false;
           const updated = clist.map((c) => {
             const cIdLow = (c.id || '').toLowerCase();
+            const cUidLow = String(c.userId || '').trim().toLowerCase();
             const cNameLow = (c.name || '').toLowerCase().replace(/^@+/, '');
             const cUserLow = (c.username || '').toLowerCase().replace(/^@+/, '');
             const cIsFriend = isFriendContact(c);
             const matches =
               (cIdLow && cIdLow === clean) ||
-              (isFriendArchiveKey && cIsFriend && Boolean(friendPeer) && (cUserLow === friendPeer || cNameLow === friendPeer)) ||
+              (isFriendUidKey && cIsFriend && Boolean(friendUid) && cUidLow === friendUid) ||
+              (isFriendArchiveKey && cIsFriend && !cUidLow && Boolean(friendPeer) && (cUserLow === friendPeer || cNameLow === friendPeer)) ||
               (isLocalArchiveKey && !cIsFriend && !cIdLow && Boolean(localNameOnly) && cNameLow === localNameOnly) ||
-              (!isLocalArchiveKey && !isFriendArchiveKey && !cIdLow && cNameLow === clean);
-            if (matches && c.isArchived) {
-              changed = true;
-              return { ...c, isArchived: false, archivedAt: undefined };
+              (!isLocalArchiveKey && !isFriendArchiveKey && !isFriendUidKey && !cIdLow && cNameLow === clean);
+            if (matches) {
+              if (cIdLow) extraMatchedIds.add(cIdLow);
+              if (c.isArchived) {
+                changed = true;
+                return { ...c, isArchived: false, archivedAt: undefined };
+              }
             }
             return c;
           });
@@ -598,6 +614,9 @@ export const storageService = {
             const txNameLow = (tx.contactName || '').toLowerCase().replace(/^@+/, '');
             const txSenderLow = (tx.senderUsername || '').toLowerCase().replace(/^@+/, '');
             const txTargetLow = (tx.targetUsername || '').toLowerCase().replace(/^@+/, '');
+            const txFUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+            const txSUid = String(tx.senderUserId || '').trim().toLowerCase();
+            const txTUid = String(tx.targetUserId || '').trim().toLowerCase();
             const txIsDirectLocal = Boolean(
               tx.isDirectDebt ||
               (tx.isDirectCashflow && !tx.isRequestCashflow) ||
@@ -610,10 +629,11 @@ export const storageService = {
               (txCIdLow.startsWith('c-online-') && !txCIdLow.startsWith('c-online-local-'))
             );
             const matches =
-              (txCIdLow && txCIdLow === clean) ||
-              (isFriendArchiveKey && !txIsDirectLocal && Boolean(friendPeer) && (txSenderLow === friendPeer || txTargetLow === friendPeer || (!txCIdLow && txNameLow === friendPeer))) ||
-              (isLocalArchiveKey && !txIsPeerRequest && !txCIdLow && Boolean(localNameOnly) && txNameLow === localNameOnly) ||
-              (!isLocalArchiveKey && !isFriendArchiveKey && !txCIdLow && txNameLow === clean);
+              (txCIdLow && (txCIdLow === clean || extraMatchedIds.has(txCIdLow))) ||
+              (isFriendUidKey && !txIsDirectLocal && !tx.isDeletedPeerSnapshot && !tx.isFormerFriendTx && Boolean(friendUid) && (txFUid === friendUid || txSUid === friendUid || txTUid === friendUid)) ||
+              (isFriendArchiveKey && !txIsDirectLocal && !tx.isDeletedPeerSnapshot && !tx.isFormerFriendTx && Boolean(friendPeer) && (txSenderLow === friendPeer || txTargetLow === friendPeer || (!txCIdLow && txNameLow === friendPeer))) ||
+              (isLocalArchiveKey && !txIsPeerRequest && !tx.isDeletedPeerSnapshot && !txCIdLow && Boolean(localNameOnly) && txNameLow === localNameOnly) ||
+              (!isLocalArchiveKey && !isFriendArchiveKey && !isFriendUidKey && !tx.isDeletedPeerSnapshot && !tx.isFormerFriendTx && !txCIdLow && txNameLow === clean);
             if (matches && tx.isArchived) {
               changed = true;
               return { ...tx, isArchived: false, archivedAt: undefined };
@@ -623,6 +643,43 @@ export const storageService = {
           if (changed) safeLocalStorageSet(tKey, JSON.stringify(updated));
         } catch {}
       }
+    }
+
+    if (extraMatchedIds.size > 0) {
+      const mRaw = safeLocalStorageGet('fairshare_master_archived_contacts');
+      if (mRaw) {
+        try {
+          const mArr: string[] = JSON.parse(mRaw);
+          if (Array.isArray(mArr)) {
+            const filtered = mArr.filter((item) => !extraMatchedIds.has(String(item).toLowerCase().replace(/^@+/, '').trim()));
+            safeLocalStorageSet('fairshare_master_archived_contacts', JSON.stringify(filtered));
+          }
+        } catch {}
+      }
+      for (const acc of accList) {
+        const key = `fairshare_archived_contacts_${acc}`;
+        const list = this.getArchivedContactKeys(acc).filter((item) => !extraMatchedIds.has(String(item).toLowerCase().replace(/^@+/, '').trim()));
+        safeLocalStorageSet(key, JSON.stringify(list));
+      }
+      try {
+        if (typeof localStorage !== 'undefined') {
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith('fairshare_archived_contacts')) {
+              const raw = localStorage.getItem(k);
+              if (raw) {
+                try {
+                  const arr = JSON.parse(raw);
+                  if (Array.isArray(arr)) {
+                    const filtered = arr.filter((item) => !extraMatchedIds.has(String(item).toLowerCase().replace(/^@+/, '').trim()));
+                    safeLocalStorageSet(k, JSON.stringify(filtered));
+                  }
+                } catch {}
+              }
+            }
+          }
+        }
+      } catch {}
     }
   },
 
@@ -679,14 +736,20 @@ export const storageService = {
     if (archivedKeys.size > 0) {
       contacts = contacts.map((c) => {
         const cId = (c.id || '').toLowerCase();
+        const cUid = String(c.userId || '').trim().toLowerCase();
         const cName = (c.name || '').toLowerCase().replace(/^@+/, '');
         const cUser = (c.username || '').toLowerCase().replace(/^@+/, '');
         const cIsFriend = isFriendContact(c);
         const isArchivedInOther = this.isContactArchivedInOtherMode(c.id, c.name, accountId, mode);
         const isArchivedByKey = cId
-          ? archivedKeys.has(cId) || (cIsFriend && Boolean(cUser) && archivedKeys.has(`friend-user:${cUser}`))
+          ? archivedKeys.has(cId) ||
+            (cIsFriend && cUid
+              ? archivedKeys.has(`friend-uid:${cUid}`)
+              : (cIsFriend && Boolean(cUser) && archivedKeys.has(`friend-user:${cUser}`)))
           : (cIsFriend
-              ? (Boolean(cUser) && (archivedKeys.has(`friend-user:${cUser}`) || archivedKeys.has(`friend:${cUser}`))) || (Boolean(cName) && archivedKeys.has(`friend:${cName}`))
+              ? (cUid
+                  ? archivedKeys.has(`friend-uid:${cUid}`)
+                  : (Boolean(cUser) && (archivedKeys.has(`friend-user:${cUser}`) || archivedKeys.has(`friend:${cUser}`))) || (Boolean(cName) && archivedKeys.has(`friend:${cName}`)))
               : Boolean(cName) && archivedKeys.has(`local:${cName}`));
         if (c.isArchived === false && !isArchivedInOther && !isArchivedByKey) {
           return c;
@@ -902,12 +965,18 @@ export const storageService = {
           const cName = (tx.contactName || '').toLowerCase().replace(/^@+/, '');
           const sUser = (tx.senderUsername || '').toLowerCase().replace(/^@+/, '');
           const tgUser = (tx.targetUsername || '').toLowerCase().replace(/^@+/, '');
+          const sUid = String(tx.senderUserId || '').trim().toLowerCase();
+          const tgUid = String(tx.targetUserId || '').trim().toLowerCase();
           const isArchivedByKey = archivedKeys.size > 0 && (
             cId
               ? archivedKeys.has(cId)
-              : ((Boolean(cName) && archivedKeys.has(cName)) ||
-                 (Boolean(sUser) && archivedKeys.has(sUser)) ||
-                 (Boolean(tgUser) && archivedKeys.has(tgUser)))
+              : (!tx.isDeletedPeerSnapshot && !tx.isFormerFriendTx && (
+                  (Boolean(sUid) && archivedKeys.has(`friend-uid:${sUid}`)) ||
+                  (Boolean(tgUid) && archivedKeys.has(`friend-uid:${tgUid}`)) ||
+                  (Boolean(cName) && archivedKeys.has(cName)) ||
+                  (!sUid && Boolean(sUser) && archivedKeys.has(sUser)) ||
+                  (!tgUid && Boolean(tgUser) && archivedKeys.has(tgUser))
+                ))
           );
           const shouldBeArchived = Boolean(tx.isArchived) || isArchivedByKey;
           return {
@@ -950,7 +1019,7 @@ export const storageService = {
         }
         const cId = (enrichedTx.contactId || '').toLowerCase();
         const cName = (enrichedTx.contactName || '').toLowerCase().replace(/^@+/, '');
-        const shouldBeArchived = Boolean(enrichedTx.isArchived) || (archivedKeys.size > 0 && (archivedKeys.has(cId) || (cName && archivedKeys.has(cName))));
+        const shouldBeArchived = Boolean(enrichedTx.isArchived) || (archivedKeys.size > 0 && (cId ? archivedKeys.has(cId) : (!enrichedTx.isDeletedPeerSnapshot && !enrichedTx.isFormerFriendTx && Boolean(cName) && archivedKeys.has(cName))));
         return shouldBeArchived ? { ...enrichedTx, isArchived: true } : enrichedTx;
       });
 

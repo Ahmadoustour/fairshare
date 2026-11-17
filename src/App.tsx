@@ -754,12 +754,18 @@ export default function App() {
 
     const syncFriends = async () => {
       if (isSyncingFriends) return;
+      const syncUid = authUser.id;
+      const syncAccId = activeAccount.id;
       isSyncingFriends = true;
       try {
         const [res, notifRes] = await Promise.all([
-          apiService.getFriendRequests(authUser.username, authUser.id),
-          apiService.getServerNotifications(authUser.username, authUser.id),
+          apiService.getFriendRequests(authUser.username, syncUid),
+          apiService.getServerNotifications(authUser.username, syncUid),
         ]);
+
+        if (activeAccountIdRef.current && activeAccountIdRef.current !== syncAccId && activeAccountIdRef.current !== syncUid) {
+          return;
+        }
 
         if (
           (res && (res.accountDeleted || res.sessionRevoked)) ||
@@ -1827,14 +1833,16 @@ export default function App() {
         accountId: acc.id,
         mode: acc.mode,
       }).then((res) => {
+        if (activeAccountIdRef.current !== acc.id) {
+          return;
+        }
         if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
           forcedLogoutHandlerRef.current(res.error);
           return;
         }
         if (
           inFlightMutationsRef.current > 0 ||
-          Date.now() < mutationCooldownUntilRef.current ||
-          activeAccountIdRef.current !== acc.id
+          Date.now() < mutationCooldownUntilRef.current
         ) {
           return;
         }
@@ -1978,13 +1986,17 @@ export default function App() {
       ) {
         return;
       }
+      const pollAccId = activeAccount.id;
       isSyncing = true;
       try {
         const res = await apiService.restoreLedger({
           userId: authUser.id,
-          accountId: activeAccount.id,
+          accountId: pollAccId,
           mode: 'ONLINE',
         });
+        if (activeAccountIdRef.current !== pollAccId) {
+          return;
+        }
         if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
           forcedLogoutHandlerRef.current(res.error);
           return;
@@ -2616,7 +2628,12 @@ export default function App() {
                 note: c.note || localMatch?.note,
               };
 
-              const archivedByKey = archivedKeys.size > 0 && (cId ? archivedKeys.has(cId) : (Boolean(cName) && archivedKeys.has(cName)));
+              const cUid = String(c.userId || '').trim().toLowerCase();
+              const archivedByKey = archivedKeys.size > 0 && (
+                cId
+                  ? (archivedKeys.has(cId) || (cIsFriend && cUid ? archivedKeys.has(`friend-uid:${cUid}`) : false))
+                  : (cIsFriend && cUid ? archivedKeys.has(`friend-uid:${cUid}`) : (Boolean(cName) && archivedKeys.has(cName)))
+              );
               if (c.isArchived || archivedByKey) {
                 updatedC = { ...updatedC, isArchived: true, archivedAt: c.archivedAt || localMatch?.archivedAt || new Date().toISOString() };
               }
@@ -5329,12 +5346,19 @@ export default function App() {
 
     const targetUserClean = (targetContact.username || '').trim().toLowerCase().replace(/^@+/, '');
 
-    // Strict Guard: No contact with unsettled debt, unpaid dated expense, or uncollected dated revenue can ever be archived!
+    // Strict Guard: No contact with unsettled debt, unpaid dated expense, uncollected dated revenue, or active pending requests can ever be archived!
     const hasUnsettledObligation = transactions.some((tx) => {
-      if (tx.settled || tx.status === 'REJECTED') return false;
+      if (tx.status === 'REJECTED') return false;
+      const isPendingAction = Boolean(
+        tx.status === 'PENDING_APPROVAL' ||
+        tx.pendingSettlement?.status === 'PENDING' ||
+        tx.pendingAmountModification?.status === 'PENDING' ||
+        tx.pendingExtension?.status === 'PENDING'
+      );
+      if (tx.settled && !isPendingAction) return false;
       const isUnsettledDated = Boolean(tx.dueDate && !tx.settled);
-      const isUnsettledDebt = !tx.isDirectCashflow && tx.signedAmount !== 0;
-      if (!isUnsettledDated && !isUnsettledDebt) return false;
+      const isUnsettledDebt = !tx.settled && !tx.isDirectCashflow && tx.signedAmount !== 0;
+      if (!isPendingAction && !isUnsettledDated && !isUnsettledDebt) return false;
       return (
         tx.contactId === contactId ||
         (!tx.contactId &&
@@ -8562,10 +8586,6 @@ export default function App() {
     const finalSwitched = { ...switched, mode: 'ONLINE' as AppSyncMode };
     storageService.updateAccount(finalSwitched.id, { mode: 'ONLINE' });
 
-    setActiveAccount(finalSwitched);
-    setAccounts(storageService.getAccounts());
-    loadAccountLedger(finalSwitched);
-
     const newAuth: AuthUser = {
       id: finalSwitched.id,
       username: finalSwitched.username || matchedUser?.user?.username || finalSwitched.name,
@@ -8578,8 +8598,12 @@ export default function App() {
       createdAt: finalSwitched.createdAt,
       emailVerified: isTargetVerified,
     };
-    setAuthUser(newAuth);
+    activeAccountIdRef.current = finalSwitched.id;
     apiService.saveSession(newAuth, `tok_${finalSwitched.id}_${Date.now()}`);
+    setAuthUser(newAuth);
+    setActiveAccount(finalSwitched);
+    setAccounts(storageService.getAccounts());
+    loadAccountLedger(finalSwitched);
 
     // Reconcile switched account's authoritative email & verification status directly from the Server
     apiService.fetchServerUser(finalSwitched.id, finalSwitched.username).then((serverUser) => {
@@ -8885,7 +8909,10 @@ export default function App() {
 
     notificationService.clearAccountNotifications(id);
     storageService.purgeOnlineVault(id);
-    // Also clean any duplicate local entries sharing the same deleted user identity
+    const deletedWasActive = Boolean(
+      activeAccount?.id === id || (authUser && (authUser.id === id || authUser.id === serverUserId))
+    );
+    // Also clean any duplicate local entries sharing the same deleted user identity without disturbing active-order detection
     const cleanTargetUser = cleanUsername(targetUsername || '');
     for (const acc of storageService.getAccounts()) {
       if (!acc || acc.id === id) continue;
@@ -8898,9 +8925,9 @@ export default function App() {
         storageService.deleteAccount(acc.id);
       }
     }
-    const deletedWasActive = Boolean(
-      activeAccount?.id === id || (authUser && (authUser.id === id || authUser.id === serverUserId))
-    );
+    if (deletedWasActive && storageService.getAccounts().some((a) => a && a.id === id)) {
+      storageService.setActiveAccount(id);
+    }
     const nextActive = storageService.deleteAccount(id);
     const updatedAccountsList = storageService.getAccounts().filter(
       (a) => a && a.id !== 'acc_current' && a.id !== 'acc_main' && (Boolean(a.username) || Boolean(a.email))
@@ -8920,9 +8947,6 @@ export default function App() {
         nextActive.id !== 'acc_current' &&
         nextActive.id !== 'acc_main'
       ) {
-        syncUserAccounts(updatedAccountsList, nextActive.id);
-        loadAccountLedger(nextActive);
-        setNotifications(notificationService.getNotifications(nextActive.id));
         const nextAuth: AuthUser = {
           id: nextActive.id,
           username: nextActive.username || nextActive.name,
@@ -8935,8 +8959,12 @@ export default function App() {
           createdAt: nextActive.createdAt,
           emailVerified: Boolean(nextActive.emailVerified),
         };
-        setAuthUser(nextAuth);
+        activeAccountIdRef.current = nextActive.id;
         apiService.saveSession(nextAuth, `tok_${nextActive.id}_${Date.now()}`);
+        setAuthUser(nextAuth);
+        syncUserAccounts(updatedAccountsList, nextActive.id);
+        loadAccountLedger(nextActive);
+        setNotifications(notificationService.getNotifications(nextActive.id));
         // Hydrate older active account cleanly from server without blocking UX
         apiService
           .restoreLedger({ userId: nextActive.id, accountId: nextActive.id, mode: 'ONLINE' })
@@ -9893,7 +9921,18 @@ export default function App() {
                 return next;
               });
               storageService.clearDeletedContact(targetFriendId, cleanFriendUser, activeAccount.id, activeAccount.mode);
-              storageService.untrackArchivedContactKey(`friend-user:${cleanFriendUser}`, activeAccount.id);
+              const hasArchivedOtherUidWithSameUsername = Boolean(
+                incomingPeerUidClean &&
+                  (contactsRef.current || []).some((c) => {
+                    if (!c || !c.isArchived || !isFriendContact(c)) return false;
+                    const cUidClean = String(c.userId || '').trim().toLowerCase();
+                    const cUserClean = cleanUsername(c.username || c.name);
+                    return Boolean(cUidClean && cUidClean !== incomingPeerUidClean && cUserClean === cleanFriendUser);
+                  })
+              );
+              if (!incomingPeerUidClean || !hasArchivedOtherUidWithSameUsername) {
+                storageService.untrackArchivedContactKey(`friend-user:${cleanFriendUser}`, activeAccount.id);
+              }
             }
             if (incomingPeerUidClean) {
               storageService.untrackArchivedContactKey(`friend-uid:${incomingPeerUidClean}`, activeAccount.id);

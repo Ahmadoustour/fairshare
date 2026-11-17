@@ -2387,11 +2387,21 @@ export function computeArchivePersonsCount(
   currentUserId?: string | null
 ): number {
   const archivedFriendUserIds = new Set<string>();
-  for (const c of archivedContacts || []) {
-    if (!c || !isFriendContact(c)) continue;
-    const uid = String(c.userId || '').trim().toLowerCase();
-    if (uid) archivedFriendUserIds.add(uid);
-  }
+  const dedupedArchivedContactsCount = (() => {
+    let count = 0;
+    for (const c of archivedContacts || []) {
+      if (!c) continue;
+      if (isFriendContact(c)) {
+        const uid = String(c.userId || '').trim().toLowerCase();
+        if (uid) {
+          if (archivedFriendUserIds.has(uid)) continue;
+          archivedFriendUserIds.add(uid);
+        }
+      }
+      count += 1;
+    }
+    return count;
+  })();
 
   const deletedKeys = new Set<string>();
   const formerKeys = new Set<string>();
@@ -2413,7 +2423,13 @@ export function computeArchivePersonsCount(
       continue;
     }
     if (tx.isArchived && tx.isFormerFriendTx) {
-      const peerUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+      let peerUid = String(tx.formerFriendPeerUserId || '').trim().toLowerCase();
+      if (!peerUid) {
+        const sUid = String(tx.senderUserId || '').trim().toLowerCase();
+        const tUid = String(tx.targetUserId || '').trim().toLowerCase();
+        if (sUid && archivedFriendUserIds.has(sUid)) peerUid = sUid;
+        else if (tUid && archivedFriendUserIds.has(tUid)) peerUid = tUid;
+      }
       if (peerUid && archivedFriendUserIds.has(peerUid)) continue;
       const peerKey = cleanUsername(tx.formerFriendUsername || tx.targetUsername || tx.senderUsername || tx.contactName) || 'former_friend';
       const groupKey = peerUid || `handle:${peerKey}`;
@@ -2421,7 +2437,7 @@ export function computeArchivePersonsCount(
     }
   }
 
-  return (archivedContacts?.length || 0) + deletedKeys.size + formerKeys.size;
+  return dedupedArchivedContactsCount + deletedKeys.size + formerKeys.size;
 }
 
 
