@@ -10,7 +10,6 @@ import {
   User,
   X,
   FileText,
-  Calendar,
   Tag,
   ShieldCheck,
   CheckCircle2,
@@ -31,7 +30,6 @@ import {
   getTransactionCounterpartyDisplayName,
   hasTransactionDueDate,
   getTransactionCashflowKind,
-  isUndatedConfirmedCashflow,
   isTransactionSettled,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
@@ -585,131 +583,6 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                     <p className="text-[10px] font-mono">
                       {isArabic ? 'بواسطة:' : 'By:'} {formatActorLabel(tx.canceledBy || tx.rejectedBy || tx.confirmedBy)}
                     </p>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Detailed Timestamps, Parties & Amounts */}
-            {(() => {
-              const myHandle = cleanUsername(currentUsername)
-                ? `@${cleanUsername(currentUsername)}`
-                : (isArabic ? 'أنت' : 'You');
-              const peerSnapshotLabel = tx.isDeletedPeerSnapshot
-                ? getTransactionCounterpartyDisplayName(tx, isArabic)
-                : tx.isFormerFriendTx
-                ? `@${cleanUsername(tx.formerFriendUsername || tx.targetUsername || tx.senderUsername || tx.contactName)}`
-                : (tx.contactName ||
-                    (tx.targetUsername ? `@${cleanUsername(tx.targetUsername)}` : (tx.senderUsername ? `@${cleanUsername(tx.senderUsername)}` : '')));
-
-              let senderLabel = '';
-              let receiverLabel = '';
-              if (tx.senderUsername || tx.targetUsername || tx.isDeletedPeerSnapshot || tx.isFormerFriendTx) {
-                if (tx.senderUsername && tx.targetUsername) {
-                  senderLabel = formatActorLabel(tx.senderUsername);
-                  receiverLabel = formatActorLabel(tx.targetUsername);
-                } else if (tx.isDeletedPeerSnapshot) {
-                  if (!tx.senderUsername && tx.targetUsername) {
-                    senderLabel = peerSnapshotLabel;
-                    receiverLabel = formatActorLabel(tx.targetUsername);
-                  } else if (tx.senderUsername && !tx.targetUsername) {
-                    senderLabel = formatActorLabel(tx.senderUsername);
-                    receiverLabel = peerSnapshotLabel;
-                  } else {
-                    senderLabel = tx.signedAmount >= 0 ? peerSnapshotLabel : myHandle;
-                    receiverLabel = tx.signedAmount >= 0 ? myHandle : peerSnapshotLabel;
-                  }
-                } else {
-                  senderLabel = tx.senderUsername
-                    ? formatActorLabel(tx.senderUsername)
-                    : (tx.signedAmount >= 0 ? peerSnapshotLabel : myHandle);
-                  receiverLabel = tx.targetUsername
-                    ? formatActorLabel(tx.targetUsername)
-                    : (tx.signedAmount >= 0 ? myHandle : peerSnapshotLabel);
-                }
-              } else if (tx.contactName) {
-                if (tx.signedAmount < 0) {
-                  senderLabel = myHandle;
-                  receiverLabel = tx.contactName;
-                } else {
-                  senderLabel = tx.contactName;
-                  receiverLabel = myHandle;
-                }
-              }
-
-              const showBaseEquiv = Boolean(tx.originalCurrency && tx.originalCurrency !== currencyCode);
-              const statusSummary = tx.status === 'REJECTED'
-                ? (tx.canceledBy || (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
-                    ? (isArabic ? 'ملغاة' : 'Cancelled')
-                    : (isArabic ? 'مرفوضة' : 'Rejected'))
-                : isTransactionSettled(tx)
-                ? (isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓')
-                : (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING')
-                ? (isArabic ? 'قيد الانتظار' : 'Pending')
-                : (isArabic ? 'مؤكد' : 'Confirmed');
-
-              return (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800 text-[11px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المبلغ والعملة:' : 'Amount & Currency:'}</span>
-                    <span className="font-mono font-bold text-slate-900 dark:text-zinc-100">
-                      {formattedOrigAmount}
-                      {showBaseEquiv && (
-                        <span className="text-[10px] font-normal text-slate-500 dark:text-zinc-400 ms-1">
-                          ({isArabic ? '≈ ' : '≈ '}
-                          {formatCurrencyValue(Math.abs(tx.signedAmount || 0), currencyCode, isArabic)})
-                        </span>
-                      )}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'الحالة:' : 'Status:'}</span>
-                    <span className="font-bold text-slate-800 dark:text-zinc-200">{statusSummary}</span>
-                  </div>
-                  {senderLabel && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المُرسل:' : 'Sender:'}</span>
-                      <span className="font-mono font-semibold text-slate-800 dark:text-zinc-200 truncate">{senderLabel}</span>
-                    </div>
-                  )}
-                  {receiverLabel && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المُستقبل:' : 'Receiver:'}</span>
-                      <span className="font-mono font-semibold text-slate-800 dark:text-zinc-200 truncate">{receiverLabel}</span>
-                    </div>
-                  )}
-                  {typeof tx.remainingAmount === 'number' && !isTransactionSettled(tx) && !isUndatedConfirmedCashflow(tx) && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المتبقي:' : 'Remaining:'}</span>
-                      <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
-                        {formatRawInCurrency(tx.remainingAmount, debtCurr, isArabic)}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ الإنشاء:' : 'Created:'}</span>
-                    <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.date, isArabic)}</span>
-                  </div>
-                  {tx.dueDate && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-zinc-400 flex items-center gap-1">
-                        <Calendar className="w-3 h-3 text-amber-500" />
-                        <span>{isArabic ? 'تاريخ الأجل/الاستحقاق:' : 'Due Date:'}</span>
-                      </span>
-                      <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.dueDate, isArabic)}</span>
-                    </div>
-                  )}
-                  {tx.settledAt && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ التسوية:' : 'Settled Date:'}</span>
-                      <span className="font-mono text-emerald-700 dark:text-emerald-400">{formatLocalDateTime(tx.settledAt, isArabic)}</span>
-                    </div>
-                  )}
-                  {tx.archivedAt && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ الأرشفة:' : 'Archived Date:'}</span>
-                      <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.archivedAt, isArabic)}</span>
-                    </div>
                   )}
                 </div>
               );
