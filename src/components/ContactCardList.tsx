@@ -677,7 +677,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => onOpenQuickInputForContact(contact.name, '+', contact.id, isFriendContact(contact))}
-                          className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 border border-rose-500/25 dark:border-rose-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
+                          className="py-1 px-2.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
                         >
                           <span>+</span>
                           <span>{isArabic ? 'استلمت (+)' : 'Received (+)'}</span>
@@ -685,7 +685,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
                         <button
                           onClick={() => onOpenQuickInputForContact(contact.name, '-', contact.id, isFriendContact(contact))}
-                          className="py-1 px-2.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
+                          className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 border border-rose-500/25 dark:border-rose-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
                         >
                           <span>-</span>
                           <span>{isArabic ? 'دفعت (-)' : 'Paid (-)'}</span>
