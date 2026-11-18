@@ -1531,15 +1531,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     className={`px-2.5 py-1 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs tabular-nums ${
                                       tx.status === 'REJECTED'
                                         ? 'bg-slate-100 text-slate-400 border-slate-200 line-through decoration-[1px] decoration-current/35 dark:bg-slate-800 dark:text-slate-500'
-                                        : isDebtOrDatedSettled
-                                        ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:text-emerald-400 dark:border-emerald-500/30'
                                         : isGreenItem
                                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
                                         : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                                     }`}
                                   >
                                     {isDebtOrDatedSettled ? (
-                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                                      <CheckCircle2
+                                        className={`w-3.5 h-3.5 stroke-[2.2] ${
+                                          isGreenItem
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-rose-600 dark:text-rose-400'
+                                        }`}
+                                      />
                                     ) : isPlusSign ? (
                                       <ArrowDownLeft
                                         className={`w-3.5 h-3.5 stroke-[2.2] ${

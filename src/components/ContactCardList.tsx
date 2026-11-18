@@ -975,9 +975,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                         </a>
                                         <span
                                           className={`font-mono font-bold text-xs tabular-nums ${
-                                            isDebtOrDatedSettled
+                                            tx.status === 'REJECTED'
                                               ? 'text-slate-400 dark:text-zinc-500 line-through decoration-[1px] decoration-current/35'
-                                              : isPartiallyRepaid
+                                              : isDebtOrDatedSettled || isPartiallyRepaid
                                               ? `line-through decoration-[1px] decoration-current/35 ${isGreenItem ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`
                                               : isGreenItem
                                               ? 'text-emerald-600 dark:text-emerald-400'
